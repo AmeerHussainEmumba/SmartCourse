@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Draft — open for review |
-| Version | 0.1 |
-| Last updated | 2026-09-24 |
+| Status | Delivered with Week 3 (2026-11-29); pending the supervisor's review. Milestone status is in §11 |
+| Version | 0.2 |
+| Last updated | 2026-11-29 |
 | Source of truth for scope | `docs/baseline/SmartCourse.md` (frozen — this PRD may not contradict it, only elaborate it) |
 | Source of truth for architecture | `docs/rfc/smartcourse-rfc.md`, `docs/adr/smartcourse-adr.md` |
 | Divergences from the baseline | `docs/rfc/differences-from-requirements.md` |
@@ -184,19 +184,46 @@ Maps each functional requirement to its architecture section, its governing ADR(
 | Requirement | RFC section | Key ADR(s) | Test tier |
 |---|---|---|---|
 | FR-1 Course & user management | §5.3.1–5.3.4, §8 | ADR-0002, 0005, 0012 | Unit, Integration |
-| FR-1 Duplicate/limit/prerequisite enrollment rules | §8.1 | ADR-0012 | Concurrency, Integration |
-| FR-2 Publishing workflow, partial-failure safety | §7 | ADR-0009, 0010, 0011 | Workflow, Integration |
+| FR-1 Duplicate/limit/prerequisite enrollment rules | §8.1 | ADR-0012 | Concurrency, Integration, E2E E09 |
+| FR-2 Publishing workflow, partial-failure safety | §7 | ADR-0009, 0010, 0011, 0025, 0028, 0035 | Workflow, Integration, E2E E12 |
 | FR-3 Enrollment idempotency & recovery | §5.3.5, §6.6, §8.1 | ADR-0006, 0012 | Concurrency, Integration |
 | FR-4 Event-driven, no duplicate processing | §6 | ADR-0006, 0007, 0008 | Concurrency, Contract |
 | FR-5 Analytics (all nine metrics) | §9 | ADR-0017 | Integration |
-| FR-6 Observability & diagnosability | §12 | — | Manual (Jaeger/Grafana walkthrough), Integration |
-| FR-7 Concurrency primitives, no races/leaks/deadlocks | §10 | — | Concurrency (`-race`, `goleak`), Unit |
-| Security (§11 threat model) | §11 | ADR-0015 | Security, Unit, Integration |
+| FR-6 Observability & diagnosability | §12 | ADR-0032 | E2E E02 (one trace through the pipeline), Integration, Unit (`libs/telemetry`) |
+| FR-7 Concurrency primitives, no races/leaks/deadlocks | §10 | ADR-0021, 0027 | Concurrency (`-race`, `goleak`), Unit |
+| Security (§11 threat model) | §11 | ADR-0015, 0020 | Security, Unit, Integration, E2E E10, E14 |
 | Asset upload/storage | §7.4, §11.7 | ADR-0019 | Integration |
+
+### 10.1 Week 3 deliverables
+
+Added 2026-11-29. Each row names where the deliverable is described, the decision that governs it, and where it is proven. The proof for every row, with its date and result, is in `docs/plans/week-3-acceptance-matrix.md`; the E2E scenarios are in `test/e2e/` (`TestE2E_E01_` to `TestE2E_E14_`).
+
+| Week 3 deliverable | Requirement | RFC section | Key ADR(s) | Where it is tested |
+|---|---|---|---|---|
+| Kafka event flows: transactional outbox, one publish-only relay per producing service, four aggregate topics, consumers per service | FR-4, UC-5 | §6, §4.4 | ADR-0006, 0007, 0014, 0027, 0033 (ADR-0029's in-process transport is removed) | Integration (`libs/relay`, `libs/kafka`, `libs/eventbus`); E2E E01, E03, E05, E06 |
+| Event contracts: Protobuf, Schema Registry at BACKWARD compatibility, golden files | FR-4 | §6.4, §6.8 | ADR-0008, 0030 | Contract (`libs/events` golden and codec tests, `libs/events/cmd/register-schemas`); E2E E11 |
+| Analytics metrics: all nine, event-driven with scheduled reconciliation | FR-5, UC-7 | §9 | ADR-0017 | Integration (`services/analytics/analytics`); E2E E01, E08 |
+| Observability: trace context through the event envelope, Prometheus metrics, Grafana dashboard, alert rules, rate limiting | FR-6, UC-6 | §12, §11.3 | ADR-0032, 0020 | Unit and integration (`libs/telemetry`, `libs/ratelimit`); E2E E02; live checks in `scripts/verify-deliverables.sh` (TS-PROM, TS-GRAF, TS-JAEGER) |
+| Audit archive, dead-letter parking and replay (failed-events list, detail and replay by republish; admin only) | FR-6, UC-6 | §5.4, §6.8, §6.9 | ADR-0004, 0031, 0034 | Unit and integration (`services/audit`, `libs/mongostore`, `libs/eventbus`); E2E E04, E13, E10 |
+| Idempotency: `Idempotency-Key` on course-api writes; per-consumer `processed_events` markers so a redelivered event changes nothing | FR-3, FR-4, UC-5 | §6.6, §8.1, §15.1 | ADR-0006, 0033; DR-023 in `docs/rfc/differences-from-requirements.md` | Integration (`libs/idempotency`, `libs/relay`); E2E E03, E09 |
+| Background jobs (Asynq): notification delivery and scheduled reconciliation | FR-4, FR-7 | §6.7, §9 | ADR-0013, 0014 | Integration (`libs/asynqx`, `libs/jobs`); E2E E05, E07 |
+| Scheduled search-index and cache repair job | FR-2, UC-1 | §7 | ADR-0025 (amendment 2026-11-29) | Integration (`services/course/course/repair_integration_test.go`, run against real Postgres and Redis only) |
+
+Not covered by any row, by decision or because it is not built: `GET /admin/audit` and `GET /admin/events` (listing endpoints for the audit log and the event archive), tail sampling, Alertmanager, delivery of password-reset and email-verification mail. They are listed in RFC §21.0.
 
 ## 11. Milestones
 
-Delivery sequencing (M0–M4) and its mapping to the Execution Guidelines' weekly review cadence are owned by the RFC (§21, §21.1) to avoid two documents drifting out of sync. See `docs/rfc/differences-from-requirements.md` (DR-006) for why our build order departs from a literal weekly reading of the Execution Guidelines, and why that departure is deliberate rather than a scheduling slip.
+Status at 2026-11-29. The RFC owns the delivery plan and the mapping to the Execution Guidelines' weekly review cadence (RFC §21, §21.1; §21.0 holds the long status text, including what is not verified). See `docs/rfc/differences-from-requirements.md` (DR-006) for why our build order departs from a literal weekly reading of the Execution Guidelines. Test evidence per item is in `docs/plans/week-3-acceptance-matrix.md`.
+
+| Milestone | Scope | Week (RFC §21.1) | Status at 2026-11-29 |
+|---|---|---|---|
+| M0 Foundations | Repository layout, Compose profiles, fail-fast config, logging, health endpoints, migrations, CI; the complete schema; RFC, PRD, initial ADRs | 1 | Built. The outbox, `processed_events` and idempotency tables started in a shared `platform` schema and now live in each service's own schema (ADR-0033) |
+| M1 Core services | Identity, course/module/lesson CRUD with versioning, enrollment with row locking, progress, catalogue | 1 | Built. Certificates were added in M3 |
+| M2 Workflows | Temporal publishing workflow, concurrent activities, blue-green promotion, failure handling, publish-status endpoint | 2 | Built: workflow in `publishing-worker`, activities in `course-worker` (ADR-0035). No API route yet creates a second draft of an already-published course (RFC §21.0) |
+| M3 Events | Protobuf schemas and registry, outbox relay, Kafka topics and consumers, Asynq pools, scheduled reconciliation, dead-letter handling, certificates | 3 | Built in Week 3 and split into six independent services (ADR-0033 to ADR-0035). The search indexer and cache invalidator stay inside the publish workflow (DR-018). The search-index and cache repair job was added on 2026-11-29 and is tested against Postgres and Redis containers only |
+| M4 Observability and hardening | OpenTelemetry with trace context through the envelope, Prometheus metrics, Grafana dashboard as code, Jaeger, rate limiting, admin and audit endpoints, onboarding guide, final documentation | 3 | In progress. Built: tracing, metrics, dashboard, alert rules, rate limiting, and the failed-event admin endpoints (list, detail, replay). Not built: `GET /admin/audit` and `GET /admin/events`, tail sampling, Alertmanager. The onboarding guide and final documentation are in progress (matrix rows EG-G-2 and DOC-2 hold their state) |
+
+One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The one production fan-out is the bounded `errgroup` in `VerifyAssets`. Owner decision of 2026-11-29, matrix row B-7.4.
 
 ## 12. Open questions
 

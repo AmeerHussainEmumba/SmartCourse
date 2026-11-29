@@ -460,7 +460,7 @@ check_TS_ASYNQ() {
   probe_or_stop || return
   local q; q=$(dc exec -T redis redis-cli smembers asynq:queues | tr -d '\r' | sort | tr '\n' ' ')
   case $q in *notification:critical*) ;; *) fail "queue notification:critical not registered (have: $q)"; return ;; esac
-  if [ "$PROBE_ASQ_AFTER" -gt "$PROBE_ASQ_BEFORE" ]; then pass "queues per service: $q; notification:critical processed $PROBE_ASQ_BEFORE -> $PROBE_ASQ_AFTER (weights are asynqx.DefaultQueueWeights, unit-tested)"
+  if [ "$PROBE_ASQ_AFTER" -gt "$PROBE_ASQ_BEFORE" ]; then pass "queues per service: $q; notification:critical processed $PROBE_ASQ_BEFORE -> $PROBE_ASQ_AFTER (production runs one server per queue, pools from asynqx.DefaultPoolSizes 10/5/3 by default, not 6:3:1 weights; pools are unit-tested, not checked here)"
   else fail "processed counter did not grow"; fi
 }
 check_TS_SR() {

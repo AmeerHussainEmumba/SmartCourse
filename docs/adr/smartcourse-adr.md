@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-11-26 |
+| Last updated | 2026-11-29 |
 | Related | `smartcourse-rfc.md` |
 
 ## Review status (2026-09-24)
@@ -33,7 +33,7 @@ The distinction matters when something changes. Six months from now, a contribut
 
 | ADR | Title | Status | RFC |
 |---|---|---|---|
-| [0001](#adr-0001--modular-monolith-over-microservices) | Modular monolith over microservices | Accepted — single `go.mod` aspect superseded in part by ADR-0026 | §4.1 |
+| [0001](#adr-0001--modular-monolith-over-microservices) | Modular monolith over microservices | Superseded in substance by ADR-0033 (each service stays a modular monolith) | §4.1 |
 | [0002](#adr-0002--postgresql-as-the-single-system-of-record) | PostgreSQL as the single system of record | Accepted | §5.1 |
 | [0003](#adr-0003--course-content-in-postgresql-with-jsonb) | Course content in PostgreSQL with JSONB | Accepted | §5.5 |
 | [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §5.4 |
@@ -53,17 +53,17 @@ The distinction matters when something changes. Six months from now, a contribut
 | [0018](#adr-0018--docker-compose-profiles-for-tiered-local-development) | Docker Compose profiles for tiered local development | Accepted | §17.1 |
 | [0019](#adr-0019--minio-for-learning-asset-object-storage) | MinIO for learning-asset object storage | Accepted — image source amended 2026-11-25 (`pgsty/minio` fork) | §2.3 (A1), §4.7 |
 | [0020](#adr-0020--gcra-rate-limiting-over-fixed-window-counters) | GCRA rate limiting over fixed-window counters | Accepted | §5.7, §11.3 |
-| [0021](#adr-0021--in-process-outbox-relay-with-a-worker-pool-ahead-of-kafka) | In-process outbox relay with a worker pool, ahead of Kafka | Accepted — claim mechanism amended by ADR-0027; superseded in part by ADR-0033 | §6.3, §21.0 |
-| [0022](#adr-0022--separate-api-and-worker-binaries-one-shared-codebase-and-database) | Separate API and worker binaries, one shared codebase and database | Accepted — extended by ADR-0026 | §4.2 |
+| [0021](#adr-0021--in-process-outbox-relay-with-a-worker-pool-ahead-of-kafka) | In-process outbox relay with a worker pool, ahead of Kafka | Accepted for the relay pool only; in-process handlers closed (ADR-0033) | §6.3, §21.0 |
+| [0022](#adr-0022--separate-api-and-worker-binaries-one-shared-codebase-and-database) | Separate API and worker binaries, one shared codebase and database | Superseded in part by ADR-0033 (shared codebase and shared worker removed) | §4.2 |
 | [0023](#adr-0023--split-cmdapi-into-identity-api-course-api-and-analytics-api) | Split cmd/api into identity-api, course-api, and analytics-api | Accepted — extended by ADR-0026 | §4.2 |
 | [0024](#adr-0024--schema-per-service-within-one-shared-database) | Schema-per-service within one shared database | Accepted — deferred `go.mod` item resolved by ADR-0026; superseded in part by ADR-0033 (`platform` schema removed) | §5.3 |
 | [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028 | §7.4 |
 | [0026](#adr-0026--one-go-module-per-service-and-per-shared-library) | One Go module per service and per shared library | Accepted — superseded in part by ADR-0033 (the worker's coupling) | §4.1, §4.2, §4.4 |
 | [0027](#adr-0027--the-relay-holds-each-rows-claim-through-handling) | The relay holds each row's claim through handling | Accepted | §6.3 |
 | [0028](#adr-0028--publish-claims-the-version-before-starting-the-workflow) | Publish claims the version before starting the workflow | Accepted | §7.5 |
-| [0029](#adr-0029--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam: in-process and Kafka | Accepted (project owner, 2026-11-26) — superseded in part by ADR-0033 (in-process transport removed) | §6.2, §6.3 |
+| [0029](#adr-0029--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam: in-process and Kafka | Superseded in substance by ADR-0033 (in-process transport removed; Kafka transport implemented) | §6.2, §6.3 |
 | [0030](#adr-0030--event-contracts-protobuf-generated-code-and-client-library-selection) | Event contracts: Protobuf, generated code, and client library selection | Accepted (project owner, 2026-11-26) | §6.4, §6.8 |
-| [0031](#adr-0031--mongodb-archive-dead-letter-parking-and-replay) | MongoDB archive, dead-letter parking, and replay | Accepted (project owner, 2026-11-26) | §5.4, §6.9 |
+| [0031](#adr-0031--mongodb-archive-dead-letter-parking-and-replay) | MongoDB archive, dead-letter parking, and replay | Accepted (project owner, 2026-11-26); the identity relay's give-up path is not parked, see the amendment of 2026-11-29 | §5.4, §6.9 |
 | [0032](#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) | Observability in Week 3: trace context through the event envelope | Accepted (project owner, 2026-11-26) | §12 |
 | [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted | §4.4, §6 |
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.8, §6.9 |
@@ -73,7 +73,7 @@ The distinction matters when something changes. Six months from now, a contribut
 
 ## ADR-0001 — Modular monolith over microservices
 
-**Status:** Accepted (single-`go.mod` aspect superseded in part by ADR-0026; the single-deployable shape superseded in part by ADR-0033) · **Date:** 2026-09-24 · **RFC:** §4.1
+**Status:** Superseded in substance by ADR-0033 (2026-11-25; recorded 2026-11-29): the system is six independently deployable services. The modular-monolith structure survives inside each service. The single-`go.mod` aspect was superseded by ADR-0026 · **Date:** 2026-09-24 · **RFC:** §4.1
 
 ### Context
 
@@ -861,7 +861,7 @@ None anticipated. If Redis itself is ever removed from the stack, rate limiting 
 
 > **Superseded in part by ADR-0033 (2026-11-25):** the in-process relay that ran every module's handlers is replaced by one publish-only relay per service and Kafka consumers; this record stays as the history of the bridge.
 
-**Status:** Accepted (claim mechanism amended by ADR-0027) · **Date:** 2026-09-25 · **RFC:** §6.3, §21.0
+**Status:** Accepted for the relay worker pool (claim mechanism amended by ADR-0027); the in-process handler path is removed and closed (ADR-0033, recorded 2026-11-29) · **Date:** 2026-09-25 · **RFC:** §6.3, §21.0
 
 ### Context
 
@@ -902,7 +902,7 @@ Kafka, Schema Registry, and Protobuf landing (M3) — at which point this packag
 
 ## ADR-0022 — Separate API and worker binaries, one shared codebase and database
 
-**Status:** Accepted (extended by ADR-0026) · **Date:** 2026-10-19 · **RFC:** §4.2
+**Status:** Superseded in part by ADR-0033 (recorded 2026-11-29): the separate API and worker binaries stand, but `cmd/api`, `cmd/worker`, the shared bootstrap package and the one shared codebase and database-role no longer exist; each service has its own binaries, outbox and role. Extended by ADR-0026 · **Date:** 2026-10-19 · **RFC:** §4.2
 
 ### Context
 
@@ -1274,7 +1274,7 @@ If publishes legitimately approach the lease (longer activities, queueing behind
 >
 > **Code note (2026-11-26):** the in-process path is also gone from `libs/relay`. `WithPublisher`, `Handlers()`, `Publishing()` and the unclaused original claim query named below no longer exist; the publisher is `relay.New`'s second argument and every relay claims per aggregate. Read the text below as the history of the bridge, not as a description of the code.
 
-**Status:** Accepted (project owner, 2026-11-26) · **Date:** 2026-11-18 · **RFC:** §6.2, §6.3 · **Would amend:** ADR-0021's reversal trigger, ADR-0027
+**Status:** Superseded in substance by ADR-0033 (recorded 2026-11-29): the in-process transport and `EVENT_TRANSPORT` were removed, so the two-transport decision is closed; the Kafka transport, the shared handler seam and the Protobuf wire it describes are implemented. Accepted by the project owner 2026-11-26 · **Date:** 2026-11-18 · **RFC:** §6.2, §6.3 · **Would amend:** ADR-0021's reversal trigger, ADR-0027
 
 ### Context
 
@@ -1376,7 +1376,7 @@ These record what was built and chosen. The ADR was `Proposed` until the Kafka c
 
 ## ADR-0031 — MongoDB archive, dead-letter parking, and replay
 
-**Status:** Accepted (project owner, 2026-11-26) · **Date:** 2026-11-18 · **RFC:** §5.4, §6.9 · **Builds on:** ADR-0004 · **Closes:** ADR-0021's "no dead-letter store"
+**Status:** Accepted (project owner, 2026-11-26); one part not implemented, see the amendment of 2026-11-29 · **Date:** 2026-11-18 · **RFC:** §5.4, §6.9 · **Builds on:** ADR-0004 · **Closes:** ADR-0021's "no dead-letter store"
 
 ### Context
 
@@ -1442,6 +1442,20 @@ If the archive's only users are replay and the failed-events metric, and operati
 "A parked event is never dropped and never blocks the stream" holds only while MongoDB accepts the park. When the dead-letter sink refuses a record (MongoDB down, or the payload refused), `libs/eventbus` does not skip it and does not drop it: it holds that record, retries, and the partition stalls behind it. This was decided on 2026-11-26 (owner): skipping would lose the event, and a stall is visible and recoverable. There is no time limit on a hold.
 
 The stall is made visible, not prevented: `dead_letter_held_records{consumer}` (gauge), `dead_letter_park_failures_total{consumer}` (counter) and the alert `DeadLetterRecordHeld` (held for 5 minutes, severity page). Unit tests cover the counters; a real MongoDB outage has not been exercised against a live Prometheus. The earlier open question in the implementation notes ("what a consumer does when parking itself fails because MongoDB is down") is answered by this amendment: keep the event, hold, alert.
+
+### Amendment 2026-11-29 — what is implemented at HEAD, and one part that is not
+
+Checked against the code on 2026-11-29 (branch `week3/microservices`, base b176006). Where the implementation notes above name `services/worker/{archive,deadletter,admin}`, read `services/audit/{archive,deadletter,replay,admin,store}`: the worker was removed by ADR-0033 and ADR-0034 moved the archive, the dead-letter store and replay into the audit service, with replay as a republish to `retry.<consumer>` instead of a re-run of handlers.
+
+**Implemented.**
+- Archive: `audit-worker` runs the `audit-archiver` consumer over every topic; one `events` document per `event_id` with the frame's schema id and the Kafka coordinates, and `audit_log` entries for the audited types (`services/audit/archive`; tests `TestArchive_StoresTheKafkaSource`, `TestAuditTypes_MatchTheRFC`, `TestAuditedTypes_EachWritesAnAuditEntry`, `services/audit/integration` `TestArchiver_EndToEnd_CompletenessIdempotencyAndRestart`).
+- Parking by consumers: `course-worker`, `analytics-worker`, `notification-worker` and `audit-worker` build a dead-letter sink over `libs/mongostore` and pass it to `libs/eventbus` (`eventbus.WithSink`); a refused park holds the record (amendment 2026-11-27).
+- Parking by the relay: `course-worker` passes `relay.WithDeadLetterSink` (`services/course/cmd/course-worker/relay.go`); `libs/relay` tests `TestRelayPublish_PoisonRowIsParkedAndDoesNotBlockOthers` and `TestRelayDeadLetter_ParkedBeforeDrop_RefusedParkKeepsTheRow`.
+- Replay by `event_id`, admin only, republish then mark, a second replay is a no-op (`services/audit/replay`, `services/audit/admin`; `TestReplay_*`, `TestReplay_RepublishesToTheConsumersRetryTopic_AppliedOnce`). Replay is audited (`failed_event_replayed`).
+- MongoDB outage: `MONGO_URI` is optional for analytics-api, whose failed-events metric answers 503 without it; the archiver's lag grows and catches up (E2E E13).
+- Proof of the phase: E2E E04 and E13 (2026-11-26 runs, matrix rows E04, E13, AD-1, B-4.3).
+
+**Not implemented.** The decision says `failed_events` parks anything "a consumer or the relay gives up on", and that a parked event is never dropped. `identity-worker` runs a relay (`identity.outbox`) built without a dead-letter sink (`services/identity/cmd/identity-worker/wire.go`, `buildRelay` is called with no `relay.WithDeadLetterSink`, and the worker has no MongoDB configuration). With no sink `libs/relay` keeps its old behaviour: after the attempt budget it logs the row, keeps `last_error` and marks it done, so an identity event that fails for a reason other than a broker outage (for example an encoding failure) is dropped and is not in `failed_events` and cannot be replayed. This is already stated in RFC §6.9 ("`identity-worker` has none"). The same holds when `MONGO_URI` is unset for the consuming workers. Wiring a sink into `identity-worker` would implement this part; it was not done in Week 3 and is recorded here as not implemented; the project owner decides whether to wire it or to close this part. Two smaller limits stand: an Asynq job that exhausts its retries is archived by Asynq and logged and is not parked (the ADR names consumers and the relay only), and a real MongoDB outage has not been run against a live Prometheus.
 
 ---
 
