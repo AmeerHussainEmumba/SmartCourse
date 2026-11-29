@@ -6,7 +6,7 @@ The background half of the course service, built on `libs/runtime` (`main.go` is
 |---|---|---|
 | `relay` | `libs/relay` over `course.outbox`, PUBLISH-ONLY: no handler is registered, it only encodes (`libs/eventbus`), produces to Kafka and marks the row published after the broker ack | no |
 | `consumers` | one `eventbus.Consumers` over `course.Handlers()` (instructor mirror), `enrollment.Handlers()` (course archival) and `certificate.Handlers()` (certificate issuer); one group per consumer name, each also on `retry.<name>`; exports `kafka_consumer_lag` | no |
-| `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the five jobs listed in `services/course/README.md`; exports the Asynq queue gauges | no |
+| `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the six jobs listed in `services/course/README.md`; exports the Asynq queue gauges | no |
 | `activities` | the Temporal worker on `TEMPORAL_ACTIVITY_QUEUE`, activities registered under the `libs/contracts/publishing` names, asset store attached | yes, see below |
 | `mongo` (only with `MONGO_URI`) | connects MongoDB in the background, retrying | no |
 
@@ -28,4 +28,4 @@ A consumer that spends its retry budget, or a row the relay cannot publish, is p
 
 **Not read:** `JWT_SIGNING_KEY`, Argon, SMTP. Declared in `main.go` as `requirements` and loaded with `config.LoadWith` through `runtime.WithConfig`; `config_test.go` proves the binary loads with only these variables. Per-variable reference: `env.example` and `libs/config/README.md`.
 
-`wiring_test.go` and `deadletter_test.go` (no Docker): consumer groups and retry topics, the activity registration names against the contract, the five jobs and their specs, the Asynq pool, the park sink. `worker_integration_test.go` (Docker): the relay is publish-only over `course.outbox`; the whole worker through `runtime.Run` (readiness with Kafka, an event the course wrote goes through Kafka into the worker's own consumer, marker in `course.processed_events`); start-up fails naming Kafka when it is unreachable; MongoDB parking. Not covered here: the activities worker against a live Temporal server (E2E).
+`wiring_test.go` and `deadletter_test.go` (no Docker): consumer groups and retry topics, the activity registration names against the contract, the six jobs and their specs (the repair job's result handling too), the Asynq pool, the park sink. `worker_integration_test.go` (Docker): the relay is publish-only over `course.outbox`; the whole worker through `runtime.Run` (readiness with Kafka, an event the course wrote goes through Kafka into the worker's own consumer, marker in `course.processed_events`); start-up fails naming Kafka when it is unreachable; MongoDB parking. Not covered here: the activities worker against a live Temporal server (E2E).

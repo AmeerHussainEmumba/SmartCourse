@@ -36,6 +36,7 @@ type AsynqConfig struct {
 type JobsConfig struct {
 	ReconcilePublishesInterval time.Duration // JOBS_RECONCILE_PUBLISHES_INTERVAL, default 1m
 	AnalyticsReconcileInterval time.Duration // JOBS_ANALYTICS_RECONCILE_INTERVAL, default 1m
+	RepairDerivedInterval      time.Duration // JOBS_REPAIR_DERIVED_INTERVAL, default 15m
 	EnrollmentCountInterval    time.Duration // JOBS_ENROLLMENT_COUNT_INTERVAL, default 1h
 	IdempotencyPruneInterval   time.Duration // JOBS_IDEMPOTENCY_PRUNE_INTERVAL, default 1h
 	OutboxPruneInterval        time.Duration // JOBS_OUTBOX_PRUNE_INTERVAL, default 1h
@@ -141,6 +142,7 @@ func loadAsynq(
 	j := JobsConfig{
 		ReconcilePublishesInterval: optDuration("JOBS_RECONCILE_PUBLISHES_INTERVAL", time.Minute),
 		AnalyticsReconcileInterval: optDuration("JOBS_ANALYTICS_RECONCILE_INTERVAL", time.Minute),
+		RepairDerivedInterval:      optDuration("JOBS_REPAIR_DERIVED_INTERVAL", 15*time.Minute),
 		EnrollmentCountInterval:    optDuration("JOBS_ENROLLMENT_COUNT_INTERVAL", time.Hour),
 		IdempotencyPruneInterval:   optDuration("JOBS_IDEMPOTENCY_PRUNE_INTERVAL", time.Hour),
 		OutboxPruneInterval:        optDuration("JOBS_OUTBOX_PRUNE_INTERVAL", time.Hour),
@@ -150,6 +152,7 @@ func loadAsynq(
 	for key, d := range map[string]time.Duration{
 		"JOBS_RECONCILE_PUBLISHES_INTERVAL": j.ReconcilePublishesInterval,
 		"JOBS_ANALYTICS_RECONCILE_INTERVAL": j.AnalyticsReconcileInterval,
+		"JOBS_REPAIR_DERIVED_INTERVAL":      j.RepairDerivedInterval,
 		"JOBS_ENROLLMENT_COUNT_INTERVAL":    j.EnrollmentCountInterval,
 		"JOBS_IDEMPOTENCY_PRUNE_INTERVAL":   j.IdempotencyPruneInterval,
 		"JOBS_OUTBOX_PRUNE_INTERVAL":        j.OutboxPruneInterval,

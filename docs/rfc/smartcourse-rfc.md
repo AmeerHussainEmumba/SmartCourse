@@ -6,11 +6,13 @@
 | Version | 0.1                         |
 | Author | [Engineer]                  |
 | Reviewers | [Mentor]                    |
-| Last updated | 2026-11-26                  |
+| Last updated | 2026-11-29                  |
 | Supersedes | —                           |
-| Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `/docs` |
+| Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `docs/plans/microservices-split.md`, `/docs` |
 
 > This document describes the system as currently designed. It is expected to change. When a decision is reversed during implementation, this document is edited **and** a superseding ADR is added to `docs/adr/`, so the reasoning history survives the edit. A decision changed with a recorded rationale is a healthy outcome; a decision changed silently is not.
+
+> **Revision note (2026-11-29).** This revision brings the document in line with the six-service topology that was built after the Week 2 review (ADR-0033, ADR-0034, ADR-0035, `docs/plans/microservices-split.md`). Where an earlier decision was superseded (single shared worker, shared `platform` schema, in-process relay, the `EVENT_TRANSPORT` dual mode, `platform.outbox`), the point where it matters carries a dated *Superseded* note, and the rejected-alternatives section (§19) records the original reasoning. Statements about what is built were checked against the code at the time of the revision; statements about test results are cited from `docs/plans/week-3-acceptance-matrix.md` and were not re-run here. Where an ADR and the code disagree, the code was followed and the disagreement reported to the owner.
 
 ---
 
@@ -50,7 +52,7 @@ EduCorp operates a learning platform whose growth has outpaced its original desi
 | Stated problem | Architectural cause | Where this RFC addresses it |
 |---|---|---|
 | Content publishing is slow and manual | Publishing side effects run inline and serially, with no orchestration or recovery | §7 — durable workflow, concurrent activities |
-| Students cannot discover courses effectively | No dedicated read model for search; queries run against normalised OLTP tables | §5.6 — denormalised search index |
+| Students cannot discover courses effectively | No dedicated read model for search; queries run against normalised OLTP tables | §5.3.6 — denormalised search index |
 | Course, progress, and analytics data disagree | Dual writes — state is committed in one place and published to another non-atomically, so any crash between them permanently desynchronises the two | §6.2 — transactional outbox |
 | Latency under heavy traffic | Synchronous request paths perform work that does not need to block the caller | §3.4 — sync/async boundary |
 | Operational data not processed for reporting or audit | No event log; operational history is discarded | §6, §5.4 — Kafka plus a durable archive |
@@ -130,7 +132,7 @@ Read-your-writes, transactionally enforced, in a single PostgreSQL transaction b
 - Enrollments and their status
 - Lesson-level progress and course completion
 - Certificates
-- The outbox
+- The outbox (one per producing service, in that service's own schema, §5.3.5)
 
 **Invariant:** anything a user can assert as fact about their own account — "I am enrolled", "I completed that lesson", "I hold this certificate" — is strongly consistent. Being told you enrolled and then not seeing the enrollment is unacceptable; that class of bug is designed out rather than monitored for.
 
@@ -140,16 +142,16 @@ Derived state. Never a source of truth. Each is fully rebuildable.
 
 | Read model | Store | Staleness target (p95) | Rebuilt from |
 |---|---|---|---|
-| Search index | Postgres (`course_search_index`) | ≤ 5 s | Postgres scan, or `course.events` replay |
-| Course outline cache | Redis | ≤ 10 s, invalidated on publish | Postgres |
-| Analytics aggregates | Postgres (`analytics_*`) | ≤ 60 s | Kafka replay |
-| Popularity counters | Redis, periodically reconciled | ≤ 60 s | Postgres aggregate |
-| Event archive and audit log | MongoDB | ≤ 60 s | Kafka replay within retention |
+| Search index | Postgres (`course_search_index`, `course` schema) | Written by the publish workflow before the version is promoted | Postgres (`course_versions`, modules, lessons). Repaired by the scheduled `maintenance:repair-derived-data` job in `course-worker` (2026-11-29; §5.6, ADR-0025 amendment) |
+| Course detail cache | Redis | Written by the publish workflow before promotion; 24 h TTL | Postgres, by read-through on a miss (§5.6) |
+| Analytics aggregates | Postgres (`analytics` schema) | Updated per event; the reconciler repairs drift about every 60 s (§9.2) | The analytics mirror tables, which are fed by Kafka (retention 7 days by broker default) |
+| Popularity ranking | Redis sorted set `analytics:popular_courses` | ≤ 60 s (rebuilt by the reconciler; 5 min TTL) | Postgres (`course_stats` and `course_mirror`); the read falls back to Postgres |
+| Event archive and audit log | MongoDB | Seconds when healthy; stalls while MongoDB is down (§13.4) | The archive is the long-term record; Kafka replay is possible only within broker retention |
 | Notifications | External providers | Best effort, at-least-once | Not rebuildable — see §6.7 |
 
 **Rebuildability is the design rule that makes eventual consistency safe.** If a read model can be reconstructed, a bug in it is an operational inconvenience rather than data loss. This is the primary justification for Kafka over a plain task queue (§19.3), and it is the direct answer to the brief's complaint that dashboards disagree with platform state: when they disagree, the dashboard is rebuilt from the log.
 
-Staleness targets are goals for this phase, not measured SLOs. They exist so that "eventually" has a number attached and so a reviewer can tell whether an observed delay is acceptable or a fault.
+The 60 s figures are goals for this phase, not measured SLOs. They exist so that "eventually" has a number attached and so a reviewer can tell whether an observed delay is acceptable or a fault.
 
 ### 3.3 What a user observes
 
@@ -171,7 +173,9 @@ Authentication · all reads · course and content CRUD · enrollment · withdraw
 
 The publishing pipeline · search index updates · analytics aggregation · notification delivery · cache warming · certificate issuance · event archival · audit writes
 
-**The rule:** a synchronous request may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes an outbox row.
+**The rule:** a learner-facing synchronous request (student or instructor) may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes an outbox row.
+
+Two admin or metrics paths are deliberate exceptions, and no learner-facing request depends on them (ADR-0004 amendment 2026-11-27, ADR-0034): `audit-api` reads MongoDB and replays a parked event by producing it to Kafka, and `analytics-api` reads the failed-event counts from MongoDB for `GET /analytics/issues`. With MongoDB or Kafka down those routes answer 503 and leave the record parked; enrollment, progress, catalogue and publish-accept are unaffected.
 
 This rule is what keeps the p95 targets in §13 achievable, and it is checkable in code review without measurement.
 
@@ -179,22 +183,22 @@ This rule is what keeps the p95 targets in §13 achievable, and it is checkable 
 
 ## 4. Architecture overview
 
-### 4.1 Deployment shape — modular monolith
+### 4.1 Deployment shape — six services, each a modular monolith
 
-| Criterion | Modular monolith | Microservices |
-|---|---|---|
-| Transactional integrity | Enrollment, progress init, and outbox commit atomically | Distributed saga for a small, naturally atomic write |
-| Operational surface | One codebase, four independently built services (ADR-0022/0023/0026) | 6+ services on top of ~10 infrastructure containers |
-| Delivery feasibility (solo, weeks) | Achievable | Not achievable |
-| Horizontal scaling | Stateless replicas behind a load balancer | Independent per-service scaling |
-| Failure isolation | Shared process — one module can exhaust shared resources | Strong isolation |
-| Later extraction | Low cost **if boundaries hold** | N/A |
+| Criterion | Single deployable modular monolith (the original decision) | Six services, one database (built) | Microservices with a database per service (not built) |
+|---|---|---|---|
+| Transactional integrity | Everything commits atomically | Enrollment, progress init and outbox commit atomically, because `course`, `enrollment`, `progress` and `certificate` share one service and one schema | Distributed saga for a small, naturally atomic write |
+| Operational surface | One codebase, one or a few binaries | Eleven binaries (ten long-running plus the `identity-admin` CLI) on top of the infrastructure containers | As built, plus a database per service |
+| Delivery feasibility (solo, weeks) | Achievable | Achieved, after the Week 2 review asked for it (ADR-0033) | Not attempted |
+| Horizontal scaling | Stateless replicas behind a load balancer | Per-service API and worker replicas | Per-service, including data |
+| Failure isolation | Shared process: one module can exhaust shared resources | Per process; a shared Postgres primary remains the common failure point | Strong isolation |
+| Later extraction | Low cost **if boundaries hold** | Per-service schema, role and outbox: ADR-0033 argues a later database split is possible because every guarantee is per schema (not exercised) | N/A |
 
-**Decision: modular monolith.** *(Update 2026-11-26, ADR-0033: the original decision stands inside each service, but the system is no longer one deployable. After the Week 2 review it was split into six independent services (§4.2) that share one database, with a schema and a Postgres role per service. The enrollment path below still benefits from a local transaction because `course`, `enrollment` and `progress` stay in one service.)* There is no independent-scaling requirement, no team-autonomy requirement, and the enrollment path benefits materially from a local transaction. Microservices here would add distributed-transaction complexity to solve problems the system does not have.
+**Decision: independent services, each internally a modular monolith, on one PostgreSQL database with a schema and a role per service.** *Superseded 2026-11-26 by ADR-0033 (with ADR-0022, ADR-0023, ADR-0026): the original decision was a single deployable modular monolith (ADR-0001). The Week 2 review asked for independently deployable services; the system is now six services (§4.2) that share no code except `libs/*` and integrate only through Kafka. The original reasoning still holds inside the course service: the enrollment path benefits from a local transaction, which is why `course`, `enrollment`, `progress` and `certificate` are one service.* There is still no independent-scaling requirement, so the split was made for service independence and reviewability rather than for load. The cost of the split is that every cross-service effect now needs Kafka and the Schema Registry, including in development, and that order across services is not guaranteed (§6.5).
 
-The honest cost is failure isolation: a runaway goroutine in one module degrades the whole process. §10.4 addresses this with bounded concurrency; it does not eliminate it.
+Within one service the original cost remains: a runaway goroutine in one module degrades that process, which §10 addresses with bounded concurrency and does not eliminate. The honest cost of the shared database is the common failure point: Postgres down is a full outage (§13.4). Per-service roles make the boundary between schemas a database-enforced fact, not only a convention (§4.4).
 
-**One repository, many Go modules (ADR-0026).** "Modular monolith" in this document describes the transactional and deployment shape, not a single `go.mod`. The code is a monorepo of 33 Go modules — six services, 23 shared libraries (`libs/*`, including `libs/contracts/publishing`), the E2E test module, the seed tool and the guard-check tool — so that each service's binaries link only the code they run and the boundaries between services are enforced by the module graph. This partly supersedes ADR-0001's single-`go.mod` aspect; its reasoning about the shared database and the local enrollment transaction is unchanged.
+**One repository, many Go modules (ADR-0026).** The code is a monorepo of 33 Go modules: six services, 24 library modules under `libs/` (including `libs/contracts/publishing` and `libs/testenv`), the E2E test module, the seed tool and the guard-check tool. Each service's binaries link only the code they run, and the boundaries between services are enforced by the module graph. This partly supersedes ADR-0001's single-`go.mod` aspect.
 
 ### 4.2 Run modes
 
@@ -209,7 +213,7 @@ Six independent services, eleven binaries, one repository, one database (ADR-002
 | `services/publishing` | `publishing-worker` | The Temporal worker for `PublishCourseWorkflow` only: deterministic orchestration, no database (ADR-0035) |
 | `services/audit` | `audit-api`, `audit-worker` | `audit-worker`: the `audit-archiver` consumer over every topic (MongoDB archive, audit log). `audit-api`: failed-event list, inspect and replay by republish to `retry.<consumer>` (ADR-0034) |
 
-All API binaries are stateless and scale horizontally behind a load balancer. Workers scale independently, bounded by Kafka partition count for consumers. Every binary also serves `/metrics`, `/health/live` and `/health/ready` on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`), never on the public API port.
+All API binaries are stateless and scale horizontally behind a load balancer. Workers scale independently, bounded by Kafka partition count for consumers. Every long-running binary also serves `/metrics`, `/health/live` and `/health/ready` on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`), never on the public API port.
 
 **Independence rules (ADR-0033).** No service imports another service's code; `scripts/check-module-graph.sh` fails CI if one service requires another (`tools/seed` and `test/e2e` require no service either). Kafka is the only integration transport: each service's relay only publishes its own outbox rows (§6.3), and each service's worker runs its own consumers. Where a service needs another's data it keeps an event-fed mirror table (for example the instructor mirror in `course`, the user, course and enrollment mirrors in `analytics`). The earlier shared worker, which imported `course` and `analytics` to run their handlers and the publish workflow (ADR-0021, ADR-0026, ADR-0029, DR-009), no longer exists; `services/worker` was deleted.
 
@@ -226,22 +230,27 @@ services/<service>/<module>/
   handler.go       HTTP — DTO binding, validation, status codes
   service.go       Domain logic, transactions, authorisation
   repository.go    Data access — the only file importing GORM
-  consumer.go      Kafka consumers (where applicable)
-  jobs.go          Asynq handlers (where applicable)
+  handlers.go      Kafka event handlers, run by the owning worker's consumers (where applicable)
+  events.go        Event-type constants and payloads the module writes (where applicable)
+  reconcile.go     Scheduled reconciliation run by the owning worker (where applicable)
   dto.go           Request and response types
   domain.go        Entities, value objects, errors
 ```
 
+Not every module has every file: the layout is a convention, and a module has the files its responsibilities need. The services with no HTTP surface or a different shape (`notification`, `audit`, `publishing`) have their own layout, described in their READMEs.
+
 | Module | Owns | Sync surface | Async surface |
 |---|---|---|---|
 | `identity` | Users, credentials, roles, refresh tokens | Register, login, refresh, logout, profile | — |
-| `course` | Courses, versions, modules, lessons, lifecycle | Catalogue, detail, CRUD, publish | Publishing activities (run in `course-worker`) |
-| `enrollment` | Enrollments, seat limits, prerequisites | Enroll, withdraw, my-courses, roster | — |
-| `progress` | Lesson progress, completion, certificates | Mark complete, progress, certificates | Certificate issuance |
-| `search` | Search index | Query | Index write is a publish-workflow activity |
-| `analytics` | Aggregates, counters | Dashboard reads | Aggregation consumers |
-| `notification` | Recipient mirror, delivery records | — (no HTTP API today) | Dispatcher consumer, delivery jobs |
+| `course` | Courses, versions, modules, lessons, lifecycle, search index, course detail cache | Catalogue, detail, search (`GET /courses/search`), CRUD, publish | Publishing activities (run in `course-worker`), instructor-mirror consumer |
+| `enrollment` | Enrollments, seat limits, prerequisites | Enroll, withdraw, my-courses | Enrollment archival consumer |
+| `progress` | Lesson progress, completion | Mark complete, progress | — |
+| `certificate` | Certificates | Own certificates, public verification | Certificate issuer consumer |
+| `analytics` | Mirrors, aggregates, popularity ranking | Dashboard reads, failed-event report | Aggregation consumer, reconciler job |
+| `notification` | Recipient mirror, delivery records | — (no HTTP API) | Dispatcher consumer, delivery jobs |
 | `audit` | Event archive, audit log, failed events | Admin list, inspect, replay | Archive consumer |
+
+There is no standalone `search` module: the index table and its query live inside `services/course/course` (the write is the `IndexSearch` publish activity, ADR-0025, DR-018). A roster endpoint for instructors (`GET /courses/{id}/roster`) is **not built**. The `publishing` service holds only the workflow (§7.6).
 
 **Shared kernel** (`libs/`, one Go module per package — ADR-0026): outbox, relay, errors, config, logging, database and Redis clients (`db`, `cache`, `infra`), the Temporal client (`temporal`), HTTP helpers and router (`httpx`, `router`), auth middleware (`auth`), rate limiting (`ratelimit`), idempotency keys (`idempotency`), the Kafka client (`kafka`, with the topic list in `kafka/topics`), the Protobuf contracts and registry codec (`events`), the Kafka publisher and consumer runner shared by every service (`eventbus`), process bootstrap (`runtime`: signals, config, telemetry, the internal listener, graceful shutdown), the Asynq wrapper and the housekeeping jobs (`asynqx`, `jobs`), the MongoDB store (`mongostore`), telemetry (`telemetry`), the publishing workflow contract (`contracts/publishing`, ADR-0035) and the integration-test environment (`testenv`). The `processed_events` idempotency marker is written by `libs/eventbus` in the consuming service's own schema (§6.6). See §21.0 for the status of what is built.
 
@@ -266,103 +275,88 @@ Enforced in CI (module graph, link graph and `depguard` as above), so a violatio
 
 ### 4.5 System diagram
 
+Six services, each with its own schema and, where it produces events, its own outbox. Kafka is the only path between services; the only other cross-service arrows are the Temporal calls between `course` and `publishing` (§7.6) and the read of MongoDB by `analytics-api` (ADR-0034).
+
 ```mermaid
 flowchart TB
     Client[API clients]
-
-    subgraph IDAPI["identity-api replicas"]
-        GIN1[Gin: routing, auth, DTOs]
-        MOD1[identity]
-    end
-
-    subgraph CAPI["course-api replicas"]
-        GIN2[Gin: routing, auth, DTOs]
-        MOD2[course / enrollment / progress / certificate]
-    end
-
-    subgraph AAPI["analytics-api replicas"]
-        GIN3[Gin: routing, auth, DTOs]
-        MOD3[analytics]
-    end
-
-    subgraph AUAPI["audit-api replicas"]
-        GIN4[Gin: admin auth, failed events]
-        MOD4[list / inspect / replay]
-    end
-
-    subgraph IDW["identity-worker"]
-        RELAY1[Relay over identity.outbox]
-    end
-
-    subgraph CW["course-worker"]
-        RELAY2[Relay over course.outbox]
-        KC2[Consumers: instructor mirror, archival, certificates]
-        ACT[Temporal activities]
-        AQ2[Asynq jobs]
-    end
-
-    subgraph AW["analytics-worker"]
-        KC3[analytics-aggregator consumer]
-        AQ3[Reconciler job]
-    end
-
-    subgraph NW["notification-worker"]
-        KC4[notification-dispatcher consumer]
-        AQ4[Asynq delivery pool, sweeper]
-    end
-
-    subgraph AUW["audit-worker"]
-        KC5[audit-archiver consumer]
-    end
-
-    subgraph PW["publishing-worker"]
-        WF[PublishCourseWorkflow]
-    end
-
-    PG[(PostgreSQL<br/>one database, schema and role per service)]
-    RD[(Redis<br/>cache, counters, queues)]
-    MG[(MongoDB<br/>archive, audit, failed events)]
-    KF[[Kafka + Schema Registry]]
+    KF[["Kafka + Schema Registry<br/>identity.events, course.events,<br/>enrollment.events, progress.events,<br/>retry.consumer-name"]]
     TMP[[Temporal]]
-    S3[(S3 / MinIO assets)]
+    MG[("MongoDB<br/>events, audit_log, failed_events")]
+    RD[("Redis<br/>cache, rate limits, Asynq queues")]
+    S3[("MinIO / S3<br/>assets")]
     SMTP[[SMTP]]
 
-    Client --> GIN1 --> MOD1
-    Client --> GIN2 --> MOD2
-    Client --> GIN3 --> MOD3
-    Client --> GIN4 --> MOD4
-    MOD1 -->|identity schema| PG
-    MOD2 -->|course schema| PG
-    MOD3 -->|analytics schema| PG
-    MOD1 -->|read| RD
-    MOD2 -->|read| RD
-    MOD3 -->|read| RD
-    MOD3 -->|failed-event counts| MG
-    MOD4 --> MG
-    MOD4 -->|replay: produce to retry.consumer| KF
-    MOD2 -->|start workflow by name| TMP
-    MOD2 -->|pre-signed URLs| S3
+    subgraph IDS["identity service (schema identity, role svc_identity)"]
+        IDAPI["identity-api<br/>(+ identity-admin CLI)"]
+        IDW["identity-worker<br/>relay, token-version re-seeder, pruning"]
+        IDPG[("identity schema<br/>users, tokens, outbox")]
+    end
 
-    RELAY1 -->|poll outbox, publish| KF
-    RELAY2 -->|poll outbox, publish| KF
-    RELAY1 --> PG
-    RELAY2 --> PG
-    KF --> KC2 --> PG
-    KF --> KC3 --> PG
-    KF --> KC4 --> PG
-    KF --> KC5 --> MG
-    KC4 -->|enqueue jobs| RD
-    RD --> AQ4
-    AQ4 --> PG
-    AQ4 -->|delivery| SMTP
-    TMP <--> WF
-    TMP <--> ACT
-    ACT --> PG
-    ACT --> RD
-    ACT --> S3
+    subgraph CS["course service (schema course, role svc_course)"]
+        CAPI["course-api<br/>course, enrollment, progress, certificate"]
+        CW["course-worker<br/>relay, consumers, Asynq jobs, Temporal activities"]
+        CPG[("course schema<br/>courses, enrollments, certificates,<br/>outbox, processed_events, idempotency_keys")]
+    end
+
+    subgraph ANS["analytics service (schema analytics, role svc_analytics)"]
+        AAPI["analytics-api<br/>read-only"]
+        AW["analytics-worker<br/>analytics-aggregator, reconciler"]
+        APG[("analytics schema<br/>mirrors, aggregates, processed_events")]
+    end
+
+    subgraph NS["notification service (schema notification, role svc_notification)"]
+        NW["notification-worker<br/>dispatcher, sweeper, Asynq delivery pool"]
+        NPG[("notification schema<br/>recipients, deliveries, processed_events")]
+    end
+
+    subgraph PS["publishing service (no database)"]
+        PW["publishing-worker<br/>PublishCourseWorkflow"]
+    end
+
+    subgraph AUS["audit service (MongoDB only)"]
+        AUAPI["audit-api<br/>failed events: list, inspect, replay"]
+        AUW["audit-worker<br/>audit-archiver"]
+    end
+
+    Client --> IDAPI
+    Client --> CAPI
+    Client --> AAPI
+    Client --> AUAPI
+
+    IDAPI -->|state + outbox row, one transaction| IDPG
+    CAPI -->|state + outbox row, one transaction| CPG
+    AAPI --> APG
+    IDW -->|claim and mark published| IDPG
+    CW -->|claim and mark published| CPG
+    IDW -->|publish| KF
+    CW -->|publish| KF
+
+    KF -->|consume| CW
+    KF -->|consume| AW
+    KF -->|consume| NW
+    KF -->|consume, every topic| AUW
+    CW -->|handler + marker| CPG
+    AW -->|handler + marker| APG
+    NW -->|handler + marker| NPG
+
+    NW -->|enqueue delivery tasks| RD
+    NW -->|send| SMTP
+    CAPI --> RD
+    CAPI -->|pre-signed URLs| S3
+    CAPI -->|start workflow by name| TMP
+    TMP <-->|workflow tasks| PW
+    TMP <-->|activity tasks| CW
+    CW -->|asset checks| S3
+    CW -->|course detail cache| RD
+
+    AUW --> MG
+    AUAPI --> MG
+    AUAPI -->|replay: produce to retry.consumer-name| KF
+    AAPI -->|failed-event counts, read only| MG
 ```
 
-Each worker parks events whose retry budget is spent into the MongoDB `failed_events` collection (§6.9); that arrow is omitted from the diagram for readability.
+Each consuming worker parks an event whose retry budget is spent in MongoDB `failed_events` (§6.9); those arrows (`course-worker`, `analytics-worker`, `notification-worker` to MongoDB) are omitted from the diagram for readability. The API processes also use Redis (rate limiting, the token-version check); only the arrow that matters for the design is drawn.
 
 ### 4.6 Data flow and event flow
 
@@ -373,9 +367,9 @@ Three critical paths, traced end to end. Together they cover every execution sub
 ```mermaid
 sequenceDiagram
     participant C as Client
-    participant A as API
+    participant A as course-api
     participant P as PostgreSQL
-    participant R as Outbox relay
+    participant R as Outbox relay (course-worker)
     participant K as Kafka
     participant X as Consumers
     participant Q as Asynq
@@ -386,11 +380,11 @@ sequenceDiagram
     A->>P: COMMIT
     A-->>C: 201 Created
     Note over C,A: user is done waiting
-    R->>P: poll course.outbox (SKIP LOCKED)
-    R->>K: publish StudentEnrolled
+    R->>P: claim row from course.outbox (SKIP LOCKED)
+    R->>K: publish StudentEnrolled; mark published after the broker ack
     K->>X: fan-out to independent consumer groups
-    X->>P: analytics mirrors and aggregates
-    X->>Q: enqueue notification job
+    X->>P: each service writes its own effect + processed_events marker (analytics mirror, notification delivery row)
+    X->>Q: notification sweeper enqueues the delivery task
     Q-->>C: email (retried independently)
 ```
 
@@ -399,41 +393,50 @@ The commit boundary is the contract: everything before it is guaranteed, everyth
 **Path 2 — Course publishing (durable orchestration)**
 
 ```
-POST /courses/{id}/publish
-  └─> start workflow publish-{course}-{version}  ──> 202 Accepted + workflow ID
+POST /courses/{id}/publish  (course-api)
+  └─> claim the draft version (conditional UPDATE to `publishing`, ADR-0028)
+  └─> start workflow publish-{course}-{version} by name on publish-workflows  ──> 202 Accepted + workflow ID
+
+publishing-worker runs PublishCourseWorkflow; every activity runs in course-worker on course-activities:
         ValidateMetadata
-        ├─ VerifyAssets (S3 HeadObject, bounded to 8 concurrent)
+        ├─ VerifyAssets   (object-store check per asset, bounded to 8 concurrent)
         └─ ComputeMetadata
         BuildOutline
-        ├─ IndexSearch      (course_search_index upsert)
-        ├─ WarmCache        (Redis versioned outline key)
-        └─ InitAnalytics    (course_stats row)
-        PromoteVersion  ── single transaction:
+        ├─ IndexSearch    (course_search_index upsert)
+        └─ WarmCache      (Redis versioned detail key)
+        PromoteAndPublish ── single transaction:
                            swap published_version_id
                            mark old version superseded
-                           write CoursePublished to outbox
-  └─> CoursePublished ──> relay ──> Kafka ──> consumers
+                           refresh the search-index row
+                           write course.course_published to course.outbox
+  on any unrecoverable failure: MarkPublishFailed (version -> publish_failed,
+                           course.publish_failed written to the outbox in the same transaction)
+  └─> course.course_published ──> course relay ──> Kafka ──> consumers
 ```
 
-Nothing a student can observe changes until `PromoteVersion` commits. A failure at any earlier step leaves the live version untouched and moves the draft to `publish_failed`. (The implemented activity names are in §7.4; `InitAnalytics` is not a separate activity and `PromoteVersion` is `PromoteAndPublish`. The workflow runs in `publishing-worker` and the activities in `course-worker`, §7.6.)
+Nothing a student can observe changes until `PromoteAndPublish` commits. A failure at any earlier step leaves the live version untouched and moves the draft to `publish_failed`. The analytics `course_stats` row is created by the analytics consumer from `course.course_published`, not by a workflow step (§7.4, ADR-0025). The workflow runs in `publishing-worker` and the activities in `course-worker` (§7.6).
 
 **Path 3 — Event flow (one fact, many readers)**
 
-| Event | search-indexer | analytics-aggregator | notification-dispatcher | audit-archiver | cache-invalidator | enrollment-course-archival |
+What each running consumer does with each emitted event, taken from the consumers' handler registrations (`services/*/*/handlers.go`). Every event is also archived by `audit-archiver`; "+ audit" marks the five types that also produce an `audit_log` record (`services/audit/archive`).
+
+| Event | analytics-aggregator | notification-dispatcher | course-instructor-mirror | enrollment-course-archival | certificate-issuer | audit-archiver |
 |---|---|---|---|---|---|---|
-| `UserRegistered` | — | counts | welcome job | archive | — | — |
-| `CoursePublished` | upsert index | published count | instructor job | archive + audit | swap outline pointer | — |
-| `CoursePublishFailed` | — | failure metric | instructor job | archive + audit | — | — |
-| `CourseArchived` | remove | counts | — | archive + audit | evict | withdraw active enrollments |
-| `StudentEnrolled` | count | enrollments, daily series | confirmation job | archive | — | — |
-| `StudentWithdrawn` | count | counts | — | archive | — | — |
-| `LessonCompleted` | — | progress metrics | — | archive | — | — |
-| `CourseCompleted` | — | completion rate, avg time | congratulation job | archive | — | — |
-| `CertificateIssued` | — | — | delivery job | archive + audit | — | — |
+| `identity.user_registered` | role mirror, platform counts | recipient mirror, welcome mail | name mirror | — | — | archive |
+| `identity.user_profile_updated` | — | recipient mirror | name mirror | — | — | archive |
+| `identity.user_role_changed` | role mirror, platform counts | — | — | — | — | archive + audit |
+| `course.course_published` | course mirror, `course_stats` row, platform counts | instructor mail, course title | — | — | — | archive + audit |
+| `course.publish_failed` | failure mirror (`GET /analytics/issues`) | instructor mail | — | — | — | archive + audit |
+| `course.course_archived` | — | — | — | withdraw active enrollments | — | archive + audit |
+| `enrollment.student_enrolled` | enrollment mirror, daily series, course stats | confirmation mail | — | — | — | archive |
+| `enrollment.student_withdrawn` | enrollment mirror, course stats | — | — | — | — | archive |
+| `progress.lesson_completed` | — | — | — | — | — | archive |
+| `progress.course_completed` | completion rate, average time | congratulation mail | — | — | issue certificate | archive |
+| `progress.certificate_issued` | — | student mail | — | — | — | archive + audit |
 
-Which of these columns exist as running consumers (2026-11-26): `analytics-aggregator` (analytics-worker), `notification-dispatcher` (notification-worker), `audit-archiver` (audit-worker), `enrollment-course-archival`, `certificate-issuer` and `course-instructor-mirror` (course-worker), all Kafka consumer groups; the list of consumer names is `libs/kafka/topics`. `search-indexer` and `cache-invalidator` are **not** separate consumers: the search index upsert and the outline cache write are the `IndexSearch` and `WarmCache` activities of the publish workflow (ADR-0025), so those two columns describe what the workflow does, not a Kafka consumer. It exists specifically because an archived course must not leave its already-enrolled students silently stranded with an active status pointing at content that's gone (`services/course/course/README.md`, "Why archive, not delete"; `services/course/enrollment/README.md` has the implementation reasoning).
+The search-index upsert and the course detail cache write have no Kafka consumer: they are the `IndexSearch` and `WarmCache` activities of the publish workflow (ADR-0025, DR-018), so a published course is indexed and cached before it goes live. The consumer names are the Kafka group ids and are listed in `libs/kafka/topics`; the first five columns run in the worker of the service named in §6.5, and `audit-archiver` in `audit-worker`. `enrollment-course-archival` exists because an archived course must not leave its already-enrolled students with an active status pointing at content that is gone (`services/course/course/README.md`, "Why archive, not delete"; `services/course/enrollment/README.md` has the implementation reasoning).
 
-Each consumer maintains its own offset (its own consumer group) and its own `processed_events` rows, in the schema of the service that runs it. A failure in one never blocks another — the property that makes the system diagnosable and independently recoverable.
+Each consumer maintains its own offset (its own consumer group) and its own `processed_events` rows, in the schema of the service that runs it (the audit archiver deduplicates by event id in MongoDB instead). A failure in one never blocks another — the property that makes the system diagnosable and independently recoverable. The exception is a refused dead-letter write, which holds the partition that hit the poison record until the store accepts it (§6.9).
 
 ### 4.7 Technology allocation
 
@@ -441,15 +444,15 @@ Each technology must satisfy a requirement no already-present technology satisfi
 
 | Technology | Role | Requirement that forces it |
 |---|---|---|
-| Go 1.25+, Gin | API and workers | Specified; concurrency primitives suit the workload |
+| Go 1.26 (`go 1.26.5` in every `go.mod`), Gin | API and workers | Specified; concurrency primitives suit the workload |
 | PostgreSQL | System of record | Multi-row transactional integrity; constraints that enforce invariants |
 | GORM | Data access | Specified. Used for CRUD; raw SQL for complex reads (§5.9) |
-| Redis | Cache, counters, rate limiting, Asynq backing store | Sub-millisecond shared state across API replicas |
+| Redis | Course detail cache, popularity ranking, rate limiting, token-version cache, Asynq queues | Sub-millisecond shared state across API replicas; one Redis database shared by the services, with Asynq queues namespaced per service (§6.7) |
 | Apache Kafka | Domain event log | Multiple independent consumers of one fact, plus **replay** to rebuild read models |
 | Schema Registry + Protobuf | Event contracts | Compatibility enforced at publish time across independent consumers; makes the permanent archive interpretable |
 | Temporal | Publishing orchestration | Durable multi-step execution that survives process death mid-sequence. The workflow runs in `publishing-worker`, the activities in `course-worker` (§7.6) |
 | Asynq | Job execution and scheduling | Per-job retry and backoff against unreliable third parties without blocking a Kafka partition; periodic jobs |
-| MongoDB | Event archive, audit log, failure forensics | Append-only heterogeneous documents; keeps analytical and archival load off the OLTP primary |
+| MongoDB | Event archive, audit log, failure forensics | Append-only heterogeneous documents; keeps analytical and archival load off the OLTP primary. Owned by the audit service; the other workers only park dead letters into it (ADR-0034) |
 | OpenTelemetry, Jaeger, Prometheus, Grafana | Observability | Specified; tracing is the only practical way to follow a flow across four execution substrates |
 | Docker Compose | Local environment | Specified |
 | MinIO | Learning-asset object storage | **Not in the specified stack.** Added because course/lesson asset upload (SmartCourse.md §1, "upload learning materials") has no storage answer among the listed technologies. S3-API compatible, so a real deployment swaps the endpoint rather than the client. The image is the `pgsty/minio` fork, pinned by tag and digest (ADR-0019 amendment). See ADR-0019 and `docs/rfc/differences-from-requirements.md` |
@@ -462,11 +465,11 @@ Each technology must satisfy a requirement no already-present technology satisfi
 
 | Store | Owns | Never |
 |---|---|---|
-| PostgreSQL | All transactional state; analytics aggregates; search index | — |
-| Redis | Cache, hot counters, rate-limit state, Asynq queues | A source of truth. Total loss must cost only latency and counter precision |
-| MongoDB | Event archive, audit log, failed-event forensics | Read on a synchronous request path |
+| PostgreSQL | All transactional state; analytics aggregates; search index. One database, a schema and a role per service | — |
+| Redis | Cache, popularity ranking, rate-limit state, token-version cache, Asynq queues | A source of truth. Loss of the cache and ranking costs latency; loss of the Asynq queues delays queued work (§5.7) |
+| MongoDB | Event archive, audit log, failed-event forensics | Read on a learner-facing request path |
 
-**MongoDB is write-only from the application's perspective and read-only from the operator's.** The only synchronous reads are admin audit queries (§15.8), which are explicitly not latency-sensitive. If a product feature ever needs MongoDB on a user-facing path, that is a signal the design has drifted.
+**MongoDB is written by the audit service's archiver and by each worker's dead-letter sink, and read only by admin and metrics routes.** The reads are `audit-api`'s failed-event list, inspect and replay (§15, ADR-0034) and `analytics-api`'s failed-event counts for `GET /analytics/issues`; none is latency-sensitive (ADR-0004 amendment 2026-11-27). If a product feature ever needs MongoDB on a learner-facing path, that is a signal the design has drifted.
 
 ### 5.2 Identifiers
 
@@ -482,7 +485,7 @@ Stored as native `uuid`, not `varchar` — 16 bytes versus 36, with correct orde
 
 ### 5.3 PostgreSQL schema
 
-Written as SQL DDL because constraints are design decisions, not implementation detail. Managed by `golang-migrate` as versioned files, one independent migration sequence per Postgres schema (`migrations/{platform,identity,course,analytics,notification,cutover}/`, each with its own `x-migrations-table`; `platform` now holds only the extensions, and `cutover` runs last). `AutoMigrate` is not used: it cannot express partial unique indexes, check constraints, or enum types, and running schema inference against a shared database is unsafe.
+Written as SQL DDL because constraints are design decisions, not implementation detail. Managed by `golang-migrate` as versioned files, one independent migration sequence per Postgres schema (`migrations/{platform,identity,course,analytics,notification,cutover}/`, each with its own `x-migrations-table`). The `platform` set keeps `000001_extensions` (`citext` and `pg_trgm` in `public`); its older `000002` and `000003` still run on a fresh database, and the `cutover` set, which runs last, moves any rows they hold to the owning service and drops the `platform` schema, so no `platform` schema exists afterwards (*superseded 2026-11-26 by ADR-0033: the shared `platform.outbox`, `platform.processed_events` and `platform.idempotency_keys` of ADR-0024*). `AutoMigrate` is not used: it cannot express partial unique indexes, check constraints, or enum types, and running schema inference against a shared database is unsafe.
 
 **One Postgres schema per service (ADR-0024), one database, one Postgres role per service (ADR-0033).** `instructor_id`, `student_id`, and `idempotency_keys.user_id` below are plain `UUID` columns, not foreign keys, where they'd otherwise point at a table in another schema — no code reads across that boundary (callers are authorized via JWT claims, never a fresh lookup), so nothing relies on the database catching a dangling reference there. Foreign keys are kept everywhere a reference stays within one schema (e.g. `course_versions.course_id → courses.id`).
 
@@ -491,7 +494,9 @@ Written as SQL DDL because constraints are design decisions, not implementation 
 | `identity` | 5.3.1, and its `outbox` in 5.3.5 |
 | `course` (shared by course + enrollment + progress — ADR-0012's seat-limit transaction) | 5.3.2, 5.3.3, 5.3.4, `course_search_index` in 5.3.6, and `outbox`, `processed_events`, `idempotency_keys` in 5.3.5 |
 | `analytics` | 5.3.6 (except `course_search_index`), and `processed_events` in 5.3.5 |
-| `notification` | its own migration set, `migrations/notification` (recipient mirror, delivery records, and `processed_events` as in 5.3.5) |
+| `notification` | its own migration set, `migrations/notification`: `recipients`, `course_titles`, `enrollment_courses`, `deliveries` (with a stored `traceparent`) and `processed_events` as in 5.3.5 |
+
+The `publishing` and `audit` services have no Postgres schema.
 
 #### 5.3.1 Identity
 
@@ -522,6 +527,7 @@ CREATE TABLE refresh_tokens (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_refresh_user_active ON refresh_tokens(user_id) WHERE revoked_at IS NULL;
+CREATE INDEX idx_refresh_family ON refresh_tokens(family_id);
 
 CREATE TABLE password_reset_tokens (
     id              UUID PRIMARY KEY,
@@ -548,13 +554,13 @@ ALTER TABLE users ADD COLUMN email_verified_at TIMESTAMPTZ;
 
 Both new token tables follow the `refresh_tokens` pattern deliberately: only a hash is stored, so a database disclosure yields no usable token; each row is single-use (`used_at`), and a partial index keeps the "does this user have a live token" lookup cheap. Password-reset tokens expire in 30 minutes; email-verification tokens in 24 hours. Requesting a new token does not revoke an unexpired existing one outright — it is superseded on next use, consistent with the refresh-token family design rather than a second, divergent revocation scheme.
 
-Reset and verification emails are ordinary Asynq delivery jobs (§6.7), reusing the notification path rather than a new one — no new infrastructure, same rate-limiting and retry behaviour as every other outbound email.
+**Not built:** delivery of the reset and verification emails. The design was to send them as ordinary Asynq delivery jobs (§6.7) through the notification path. `identity` declares an `EmailSender` interface and every identity binary is wired with `LoggingEmailSender`, which only logs that it "would send" the email (`services/identity/identity/email.go`); the `notification` service consumes no identity token event. The token tables, endpoints and single-use semantics are built and tested; the mail is not sent.
 
 `POST /auth/password-reset/request` and `POST /auth/verify-email/resend` respond `202` regardless of whether the email exists, for the same reason login failure responses are uniform (§11.3): existence of an account must not be inferable from response shape or timing.
 
 `CITEXT` makes email comparison case-insensitive at the database level, so `Alice@x.com` and `alice@x.com` cannot both register — an application-level `lower()` check races under concurrent registration.
 
-`token_version` backs the privilege-sensitive revocation check (§11.2 addendum, ADR-0015): incremented whenever role or status changes, embedded in the access token at issuance, checked against a Redis-cached current value on the small set of routes where a stale token is dangerous.
+`token_version` backs the privilege-sensitive revocation check (§11.2 addendum, ADR-0015): incremented whenever role or status changes, embedded in the access token at issuance, checked against a Redis-cached current value (`user:tv:<user_id>`) on the small set of routes where a stale token is dangerous. Because Redis can be flushed, `identity-worker` runs a re-seeder that rewrites the cached versions (§11.2).
 
 Refresh tokens are stored as SHA-256 hashes: a database disclosure does not yield usable tokens. `family_id` and `replaced_by` implement rotation with reuse detection (§11.2).
 
@@ -595,6 +601,7 @@ CREATE TABLE course_versions (
     workflow_id      TEXT,
     publish_error    TEXT,
     published_at     TIMESTAMPTZ,
+    publish_started_at TIMESTAMPTZ, -- when the current publish claim was taken (ADR-0028)
     created_at       TIMESTAMPTZ   NOT NULL DEFAULT now(),
     UNIQUE (course_id, version_number)
 );
@@ -696,7 +703,11 @@ CREATE TABLE certificates (
     verification_code TEXT NOT NULL UNIQUE,
     student_name      TEXT NOT NULL,
     course_title      TEXT NOT NULL,
-    issued_at         TIMESTAMPTZ NOT NULL DEFAULT now()
+    issued_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    student_id        UUID NOT NULL,                              -- added by course/000007; no FK (identity is another schema)
+    course_id         UUID NOT NULL REFERENCES courses(id),       -- added by course/000007
+    course_version_id UUID REFERENCES course_versions(id),        -- added by course/000007; nullable
+    CHECK (verification_code ~ '^[A-Z2-7]{26}$')
 );
 ```
 
@@ -716,7 +727,7 @@ These three tables used to live in a shared `platform` schema (ADR-0024). Since 
 | `processed_events` | `course`, `analytics`, `notification` | those services consume events through `libs/eventbus` (the audit service dedups by event id in MongoDB instead) |
 | `idempotency_keys` | `course` | the `Idempotency-Key` header is handled on the course-api `POST` routes only |
 
-The outbox row and the `processed_events` marker are written in the same transaction as the state change or effect they protect, in the owning service's schema (the rule that keeps dual writes out, ADR-0033). The DDL below is shown once; the outbox in `identity` and `course` also carries nullable `trace_id`, `span_id` and `actor_id` columns (§6.4). `idempotency_keys.user_id` has no FK into `identity.users` for the same cross-schema-FK reason as `courses.instructor_id` above.
+The outbox row and the `processed_events` marker are written in the same transaction as the state change or effect they protect, in the owning service's schema (the rule that keeps dual writes out, ADR-0033). The DDL below is shown once; the table has the same columns in each schema that has it, except `idempotency_keys`, which exists only in `course`. `idempotency_keys.user_id` has no FK into `identity.users` for the same cross-schema-FK reason as `courses.instructor_id` above. Migrations: `identity/000002`, `course/000008` and `course/000009`, `analytics/000005`, `notification/000003`.
 
 
 ```sql
@@ -732,7 +743,10 @@ CREATE TABLE outbox (
     occurred_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at   TIMESTAMPTZ,
     attempts       INT         NOT NULL DEFAULT 0,
-    last_error     TEXT
+    last_error     TEXT,
+    trace_id       TEXT,   -- W3C trace context of the request that wrote the row (§6.4, §12.2)
+    span_id        TEXT,
+    actor_id       UUID    -- who caused it; resolved from the request context
 );
 CREATE INDEX idx_outbox_unpublished ON outbox(id) WHERE published_at IS NULL;
 
@@ -749,7 +763,9 @@ CREATE TABLE idempotency_keys (
     endpoint        TEXT        NOT NULL,
     request_hash    BYTEA       NOT NULL,
     response_status INT,
-    response_body   JSONB,
+    response_body   JSONB,   -- legacy: rows written before course/000009 or moved by the cutover
+    response_raw    BYTEA,   -- the response body byte for byte (course/000009)
+    response_headers JSONB,  -- Content-Type and Location, replayed with the body
     state           TEXT        NOT NULL DEFAULT 'in_progress'
                     CHECK (state IN ('in_progress','completed')),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -760,9 +776,9 @@ CREATE TABLE idempotency_keys (
 
 `outbox` uses `BIGSERIAL` rather than UUIDv7 because the relay reads in insertion order and a monotonic integer is the natural cursor. The partial index keeps the relay's query cheap regardless of how large the published history grows.
 
-`processed_events` is keyed on `(consumer, event_id)` — each consumer deduplicates independently, because one consumer having processed an event says nothing about another. Each worker prunes its own outbox, `processed_events` (retention `PROCESSED_EVENTS_RETENTION`, default 336 h) and idempotency keys.
+`processed_events` is keyed on `(consumer, event_id)` — each consumer deduplicates independently, because one consumer having processed an event says nothing about another. Each worker prunes its own outbox (`OUTBOX_RETENTION`, default 168 h, published rows only), `processed_events` (`PROCESSED_EVENTS_RETENTION`, default 336 h; it must exceed the Kafka topic retention and the longest wait before a parked event is replayed, or a late duplicate would be applied again) and, in `course`, expired idempotency keys.
 
-`idempotency_keys` records `request_hash` so that the same key with a *different* body is rejected as a client error rather than silently returning the earlier response. The `in_progress` state handles concurrent retries of an in-flight request.
+`idempotency_keys` records `request_hash` (method, path, query and body) so that the same key with a *different* request is rejected as a client error (`422 idempotency_key_reused`) rather than silently returning the earlier response. The `in_progress` state handles concurrent retries of an in-flight request (`409 idempotency_request_in_progress`). A completed 2xx response is stored byte for byte in `response_raw`, with its `Content-Type` and `Location` in `response_headers`, and replayed with `Idempotent-Replayed: true`, so an empty or non-JSON body replays too; rows from before `course/000009` replay from the legacy JSONB `response_body` (`libs/idempotency/README.md`). Which responses are stored and which routes are wrapped is in §15.1.
 
 #### 5.3.6 Read models
 
@@ -787,20 +803,21 @@ CREATE INDEX idx_search_title_trgm ON course_search_index USING GIN(title gin_tr
 CREATE INDEX idx_search_facets ON course_search_index(category, level);
 ```
 
-**`analytics` schema** (ADR-0024). `services/analytics/analytics` never queries `course.courses`, `course.enrollments`, or `identity.users` directly — three mirror tables hold exactly the fields it needs, upserted row-by-row from relay events (`services/analytics/analytics/handlers.go`), and the aggregate tables below recompute from those mirrors instead (ADR-0017's rebuildability principle, same as before ADR-0024, just pointed at this schema's own data):
+**`analytics` schema** (ADR-0024, ADR-0033). `services/analytics/analytics` never queries `course.courses`, `course.enrollments`, or `identity.users` directly — three mirror tables hold exactly the fields it needs, upserted row-by-row by the `analytics-aggregator` consumer from Kafka events (`services/analytics/analytics/handlers.go`), and the aggregate tables below are recomputed from those mirrors (ADR-0017's rebuildability principle, pointed at this schema's own data):
 
 ```sql
 CREATE TABLE user_role_mirror (
     user_id       UUID PRIMARY KEY,
     role          TEXT NOT NULL,
-    last_event_id BIGINT NOT NULL DEFAULT 0, -- guards against the relay's worker pool processing a user's events out of order
+    last_event_id BIGINT NOT NULL DEFAULT 0, -- guards against a user's events being applied out of order (the producing service's outbox id)
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE course_mirror (
-    course_id  UUID PRIMARY KEY,
-    published  BOOLEAN NOT NULL DEFAULT false,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    course_id     UUID PRIMARY KEY,
+    published     BOOLEAN NOT NULL DEFAULT false,
+    instructor_id UUID,  -- nullable, no backfill (analytics/000003): NULL means readable by admins only until the next course_published
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE enrollment_mirror (
@@ -808,8 +825,9 @@ CREATE TABLE enrollment_mirror (
     course_id     UUID NOT NULL,
     student_id    UUID NOT NULL,
     status        TEXT NOT NULL CHECK (status IN ('active','completed','withdrawn')),
-    enrolled_at   TIMESTAMPTZ NOT NULL,
+    enrolled_at   TIMESTAMPTZ,  -- NULL until student_enrolled arrives, if a later event arrived first (analytics/000002)
     completed_at  TIMESTAMPTZ,
+    last_event_id BIGINT NOT NULL DEFAULT 0, -- ordering guard, as on user_role_mirror
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -838,30 +856,55 @@ CREATE TABLE platform_snapshot (
     avg_courses_per_student NUMERIC(8,3) NOT NULL DEFAULT 0,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- The Workflow Issues half of the ninth metric (analytics/000004, DR-026): the workflow
+-- failures are course-schema facts, so they arrive as course.publish_failed events.
+CREATE TABLE publish_failures (
+    event_id        UUID PRIMARY KEY,
+    workflow        TEXT NOT NULL,
+    course_id       UUID NOT NULL,
+    version_id      UUID NOT NULL,
+    version_number  INT NOT NULL,
+    failed_activity TEXT NOT NULL DEFAULT '',
+    reason          TEXT NOT NULL DEFAULT '',
+    failed_at       TIMESTAMPTZ NOT NULL,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE workflow_issue_stats (
+    workflow   TEXT PRIMARY KEY,
+    failed     BIGINT NOT NULL DEFAULT 0 CHECK (failed >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 ```
 
 The search index is a **separate table, deliberately not a generated column or trigger on `course_versions`**. A trigger would make index maintenance invisible and synchronous, deleting a required publishing step (FR-2) and coupling index updates to the write transaction. A separate table keeps indexing asynchronous, replayable, and observable — and means substituting OpenSearch later replaces one consumer rather than restructuring the write path.
 
 `platform_snapshot` uses the single-row-table idiom: `id BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id)` makes a second row impossible.
 
-`user_role_mirror.last_event_id` exists because moving analytics off direct table reads reopened a race direct reads never had: the relay's worker pool (§10.2 — default 4 workers) has no per-aggregate ordering, so a user's `identity.user_registered` and a later `identity.user_role_changed` can commit out of order. (Written when the relay ran the handlers in-process. Since ADR-0033 the relay only publishes and the analytics consumer reads Kafka, which orders per partition key; the guard stays because the outbox id comparison is cheap and cross-topic order is still not guaranteed.) A naive upsert would let whichever finishes last win, silently reverting a promotion. `UpsertUserRoleMirror` (`services/analytics/analytics/repository.go`) only applies an update when the incoming event's outbox id is newer than what's recorded. `course_mirror` and `enrollment_mirror` don't need the same guard — see `services/analytics/analytics/README.md` for why.
+`user_role_mirror.last_event_id` (and `enrollment_mirror.last_event_id`) exist because moving analytics off direct table reads reopened a race direct reads never had: a user's `identity.user_registered` and a later `identity.user_role_changed` can be applied out of order (Kafka orders per partition key, the consumer runs several handlers concurrently, and events from different services are not ordered at all, §6.5). A naive upsert would let whichever finishes last win, silently reverting a promotion. `UpsertUserRoleMirror` (`services/analytics/analytics/repository.go`) only applies an update when the incoming event's outbox id is newer than what's recorded. *(Superseded 2026-11-26 by ADR-0033: the guard was written when the shared relay ran the handlers in-process with a worker pool; the Kafka consumer replaced that, and the guard stays because it is cheap and cross-topic order is still not guaranteed.)* `course_mirror` doesn't need the same guard — see `services/analytics/analytics/README.md` for why.
 
 ### 5.4 MongoDB collections
 
+Owned by the audit service (`services/audit`, ADR-0034) through `libs/mongostore`; field names are those of `libs/mongostore`.
+
 ```
-events            { _id: event_id, event_type, schema_version, aggregate_type,
-                    aggregate_id, occurred_at, trace_id, payload, headers }
-audit_log         { _id, actor_id, actor_role, action, resource_type,
-                    resource_id, before, after, ip, user_agent, at, trace_id }
-failed_events     { _id, event_id, consumer, event_type, payload, error,
-                    attempts, first_failed_at, last_failed_at, resolved_at }
+events            { _id: event_id, event_type, schema_id, schema_version, aggregate_type,
+                    aggregate_id, occurred_at, trace_id, payload, headers, archived_at,
+                    topic, key, partition, offset }
+audit_log         { _id, actor_id, actor_role, action, resource_type, resource_id,
+                    before, after, ip, user_agent, at, trace_id, event_id }
+failed_events     { _id, event_id, consumer, event_type, topic, aggregate_type, aggregate_id,
+                    payload, outbox_id, schema_id, schema_version, occurred_at, trace_id, span_id,
+                    actor_id, attempts, errors[{at, attempt, message}], first_failed_at,
+                    last_failed_at, status (parked | replayed), replayed_at }
 ```
 
-Indexes: `events` on `{aggregate_id, occurred_at}`, `{event_type, occurred_at}`, `{trace_id}`; `audit_log` on `{resource_type, resource_id, at}`, `{actor_id, at}`; `failed_events` on `{resolved_at, last_failed_at}`.
+Indexes: `events` on `{aggregate_id, occurred_at}`, `{event_type, occurred_at}`, `{trace_id}` (the `_id` index makes the event id unique); `audit_log` on `{resource_type, resource_id, at}`, `{actor_id, at}` and a partial unique index on `{event_id}` so one source event yields one audit record; `failed_events` on a unique `{event_id, consumer}`, `{status, _id}` and `{status, last_failed_at}`. No collection has a TTL index: the archive and the audit log are permanent (retention policy is deferred, §20 D7). *(The original design of this section used `resolved_at` on `failed_events`; the implementation uses `status` and `replayed_at`. ADR-0031 records it; confirm with the RFC owner.)*
 
-`audit_log` covers the sensitive surfaces: role changes, publish and archive, enrollment overrides, certificate issuance, and administrative deletion. It records the actor, not just the change, which is what distinguishes an audit trail from an event log.
+`events` holds every event the services emit, written by `audit-archiver` with the schema id of the record's registry frame and its Kafka coordinates, idempotently by event id. `audit_log` covers five event types: role change, publish, publish failure, archive and certificate issuance (`services/audit/archive`), plus the `failed_event_replayed` entry that `audit-api` writes with the admin's id. It records the actor (`system` when the event had none), not just the change, which is what distinguishes an audit trail from an event log. **Not built:** audit entries for enrollment overrides and administrative deletion, because those operations and their events do not exist.
 
-`failed_events` is what makes the "Failed Events / Workflow Issues" metric (§9) actionable: it holds the payload and the failure history, so an operator can diagnose and replay rather than observe a count.
+`failed_events` is what makes the "Failed Events / Workflow Issues" metric (§9) actionable: it holds the payload and the failure history (one entry per attempt), so an operator can diagnose and replay rather than observe a count.
 
 ### 5.5 Why course content is in PostgreSQL, not MongoDB
 
@@ -879,15 +922,15 @@ PostgreSQL with JSONB provides the schema flexibility that motivated MongoDB —
 
 **Reversal trigger:** lesson payloads becoming deeply nested and queried by internal structure, or content volume where copy-on-write versioning becomes a storage problem.
 
-### 5.6 The course outline cache
+### 5.6 The course detail cache
 
 Shape 2 is read constantly and changes only on publish — an ideal cache target.
 
-The publishing workflow builds a complete outline document (modules, lessons, titles, durations, ordering, instructor name) and writes it to Redis under `course:outline:{course_id}:v{version}`. The course detail request becomes one Redis read for structure plus one indexed PostgreSQL query for this student's progress, merged in the handler.
+The publishing workflow's `BuildOutline` activity assembles the complete detail document of the draft version (course, version, modules, lessons with their keys, titles, durations and ordering) and the `WarmCache` activity writes it to Redis under `course:detail:{course_id}:v{version_number}` with a 24 h TTL. `GET /courses/{slug}` reads the course row and the published version row from PostgreSQL (to learn which version is live and to serve the live `enrollment_count` and `enrollment_limit`, which are never taken from the cache) and then reads the module and lesson tree from Redis, falling back to PostgreSQL and refilling the key on a miss.
 
-Versioning the key means publication does not invalidate — it writes a new key and swaps the pointer, so there is no window where the cache is empty under load. Old keys expire by TTL.
+Versioning the key means publication does not invalidate anything — it writes a new key before `PromoteAndPublish` swaps the published pointer, so there is no window where the cache is empty under load. Old keys expire by TTL. The cached document holds no per-student data: a student's completion state comes from `GET /enrollments/{id}/progress`, a separate read. *(The original design merged the student's progress into the cached outline in the handler; the built course detail does not.)*
 
-A cache miss falls through to PostgreSQL and repopulates. Redis being unavailable degrades latency, never correctness.
+Redis being unavailable degrades latency, never correctness. Reconciliation of the cache and of `course_search_index` (the ADR-0017 gap that ADR-0025 records) is built (2026-11-29): `Service.RepairDerivedData`, run every `JOBS_REPAIR_DERIVED_INTERVAL` (default 15 minutes) by `course-worker`. It rebuilds from Postgres with the publish builders, never writes Postgres, takes the course row `FOR SHARE` so a promotion cannot be overwritten, and is bounded per run (200 index candidates, 200 courses compared for the cache, 2000 keys scanned for eviction). Verified with testcontainers only: not run against the Compose stack or two real replicas, and its per-run cost on a large catalogue is unmeasured.
 
 This also gives the "cache refresh" publishing step (FR-2) real work to do rather than being a token gesture.
 
@@ -895,19 +938,19 @@ This also gives the "cache refresh" publishing step (FR-2) real work to do rathe
 
 | Key | Type | TTL | Purpose |
 |---|---|---|---|
-| `course:outline:{id}:v{n}` | String (JSON) | 24 h | Course detail structure |
-| `course:card:{id}` | Hash | 1 h | Catalogue card fields |
-| `counter:enroll:{course_id}` | String (int) | — | Hot enrollment counter, reconciled periodically |
-| `counter:popular:courses` | Sorted set | — | Popularity ranking |
-| `ratelimit:{scope}:{identity}` | GCRA state (via `redis_rate`) | Rolling | Rate limiting (§11.3, ADR-0020) |
-| `user:tv:{user_id}` | String (int) | — | Cached `token_version`, for the privilege-sensitive revocation check (§11.2 addendum) |
-| `asynq:*` | Various | Managed | Asynq internals |
+| `course:detail:{course_id}:v{version_number}` | String (JSON) | 24 h | Course detail structure (§5.6) |
+| `analytics:popular_courses` | Sorted set (member `course_id`, score enrollments) | 5 min, rewritten by the analytics reconciler | Most popular courses (§9.1) |
+| `ratelimit:{scope}:...` | GCRA state (via `redis_rate`) | Rolling | Rate limiting (§11.3, ADR-0020) |
+| `user:tv:{user_id}` | String (int) | None | Cached `token_version`, for the privilege-sensitive revocation check (§11.2 addendum) |
+| `{service}:critical`, `{service}:default`, `{service}:low` and Asynq's other keys | Various | Managed by Asynq | Job queues, one namespace per service (`identity`, `course`, `analytics`, `notification`) |
 
-Every key is reconstructible from PostgreSQL. A full Redis flush costs latency and counter precision until the next reconciliation; it does not cost data.
+The original design also listed `course:card:{id}` (catalogue card), `counter:enroll:{course_id}` (hot enrollment counter) and `counter:popular:courses`. They are **not built**: the catalogue reads PostgreSQL, the authoritative `courses.enrollment_count` is reconciled in PostgreSQL by a `course-worker` job, and the ranking key is the one in the table.
+
+The cache, the ranking and the rate-limit state are reconstructible from PostgreSQL, and `identity-worker`'s re-seeder rewrites `user:tv:*` from `users.token_version`. The Asynq keys are not reconstructible by themselves: notification deliveries are recorded in PostgreSQL first and the sweeper re-enqueues rows that stay pending, and periodic jobs are enqueued again by the next scheduler tick, so a flush delays work and does not lose it (ADR-0013 amendment 2026-11-27). That amendment is from reading the code and a local persistence test; a Redis wipe has not been run against a live stack with the workers watching the recovery. After a flush, an admin or an instructor can be refused or briefly over-permitted on freshness-checked routes until the re-seeder runs (§11.2).
 
 ### 5.8 Migrations
 
-`golang-migrate`, versioned `NNNNNN_description.up.sql` / `.down.sql` — one independent sequence per service's schema (`migrations/{platform,identity,course,analytics,notification,cutover}/`, ADR-0024, ADR-0033), not one flat directory. Order: `platform identity course analytics notification cutover`. Per-service Postgres roles (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`) are created by `scripts/db-roles.sh` from environment variables, never from a committed migration; see `migrations/README.md`. Every migration has a tested down path. Migrations run as an explicit step, never automatically on service start — an API replica starting during a rolling restart must not race another replica to alter a table.
+`golang-migrate`, versioned `NNNNNN_description.up.sql` / `.down.sql` — one independent sequence per service's schema (`migrations/{platform,identity,course,analytics,notification,cutover}/`, ADR-0024, ADR-0033), not one flat directory. Order: `platform identity course analytics notification cutover`. Per-service Postgres roles (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`) are created by `scripts/db-roles.sh` from environment variables, never from a committed migration; see `migrations/README.md`. Every migration has a `down` file, and a full up, down-all, up round trip was run on a throwaway Postgres on 2026-11-26 (`docs/plans/week-3-acceptance-matrix.md`, EG-W1-2, status partial). Migrations run as an explicit step, never automatically on service start — an API replica starting during a rolling restart must not race another replica to alter a table.
 
 ### 5.9 GORM usage boundary
 
@@ -942,14 +985,22 @@ The consequence is **at-least-once delivery** — the relay may publish and cras
 
 ### 6.3 The relay
 
-Each producing service runs its own relay in its own worker binary (`identity-worker` over `identity.outbox`, `course-worker` over `course.outbox`); there is no shared relay. The relay **only publishes**: it claims a row with a lock, encodes it (envelope plus Protobuf payload, schema registered), produces it, and marks it published after the broker acknowledges. It never runs another service's handlers (ADR-0033; the in-process delivery mode of ADR-0021 and ADR-0029 is removed, Kafka is the only transport). Polls every 200 ms:
+Each producing service runs its own relay in its own worker binary (`identity-worker` over `identity.outbox`, `course-worker` over `course.outbox`); there is no shared relay. The relay **only publishes**: it claims a row with a lock, encodes it (envelope plus Protobuf payload, schema registered), produces it, and marks it published after the broker acknowledges (`acks=all`). It never runs another service's handlers. *Superseded 2026-11-26 by ADR-0033 (and ADR-0029, ADR-0021): the relay used to run registered handlers in-process, or publish, depending on `EVENT_TRANSPORT`; the in-process mode was removed from the system and then from `libs/relay`, and Kafka is the only transport.*
+
+A pool of `RELAY_WORKERS` goroutines (default 4) polls every 200 ms. Each worker claims **one** row in its own transaction and keeps its row lock until the row is marked published or its failure is recorded:
 
 ```
-SELECT * FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 100
-FOR UPDATE SKIP LOCKED
+SELECT ... FROM outbox o
+ WHERE published_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.aggregate_id = o.aggregate_id
+                    AND e.published_at IS NULL AND e.id < o.id)
+ ORDER BY id LIMIT 1
+FOR UPDATE OF o SKIP LOCKED
 ```
 
-`FOR UPDATE SKIP LOCKED` lets multiple worker replicas of one service drain its outbox concurrently without processing the same row twice and without blocking each other. After the broker's acknowledgement, `published_at` is set ("published" means the broker acked; how far a consumer is behind is Kafka lag, `kafka_consumer_lag`, not the outbox flag); on failure, `attempts` increments and the row is retried with backoff.
+`FOR UPDATE SKIP LOCKED` lets multiple workers and multiple replicas of one service drain its outbox concurrently without processing the same row twice and without blocking each other. The `NOT EXISTS` clause keeps per-aggregate order: a row is claimable only while no earlier row of its aggregate is unpublished, so a failed or in-flight row holds back its successors and other aggregates are not held up. After the broker's acknowledgement, `published_at` is set ("published" means the broker acked; how far a consumer is behind is Kafka lag, `kafka_consumer_lag`, not the outbox flag).
+
+On failure, `last_error` is recorded and the row is retried after a short cool-down. A failure that is the broker's fault (`relay.Transient`) does not count against the row's attempt budget, so an outage does not use up the budget of good events. Any other failure (for example a payload that cannot be encoded) increments `attempts`; after 5 the relay gives up on the row: with a dead-letter sink it parks the event first (and leaves the row unpublished if parking is refused), without one it marks the row published and logs at ERROR. `course-worker` builds a MongoDB-backed sink when `MONGO_URI` is set; `identity-worker` builds none, so an unencodable identity row is logged and then marked published after its attempts.
 
 Polling is chosen over logical decoding (CDC). Polling at 200 ms is simple, has no replication-slot operational hazard, and meets the staleness targets in §3.2. Reversal trigger: outbox backlog metrics showing the poll loop cannot keep up.
 
@@ -961,12 +1012,14 @@ Every event carries the same envelope, with `payload` the only type-specific par
 |---|---|
 | `event_id` (UUID) | Deduplication key |
 | `event_type` | e.g. `enrollment.student_enrolled` |
-| `schema_version` | Registry-resolvable schema reference |
+| `schema_version` | Registry version of the payload's subject, so the payload schema is resolvable |
 | `aggregate_type`, `aggregate_id` | Source entity; `aggregate_id` is the partition key |
 | `occurred_at` | When the state change committed, not when published |
 | `trace_id`, `span_id` | W3C trace context — see §12.2 |
 | `actor_id` | Who caused it, for audit |
 | `payload` | Protobuf-encoded, type-specific |
+
+On the wire the Kafka value is a Schema Registry frame around this envelope, keyed by `aggregate_id`; the record headers carry `event_id`, `event_type`, `outbox_id` and, when tracing is on, `traceparent` (`libs/eventbus`). The outbox row stores the trace context as `trace_id` and `span_id` columns and the payload as the JSON of the event's Protobuf message, which the relay parses strictly into that message before producing.
 
 ### 6.5 Topics and events
 
@@ -974,35 +1027,37 @@ Topic per **aggregate**, not per event type. Per-type topics multiply partitions
 
 | Topic | Events | Key |
 |---|---|---|
-| `identity.events` | `UserRegistered`, `UserRoleChanged` | `user_id` |
-| `course.events` | `CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested`, `CoursePublished`, `CoursePublishFailed`, `CourseArchived` | `course_id` |
+| `identity.events` | `UserRegistered`, `UserProfileUpdated`, `UserRoleChanged` | `user_id` |
+| `course.events` | `CoursePublished`, `CoursePublishFailed`, `CourseArchived`; designed but **not emitted:** `CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested` | `course_id` |
 | `enrollment.events` | `StudentEnrolled`, `StudentWithdrawn` | `course_id` |
 | `progress.events` | `LessonCompleted`, `CourseCompleted`, `CertificateIssued` | `enrollment_id` |
 
-**Status (2026-11-24):** 11 of these 13 events are emitted; `CourseCreated`, `CourseVersionCreated` and `CoursePublishRequested` are not (no consumer needs them, §4.6). `LessonCompleted`, `CertificateIssued` and `CoursePublishFailed` were missing until the E2E run found them (DR-026).
+**Status (2026-11-29):** 11 events are emitted and have a Protobuf message and a registry subject (`libs/events`, `events.Types()`); `CourseCreated`, `CourseVersionCreated` and `CoursePublishRequested` are not emitted and have no message, because no consumer needs them (§4.6). `UserProfileUpdated` is emitted but was not in the original list: the instructor and recipient mirrors needed name changes. `LessonCompleted`, `CertificateIssued` and `CoursePublishFailed` were missing until the E2E run found them (DR-026).
+
+The four topics and one `retry.<consumer>` topic per consumer are created by `kafka-init` in compose and by `topics.Ensure` (`libs/kafka/topics`; a test keeps the two lists equal), with 3 partitions and replication factor 1, a single-broker development setting. The partition count is a placeholder (§20 D5).
 
 Partitioning by aggregate ID guarantees ordering **per aggregate**. No global ordering is assumed anywhere in the design — consumers must tolerate seeing events for different courses out of relative order.
 
 `enrollment.events` is keyed on `course_id` rather than `student_id` so that all enrollment activity for one course lands on one partition, which keeps per-course counter updates ordered.
 
-**Consumers.** Each consumer is its own Kafka consumer group (group id = consumer name) with a retry topic `retry.<consumer-name>`, and runs in the worker of the service that owns the effect (ADR-0033). Status as of 2026-11-26:
+**Consumers.** Each consumer is its own Kafka consumer group (group id = consumer name) with a retry topic `retry.<consumer-name>`, and runs in the worker of the service that owns the effect (ADR-0033). Status as of 2026-11-29:
 
 | Consumer | Runs in | Subscribes | Does |
 |---|---|---|---|
-| `analytics-aggregator` | `analytics-worker` | the events its mirrors and aggregates need | Update the `analytics` mirrors and aggregate tables |
-| `notification-dispatcher` | `notification-worker` | `identity.events`, `enrollment.events`, `progress.events`, `course.events` (the events it mails about) | Maintain the recipient mirror, write delivery rows; a sweeper enqueues Asynq delivery tasks |
-| `audit-archiver` | `audit-worker` | all topics and its retry topic | Write MongoDB `events` and `audit_log` |
+| `analytics-aggregator` | `analytics-worker` | `identity.user_registered`, `identity.user_role_changed`, `course.course_published`, `course.publish_failed`, `enrollment.student_enrolled`, `enrollment.student_withdrawn`, `progress.course_completed` | Update the `analytics` mirrors and recompute the aggregate tables (§9.2) |
+| `notification-dispatcher` | `notification-worker` | `identity.user_registered`, `identity.user_profile_updated`, `enrollment.student_enrolled`, `progress.course_completed`, `progress.certificate_issued`, `course.course_published`, `course.publish_failed` | Maintain the recipient and course-title mirrors, write delivery rows; a sweeper enqueues Asynq delivery tasks (§6.7) |
+| `audit-archiver` | `audit-worker` | every event type, and its retry topic | Write MongoDB `events` and, for five types, `audit_log` |
 | `enrollment-course-archival` | `course-worker` | `course.course_archived` only | Bulk-withdraw every active enrollment on the archived course, decrement `enrollment_count` |
 | `certificate-issuer` | `course-worker` | `progress.course_completed` | Issue the certificate, write `progress.certificate_issued` |
 | `course-instructor-mirror` | `course-worker` | `identity.user_registered`, `identity.user_profile_updated` | Keep the instructor display-name mirror in the `course` schema |
 
-The original design also listed a `search-indexer` and a `cache-invalidator` consumer (subscribing to `course.events`). They are **not built as consumers**: the search-index upsert and the outline cache write are the `IndexSearch` and `WarmCache` activities of the publish workflow (ADR-0025, §7.4), so no Kafka consumer is needed for them. Cross-service event order is not guaranteed, so a consumer must tolerate a dependency not having arrived yet (retry within its budget, default about a minute, or keep a pending state).
+The original design also listed a `search-indexer` and a `cache-invalidator` consumer (subscribing to `course.events`). They are **not built as consumers**: the search-index upsert and the course detail cache write are the `IndexSearch` and `WarmCache` activities of the publish workflow (ADR-0025, DR-018, §7.4), so no Kafka consumer is needed for them. Cross-service event order is not guaranteed, so a consumer must tolerate a dependency not having arrived yet: a consumer retries a failing record up to `KAFKA_CONSUMER_MAX_ATTEMPTS` (default 8) with backoff from 500 ms to 30 s, about a minute, or keeps a pending state (the notification service parks a delivery until its recipient arrives).
 
 ### 6.6 Idempotency
 
 Every consumer, before acting, checks its own service's `processed_events` for `(consumer_name, event_id)` (`course`, `analytics` and `notification` each have one; the audit service dedups by event id in MongoDB). `libs/eventbus` runs the handler in a transaction that also writes the marker, and commits the Kafka offset after it. Where the consumer writes to PostgreSQL, the marker is written **in the same transaction as the effect**, which makes processing exactly-once from the consumer's perspective despite at-least-once delivery.
 
-Where the effect is external (notification delivery), exactly-once is impossible and is not claimed. The mitigation is a delivery-record check that makes duplicate sends unlikely, and the accepted worst case is a rare duplicate email — the correct trade-off against never sending one.
+Where the effect is external (notification delivery), exactly-once is impossible and is not claimed. The mitigation is a delivery row with `UNIQUE (event_id, kind, recipient_id)` that makes a duplicate event, a replay or two replicas insert one delivery, plus a claim before sending; the accepted worst case is a rare duplicate email — the correct trade-off against never sending one. A replay through the retry topic is absorbed by `processed_events` (§6.9); where no marker exists (the audit archiver) the handler is idempotent by event id instead.
 
 Counter updates are written as idempotent operations where possible (recompute from source) rather than blind increments, so a replayed event does not inflate a count.
 
@@ -1010,24 +1065,23 @@ Counter updates are written as idempotent operations where possible (recompute f
 
 Asynq handles **job execution**, distinct from event distribution:
 
-- Notification delivery (email, push)
-- Scheduled jobs, each run by the owning service's worker with its own Asynq queue namespace (`identity:`, `course:`, `analytics:`, `notification:`, so services sharing one Redis never consume each other's tasks): analytics reconciliation (`analytics-worker`), enrollment-counter reconciliation, stale-publish reconciliation, expired idempotency-key cleanup and pruning of the outbox and `processed_events` (`course-worker`), outbox pruning (`identity-worker`)
-- Notification delivery pool and sweeper (`notification-worker`)
+- Notification delivery (email) in `notification-worker`, on the `critical` queue
+- Scheduled jobs, on the `low` queue, each run by the owning service's worker with its own Asynq queue namespace (`identity:`, `course:`, `analytics:`, `notification:`, so services sharing one Redis never consume each other's tasks): analytics reconciliation (`analytics-worker`); enrollment-counter reconciliation, stale-publish reconciliation, expired idempotency-key cleanup and pruning of the outbox and `processed_events` (`course-worker`); outbox pruning (`identity-worker`); `processed_events` pruning (`analytics-worker`, `notification-worker`)
 - Certificate generation (today certificates are issued in the `certificate-issuer` consumer, not an Asynq job)
 
 The notification path is the one place a Kafka consumer hands off to a queue, and it needs justification because the hop otherwise looks redundant.
 
-Delivery hits a third-party provider that can be slow, rate-limited, or down. Retrying inside a Kafka consumer means either blocking the partition — one stuck notification stalls every event behind it, including analytics and audit — or dropping to a dead-letter topic and losing the retry. A task queue provides per-job exponential backoff and rate limiting without stalling the stream.
+Delivery hits a third-party provider that can be slow, rate-limited, or down. Retrying inside a Kafka consumer means either blocking the partition — one stuck notification stalls every event behind it, including analytics and audit — or dropping to a dead-letter store and losing the retry. A task queue provides per-job exponential backoff without stalling the stream.
 
-So `notification-dispatcher` (in `notification-worker`) does one thing: translate the event into a queued job and commit its offset immediately. Delivery reliability lives in the queue, where per-item retry belongs.
+So `notification-dispatcher` (in `notification-worker`) records each notification as a row in `notification.deliveries` in the same transaction as its `processed_events` marker and commits the offset; a sweeper is the single path that enqueues Asynq delivery tasks for rows still `pending`, and a delivery task claims its row, sends through the SMTP provider and records `sent`, `failed` or a retry. Delivery reliability lives in the queue and the row, where per-item retry belongs. The provider is a local SMTP sink (Mailpit) by decision; there is no real mail provider (§20 D6).
 
 **Everywhere else, consumers act directly.** The hop is not a pattern to apply by default.
 
-Asynq queues are priority-weighted (the names below are prefixed with the service namespace, for example `notification:critical`): `critical` (notifications) : `default` : `low` (analytics, maintenance) at 6:3:1, with bounded worker pools per queue (§10.2).
+Asynq queues are priority-weighted (the names are prefixed with the service namespace, for example `notification:critical`): `critical` : `default` : `low` at 6:3:1, with one bounded worker pool per queue (§10.2). Retry delays are exponential with jitter (`ASYNQ_BACKOFF_BASE` 2 s, `ASYNQ_BACKOFF_MAX` 10 min, `ASYNQ_MAX_RETRY` 5 by default).
 
 ### 6.8 Schema Registry and Protobuf
 
-Protobuf with Confluent Schema Registry, `BACKWARD` compatibility.
+Protobuf with Confluent Schema Registry, `BACKWARD` compatibility. The registry holds 15 subjects: one envelope subject per topic and one per event payload. They are registered at deploy by `schema-init` (`libs/events/cmd/register-schemas`, which sets `BACKWARD`, checks compatibility and registers, and fails on an incompatible schema); services do not register schemas, and `eventbus.Prepare` fails at start-up if a subject is missing (called by `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker`).
 
 Two requirements force this. First, **multiple independent consumers of the same event**: `StudentEnrolled` is read by analytics, notifications, and audit. Without registry enforcement, a producer-side field rename breaks three consumers silently at runtime, discovered later as wrong dashboard numbers. The registry rejects the incompatible schema at publish time.
 
@@ -1037,13 +1091,19 @@ Second, **the archive is permanent**. Events are retained in MongoDB indefinitel
 
 Protobuf over Avro: better Go code generation ergonomics, smaller payloads, and native registry support. Generated code is committed to the repository so a contributor can build without running the toolchain.
 
+**Not verified:** the bytes the relay produces have not been read by an independent Confluent client (Java or Go); only this repository's own decoder round-trips every event (`libs/events/README.md`). Do that before relying on the format outside this repository.
+
 ### 6.9 Dead letter handling
 
-A Kafka consumer that fails after its retry budget writes to `failed_events` in MongoDB and advances its offset (park before drop; with no MongoDB configured the event is logged in full and dropped). Each service's worker parks its own exhausted events; the audit service owns the collection (ADR-0034). **Blocking the partition is not an acceptable failure mode** — one poison message must not stop analytics for every course.
+A Kafka consumer that fails a record `KAFKA_CONSUMER_MAX_ATTEMPTS` times (default 8) parks it in `failed_events` in MongoDB, with one history entry per attempt, and advances its offset. Each worker parks its own exhausted events (`course-worker`, `analytics-worker`, `notification-worker` through their own sinks; the audit archiver through the audit service's); the audit service owns the collection (ADR-0034). With no MongoDB configured the event is logged in full and dropped (the documented gap).
 
-Asynq jobs exhausting retries land in Asynq's archived set and are also recorded in `failed_events`.
+**A poison message does not stall the stream, but a refused park does.** If the dead-letter sink refuses a record (MongoDB down, or the payload refused), `libs/eventbus` neither skips nor drops it: it holds the record, retries the sink with a doubling pause (200 ms up to 30 s), and the partition stalls behind it until the sink accepts or the consumer stops. The owner decided this on 2026-11-26: skipping would lose the event, and a stall is visible and recoverable (ADR-0031 amendment 2026-11-27). The stall is made visible, not prevented: `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` and the alert `DeadLetterRecordHeld` (held for 5 minutes, severity page; the threshold is a placeholder). Unit tests cover the counters; a real MongoDB outage has not been exercised against a live Prometheus. The end-to-end scenarios did stop MongoDB (E13 and the adversarial set, per the acceptance matrix): enrollment kept answering 201, analytics and mail proceeded, only the audit archiver's lag grew, and the archive caught up when MongoDB returned.
 
-Both feed the "Failed Events / Workflow Issues" metric (`analytics-api` reads the failed-event counts from the same MongoDB collection through `libs/mongostore`, a documented read-only exception to service independence, ADR-0034), and parked events support replay by `event_id` through `audit-api` (admin role only, fail-closed token freshness, audit-logged with the admin's id). **Replay is republish, not re-invoke:** `audit-api` encodes the stored record and produces it to `retry.<consumer>`, and the consuming service's own consumer group handles it through its normal idempotent path; it is produce first, mark replayed second, so a failure in between leaves the record parked and a second replay is absorbed by `processed_events`. A record that cannot be decoded, has an unknown event type or names an unknown consumer is refused and stays parked. Alerting is on the *rate* of dead-lettering, not its existence — an occasional poison message is expected; a sustained rate is an incident.
+The outbox relay's own give-up path (§6.3) parks through the same kind of sink in `course-worker`; `identity-worker` has none.
+
+Asynq jobs that exhaust their retries are archived by Asynq and logged at ERROR by the worker (`asynq task exhausted its retries and is archived`); they are **not** recorded in `failed_events`. A notification that cannot be sent ends as a `failed` row in `notification.deliveries`.
+
+The parked events feed the "Failed Events / Workflow Issues" metric (`analytics-api` reads the failed-event counts from the same MongoDB collection through `libs/mongostore`, a documented read-only exception to service independence, ADR-0034) and support replay by `event_id` through `audit-api` (admin role only, fail-closed token freshness, audit-logged with the admin's id). **Replay is republish, not re-invoke:** `audit-api` encodes the stored record and produces it to `retry.<consumer>`, and the consuming service's own consumer group handles it through its normal idempotent path; it is produce first, mark replayed second, so a failure in between leaves the record parked and a second replay is absorbed by `processed_events`. A record that cannot be decoded, has an unknown event type or names an unknown consumer is refused and stays parked. Alerting is on the *rate* of dead-lettering (`DeadLetterRateHigh`), not its existence — an occasional poison message is expected; a sustained rate is an incident.
 
 ---
 
@@ -1074,6 +1134,8 @@ Publishing operates entirely on the draft version. Only on full success does a s
 
 This is blue-green deployment applied to content, and it is the mechanism that satisfies *"partial failures must not corrupt the publishing workflow"* (FR-2). Progress survives because it is keyed on `lesson_key` (§5.3.3).
 
+**Not built:** an API route that creates the next draft of an already-published course. Today `PATCH /courses/{id}` and the module and lesson routes answer `409 no_draft` once a course has no draft, so the swap of a second version is exercised in the end-to-end tests (E12) with a draft created through SQL. The storage, state machine and promotion are built; the instructor-facing entry point is the gap.
+
 ### 7.3 Why Temporal here and nowhere else
 
 Publishing is a multi-step process with external side effects that must reach a terminal state, survive process death mid-sequence, retry individual steps independently, and compensate on failure. That is durable execution, and building it on a task queue means hand-rolling step state, retry bookkeeping, and crash recovery — which is itself the argument for Temporal.
@@ -1085,28 +1147,31 @@ Enrollment has none of these properties: one short transaction, no external call
 ```
                     ┌─> VerifyAssets ───┐
 ValidateMetadata ───┤                   ├──> BuildOutline ──┬─> IndexSearch ──┐
-                    └─> ComputeMetadata ┘                   ├─> WarmCache ────┼─> PromoteVersion
-                                                            └─> InitAnalytics ┘
+                    └─> ComputeMetadata ┘                   └─> WarmCache ────┴─> PromoteAndPublish
+
+                 any unrecoverable failure ──> MarkPublishFailed
 ```
 
-| Activity | Concurrent with | Retry | Notes |
+The activity names are the wire contract in `libs/contracts/publishing` (ADR-0035). The retry column is Temporal's `MaximumAttempts` (total tries, not retries) as set in `services/publishing/publish/workflow.go`; every activity has a 30 s `StartToCloseTimeout` and Temporal's default backoff. The values are provisional (§20 D1).
+
+| Activity | Concurrent with | Attempts | Notes |
 |---|---|---|---|
-| `ValidateMetadata` | — | None | Deterministic; failure is the instructor's error, not transient |
-| `VerifyAssets` | `ComputeMetadata` | 3×, backoff | S3 `HeadObject` per asset, bounded concurrency |
-| `ComputeMetadata` | `VerifyAssets` | 3× | Lesson count, total duration |
-| `BuildOutline` | — | 3× | Constructs the cache document |
-| `IndexSearch` | Cache, analytics | 5× | Upsert `course_search_index` |
-| `WarmCache` | Index, analytics | 3× | Write versioned Redis key |
-| `InitAnalytics` | Index, cache | 5× | Create `course_stats` row |
-| `PromoteVersion` | — | 5× | Transactional swap plus `CoursePublished` outbox row. **Must be last** |
+| `ValidateMetadata` | — | 1 | Deterministic; failure is the instructor's error, not transient |
+| `VerifyAssets` | `ComputeMetadata` | 3 | Object-store `HeadObject` per asset, bounded to 8 concurrent |
+| `ComputeMetadata` | `VerifyAssets` | 3 | Lesson count, total duration |
+| `BuildOutline` | — | 3 | Constructs the cache document |
+| `IndexSearch` | `WarmCache` | 5 | Upsert `course_search_index` |
+| `WarmCache` | `IndexSearch` | 3 | Write the version-scoped Redis key |
+| `PromoteAndPublish` | — | 5 | Transactional swap, search-index refresh and `course.course_published` outbox row. **Must be last** |
+| `MarkPublishFailed` | — | 5 | Failure path: version to `publish_failed`, bounded reason recorded, `course.publish_failed` outbox row, in one transaction and only if the version was not already failed |
 
-`PromoteVersion` being last and atomic is what makes the whole workflow safe. Every preceding activity operates on the draft version or on derived stores; nothing a student can observe changes until that final transaction commits.
+`PromoteAndPublish` being last and atomic is what makes the whole workflow safe. Every preceding activity operates on the draft version or on derived stores; nothing a student can observe changes until that final transaction commits. Its idempotency guard runs inside the transaction after taking the course row lock, so two overlapping executions promote and emit once.
 
-Activities must be idempotent, because Temporal guarantees at-least-once activity execution. Each is written as an upsert.
+Activities must be idempotent, because Temporal guarantees at-least-once activity execution. Each is written as an upsert or guarded transition.
 
-**As implemented (2026-11-26).** The activity names are the wire contract in `libs/contracts/publishing` (ADR-0035): `ValidateMetadata`, `VerifyAssets`, `ComputeMetadata`, `BuildOutline`, `IndexSearch`, `WarmCache`, `PromoteAndPublish` (this section's `PromoteVersion`) and `MarkPublishFailed` (the failure path below). `InitAnalytics` is not a separate activity: the analytics consumer reaches the same state from the `course.course_published` event (ADR-0025).
+*Superseded 2026-11-26 by ADR-0025 and ADR-0035: the original design had a seventh activity, `InitAnalytics` (create the `course_stats` row), and named the last activity `PromoteVersion`. `InitAnalytics` was not built as a workflow step: the analytics consumer creates the row when it handles `course.course_published` (a synchronous write from the workflow would only race it, and the workflow cannot write another service's schema). `PromoteVersion` is `PromoteAndPublish`; `MarkPublishFailed` was added for the failure path.*
 
-On unrecoverable failure: mark the version `publish_failed`, record the error, emit `CoursePublishFailed`, notify the instructor. No compensation of prior activities is needed, because none of them affected the live version — a property of the design, not an oversight.
+On unrecoverable failure: mark the version `publish_failed`, record the error, emit `CoursePublishFailed` (the notification service mails the instructor). No compensation of prior activities is needed, because none of them affected the live version — a property of the design, not an oversight. A publish whose process died between claiming the version and starting (or finishing) the workflow is released to `publish_failed` by a scheduled reconciliation job in `course-worker` that asks Temporal about stale claims (grace one minute; the 15 minute claim lease is the backstop).
 
 ### 7.5 API contract
 
@@ -1181,7 +1246,7 @@ Because students track the latest published version (A5), a republication adding
 
 ### 8.4 Certificates
 
-Issued asynchronously, triggered by `CourseCompleted`. The `UNIQUE` constraint on `enrollment_id` makes duplicate issuance impossible even under event replay.
+Issued asynchronously by the `certificate-issuer` consumer in `course-worker`, triggered by `CourseCompleted`; it writes `progress.certificate_issued` in the same transaction. The `UNIQUE` constraint on `enrollment_id` makes duplicate issuance impossible even under event replay. A certificate issued before `CertificateIssued` existed has no event (DR-026).
 
 A certificate is a record with a verification code, not a rendered document (A3). `GET /certificates/verify/{code}` is public and unauthenticated so third parties can verify — returning course title, student name, and issue date, and nothing else.
 
@@ -1200,10 +1265,12 @@ ADR-0012 states the row lock on `courses` is "always locked first" without enume
 | Enroll (§8.1) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction) |
 | Withdraw (§8.2) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction, as of this revision) |
 | Mark lesson complete / course completion (§8.3) | No | Yes only | No conflict — never locks `courses` |
-| Publish / `PromoteVersion` (§7.4) | Yes — swaps `published_version_id` | No | No conflict — never touches `enrollments` |
+| Publish / `PromoteAndPublish` (§7.4) | Yes — `FOR UPDATE`, swaps `published_version_id` | No | No conflict — never touches `enrollments` |
+| Archive-driven withdrawal, `enrollment-course-archival` consumer (§6.5) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction, `lockCourseForEnrollment`) |
+| Enrollment-counter reconciliation, `course-worker` job (§9.2) | Yes — `FOR UPDATE`, one course per transaction | Reads `enrollments` | `courses` first |
 | Admin enrollment override (deferred, not yet designed) | Would touch both | Would touch both | **Must** follow this rule when designed; flagged here so it isn't missed |
 
-Two transactions that never lock the same *pair* of tables cannot deadlock on this axis regardless of order (completion and publish, above). The rule only binds transactions that touch both, which today is exactly enroll and withdraw — both now locking in the same order. This table is the thing to update, not just the prose rule, whenever a new transaction is added that touches `courses` alongside `enrollments` or `lesson_progress`.
+Two transactions that never lock the same *pair* of tables cannot deadlock on this axis regardless of order (completion and publish, above). The rule only binds transactions that touch both, which today is enroll, withdraw, archive-driven withdrawal and the counter reconciliation — all locking in the same order. This table is the thing to update, not just the prose rule, whenever a new transaction is added that touches `courses` alongside `enrollments` or `lesson_progress`.
 
 ---
 
@@ -1211,31 +1278,35 @@ Two transactions that never lock the same *pair* of tables cannot deadlock on th
 
 ### 9.1 Metric implementation
 
+Served by `analytics-api` (`GET /analytics/platform`, `/analytics/courses/{id}`, `/analytics/courses/{id}/daily-enrollments`, `/analytics/popular-courses`, `/analytics/issues`). The nine metrics of FR-5 all have a source (DR-021, DR-024, DR-026).
+
 | Metric (FR-5) | Source | Freshness |
 |---|---|---|
-| Total students | `platform_snapshot` | 60 s |
-| Total instructors | `platform_snapshot` | 60 s |
-| Total courses published | `platform_snapshot` | 60 s |
-| New enrollments over time | `daily_enrollments` | Near-real-time |
-| Course completion rate | `course_stats` | Near-real-time |
-| Average time to complete | `course_stats.avg_completion_s` | 60 s |
-| Most popular courses | Redis sorted set, reconciled from Postgres | 60 s |
-| Average courses per student | `platform_snapshot` | 60 s |
-| Failed events / workflow issues | MongoDB `failed_events` | Near-real-time |
+| Total students | `platform_snapshot` | Per event; the reconciler repairs drift every 60 s |
+| Total instructors | `platform_snapshot` | As above |
+| Total courses published | `platform_snapshot` | As above |
+| New enrollments over time | `daily_enrollments` | Per event (incremented); rebuilt by the reconciler |
+| Course completion rate | `course_stats` | Per event |
+| Average time to complete | `course_stats.avg_completion_s` | Per event |
+| Most popular courses | Redis sorted set `analytics:popular_courses`, rebuilt from Postgres by the reconciler; Postgres fallback | Up to one reconciler interval (about 60 s) when Redis answers |
+| Average courses per student | `platform_snapshot` | Per event; reconciled every 60 s |
+| Failed events / workflow issues | MongoDB `failed_events` (failed events) and `workflow_issue_stats` (publish failures, fed by `course.publish_failed`) | Near-real-time; the route answers 503 while MongoDB is unreachable, never zeros. Publish failures before the event existed are not counted |
+
+Per-course routes are authorised by ownership: admins any course, an instructor only a course whose recorded owner they are (`course_mirror.instructor_id`, filled by `course.course_published`), a student only a course they are enrolled in. The reads of an instructor's own course analytics do not check token freshness (accepted limitation, §11.2).
 
 ### 9.2 Two update paths
 
-**Event-driven** — the aggregator consumer increments counters as events arrive. Low latency, and the idempotency marker is written in the same transaction so replay does not double-count.
+**Event-driven** — the `analytics-aggregator` consumer updates the mirrors as events arrive and **recomputes** the affected aggregate (`platform_snapshot`, a course's `course_stats`) from them on every relevant event, taking the aggregate's row lock first; only `daily_enrollments` is incremented, because "an enrollment happened on this day" is an immutable fact. The idempotency marker is written in the same transaction, so replay does not double-count. Recomputing from source rather than keeping running counters means a bug cannot leave a counter permanently wrong.
 
-**Scheduled reconciliation** — an Asynq periodic job recomputes aggregates from PostgreSQL every 60 seconds. This exists because incremental counters drift: a bug, a replay, or a manual correction leaves them wrong with no self-correction. Reconciliation makes drift self-healing and is the practical expression of the rebuildability rule in §3.2.
+**Scheduled reconciliation** — an Asynq periodic job (`analytics-worker`, `JOBS_ANALYTICS_RECONCILE_INTERVAL`, default 60 s) recomputes `platform_snapshot`, every `course_stats` row and the `daily_enrollments` buckets from the mirrors and rebuilds the popularity sorted set. It exists because even a recompute-on-event path can be left wrong by a missed event, a manual correction or a bug in a handler, and the reconciler makes that drift self-healing. It is the practical expression of the rebuildability rule in §3.2. A transaction-scoped advisory lock makes two overlapping runs serialise, and the lock order against the handlers is fixed (`course_stats` row, then `platform_snapshot` row). The reconciler repairs from the mirrors; a mirror that lacks an event (for example a course published before `instructor_id` existed in the event) is not repaired by it.
 
-Averages (completion time, courses per student) are computed only by the scheduled path. Maintaining a running average incrementally is error-prone and gains nothing — nobody needs the mean completion time to be current to the second.
+The enrollment counter on `courses` has its own hourly reconciliation in `course-worker` (§8.5, `JOBS_ENROLLMENT_COUNT_INTERVAL`).
 
 ### 9.3 Analytics stay in PostgreSQL
 
 MongoDB owns the archive, not the aggregates. The metrics are small, structured, relational, and queried by fixed dashboards. PostgreSQL serves them with ordinary indexed queries and — critically — can recompute them from source tables in the same database, which is what makes reconciliation possible. Aggregates in MongoDB would make every reconciliation a cross-store operation for no gain.
 
-"Source tables" means `services/analytics/analytics`'s own mirror tables (§5.3.6), not `course.courses`/`course.enrollments`/`identity.users` directly — schema-per-service (ADR-0024) means analytics' recompute reads only ever leave the `analytics` schema. The mirrors are themselves kept current by the event-driven path below; this doesn't change what reconciliation recomputes from, only where that data now lives.
+"Source tables" means `services/analytics/analytics`'s own mirror tables (§5.3.6), not `course.courses`/`course.enrollments`/`identity.users` directly — schema-per-service (ADR-0024) means analytics' recompute reads only ever leave the `analytics` schema. The mirrors are themselves kept current by the event-driven path above; this doesn't change what reconciliation recomputes from, only where that data now lives.
 
 ---
 
@@ -1245,57 +1316,61 @@ Go's concurrency primitives are applied where the workload demands them. Concurr
 
 ### 10.1 Parallel publishing activities
 
-`ValidateMetadata` and the fan-out stages run concurrently via `errgroup.WithContext`, which propagates the first error and cancels siblings:
+The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow` (`VerifyAssets` with `ComputeMetadata`, then `IndexSearch` with `WarmCache`): the workflow starts both futures and waits for each, and a failure of either fails the publish. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
+
+Within the `VerifyAssets` activity, per-asset object-store checks run through `errgroup.WithContext`, which propagates the first error and cancels siblings, bounded by `g.SetLimit(8)` (`services/course/course/assets.go`):
 
 ```go
-g, ctx := errgroup.WithContext(ctx)
-g.Go(func() error { return verifyAssets(ctx, version) })
-g.Go(func() error { return computeMetadata(ctx, version) })
+g, gctx := errgroup.WithContext(ctx)
+g.SetLimit(verifyAssetConcurrency) // 8
+for key, lesson := range refs {
+    g.Go(func() error { return s.verifyAsset(gctx, key, lesson) })
+}
 if err := g.Wait(); err != nil { return err }
 ```
 
-Within `VerifyAssets`, per-asset S3 checks are bounded by `g.SetLimit(8)`. Unbounded fan-out over an unbounded asset list is the failure mode this prevents.
-
-`errgroup` is preferred to raw `sync.WaitGroup` because a `WaitGroup` alone loses errors and does not cancel siblings, which is the whole point here.
+Unbounded fan-out over an unbounded asset list is the failure mode the limit prevents. `errgroup` is preferred to raw `sync.WaitGroup` because a `WaitGroup` alone loses errors and does not cancel siblings, which is the whole point here.
 
 ### 10.2 Worker pools
 
-Fixed-size pools, configured per queue. Each worker process sizes its own pools (`ASYNQ_*`, `RELAY_WORKERS`) against its own service's connection pool (the pools exist in `course-worker`, `analytics-worker`, `notification-worker` and `identity-worker` as each needs them):
+Fixed-size pools. Each worker process sizes its own pools (`ASYNQ_*`, `RELAY_WORKERS`, `KAFKA_CONSUMER_MAX_IN_FLIGHT`) against its own service's connection pool:
 
-| Pool | Size | Bounded by |
-|---|---|---|
-| Asynq `critical` | 10 | Provider rate limits |
-| Asynq `default` | 5 | — |
-| Asynq `low` | 3 | Database connection budget |
-| Kafka consumers | 1 goroutine per partition | Partition count |
-| Outbox relay | 2 | Postgres write capacity |
+| Pool | Default size | Where | Bounded by |
+|---|---|---|---|
+| Asynq `critical` | 10 (`ASYNQ_CRITICAL_CONCURRENCY`) | `identity-worker`, `analytics-worker`, `notification-worker` (notification delivery runs here) | Provider rate limits |
+| Asynq `default` | 5 (`ASYNQ_DEFAULT_CONCURRENCY`) | the same three workers | — |
+| Asynq `low` | 3 (`ASYNQ_LOW_CONCURRENCY`) | the same three workers, and `course-worker`, which runs only this pool (scheduled jobs) | Database connection budget |
+| Kafka consumers | One goroutine per assigned partition, in order; at most `KAFKA_CONSUMER_MAX_IN_FLIGHT` (default 4) handlers at once per consumer group | every worker with a consumer | Partition count, in-flight cap |
+| Outbox relay | `RELAY_WORKERS` (default 4), each holding one claimed row | `identity-worker`, `course-worker` | Postgres connections: the config check requires `POSTGRES_MAX_OPEN_CONNS` of at least 2 x `RELAY_WORKERS` (ADR-0027) |
 
-Pool sizes are bounded by the **database connection pool**, not by CPU. Total concurrent workers across all pools must stay below `MaxOpenConns`, or workers block waiting for connections and queue depth grows while CPU sits idle — a failure that looks like a Postgres problem and is not.
+Pool sizes are bounded by the **database connection pool**, not by CPU. Total concurrent workers across all pools must stay below `MaxOpenConns`, or workers block waiting for connections and queue depth grows while CPU sits idle — a failure that looks like a Postgres problem and is not. The startup check covers the relay's share of that rule only; the other pools are sized by convention (§20 D4).
 
-Every pool drains on `SIGTERM`: stop accepting new jobs, wait for in-flight work with a timeout, then exit. A killed in-flight job is safe (at-least-once plus idempotency) but wasteful, and abrupt exit during a rolling restart produces a burst of avoidable retries.
+Every pool drains on `SIGTERM`: stop accepting new jobs, wait for in-flight work with a timeout (`ASYNQ_SHUTDOWN_TIMEOUT`, `KAFKA_CONSUMER_SHUTDOWN_TIMEOUT`, 30 s by default), then exit. A killed in-flight job is safe (at-least-once plus idempotency) but wasteful, and abrupt exit during a rolling restart produces a burst of avoidable retries.
 
 ### 10.3 Shared state
 
 | State | Primitive | Rationale |
 |---|---|---|
-| Hot enrollment counters | Redis `INCR` | Shared across replicas — a process-local mutex would be wrong, not merely slower |
-| In-process config cache | `sync.RWMutex` | Read-heavy, write-rare |
-| Metrics counters | `sync/atomic` | Single machine word, no critical section |
-| Rate limiter state | Redis | Must be shared across replicas |
+| Enrollment seat count | PostgreSQL row lock (`SELECT … FOR UPDATE`, §8.1) | Shared across replicas — a process-local mutex would be wrong, not merely slower |
+| Read-heavy, write-rare process state (the Kafka producer handle in `libs/kafka`, the observability settings in `libs/temporal`, the connected-client state in `publishing-worker`) | `sync.RWMutex` | Many readers, rare writes (DR-016) |
+| The relay's in-process cool-down map | `sync.Mutex` | Process-local bookkeeping about rows this instance just failed |
+| Relay, consumer and pool counters | `sync/atomic` | Single machine word, no critical section |
+| Rate limiter state, token-version cache | Redis | Must be shared across replicas |
 
-**The most common error available here is guarding shared state with a `sync.Mutex` in a horizontally scaled service.** It compiles, passes the race detector, and is wrong: each replica guards its own copy. Anything shared *between replicas* lives in Redis. `sync` primitives guard *process-local* state only. This distinction is worth stating explicitly because the brief lists the primitives without saying where they apply.
+**The most common error available here is guarding shared state with a `sync.Mutex` in a horizontally scaled service.** It compiles, passes the race detector, and is wrong: each replica guards its own copy. Anything shared *between replicas* lives in Redis or PostgreSQL. `sync` primitives guard *process-local* state only. This distinction is worth stating explicitly because the brief lists the primitives without saying where they apply. (The original design also listed hot enrollment counters in Redis `INCR`; they were not built, §5.7.)
 
-### 10.4 Channel-based pipelines
+### 10.4 Channels and pipelines
 
-Channels are used where a pipeline genuinely has stages with independent rates, not as a substitute for a function call.
+Channels are used where bounded capacity or a one-shot signal is the point, not as a substitute for a function call.
 
 | Use | Pattern | Why a channel |
 |---|---|---|
-| Asynq job intake | Producer–consumer over a bounded channel | Bounded capacity *is* the backpressure mechanism — a full channel blocks intake rather than growing memory |
-| Outbox relay batching | Producer (poller) → channel → consumer (publisher) | Decouples poll cadence from publish latency |
-| Asset verification | Fan-out to N goroutines, fan-in of results | Independent S3 calls, aggregated result |
-| Analytics batch aggregation | Fan-in from partition workers to a single writer | Serialises database writes without a mutex |
-| Shutdown coordination | `done` channel closed once, observed by all workers | Broadcast cancellation with no shared mutable state |
+| Kafka handler concurrency | Buffered channel as a semaphore (`libs/kafka`, `MaxInFlight`) | Bounded capacity *is* the limit on concurrent handlers |
+| argon2 concurrency | Buffered channel as a semaphore (`libs/auth` `ArgonGate`) | Peak memory is slots x `ARGON2_MEMORY_KIB`, however many logins arrive; a caller that cannot get a slot in time gets a 503 |
+| Shutdown coordination | `done` / `stop` channels closed once, observed by all workers | Broadcast cancellation with no shared mutable state |
+| Server error reporting | One-slot error channel per HTTP server (`libs/runtime`, the API `wire.go` files) | Hand the serve error to the supervising goroutine |
+
+The outbox relay has no job channel: each worker goroutine claims its own row and holds it until done, so backpressure is structural (a worker takes no new row until it finishes the current one) and nothing queues in memory. **Not built:** a multi-stage channel pipeline with fan-out and fan-in at independent rates; asset verification uses an `errgroup` (§10.1), and the analytics path recomputes under row locks rather than fanning partition workers into a single writer.
 
 Two rules that prevent the common defects: **the sender closes the channel, never the receiver** (closing from the receive side panics a concurrent sender), and **every receive is paired with a `select` on `ctx.Done()`** so a stalled consumer cannot block a worker forever. The second is what turns a potential deadlock into a timeout.
 
@@ -1310,7 +1385,7 @@ Contexts carry `trace_id`, `request_id`, and authenticated user via typed keys. 
 ### 10.6 Leak prevention
 
 - `go test -race` on every CI run
-- `goleak` in worker and consumer tests
+- `goleak` in the tests of the packages that start goroutines (`libs/kafka`, `libs/relay`, `libs/asynqx`, `libs/auth`'s argon gate, `libs/mongostore`, `libs/telemetry`, course resource tests)
 - Every goroutine has a defined exit path — a closed channel, a cancelled context, or a bounded loop
 - No goroutine outlives the request or job that created it, unless it is a named long-lived worker started at boot
 
@@ -1344,6 +1419,8 @@ Access tokens are not revocable within their 15-minute lifetime in general. This
 
 **Exception — privilege-sensitive routes.** The general acceptance above does not extend to routes where a stale token is actively dangerous: admin actions, role changes, account suspension. Those routes carry an additional, narrow check — the token's `tv` (token version) claim against `users.token_version`, cached in Redis and incremented on every role/status change — so a demoted or suspended user cannot continue exercising elevated access for the remainder of their token's lifetime. This is a single Redis lookup on a small, named set of routes, not a general per-request check; it does not reintroduce the Redis round trip Option A was chosen to avoid everywhere else. Full design: ADR-0015 addendum.
 
+**Token-version cache misses (`libs/auth/README.md`).** The `user:tv:<id>` key lives in Redis, which can be flushed, so what a missing key means depends on who is protected and on whether the service has a durable source: on course-api's instructor writes a miss reads as version 1 (a flush must not lock every instructor out of authoring); on identity's own `/me` and admin routes the version is read from `users.token_version` and written back; on the admin routes of `audit-api` and on `GET /analytics/issues` a miss is refused with `401 token_stale`, because those services cannot read identity's tables (ADR-0033: the Postgres roles enforce it) and an admin token wrongly accepted exposes operator data. Redis being unreachable (not a miss) answers 503 for all three. `identity-worker`'s re-seeder (15 s tick) rewrites every version above 1 after a flush, so an admin at version 1 stays refused on the strict routes until the key is written by a login, a refresh or an identity `/me` or admin call.
+
 **Accepted limitation (owner decision 2026-11-26; findings S-07, S-09).** Two consequences of that narrow scope are accepted and documented rather than fixed. (1) A suspended instructor's already-issued access token cannot write (course-api's instructor writes check freshness), except in a window of up to about 15 s after a Redis flush, before identity's token-version re-seeder rewrites the versions: a missing key reads as version 1. (2) The same token can still read the analytics of the instructor's own courses until it expires (at most 15 minutes), because analytics-api checks freshness only on its admin route. See `libs/auth/README.md` and `docs/plans/week-3-findings-security.md`.
 
 ### 11.3 Login hardening
@@ -1358,7 +1435,7 @@ Three layers. Conflating the first two is the common failure; the third is a nar
 
 **Ownership checks in services** — this instructor owns *this* course; this student owns *this* enrollment. Middleware cannot perform these: at middleware time the resource has not been loaded.
 
-**Freshness checks on privilege-sensitive routes** — `RequireFreshPrivilege`, applied only to admin routes and routes that mutate another user's role or access. Verifies the token's `tv` claim against the current `users.token_version` (Redis-cached) so a just-demoted or just-suspended user's still-valid access token stops working on these specific routes immediately, rather than at its natural 15-minute expiry (§11.2 addendum, ADR-0015). It answers a different question from the two layers above — not "is this role allowed" or "does this user own this resource," but "is this token's claim of privilege still current" — and is skipped entirely on the large majority of routes that don't need it.
+**Freshness checks on privilege-sensitive routes** — `RequireFreshPrivilege` and its two variants (`WithSource` on identity, `Strict` on `audit-api` and the analytics issues route), applied only to admin routes and routes that mutate another user's role or access, plus course-api's instructor writes. Verifies the token's `tv` claim against the current `users.token_version` (Redis-cached) so a just-demoted or just-suspended user's still-valid access token stops working on these specific routes immediately, rather than at its natural 15-minute expiry (§11.2 addendum, ADR-0015). It answers a different question from the two layers above — not "is this role allowed" or "does this user own this resource," but "is this token's claim of privilege still current" — and is skipped entirely on the large majority of routes that don't need it.
 
 Ownership is verified in the service layer, never inferred from a client-supplied ID. `GET /enrollments/{id}` loads the enrollment and compares `student_id` against the authenticated user; it does not trust that the client would only request their own. A missing check here is the classic IDOR vulnerability, and every resource-scoped handler is reviewed for it.
 
@@ -1382,13 +1459,13 @@ UUIDv7 primary keys prevent enumeration of users, courses, and enrollments.
 
 ### 11.7 Asset security
 
-Uploads use pre-signed S3 `PUT` URLs, expiring in 15 minutes, constrained by content type and maximum size. The backend never proxies asset bytes, which keeps large uploads off the API's memory and connection budget entirely.
+Uploads use pre-signed S3 `PUT` URLs (`POST /assets/upload-url`, course-api), expiring in 15 minutes, constrained by content type and size and scoped to the course. The backend never proxies asset bytes, which keeps large uploads off the API's memory and connection budget entirely. `VerifyAssets` checks at publish time that each referenced object exists with an acceptable type and size.
 
-Downloads use pre-signed `GET` URLs issued **only after verifying the requester has an active enrollment**. Assets are not publicly readable; a leaked object key does not grant access after the URL expires.
+**Not built:** downloads. The design called for pre-signed `GET` URLs issued only after verifying the requester has an active enrollment; no route issues them today. Assets are not publicly readable, and a student-facing download path remains to be added.
 
 ### 11.8 Secrets and transport
 
-Configuration from environment variables, validated at startup with fail-fast. No secret has a default value — a missing JWT signing key must prevent boot, not silently fall back to a development constant. Secrets never enter logs, traces, or error messages. `.env.example` documents required variables with placeholder values only.
+Configuration from environment variables, validated at startup with fail-fast. No secret has a default value — a missing JWT signing key must prevent boot, not silently fall back to a development constant. Secrets never enter logs, traces, or error messages. `env.example` documents required variables with placeholder values only; each service connects with its own Postgres DSN and role (§4.2).
 
 TLS terminates at the load balancer, outside this system's boundary. The API assumes it is not directly internet-facing and validates `X-Forwarded-For` only from trusted proxies.
 
@@ -1408,33 +1485,37 @@ A request or background task must be diagnosable without reading application log
 
 ### 12.2 Distributed tracing
 
-OpenTelemetry throughout, exported to Jaeger. Instrumented: HTTP handlers, database calls, Redis calls, Kafka produce and consume, Asynq enqueue and process, Temporal workflows and activities, outbound HTTP.
+OpenTelemetry in every binary, exported over OTLP/HTTP to Jaeger (`OTEL_EXPORTER_OTLP_ENDPOINT`). Instrumented: HTTP handlers (route templates, probes excluded), database and Redis calls (hand-written spans, only under a request span, with no SQL values or Redis keys recorded), Kafka produce and consume, Asynq enqueue and process, and Temporal workflows and activities (the SDK's OpenTelemetry interceptor). **Not instrumented:** outbound HTTP and object-store calls, and the SMTP send has no span of its own (the delivery job's span covers it).
 
-**Trace context propagates through the event envelope.** When a handler writes an outbox row, the current W3C trace context is stored on the event. The relay, the Kafka consumer, and any resulting Asynq job all continue that trace.
+**Trace context propagates through the event envelope.** When a handler writes an outbox row, the current W3C trace id and span id are stored on the row (`trace_id`, `span_id`) and in the event envelope. The relay starts a span that continues them, produces under a child span and puts a `traceparent` in the Kafka record header; each consumer group starts a consume span from that header (falling back to the envelope's ids); the notification dispatcher stores the traceparent on the delivery row (`notification.deliveries.traceparent`) so the sweeper, which runs seconds later in a loop that is in no trace, enqueues the Asynq task under it, and the job continues it through the task header.
 
-The result: a single Jaeger trace spans `POST /enrollments` → outbox write → relay publish → Kafka consume → analytics update → notification job → provider call. This is the highest-value observability decision in the document. Without it, an asynchronous pipeline is a set of disconnected fragments and every incident becomes archaeology.
+The result: a single Jaeger trace spans `POST /enrollments` → outbox write → relay publish → Kafka consume → analytics update → notification delivery row → enqueue → job. This is the highest-value observability decision in the document. Without it, an asynchronous pipeline is a set of disconnected fragments and every incident becomes archaeology. Scenario E02 of the end-to-end suite checks one trace across HTTP, outbox write, relay publish, consumer and job spans (matrix row EG-W3-3, 2026-11-26). **Not verified:** a Temporal workflow span in the same trace as the publish request, and a trace across relay, consumer and delivery job on the six-service topology outside that scenario.
 
-Sampling is head-based: 100% in development, configurable in deployment, with errors always sampled.
+Sampling is head-based and ratio-configurable (`OTEL_TRACES_SAMPLER_ARG`, default 1, that is 100%). **Errors are only partly always sampled:** the SDK cannot keep a whole trace because of a later error, so a failing span in an unsampled trace is exported alone, as a fragment without its siblings. Whole-trace capture would need tail sampling in a collector, which is not built (ADR-0032). When the relay continues a stored trace it sets the sampled flag, so a request the HTTP side sampled out is still exported from the relay onward, without its root.
 
 ### 12.3 Metrics
 
-Prometheus, scraped from `/metrics`, dashboards in Grafana provisioned as code in the repository.
+Prometheus, scraped from `/metrics` on every binary's internal listener (`METRICS_HTTP_ADDR`, `:9100` in the containers; never the public API port; unauthenticated by design, so it relies on network placement). One scrape job per binary, with `service` and `binary` labels added by the scrape configuration. Dashboards and alert rules are provisioned as code in `observability/` (one Grafana dashboard of 13 panels, ten alert rules; every alert threshold is a placeholder). No Alertmanager is wired. The 16 metric families are defined once in `libs/telemetry`; a binary exports only the ones it feeds.
 
-**RED on every endpoint** — request rate, error rate, duration histogram, labelled by route and status.
+**RED on every endpoint** — `http_requests_total{route,method,status}` and `http_request_duration_seconds{route,method}`, labelled by route template (a test fails on unbounded label cardinality).
 
 **Asynchronous health:**
 
 | Metric | Why it matters |
 |---|---|
-| `outbox_backlog` (unpublished rows) | Rising means the relay is failing or Kafka is unreachable — the earliest signal of event loss risk |
+| `outbox_backlog` (unpublished rows) | Rising means the relay is failing or Kafka is unreachable — the earliest signal of event loss risk. Reported by `identity` and `course`, which own outboxes |
 | `outbox_oldest_unpublished_seconds` | Backlog size hides a single stuck row; age does not |
-| `kafka_consumer_lag` per group | Rising means a consumer cannot keep up |
-| `asynq_queue_depth`, `asynq_retry_count` | Provider trouble surfaces here first |
-| `dead_letter_total` by consumer | Alert on rate of change, not existence |
-| `workflow_started/completed/failed` | Publishing health |
-| `db_connections_in_use` / `max` | Pool exhaustion precedes most cascading failures |
+| `kafka_consumer_lag{group,topic}` | Rising means a consumer cannot keep up |
+| `event_processed_total{consumer,outcome}` | Outcomes `processed`, `duplicate`, `failed`, `dead_lettered` per consumer |
+| `asynq_queue_depth{queue}`, `asynq_retry_count{queue}` | Provider trouble surfaces here first |
+| `dead_letter_total{consumer}` | Alert on rate of change, not existence |
+| `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | Non-zero held records mean a partition is stalled because the dead-letter store refused a record (§6.9) |
+| `workflow_started_total`, `workflow_completed_total`, `workflow_failed_total` | Publishing health, fed by the Temporal workers |
+| `db_connections_in_use`, `db_connections_max` | Pool exhaustion precedes most cascading failures |
 
-**Business metrics:** enrollments per minute, publishes per hour, completions per day.
+The ten alert rules are `DeadLetterRateHigh`, `DeadLetterRecordHeld`, `OutboxOldestUnpublishedTooOld`, `OutboxBacklogGrowing`, `KafkaConsumerLagGrowing`, `AsynqRetryGrowth`, `WorkflowFailures`, `High5xxRatio`, `DBConnectionPoolNearlyExhausted` and `ScrapeTargetDown` (`observability/README.md` still says nine; it predates `DeadLetterRecordHeld`). **Not verified:** any alert firing (none was triggered), panels rendered in a browser, behaviour under load, and a real MongoDB outage against a live Prometheus (only unit tests and the end-to-end scenarios cover the held-record path). `dead_letter_total` has no series until an event is parked.
+
+**Business metrics** (enrollments per minute, publishes per hour, completions per day) are **not built** as Prometheus series; the analytics endpoints (§9) serve the business numbers.
 
 ### 12.4 Logging
 
@@ -1444,11 +1525,13 @@ Logs are for detail after a trace has localised the problem — they are not the
 
 ### 12.5 Health endpoints
 
+Every binary serves `/health/live` and `/health/ready` on its internal listener (`libs/runtime`); the API binaries serve them on the public port too.
+
 `/health/live` — process is running. No dependency checks. A dependency failure must not cause a restart loop.
 
-`/health/ready` — dependencies reachable (Postgres, Redis). Returns `503` when not, so a load balancer stops routing without killing the process.
+`/health/ready` — runs its checks concurrently within 2 s. The fatal checks are the dependencies the binary cannot work without (Postgres and Redis for the binaries that have them; `audit-api` checks Redis; `audit-worker` also treats Kafka as fatal). A failing fatal check returns `503`, so a load balancer stops routing without killing the process. Kafka (`identity-worker`, `course-worker`, `analytics-worker`, `notification-worker`, `audit-api`), MongoDB, Temporal (`publishing-worker`) and SMTP are **non-fatal**: a failure returns `200` with status `degraded`, because the outbox buffers a Kafka outage (§6.2) and the other dependencies degrade a feature, not the process. A component that stops running (for example the relay) is also shown as `degraded`. Before the components are launched it answers `503 starting`. The body names each check `ok` or `failed` and never the error text.
 
-The distinction matters: conflating them means a brief Redis outage restarts every replica simultaneously, converting a degradation into an outage.
+The distinction matters: conflating liveness and readiness means a brief Redis outage restarts every replica simultaneously, converting a degradation into an outage.
 
 ---
 
@@ -1479,7 +1562,7 @@ These are hard rules, each cheap now and expensive to retrofit.
 
 **Every filter and foreign key column indexed,** with composite indexes matching real query shapes: `enrollments(student_id, status)` for "my courses"; `enrollments(course_id)` for the roster.
 
-**Connection pool sized against Postgres capacity.** `MaxOpenConns × replicas < max_connections`, with headroom for migrations and operators. Two replicas at 100 each against a default `max_connections` of 100 is an outage on the second deploy.
+**Connection pool sized against Postgres capacity.** The sum of `POSTGRES_MAX_OPEN_CONNS × replicas` over every binary must stay below `max_connections`, with headroom for migrations and operators; each service role also has a `CONNECTION LIMIT` set by `scripts/db-roles.sh`. Two replicas at 100 each against a default `max_connections` of 100 is an outage on the second deploy.
 
 **Context deadline on every external call.** No unbounded wait, anywhere.
 
@@ -1491,7 +1574,7 @@ These are hard rules, each cheap now and expensive to retrofit.
 
 ### 13.3 Scalability
 
-Stateless API replicas scale horizontally. Workers scale independently, bounded by Kafka partition count for consumers and unbounded for Asynq.
+Stateless API replicas scale horizontally, per service. Workers scale independently, bounded by Kafka partition count (three per topic today) for consumers and unbounded for Asynq. Scale-out of the relay is safe at the SQL level (`SKIP LOCKED` plus the per-aggregate clause); it is exercised in the tests with one process, and multi-replica behaviour of the whole stack has not been measured.
 
 Known ceiling: a single Postgres primary. Read replicas are the documented next step, deferred because replica lag introduces a consistency concern that is not worth taking on without measurement (A8).
 
@@ -1499,11 +1582,12 @@ Known ceiling: a single Postgres primary. Read replicas are the documented next 
 
 | Dependency down | Effect |
 |---|---|
-| Redis | Degraded latency; cache misses fall through to Postgres. Rate limiting fails open, logged |
-| Kafka | Writes continue; outbox accumulates and drains on recovery. Read models go stale. **No data loss** |
-| Temporal | Publishing unavailable; everything else unaffected |
-| MongoDB | Audit archival stalls; the consumer retries. No user-facing effect |
-| Asynq/Redis | Notifications delayed, not lost |
+| Redis | Course detail reads fall through to Postgres; the popularity route falls back to Postgres; rate limiting fails open, logged. `/health/ready` fails (503) on the binaries that treat Redis as fatal, and the freshness-checked routes answer 503 (identity admin routes, `audit-api`, `GET /analytics/issues`, course-api instructor writes) because the token-version check cannot be made. Queued Asynq work waits; notifications are delayed, not lost (§5.7) |
+| Kafka | Writes continue; each outbox accumulates and drains on recovery. Read models go stale, mail stops, the archive stops. Workers report `degraded`, not unready (`audit-worker` reports unready). `audit-api` replay answers 503. **No data loss.** End-to-end scenario E05 (Kafka stopped and restarted) passed on 2026-11-26 per the acceptance matrix: the API stayed available, `outbox_backlog` rose and drained, nothing was lost; one clean run since the last fix |
+| Temporal | Publishing unavailable (`POST /courses/{id}/publish` answers 503); the stale-publish reconciliation cannot ask Temporal while it is down, so a version already claimed waits for the 15 minute claim lease; `publishing-worker` reports `degraded`; everything else unaffected |
+| MongoDB | The audit archiver cannot archive and its partition stalls once a record exhausts its retries and cannot be parked (§6.9); its lag grows and it catches up on recovery. Any consumer that must park a poison record holds its partition until MongoDB accepts the record, with `DeadLetterRecordHeld` as the alert. `audit-api` failed-event routes and `GET /analytics/issues` answer 503. Enrollment, analytics reads, mail and publishing are unaffected (E13 stopped MongoDB and observed that). **No data loss**, but a stalled partition delays every event behind the held record |
+| Schema Registry | Not exercised. The producer needs the schema ids loaded at start-up; behaviour of a running worker when the registry goes away is not verified |
+| Object store (MinIO/S3) | Storage errors in `VerifyAssets` are treated as transient and retried; if they persist the publish ends `publish_failed`. Not exercised in the end-to-end scenarios |
 | Postgres | Full outage. This is the single point of failure and is accepted for this phase |
 
 The outbox is what makes the Kafka row read "no data loss" rather than "events lost". That is the design paying for itself.
@@ -1522,28 +1606,30 @@ The outbox is what makes the Kafka row read "no data loss" rather than "events l
 | F4 | Orphaned progress after republish | Progress keyed on `lesson.id` | Students report lost progress | `lesson_key` stable across versions (§5.3.3) |
 | F5 | Course offline during republish | State machine on the course, not the version | Students see 404 mid-publish | Blue-green versioning (§7.2) |
 | F6 | Partition stalled by poison message | Retrying externally-failing work in a consumer | Consumer lag rises on one partition | Bounded retry then dead-letter (§6.9); notifications offloaded to Asynq (§6.7) |
-| F7 | Connection pool exhaustion | Missing context deadlines; oversized worker pools | `db_connections_in_use` at max; latency spike | Deadlines (§10.4); pools sized against pool budget (§10.2) |
+| F7 | Connection pool exhaustion | Missing context deadlines; oversized worker pools | `db_connections_in_use` at max; latency spike | Deadlines (§10.5); pools sized against pool budget (§10.2) |
 | F8 | Goroutine leak | Blocked send, ignored cancellation | Memory growth; `goleak` failure | `-race` and `goleak` in CI (§10.6) |
 | F9 | Catalogue degrades with growth | Offset pagination or N+1 | Latency grows with page depth | Keyset pagination; query-count assertions (§13.2) |
 | F10 | Mutex used for cross-replica state | Treating `sync.Mutex` as distributed | Counter drift between replicas | Redis for shared state (§10.3) |
 | F11 | Silent consumer breakage | Producer field rename | Consumers error or silently misparse | Registry `BACKWARD` enforcement (§6.8) |
-| F12 | Stuck workflow | Activity retries forever | `workflow_running` age exceeds threshold | Workflow and activity timeouts; stale-workflow detector job |
+| F12 | Stuck workflow | A process dies between claiming a version and finishing its workflow | A version stays `publishing`; Temporal UI shows the workflow | Activity timeouts and bounded attempts (§7.4); the stale-publish reconciliation job in `course-worker` releases the claim to `publish_failed`; the 15 minute claim lease is the backstop (ADR-0028) |
 | F13 | Duplicate certificates | Replayed `CourseCompleted` | Two rows for one enrollment | `UNIQUE (enrollment_id)` (§5.3.4) |
 | F14 | Local environment unusable | Container count grows with scope | Setup takes minutes; contributors blocked | Compose profiles (§17.1) |
 | F15 | Privilege escalation | Binding requests to ORM models | Role changes via profile update | Explicit DTOs (§11.5) |
 | F16 | Horizontal data access | Trusting client-supplied IDs | Student reads another's enrollment | Ownership checks in services (§11.4) |
+| F17 | Partition stalled by a refused dead-letter write | MongoDB down while a record exhausts its retries | `dead_letter_held_records` above zero; consumer lag rises on one partition | Hold rather than drop (§6.9); alert `DeadLetterRecordHeld`; recover MongoDB. Accepted trade-off: a stall is visible and recoverable, a skipped event is lost |
+| F18 | Event arrives before the event it depends on | No ordering across services | Consumer errors on a missing mirror row | Retry budget of about a minute, or a pending state (§6.5); per-aggregate order only within one service |
 
 ### 14.2 Recovery procedures
 
 **Kafka outage:** none needed. The outbox accumulates and drains. Monitor `outbox_oldest_unpublished_seconds`.
 
-**Corrupted read model:** truncate and rebuild — search from a Postgres scan, analytics from reconciliation or Kafka replay, cache by eviction.
+**Corrupted read model:** analytics aggregates are rebuilt by the reconciler (§9.2) or by recomputing from the mirrors; the course detail cache by eviction (read-through refills it); the search index and the cache are repaired by the scheduled `RepairDerivedData` job (§5.6).
 
-**Poison message:** inspect `failed_events`, fix the consumer, replay by `event_id` through the admin endpoint.
+**Poison message:** inspect `failed_events` (`GET /admin/failed-events`), fix the consumer, replay by `event_id` (`POST /admin/failed-events/{event_id}/replay`), which republishes to `retry.<consumer>` (§6.9).
 
-**Stuck workflow:** Temporal UI shows the failing activity. Terminate, correct, restart. The draft version remains `publishing`; a manual transition returns it to `draft`.
+**Stuck workflow:** Temporal UI shows the failing activity. Terminate it; the stale-publish reconciliation moves the version to `publish_failed` within a few minutes, after which the instructor can publish again (`publish_failed` is a valid source state for a new claim).
 
-**Counter drift:** reconciliation corrects it within 60 seconds. Persistent drift indicates a bug in the incremental path.
+**Counter drift:** the analytics reconciler corrects analytics aggregates within about 60 seconds; the `courses.enrollment_count` reconciliation runs hourly. Persistent drift indicates a bug in the incremental path.
 
 ---
 
@@ -1551,21 +1637,23 @@ The outbox is what makes the Kafka row read "no data loss" rather than "events l
 
 ### 15.1 Conventions
 
-REST over JSON. Plural nouns, nested only one level. `snake_case` fields. `TIMESTAMPTZ` as RFC 3339 UTC. Keyset pagination via `?limit=&cursor=`, with `next_cursor` in the response. `Idempotency-Key` honoured on all non-idempotent writes. Errors as `{ "code", "message", "details" }` with stable machine-readable codes. Versioned under `/api/v1`.
+REST over JSON. Plural nouns, nested only one level. `snake_case` fields. `TIMESTAMPTZ` as RFC 3339 UTC. Keyset pagination via `?limit=&cursor=`, with `next_cursor` in the response. `Idempotency-Key` honoured on the `POST` routes of `course-api` (create course, add module, add lesson, publish, archive, upload URL, enroll) — `PATCH`, `PUT` and `DELETE` are idempotent by construction, and the identity routes are not wrapped (DR-023). Errors as `{ "code", "message", "details" }` with stable machine-readable codes. Versioned under `/api/v1`.
 
-Full specification in `api/openapi.yaml`, which is the contract; the summary below is orientation only.
+Full specification in `api/openapi.yaml`, which is the contract (one spec, four backing processes: `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093 on the host); the summary below is orientation only.
 
 ### 15.2–15.8 Endpoint groups
 
-| Group | Endpoints |
-|---|---|
-| Identity | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET|PATCH /me`; `POST /auth/password-reset/request`, `/auth/password-reset/confirm`; `POST /auth/verify-email/resend`, `GET /auth/verify-email/confirm` |
-| Courses (instructor) | `POST /courses`; `PATCH /courses/{id}`; `POST /courses/{id}/modules`; `PATCH|DELETE /modules/{id}`; `POST /modules/{id}/lessons`; `PATCH|DELETE /lessons/{id}`; `POST /courses/{id}/publish`; `GET /courses/{id}/publish-status`; `POST /courses/{id}/archive`; `POST /assets/upload-url` |
-| Discovery | `GET /courses` (filter, sort, keyset); `GET /courses/{slug}`; `GET /search?q=` |
-| Enrollment | `POST /enrollments`; `GET /enrollments` (mine); `GET /enrollments/{id}`; `DELETE /enrollments/{id}` (withdraw); `GET /courses/{id}/roster` (instructor) |
-| Progress | `GET /enrollments/{id}/progress`; `PUT /enrollments/{id}/lessons/{key}/complete`; `GET /certificates`; `GET /certificates/verify/{code}` (public) |
-| Analytics | `GET /analytics/platform`; `/analytics/courses/{id}`; `/analytics/enrollments/timeseries`; `/analytics/popular`; `/analytics/failures` (admin) |
-| Admin & audit | `GET /admin/audit`; `GET /admin/events`; `GET /admin/failed-events`; `POST /admin/failed-events/{id}/replay`; `PATCH /admin/users/{id}/role` |
+| Group | Served by | Endpoints |
+|---|---|---|
+| Identity | `identity-api` | `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`; `GET|PATCH /me`; `POST /auth/password-reset/request`, `/auth/password-reset/confirm`; `POST /auth/verify-email/resend`, `GET /auth/verify-email/confirm` |
+| Courses (instructor) | `course-api` | `POST /courses`; `PATCH /courses/{id}`; `POST /courses/{id}/modules`; `PATCH|DELETE /modules/{id}`; `POST /modules/{id}/lessons`; `PATCH|DELETE /lessons/{id}`; `POST /courses/{id}/publish`; `GET /courses/{id}/publish-status`; `POST /courses/{id}/archive`; `POST /assets/upload-url` |
+| Discovery | `course-api` | `GET /courses` (filter, sort, keyset); `GET /courses/{slug}`; `GET /courses/search` |
+| Enrollment | `course-api` | `POST /enrollments`; `GET /enrollments` (mine); `GET /enrollments/{id}`; `DELETE /enrollments/{id}` (withdraw) |
+| Progress | `course-api` | `GET /enrollments/{id}/progress`; `PUT /enrollments/{id}/lessons/{key}/complete`; `GET /certificates`; `GET /certificates/{id}`; `GET /certificates/verify/{code}` (public) |
+| Analytics | `analytics-api` | `GET /analytics/platform`; `/analytics/courses/{id}`; `/analytics/courses/{id}/daily-enrollments`; `/analytics/popular-courses`; `/analytics/issues` (admin) |
+| Admin | `identity-api`, `audit-api` | `PATCH /admin/users/{id}/role` (`identity-api`); `GET /admin/failed-events`; `GET /admin/failed-events/{event_id}`; `POST /admin/failed-events/{event_id}/replay` (`audit-api`) |
+
+**Not built** (in the original design, absent from `api/openapi.yaml` and the code): `GET /courses/{id}/roster` (instructor roster), `GET /admin/audit` and `GET /admin/events` (listing the audit log and the event archive; the data is in MongoDB but only failed events have an HTTP surface), and a time-series route named `/analytics/enrollments/timeseries` (the per-course `daily-enrollments` route serves that metric).
 
 ---
 
@@ -1573,16 +1661,16 @@ Full specification in `api/openapi.yaml`, which is the contract; the summary bel
 
 | Data | Retention | Deletion |
 |---|---|---|
-| Users | Life of account | Soft delete (`status = 'deleted'`), PII anonymised |
+| Users | Life of account | Soft delete (`status = 'deleted'`, settable by an admin through `PATCH /admin/users/{id}/role`); **PII anonymisation is not built** (§16.1) |
 | Courses | Indefinite | Archived, never deleted — enrollment history references them |
-| Course versions | Last 10 per course | Older pruned by scheduled job |
+| Course versions | Last 10 per course (design) | **Not built:** no pruning job; the depth is deferred (§20 D10) |
 | Enrollments | Indefinite | Never deleted; withdrawal is a status change |
 | Progress | Life of enrollment | Cascades with enrollment |
 | Certificates | Permanent | Never deleted — third parties may verify them |
-| Outbox | 7 days after publish | Pruned by scheduled job |
-| `processed_events` | 30 days | Pruned; exceeds Kafka retention comfortably |
-| Idempotency keys | 24 hours | Pruned |
-| Kafka | 7 days | Broker retention |
+| Outbox | 7 days after publish (`OUTBOX_RETENTION`, 168 h) | Pruned hourly by each producing worker's scheduled job |
+| `processed_events` | 14 days (`PROCESSED_EVENTS_RETENTION`, 336 h) | Pruned hourly by each consuming worker; must exceed Kafka retention (broker default, 7 days) |
+| Idempotency keys | 24 hours | Pruned hourly by `course-worker` |
+| Kafka | Broker default (7 days; the repository sets no retention) | Broker retention |
 | MongoDB `events` | Indefinite | Archival policy deferred (§20) |
 | `audit_log` | Indefinite | Never deleted |
 
@@ -1590,9 +1678,11 @@ Full specification in `api/openapi.yaml`, which is the contract; the summary bel
 
 These conflict, and the conflict is resolved rather than ignored.
 
-A deletion request anonymises the user record — email replaced with a non-reversible tombstone, name cleared, credentials destroyed. The row remains, so foreign keys from enrollments and audit entries stay valid.
+**Design:** a deletion request anonymises the user record — email replaced with a non-reversible tombstone, name cleared, credentials destroyed. The row remains, so identifiers held by other services (enrollments, audit entries; there are no cross-schema foreign keys, §5.3) stay meaningful.
 
-The audit log retains the actor's **user ID**, which is now an opaque identifier with no PII attached to it. This preserves the integrity of the audit trail (A10) while removing personal data.
+**Built:** an admin can set a user's status to `deleted`, which refuses new logins; already-issued access tokens stay valid until they expire, except on the freshness-checked routes (§11.2). **Not built:** the anonymisation itself, and propagation of a deletion to the other services' mirrors (`course.instructor_mirror`, `analytics.user_role_mirror`, `notification.recipients`, which hold names and emails fed by events) or to the MongoDB archive, which holds event payloads indefinitely.
+
+The audit log retains the actor's **user ID**, which, once anonymised, is an opaque identifier with no PII attached to it. This preserves the integrity of the audit trail (A10) while removing personal data.
 
 Certificates are the exception: they retain the student's name because a certificate with an anonymised name cannot be verified and would be worthless to the holder. The trade-off is stated here rather than discovered later. Any real deployment must confirm this against applicable data-protection obligations with the relevant control owner; this RFC does not assert compliance.
 
@@ -1611,11 +1701,11 @@ The full stack is roughly two dozen containers. Starting all of them to work on 
 | `observability` | `workflow` + Prometheus, Grafana, Jaeger | Tracing and dashboards |
 | `full` | Everything | Integration |
 
-`make dev-events` remains only as an alias of `make dev-core`. Host ports (all bound to `127.0.0.1`): `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093; the internal metrics and health listeners are published on 9101 to 9104 (APIs) and 9111 to 9116 (workers). Every long-running binary has its own `Dockerfile.<binary>`; the `identity-admin` CLI is built into the `identity-api` image.
+`make dev-events` remains only as an alias of `make dev-core`. Host ports (all bound to `127.0.0.1`): `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093; the internal metrics and health listeners are published on 9101 to 9104 (APIs) and 9111 to 9116 (workers). Every long-running binary has its own `Dockerfile.<binary>`; the `identity-admin` CLI is built into the `identity-api` image. The other host ports are Swagger UI 8089, Temporal UI 8088, Mailpit 8025 (SMTP 1025), Schema Registry 8081, Prometheus 9090, Grafana 3001 and Jaeger 16686 (`docs/guides/local-stack.md` has the full table). Migrations never run on container start (§5.8): `make stack-up` runs the first-run sequence (Postgres and the registry, `migrate-up` with the per-service roles, schema registration, every service, then the first admin when `IDENTITY_ADMIN_EMAIL` and `IDENTITY_ADMIN_PASSWORD` are set). The Redis container has no persistence volume, so Redis is disposable in this environment (`docs/guides/local-stack.md`, "Redis persistence").
 
 MinIO sits in `core` rather than a later tier because asset upload is exercised as part of course authoring (Week 1 scope, RFC §21 M1), not deferred to publishing or events. The MinIO and `mc` images are the pinned `pgsty` fork (ADR-0019 amendment).
 
-`make dev-core`, `make dev-full`. A contributor working on identity alone can still start only the databases and the one service they need, by naming those services in `docker compose --profile core up`.
+`make dev-core`, `make dev-workflow`, `make dev-observability`, `make dev-full`. A contributor working on identity alone can still start only the databases and the one service they need, by naming those services in `docker compose --profile core up`.
 
 ### 17.2 Repository layout
 
@@ -1632,7 +1722,7 @@ libs/                     Shared kernel, one Go module per package: asynqx auth 
                           ratelimit relay router runtime telemetry temporal; testenv
 tools/seed/               make seed (drives the HTTP APIs)
 tools/guardcheck/         Guard-check tool
-test/e2e/                 End-to-end tests over the eleven-binary topology
+test/e2e/                 End-to-end tests over the ten long-running binaries (build tag e2e)
 go.work                   Lists every module for local development (CI and Docker use GOWORK=off)
 migrations/               golang-migrate SQL, one directory per schema (+ cutover)
 api/openapi.yaml          Contract
@@ -1640,17 +1730,17 @@ proto/                    Event schemas
 docker-compose.yml        Compose profiles; Dockerfile.<binary> per binary at the repository root
 observability/            Grafana, Prometheus config
 docs/rfc|prd|adr|guides|plans/
-scripts/                  check-link-graph.sh, check-module-graph.sh, check-dockerfile-modules.sh, db-roles.sh, for-each-module.sh, release-module.sh
+scripts/                  check-*.sh guards (link graph, module graph, module hygiene, Dockerfile module lists, dev defaults, HTTP hardening, E2E map), db-roles.sh, for-each-module.sh, release-module.sh, verify-deliverables.sh
 Makefile
 ```
 
 ### 17.3 Tooling
 
-`make` targets: `dev-*`, `migrate-up|down|create`, `test`, `test-integration`, `lint`, `proto`, `seed`.
+`make` targets: `dev-*`, `stack-up`, `migrate-up|down|down-all|create`, `register-schemas`, `test`, `test-race`, `test-integration`, `test-e2e`, `test-e2e-adversarial`, `lint`, `check-*` (the guards), `seed`, `build-<binary>` and `run-<binary>`.
 
-CI: every Go module built, vetted and tested standalone (`scripts/for-each-module.sh`, `GOWORK=off`, because `go test ./...` does not cross module boundaries), the link-graph and module-graph guards, `golangci-lint` per module (`depguard` for the boundary inside `services/course`), `go test -race` with integration tests against real Postgres, schema compatibility check, coverage report. Release tagging is a separate manual workflow (`docs/guides/versioning.md`).
+CI (`.github/workflows/ci.yml`): a selection step decides which modules and whether the end-to-end tier run; the guards job runs the link-graph, module-graph, module-hygiene, Dockerfile-module, dev-defaults, HTTP-hardening and pending-E2E checks and proves the guards fail on injected violations; every Go module is built, vetted, linted (`golangci-lint`, with `depguard` for the boundary inside `services/course`), scanned with `govulncheck` and tested with `go test -race` (with integration tests against real Postgres, Redis, Kafka and MongoDB through `testcontainers-go`) standalone (`GOWORK=off`, because `go test ./...` does not cross module boundaries), with a coverage report; the migrations job applies all six migration sets and the per-service roles; each service image builds; `docker compose config` is checked for every profile; the end-to-end scenarios run in containers, and the adversarial set runs on pushes to `main`. Release tagging is a separate manual workflow (`docs/guides/versioning.md`).
 
-`make seed` populates a realistic dataset — instructors, courses at each lifecycle state, students with partial progress. A contributor gets a working system with data in one command, which is a prerequisite for the onboarding path in §22.
+`make seed` creates the first admin through the `identity-admin` CLI and then populates a dataset through the public HTTP APIs — instructors, courses at each lifecycle state, students with partial progress. A contributor gets a working system with data in one command after `make stack-up`, which is a prerequisite for the onboarding path in §22.
 
 ---
 
@@ -1658,7 +1748,7 @@ CI: every Go module built, vetted and tested standalone (`scripts/for-each-modul
 
 **18.1 Unit tests** — domain logic against interfaces. State machine transitions, prerequisite evaluation, completion calculation, JWT validation, password hashing. No database.
 
-**18.2 Integration tests** — real Postgres via `testcontainers-go`. Mocks are not used for the database: constraint violations, transaction semantics, and partial index behaviour are precisely what needs verifying, and a mock asserts only that the code called the method it was written to call.
+**18.2 Integration tests** — real Postgres (and Redis, Kafka, MongoDB where a module uses them) via `testcontainers-go` (`libs/testenv`), run with `-tags=integration`. Mocks are not used for the database: constraint violations, transaction semantics, and partial index behaviour are precisely what needs verifying, and a mock asserts only that the code called the method it was written to call.
 
 **18.3 Concurrency tests** — the most valuable tests in the suite:
 
@@ -1669,15 +1759,17 @@ CI: every Go module built, vetted and tested standalone (`scripts/for-each-modul
 
 **18.4 Query-shape tests** — assert query counts on list endpoints, catching N+1 regressions mechanically.
 
-**18.5 Contract tests** — every event schema checked for `BACKWARD` compatibility against the registry in CI. A breaking change fails the build.
+**18.5 Contract tests** — `libs/events` pins, for every event, a framed envelope, the decoded payload and each field's name, number and type in golden files; `go test` fails if a field is renamed, removed, renumbered or retyped, or if old bytes stop decoding. That is the CI guard for `BACKWARD` compatibility. The registry's own compatibility check runs when schemas are registered at deploy (`schema-init`, §6.8) and in the `live`-tagged tests of `register-schemas`, which normal CI does not run. `libs/contracts/publishing` pins the workflow and activity names the same way.
 
 **18.6 Workflow tests** — Temporal's test framework with mocked activities: success, per-activity failure, retry exhaustion, and assertion that the live version is untouched on failure.
 
-**18.7 Always on** — `-race` on every run; `goleak` in worker tests.
-
-Coverage is reported, not gated. A threshold incentivises tests of trivial getters; the concurrency and integration tests above are where the value is.
+**18.7 Always on** — `-race` on every CI run; `goleak` where goroutines are started (§10.6).
 
 **18.8 Test documentation.** Every test file states — in a header comment or an accompanying doc — what it verifies and why that verification matters, not merely what it calls. A future contributor deciding whether a change is safe needs to know what failure a passing suite rules out. `docs/guides/testing.md` indexes every test category (unit, integration, concurrency, security, contract, query-shape): what each checks, how to run it in isolation and in CI, and what a failure means. This exists because of G5/A9: tests are how a solo project's knowledge survives its author leaving the room.
+
+**18.9 Service-boundary and end-to-end tests** — per-service schema-isolation tests prove every service role is refused on every other service's schema (`libs/testenv/isolation_integration_test.go`, `services/{identity,course,analytics}/schemaisolation`); the module-graph and link-graph guards are themselves tested by injecting violations (`scripts/test-guards.sh`). `test/e2e` starts containers and the real service binaries (build tag `e2e`) and drives scenarios E01 to E14 (event flow, one trace across the pipeline, duplicate and restart handling, Kafka down and up, concurrent withdraw, publish under fault, archive and replay) plus an adversarial set. The acceptance matrix records a full run of E01 to E14 on 2026-11-26 with 14 passes; the rows are marked not mutation-checked, and the matrix is the place to read what remains unproven.
+
+Coverage is reported, not gated. A threshold incentivises tests of trivial getters; the concurrency and integration tests above are where the value is.
 
 ---
 
@@ -1685,7 +1777,7 @@ Coverage is reported, not gated. A threshold incentivises tests of trivial gette
 
 Each rejection states what was rejected, why, and what would reverse it. A rejection with a trigger is an architectural position; a silent omission is a gap.
 
-**19.1 Microservices** — No independent-scaling or team-autonomy requirement; enrollment benefits from a local transaction. *Reverse when:* multiple teams need independent deploys, or one module's load diverges sharply.
+**19.1 Fine-grained microservices with a database per service** — No independent-scaling or team-autonomy requirement; enrollment benefits from a local transaction, so `course`, `enrollment`, `progress` and `certificate` stay one service, and one Postgres database with a schema and role per service was kept (ADR-0033; the supervisor confirmed one database). *Superseded 2026-11-26 by ADR-0033 in part: this entry originally rejected any split into services. The system is now six services; what remains rejected is splitting the enrollment path or the database. Reverse when:* multiple teams need independent deploys of the course data, or one service's load diverges sharply; ADR-0033 argues a database split would not change the per-schema guarantees (not exercised).
 
 **19.2 Dedicated search engine (Elasticsearch, OpenSearch, Meilisearch)** — Not in the specified stack, and Postgres `tsvector` with `pg_trgm` satisfies title, description, tag, and instructor search with faceting at this scale. The index lives in a separate table updated asynchronously, so substitution is a consumer change. *Reverse when:* relevance ranking across many weighted fields is needed, or the catalogue exceeds roughly 100,000 courses.
 
@@ -1715,7 +1807,15 @@ Each rejection states what was rejected, why, and what would reverse it. A rejec
 
 **19.15 GORM `AutoMigrate`** — Cannot express partial unique indexes, check constraints, or enums, all of which enforce invariants here; and schema inference against a shared database is unsafe.
 
-**19.16 Storing enrollment counts only in Redis** — Fast, but a Redis flush would lose the data enforcing seat limits. Postgres is authoritative; Redis is a cache reconciled from it.
+**19.16 Storing enrollment counts only in Redis** — Fast, but a Redis flush would lose the data enforcing seat limits. Postgres is authoritative (`courses.enrollment_count`, under the row lock of §8.1); no Redis counter was built.
+
+**19.17 One shared worker and one shared `platform` schema (the Week 1 to 2 design, ADR-0021, ADR-0024, ADR-0026)** — A single worker process ran every module's handlers in-process and a shared `platform.outbox`, `platform.processed_events` and `platform.idempotency_keys` served every producer and consumer. It was a stopgap ahead of Kafka and was rejected by the Week 2 review as the last coupling between services. *Superseded 2026-11-26 by ADR-0033.* *Reverse when:* never expected; a shared outbox would reintroduce a cross-service dual-write surface.
+
+**19.18 An in-process event transport next to Kafka (`EVENT_TRANSPORT=inprocess`, ADR-0029)** — Kept the development stack small, but it ran other services' handlers inside the relay's transaction, which cannot exist across independent services. *Superseded 2026-11-26 by ADR-0033:* removed from the system and from `libs/relay`. The cost is that Kafka and the Schema Registry are required for any cross-service effect in development.
+
+**19.19 Mirroring each service's outbox into one unified table** — Would give a single view of events. Rejected (ADR-0033): copying outbox or `processed_events` state asynchronously is itself a dual write, needs constant sync jobs, and nothing needs the unified view because each table is read only by its owner.
+
+**19.20 Each service owning its dead letters and replay endpoint** — Purer, but an operator would have to query every service and there would be no unified audit trail (ADR-0034). Replay is republish through the audit service.
 
 ---
 
@@ -1725,18 +1825,19 @@ Deferred deliberately, with what would settle each. A documented deferral is a s
 
 | # | Decision | Settled by |
 |---|---|---|
-| D1 | Retry counts and backoff curves | Observed failure patterns per activity and job type |
+| D1 | Retry counts and backoff curves (Temporal attempts, `KAFKA_CONSUMER_MAX_ATTEMPTS`, relay attempts, Asynq retries) | Observed failure patterns per activity, consumer and job type |
 | D2 | Per-operation timeouts | p99 measurements once endpoints exist |
 | D3 | Cache TTLs | Observed hit rates and staleness complaints |
 | D4 | Worker pool sizes | Queue depth against connection pool utilisation |
 | D5 | Kafka partition counts | Consumer lag under representative load |
-| D6 | Notification provider | Product decision; the job interface is provider-agnostic |
+| D6 | Notification provider | Product decision; the job interface is provider-agnostic. Today delivery goes to a local SMTP sink (Mailpit), by decision |
 | D7 | MongoDB archive retention | Legal or policy input on audit retention |
 | D8 | Read replicas | Read/write ratio measurement |
 | D9 | Rate limit thresholds | Observed legitimate traffic patterns |
 | D10 | Course version pruning depth | Storage growth observation |
 | D11 | Search relevance weighting | User feedback on result quality |
-| D12 | MinIO/S3 bucket lifecycle, versioning, and orphaned-asset cleanup policy | Observed upload patterns once the upload path exists (ADR-0019) |
+| D12 | MinIO/S3 bucket lifecycle, versioning, and orphaned-asset cleanup policy | Observed upload patterns (ADR-0019) |
+| D13 | Alert thresholds and the Kafka partition-versus-consumer sizing they imply | Observed traffic; every threshold in `observability/prometheus/rules/smartcourse.yml` is a placeholder |
 
 ---
 
@@ -1744,46 +1845,57 @@ Deferred deliberately, with what would settle each. A documented deferral is a s
 
 The design is one system. The milestones below are review checkpoints, not architectural boundaries — every schema object, event, and boundary in this document is created in Milestone 0 or 1, so nothing later requires restructuring.
 
-### 21.0 Status (2026-11-26)
+### 21.0 Status (2026-11-29)
 
-**Current state in one paragraph (2026-11-26).** The system is six independent services and eleven binaries (§4.2): Kafka with the Schema Registry is the only event transport, each producing service runs its own publish-only relay over its own outbox, each consuming service runs its own consumers with its own `processed_events`, the `platform` schema is removed, each service connects with its own Postgres role, the publish workflow runs in `publishing-worker` with its activities in `course-worker`, and the audit service (`audit-api`, `audit-worker`) owns the MongoDB archive, the failed-event store and replay-by-republish (ADR-0033, ADR-0034, ADR-0035; `docs/plans/microservices-split.md`). The subsections below were written as the milestones landed; where a statement names the old shared worker, the in-process relay or the `platform` schema it is history, and is marked as superseded in place.
+**Current state in one paragraph.** The system is six independent services and eleven binaries (§4.2): Kafka with the Schema Registry is the only event transport, each producing service runs its own publish-only relay over its own outbox, each consuming service runs its own consumers with its own `processed_events`, the `platform` schema is removed, each service connects with its own Postgres role, the publish workflow runs in `publishing-worker` with its activities in `course-worker`, and the audit service (`audit-api`, `audit-worker`) owns the MongoDB archive, the failed-event store and replay-by-republish (ADR-0033, ADR-0034, ADR-0035; `docs/plans/microservices-split.md`). The repository is 33 Go modules. Test results are recorded in `docs/plans/week-3-acceptance-matrix.md`, which on 2026-11-26 records a full run of end-to-end scenarios E01 to E14 with 14 passes; several matrix rows are still `partial` or `attested`, and this document does not restate them as proven. The history of how each part was built follows; where a statement names the old shared worker, the in-process relay or the `platform` schema it is history and is marked as superseded in place.
 
-**M0 and M1 are implemented, tested against real infrastructure, and running.** Full repository skeleton and Compose profiles (ADR-0018/0019); the complete schema as versioned migrations, verified with a real up/down round-trip against Postgres; the shared kernel (config, logging, db/cache clients, errors, httpx, auth including the ADR-0015 addendum's privilege-revocation check, GCRA rate limiting wired into live routes per ADR-0020); and four domain modules — `identity`, `course`, `enrollment`, `progress` — each with a working HTTP surface, integration tests against real Postgres/Redis via `testcontainers-go`, and a module README.
+**M0 and M1 are implemented, tested against real infrastructure, and running.** Full repository skeleton and Compose profiles (ADR-0018/0019); the complete schema as versioned migrations, verified with a real up/down round-trip against Postgres; the shared kernel (config, logging, db/cache clients, errors, httpx, auth including the ADR-0015 addendum's privilege-revocation check, GCRA rate limiting wired into live routes per ADR-0020); and the domain modules `identity`, `course`, `enrollment`, `progress` and `certificate`, each with a working HTTP surface, integration tests against real Postgres/Redis via `testcontainers-go`, and a module README.
 
-**Pulled forward from M2/M3, deliberately, after an audit against `docs/baseline/SmartCourse.md` found §7's concurrency requirements demonstrated almost nowhere in production code.** Rather than wait, two real (not contrived) pieces were added — see ADR-0021 for the full reasoning and the two bugs found while building it:
+**Pulled forward from M2/M3, deliberately, after an audit against `docs/baseline/SmartCourse.md` found §7's concurrency requirements demonstrated almost nowhere in production code** (ADR-0021 has the reasoning and the two bugs found while building it):
 
-- **Concurrent publish validation** (`course.Service.runPublishChecks`) — `ValidateMetadata` gates, then lesson-content validation and totals recompute run concurrently via `errgroup`, matching RFC §7.4's own activity graph shape.
-- **The outbox relay** (`libs/relay`; since ADR-0033 one publish-only instance per producing service, no longer a shared in-process relay running handlers) — a genuine bounded worker pool: goroutines, a channel for job dispatch (structural backpressure), `sync.WaitGroup`-drained graceful shutdown, `sync.Mutex`-guarded in-process claim tracking, `sync/atomic` counters. Proven, not just written: `relay_integration_test.go` asserts bounded concurrency is actually enforced, a publish that fails twice is retried and published once, a poison row actually stops retrying after the configured max, and shutdown actually drains in-flight work's *database commit*, not just its Go function return (the second bug ADR-0021 records); these now run against a fake `Publisher`, the in-process handler path they were first written for having been removed (2026-11-26).
-- **`services/analytics/analytics`**, the relay's first handler (now the `analytics-aggregator` Kafka consumer in `analytics-worker`) — recomputes `platform_snapshot` and `course_stats` from source on every relevant event, and `daily_enrollments` incrementally. `GET /analytics/platform`, `GET /analytics/courses/{id}`, and `GET /analytics/courses/{id}/daily-enrollments` are all live (the latter two were added after a baseline-compliance audit found `course_stats`/`daily_enrollments` had been written since ADR-0024 with no read path at all — see `differences-from-requirements.md` DR-017). This closes FR-5 from zero to seven of the nine metrics the brief names (platform totals, average courses per student, per-course completion rate and average time to complete, new enrollments over time); the remaining two (search-driven popularity, failed-events) still need search and MongoDB respectively.
+- **The outbox relay** (`libs/relay`; since ADR-0033 one publish-only instance per producing service) — a genuine bounded worker pool: goroutines each holding one claimed row, `sync.WaitGroup`-drained graceful shutdown, a `sync.Mutex`-guarded in-process cool-down map, `sync/atomic` counters. Proven, not just written: the relay tests assert bounded concurrency is actually enforced, a publish that fails twice is retried and published once, a poison row stops retrying after the configured maximum, and shutdown drains in-flight work's *database commit*, not just its Go function return (the second bug ADR-0021 records). They run against a fake `Publisher`; the in-process handler path they were first written for was removed on 2026-11-26.
+- **`services/analytics/analytics`**, the first consumer (now the `analytics-aggregator` Kafka consumer in `analytics-worker`) — recomputes `platform_snapshot` and `course_stats` from its mirrors on every relevant event and `daily_enrollments` incrementally. All nine FR-5 metrics have a source (§9.1; DR-017, DR-021, DR-024, DR-026): the platform totals and average courses per student, per-course completion rate and average time to complete, new enrollments over time, most popular courses, and failed events / workflow issues. The failed-events half needs MongoDB and answers 503 without it.
 
-*(Superseded in part by ADR-0033: the handlers described here are Kafka consumers in the owning service's worker, not relay handlers.)* The relay later gained a second handler, for a different reason than the concurrency pull-forward above: `services/course/enrollment`'s `enrollment-course-archival` consumer, added when supervisor review of course archival (`POST /courses/{id}/archive`) surfaced that an archived course was leaving its already-enrolled students with an active status and no working access path. `course.Service.ArchiveCourse` writes `course.course_archived`; the handler bulk-withdraws every active enrollment on that course. See `services/course/enrollment/README.md` for the implementation, and the §4.5/§6.5 event tables above, now updated with this consumer.
+*(Superseded in part by ADR-0033: the handlers described above are Kafka consumers in the owning service's worker, not relay handlers.)* The `enrollment-course-archival` consumer was added when supervisor review of course archival (`POST /courses/{id}/archive`) surfaced that an archived course was leaving its already-enrolled students with an active status and no working access path. See `services/course/enrollment/README.md`.
 
-**M2 is implemented: course publishing runs as a real Temporal workflow, tested against a live Temporal server, not just a design.** `PublishCourseWorkflow` (originally `services/course/workflows`, now `services/publishing/publish`, ADR-0035) implements §7.4's full activity graph — `ValidateMetadata` → `{VerifyAssets, ComputeMetadata}` → `BuildOutline` → `{IndexSearch, WarmCache}` → `PromoteAndPublish` — with per-activity retry, failure handling that records a clean error message without compensation (nothing before `PromoteAndPublish` touches the live version), and `POST /courses/{id}/publish` now returning `202` with a workflow ID that `GET /courses/{id}/publish-status` polls. See ADR-0025 for the full implementation record, including a deliberate departure from a literal reading of this section: `IndexSearch` and `WarmCache`, both nominally M3-scoped, were pulled forward as real, working pieces (a real `course_search_index` upsert plus a live `GET /courses/search`; a real version-scoped Redis cache read through by `GET /courses/{id}`) rather than left as no-op stand-ins — the same audit logic ADR-0021 already used to justify pulling the relay and concurrent publish validation into M1. `InitAnalytics`, the seventh activity in §7.4's original diagram, isn't implemented as a separate step: the outbox relay's existing `analytics` handler already reaches the same end state from `PromoteAndPublish`'s own event, and a second synchronous write would just race it.
+**M2 is implemented: course publishing runs as a real Temporal workflow.** `PublishCourseWorkflow` (`services/publishing/publish`, originally `services/course/workflows`, ADR-0035) implements §7.4's graph — `ValidateMetadata` → `{VerifyAssets, ComputeMetadata}` → `BuildOutline` → `{IndexSearch, WarmCache}` → `PromoteAndPublish`, with `MarkPublishFailed` on the failure path — with per-activity attempts, failure handling that records a bounded error message without compensation (nothing before `PromoteAndPublish` touches the live version), and `POST /courses/{id}/publish` returning `202` with a workflow ID that `GET /courses/{id}/publish-status` polls. It was exercised against a live Temporal server by the end-to-end scenarios (E01, E12 in the matrix). See ADR-0025 for the implementation record, including a deliberate departure from a literal reading of this section: `IndexSearch` and `WarmCache`, nominally M3-scoped, were pulled forward as real working pieces (a real `course_search_index` upsert and `GET /courses/search`; a real version-scoped Redis cache read through by `GET /courses/{slug}`). `InitAnalytics` is not a separate step (§7.4).
 
-Updated concurrency-primitive scorecard against SmartCourse.md §7 / Tech Stack, in running production code (not test harnesses): `context.Context` ✅, goroutines ✅ (worker pool), channels ✅ (job dispatch), `sync.WaitGroup` ✅ (shutdown drain), `sync.Mutex` ✅ (in-flight claim set), `sync/atomic` ✅ (relay counters), `errgroup` ✅ (concurrent publish checks), bounded worker pools ✅, backpressure ✅ (channel-structural), retry ✅ (attempt tracking + give-up threshold), graceful shutdown ✅. **Still genuinely absent, honestly:** `sync.RWMutex` has no forced-fit use — the one candidate pattern RFC §10.3 names (a read-heavy/write-rare in-process config cache) doesn't exist as a real need yet, and adding one only to use the primitive would be exactly the anti-pattern ADR-0021 was written to avoid.
+**Concurrency primitives in running production code** (not test harnesses), against SmartCourse.md §7 / Tech Stack: `context.Context`; goroutines (relay pool, one per consumed partition); channels (semaphores for Kafka handler concurrency and the argon2 gate, shutdown signals; **not** a multi-stage fan-out/fan-in pipeline); `sync.WaitGroup` (relay and consumer drain); `sync.Mutex` (relay cool-down map); `sync/atomic` (counters); `sync.RWMutex` (the Kafka producer handle, Temporal observability settings and `publishing-worker` client state, added 2026-11-26, DR-016); `errgroup` (`VerifyAssets`); bounded worker pools; backpressure; retry with attempt tracking; graceful shutdown.
 
-**Not yet built, and not silently skipped — each is out of current scope for a stated reason:**
+**Built since, by area:**
 
-- Kafka, the audit-archiver and the Asynq pools — **built (Week 3, then split per service)**: the Kafka library (`libs/kafka`), the Protobuf contracts and registry codec (`libs/events`), the publisher and consumer runner (`libs/eventbus`) and the MongoDB store (`libs/mongostore`) are used by every service; the transport switch landed and the in-process mode was then removed (ADR-0029 superseded in part by ADR-0033). The audit-archiver runs in `audit-worker` (ADR-0034). The notification dispatcher and the Asynq pools run in `notification-worker`: the dispatcher's handlers write delivery rows, a sweeper is the single enqueue path, and delivery goes to a local SMTP sink (Mailpit), with no real mail provider by decision. There is no `cache-invalidator` consumer and no separate `search-indexer` consumer: ADR-0025 pulled real versions of the search index and a Redis cache layer forward as the `IndexSearch` and `WarmCache` activities of the publish workflow.
-- Certificates — **built (Week 3)**: `services/course/certificate` issues one certificate per completed enrollment from `progress.course_completed` (a relay handler, `UNIQUE(enrollment_id)`), with `GET /certificates`, `GET /certificates/{id}` (owner only) and the public `GET /certificates/verify/{code}`. An issued certificate is never revoked (§8.3, §8.4). It writes `progress.certificate_issued` in the same transaction (added 2026-11-24, DR-026; certificates issued before that have no event).
-- Event catalogue and the ninth analytics metric — **gap closed 2026-11-24 (DR-026)**: `progress.lesson_completed`, `progress.certificate_issued` and `course.publish_failed` are now written to the outbox (11 events in `libs/events`; `CourseCreated`, `CourseVersionCreated` and `CoursePublishRequested` are still not emitted and have no consumer in §4.6). The notification dispatcher mails the student on `certificate_issued` and the instructor on `publish_failed`; analytics mirrors `publish_failed` and `GET /analytics/issues` reports `workflow_issues` as a count of failed publishes since the event existed, so all 9 FR-5 metrics have a source (the failed-events half still needs MongoDB). Earlier certificates and publish failures are not backfilled. The audit-archiver does not yet write `audit_log` entries for the two new RFC "archive + audit" events.
-- Scheduled analytics reconciliation — **built (Week 3)**: `analytics.NewReconciler(...).Run` recomputes the snapshot, per-course stats and daily buckets from the mirrors and rebuilds the Most Popular Courses sorted set, run by `analytics-worker` every 60 s (`JOBS_ANALYTICS_RECONCILE_INTERVAL`); enrollment-counter reconciliation and stale-publish reconciliation run in `course-worker`. Search-index and cache reconciliation (ADR-0025's gap for `course_search_index` and the Redis cache) is **not** built.
-- Dead-letter store — **built (Week 3)**: an event whose consumer retries are spent is parked in MongoDB `failed_events` (§6.9) by the worker that ran it, and replayed through `audit-api` by republish to `retry.<consumer>` (ADR-0031, ADR-0034). Without `MONGO_URI` the event is logged in full and dropped, as before; that is the remaining gap.
-- OpenTelemetry/Prometheus/Grafana/Jaeger (M4) — trace context through the event envelope and per-service metrics and dashboards were added in Week 3 (ADR-0032); see `observability/README.md`. The M4 hardening items beyond that are not re-audited here.
-- `Idempotency-Key` header handling (§15.1) — implemented on the course-api `POST` routes by `libs/idempotency` (DR-023); the expired-key cleanup runs hourly in `course-worker` (`libs/jobs`, `course.idempotency_keys`). Identity routes are not covered. Duplicate-write protection elsewhere still comes from database constraints and the relay's `processed_events` check.
-- Asset upload (MinIO pre-signed URLs, §7.4/§11.7) — **built (Week 3)**: `POST /assets/upload-url` issues pre-signed PUT URLs scoped to the course, and `VerifyAssets` checks every lesson asset against object storage; `course-worker` (which runs the activities) attaches the same asset store.
+- **Kafka and the consumers** — the Kafka library (`libs/kafka`), the Protobuf contracts and registry codec (`libs/events`), the publisher and consumer runner (`libs/eventbus`) and the MongoDB store (`libs/mongostore`) are used by every service; six consumers run (§6.5). The `EVENT_TRANSPORT` switch landed and the in-process mode was then removed (ADR-0029 superseded in part by ADR-0033). The audit archiver runs in `audit-worker` (ADR-0034). There is no `cache-invalidator` and no separate `search-indexer` consumer (ADR-0025, DR-018).
+- **Notification** — `notification-worker`: the dispatcher's handlers write delivery rows, a sweeper is the single enqueue path, delivery goes to a local SMTP sink (Mailpit) with no real mail provider by decision, and per-service Asynq pools run it.
+- **Certificates** — `services/course/certificate` issues one certificate per completed enrollment from `progress.course_completed` (the `certificate-issuer` consumer, `UNIQUE(enrollment_id)`), with `GET /certificates`, `GET /certificates/{id}` (owner only) and the public `GET /certificates/verify/{code}`; it writes `progress.certificate_issued` in the same transaction. An issued certificate is never revoked (§8.3, §8.4).
+- **Event catalogue** — 11 events are written to the outbox and have messages in `libs/events` (§6.5); `CourseCreated`, `CourseVersionCreated` and `CoursePublishRequested` are not emitted. The audit archiver writes `audit_log` entries for the five audited types, including `course.publish_failed` and `progress.certificate_issued`.
+- **Scheduled reconciliation** — `analytics-worker` recomputes the analytics aggregates and rebuilds the popularity ranking every 60 s (`JOBS_ANALYTICS_RECONCILE_INTERVAL`); `course-worker` runs enrollment-counter and stale-publish reconciliation.
+- **Dead letters** — an event whose consumer retries are spent is parked in MongoDB `failed_events` by the worker that ran it and replayed through `audit-api` by republish to `retry.<consumer>` (ADR-0031, ADR-0034); a refused park holds the partition and raises an alert (§6.9). Without `MONGO_URI` the event is logged in full and dropped, which is the remaining gap.
+- **Observability (ADR-0032)** — trace context through the event envelope, 16 metric families, 10 alert rules and one dashboard (§12; `observability/README.md`).
+- **Idempotency-Key** — implemented on the course-api `POST` routes by `libs/idempotency` (DR-023); stored responses replay byte for byte (`course/000009`); expired keys are pruned hourly by `course-worker`. Identity routes are not covered.
+- **Asset upload** — `POST /assets/upload-url` issues pre-signed PUT URLs scoped to the course, and `VerifyAssets` checks every lesson asset against object storage.
+
+**Not built / not verified, each with its reason:**
+
+- Search-index and course-detail-cache reconciliation is built (2026-11-29, ADR-0025 amendment): not verified against the Compose stack, with two worker replicas or at scale; a drifted `enrollment_count` in the index row is deliberately not repaired, and with more than 200 published courses a wrong cache entry can survive several intervals.
+- **Not built (API):** the instructor roster, `GET /admin/audit` and `GET /admin/events` (§15); asset download URLs (§11.7); delivery of password-reset and email-verification mail, which is only logged (§5.3.1). No API route creates a new draft version of an already-published course (`PATCH` answers `409 no_draft`), so the blue-green swap of §7.2 for a second version is proven in the end-to-end tests with a draft created through SQL.
+- **Not built (data lifecycle):** user anonymisation and version pruning (§16, §20 D10).
+- **Not built (observability):** tail sampling (errors are exported as fragments, §12.2), Alertmanager, Prometheus business metrics, spans for outbound HTTP and object-store calls.
+- **Not verified:** any alert firing; a real MongoDB outage against a live Prometheus (the end-to-end scenarios stopped MongoDB and observed the behaviour, §13.4); a Redis wipe against a live stack with the workers watching the recovery (ADR-0013 amendment); behaviour on a multi-broker Kafka cluster or under load; a Confluent client reading the produced bytes (§6.8); a Temporal workflow span inside the publish request's trace.
+- **Accepted limitations (owner decision 2026-11-26, S-07 and S-09):** a suspended instructor's token reads their own course analytics until it expires and can write in a window of up to about 15 s after a Redis flush (§11.2).
+- **Unconfirmed with the supervisor:** DR-020, that one Go module per library package is acceptable in place of a single `libs/common`. The acceptance matrix records the owner's statement that it is addressed (row SR-3, `attested`); no reply is recorded in the repository.
+- **Unfinished documentation:** the onboarding guide and final documentation are not finished (acceptance matrix row DOC-2), and the final assessment that `docs/plans/week-3.md` says replaces `module-split-assessment.md` does not exist in `docs/plans`. §22 describes the intended onboarding path; `docs/for-the-devs/GETTING_STARTED.md` exists and was refreshed for the six-service topology on 2026-11-26.
 
 Bugs found and fixed *during* this build, kept here because they're the kind of thing worth knowing happened rather than quietly erasing from history: `EnrolledAt` was being sent as Go's zero-value time instead of deferring to the database's `DEFAULT now()` (GORM includes every non-pointer field in an INSERT regardless of whether the naming convention auto-populates it); `pq.StringArray`, not `[]string`, is required for GORM to serialize a Postgres `text[]` correctly; course creation's three-table transaction has a specific required order because of a two-way foreign key; and the course detail API was missing `lesson_key` entirely, which would have made the progress-completion endpoint uncallable by any real client. All four were caught by this project's own integration tests or an end-to-end smoke test, not by code review — which is itself a small piece of evidence for RFC §18.2's argument against mocking the database.
 
-**M0 — Foundations.** Repository layout, Compose profiles, config with fail-fast validation, structured logging, health endpoints, migration tooling, CI with lint and race detection. The complete schema, including outbox, `processed_events`, idempotency, and read-model tables. RFC, PRD, and initial ADRs.
+**M0 — Foundations.** Repository layout, Compose profiles, config with fail-fast validation, structured logging, health endpoints, migration tooling, CI with lint and race detection. The complete schema, including outbox, `processed_events`, idempotency, and read-model tables. RFC, PRD, and initial ADRs. *(Status 2026-11-29: built. The outbox, `processed_events` and idempotency tables were created in a shared `platform` schema and have since moved into each service's own schema, ADR-0033, §5.3.5.)*
 
-**M1 — Core services.** Identity with argon2id and refresh rotation. Course, module, and lesson CRUD with versioning. Enrollment with row locking, partial unique index, and outbox write. Progress. Catalogue with keyset pagination. Integration and concurrency tests. Publish endpoint exists and transitions state synchronously, with the Temporal seam marked.
+**M1 — Core services.** Identity with argon2id and refresh rotation. Course, module, and lesson CRUD with versioning. Enrollment with row locking, partial unique index, and outbox write. Progress. Catalogue with keyset pagination. Integration and concurrency tests. Publish endpoint exists and transitions state synchronously, with the Temporal seam marked. *(Status 2026-11-29: built; the synchronous publish was replaced by the M2 workflow, and `certificate` was added in M3.)*
 
-**M2 — Workflows.** Temporal publishing workflow, activities running concurrently where the graph allows, blue-green version promotion, failure handling, workflow tests, publish-status endpoint.
+**M2 — Workflows.** *(Status 2026-11-29: built, with the workflow in `publishing-worker` and the activities in `course-worker`, ADR-0035; no API route yet creates a second draft of a published course, §21.0.)* Temporal publishing workflow, activities running concurrently where the graph allows, blue-green version promotion, failure handling, workflow tests, publish-status endpoint.
 
-**M3 — Events.** *(Status 2026-11-26: built in Week 3, except that the search indexer and cache invalidator stay inside the publish workflow, DR-018; §21.0 lists what is built.)* Protobuf schemas and registry. Outbox relay. Kafka topics and consumers: search indexer, analytics aggregator, notification dispatcher, audit archiver, cache invalidator. Asynq pools, scheduled reconciliation, dead-letter handling. Certificates.
+**M3 — Events.** *(Status 2026-11-29: built in Week 3 and then split per service, except that the search indexer and cache invalidator stay inside the publish workflow, DR-018, and search and cache reconciliation was added on 2026-11-29; §21.0 lists what is built.)* Protobuf schemas and registry. Outbox relay (one publish-only relay per producing service). Kafka topics and consumers: search indexer, analytics aggregator, notification dispatcher, audit archiver, cache invalidator. Asynq pools, scheduled reconciliation, dead-letter handling. Certificates.
 
-**M4 — Observability and hardening.** *(Status 2026-11-26: tracing, metrics, dashboards, rate limiting and the admin and audit endpoints are built; the onboarding guide and final documentation are not finished, see the acceptance matrix; §21.0 lists what is built.)* OpenTelemetry with trace context through the event envelope. Prometheus metrics, Grafana dashboards as code, Jaeger. Rate limiting. Admin and audit endpoints. Onboarding guide and final documentation.
+**M4 — Observability and hardening.** *(Status 2026-11-29: tracing, metrics, dashboards, alert rules, rate limiting and the failed-event admin endpoints are built; the audit-log and event-archive listing endpoints, tail sampling and Alertmanager are not built; the onboarding guide and final documentation are not finished, see the acceptance matrix; §21.0 lists what is built and what is not verified.)* OpenTelemetry with trace context through the event envelope. Prometheus metrics, Grafana dashboards as code, Jaeger. Rate limiting. Admin and audit endpoints. Onboarding guide and final documentation.
 
 ### 21.1 Mapping to the assignment's weekly checkpoints
 
@@ -1793,7 +1905,7 @@ The Execution Guidelines define three weekly review milestones. They are mapped 
 |---|---|---|---|
 | 1 | System design, user and course CRUD, roles | M0 + M1 | Full schema including outbox, idempotency and read models; RFC, PRD, ADRs; concurrency tests |
 | 2 | Enrollment, publishing workflow, content structure | M2 (M1 enrollment already complete) | Blue-green versioning; `lesson_key` progress durability |
-| 3 | Kafka events, background workers, analytics, observability | M3 + M4 | Audit and event archive; dead-letter handling and replay; trace context through the event envelope |
+| 3 | Kafka events, background workers, analytics, observability | M3 + M4 | Audit and event archive; dead-letter handling and replay; trace context through the event envelope; the Week 2 review's split into six independent services (ADR-0033 to ADR-0035) |
 
 Two deliberate departures from the weekly scope. **The complete schema is created in Week 1**, not grown weekly — the outbox, `processed_events`, idempotency keys and `lesson_key` are not features to add later, and retrofitting them means touching every write path already built. **Enrollment is implemented in Week 1** alongside course CRUD, because it is the path where the transactional and idempotency decisions are proven; deferring it would defer the evidence that the design works.
 
@@ -1807,7 +1919,7 @@ Written for an engineer competent in another language and new to Go, or new to t
 
 ### 22.1 Day one — run it
 
-`make dev-core && make migrate-up && make seed && make run-identity-api` (plus `run-course-api` and `run-analytics-api` in their own terminals, or just let `make dev-core` run all three containerized), then open **http://localhost:8089** (Swagger UI, reading `api/openapi.yaml` live — also started by `make dev-core`) and make a request. A handful of containers, not twelve (§17.1). Nothing is understood before something runs.
+`make stack-up` (it migrates before it starts the services; set `IDENTITY_ADMIN_EMAIL` and `IDENTITY_ADMIN_PASSWORD` first if it should create the first admin), then `make seed`, then open **http://localhost:8089** (Swagger UI, reading `api/openapi.yaml` live) and make a request against `identity-api` (8090), `course-api` (8091), `analytics-api` (8092) or `audit-api` (8093). Course publishing needs the `workflow` profile (`make dev-workflow`, §17.1). The `core` profile is about twenty containers and was measured on an 8 GB Docker VM (`docs/guides/local-stack.md`); a single service can be run natively with `make run-<binary>` against the infrastructure containers. Nothing is understood before something runs.
 
 ### 22.2 Go for experienced engineers
 
@@ -1825,11 +1937,12 @@ Recommended: A Tour of Go, then Effective Go's sections on errors and concurrenc
 ### 22.3 Reading order
 
 1. `docs/rfc/` §3 (consistency model) and §4 (architecture) — the two sections everything else derives from
-2. `migrations/` in order — the schema is the domain model, and the constraints encode the rules
+2. `migrations/` in order, one directory per service schema — the schema is the domain model, and the constraints encode the rules
 3. `api/openapi.yaml` — the contract
 4. `services/course/enrollment/` end to end — the clearest illustration of the transaction, the outbox write, and the sync/async boundary in one small module
-5. `libs/outbox/` — why events cannot be lost
-6. `docs/adr/` — why things are as they are, in chronological order
+5. `libs/outbox/`, `libs/relay/` and `libs/eventbus/` — why events cannot be lost, and how they travel
+6. `docs/plans/microservices-split.md` — how the services divide, and the one rule that keeps dual writes out
+7. `docs/adr/` — why things are as they are, in chronological order
 
 ### 22.4 Concepts worth understanding before changing anything
 
@@ -1847,7 +1960,7 @@ Ordered by how much of the system they require understanding: add a filter to th
 
 ### 22.6 Working agreements
 
-Every non-trivial decision gets an ADR. Every schema change is a migration with a down path. Every new event schema passes the compatibility check. Every concurrent path has a concurrency test. Boundaries are enforced by `depguard` — if it fails, the dependency is wrong, not the linter.
+Every non-trivial decision gets an ADR. Every schema change is a migration with a down path. Every new event schema passes the compatibility check. Every concurrent path has a concurrency test. Boundaries are enforced by the module graph, the link-graph guard and `depguard` inside `services/course` — if one fails, the dependency is wrong, not the guard.
 
 ---
 
@@ -1861,15 +1974,18 @@ Every non-trivial decision gets an ADR. Every schema change is a migration with 
 | Blue-green (content) | Building a new version alongside the live one and swapping atomically |
 | CQRS | Separating the write model from read models optimised for querying |
 | Dead letter | Where a message goes after exhausting retries, for inspection and replay |
-| Durable execution | Workflow state persisted so it survives process death mid-sequence (Temporal) |
 | Dual write | Writing to two systems without a shared transaction. The defect the outbox prevents |
+| Durable execution | Workflow state persisted so it survives process death mid-sequence (Temporal) |
 | Eventual consistency | A derived view that converges on the source of truth after a delay |
 | Head-of-line blocking | One stuck item preventing progress on everything behind it |
 | Idempotency | An operation that can be applied repeatedly with the same result |
 | Keyset pagination | Paging by a sort-key cursor rather than an offset. Constant cost at any depth |
+| Mirror table | A service's own event-fed copy of the few fields it needs from another service's data, so it never queries across a schema boundary (for example `course.instructor_mirror`) |
 | Outbox | A table written in the same transaction as a state change, relayed to a broker |
+| Park | To record an event a consumer has given up on in MongoDB `failed_events`, so it can be inspected and replayed (the dead-letter store) |
 | Read model | A denormalised projection built for a specific query |
 | Replay | Reprocessing historical events to rebuild a read model |
+| Retry topic | `retry.<consumer>`: the Kafka topic a consumer group also reads, where a replayed event is republished |
 | Saga | A multi-step process with compensating actions instead of a distributed transaction |
 | System of record | The authoritative store. Here, PostgreSQL |
 
@@ -1881,10 +1997,10 @@ ADRs record decisions as point-in-time events with their context intact. This RF
 
 | ADR | Title | Section |
 |---|---|---|
-| 0001 | Modular monolith over microservices | §4.1 |
+| 0001 | Modular monolith over microservices (single-`go.mod` aspect superseded by 0026; one-deployable shape superseded in practice by 0033, six services) | §4.1, §19.1 |
 | 0002 | PostgreSQL as the single system of record | §5.1 |
 | 0003 | Course content in PostgreSQL with JSONB, not MongoDB | §5.5 |
-| 0004 | MongoDB for event archive and audit only | §5.4, §19.9 |
+| 0004 | MongoDB for event archive and audit only (read-path amendment 2026-11-27) | §3.4, §5.1, §5.4, §19.9 |
 | 0005 | UUIDv7 for primary keys | §5.2 |
 | 0006 | Transactional outbox for event publication | §6.2 |
 | 0007 | Topic per aggregate; partition by aggregate ID | §6.5 |
@@ -1893,7 +2009,7 @@ ADRs record decisions as point-in-time events with their context intact. This RF
 | 0010 | Immutable course versions with blue-green promotion | §7.2 |
 | 0011 | `lesson_key` stable across versions | §5.3.3 |
 | 0012 | Row-level locking for enrollment limits | §8.1 |
-| 0013 | Asynq over RabbitMQ | §19.3 |
+| 0013 | Asynq over RabbitMQ (Redis-wipe amendment 2026-11-27) | §5.7, §6.7, §19.3 |
 | 0014 | Kafka to Asynq handoff for notifications only | §6.7 |
 | 0015 | JWT with rotating refresh tokens | §11.2 |
 | 0016 | PostgreSQL full-text search over a dedicated engine | §19.2 |
@@ -1902,20 +2018,20 @@ ADRs record decisions as point-in-time events with their context intact. This RF
 | 0019 | MinIO for learning-asset object storage | §2.3 (A1), §4.7 |
 | 0020 | GCRA rate limiting over fixed-window counters | §5.7, §11.3 |
 | 0021 | In-process outbox relay with a worker pool, ahead of Kafka (superseded in part by 0033) | §6.3, §21.0 |
-| 0022 | Separate API and worker binaries, one shared codebase and database | §4.2 |
+| 0022 | Separate API and worker binaries, one shared codebase and database (extended by 0026 and 0033) | §4.2 |
 | 0023 | Split cmd/api into identity-api, course-api, analytics-api | §4.2 |
 | 0024 | Schema-per-service within one shared database (the `platform` schema superseded by 0033) | §5.3 |
-| 0025 | Course publishing as a Temporal workflow (M2) | §7.4 |
+| 0025 | Course publishing as a Temporal workflow (M2) | §5.6, §7.4 |
 | 0026 | One Go module per service and per shared library | §4.1, §4.2, §4.4 |
 | 0027 | The relay holds each row's claim through handling | §6.3 |
 | 0028 | Publish claims the version before starting the workflow | §7.5 |
 | 0029 | Two event transports behind one seam: in-process and Kafka (superseded in part by 0033: Kafka only) | §6.2, §6.3 |
 | 0030 | Event contracts: Protobuf, generated code, and client library selection | §6.4, §6.8 |
-| 0031 | MongoDB archive, dead-letter parking, and replay | §5.4, §6.9 |
+| 0031 | MongoDB archive, dead-letter parking, and replay (held-park amendment 2026-11-27) | §5.4, §6.9 |
 | 0032 | Observability in Week 3: trace context through the event envelope | §12 |
-| 0033 | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | §4.2, §4.4, §5.3.5, §6 |
+| 0033 | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | §4.1, §4.2, §4.4, §5.3.5, §6 |
 | 0034 | The audit service: archive, dead-letter store, and replay as republish | §6.9 |
-| 0035 | The publishing service: workflows and activities on separate task queues | §7.6 |
+| 0035 | The publishing service: workflows and activities on separate task queues | §7.4, §7.6 |
 
 ---
 
@@ -1933,9 +2049,9 @@ Maps each requirement in the commissioning brief to the section addressing it. T
 | FR-2 Publishing workflow | §7 |
 | — Metadata validation | §7.4 |
 | — Asset verification | §7.4, §11.7 |
-| — Search index update | §5.3.6, §6.5 |
+| — Search index update | §5.3.6, §7.4 |
 | — Cache refresh | §5.6, §7.4 |
-| — Analytics initialisation | §7.4 |
+| — Analytics initialisation | §7.4, §9.2 (the analytics consumer creates the row from `course.course_published`) |
 | — Mark Ready on completion | §7.2, §7.4 |
 | — Partial failures do not corrupt | §7.2, §7.4 |
 | FR-3 Enrollment workflow | §8.1 |

@@ -23,7 +23,8 @@ func TestLoad_AsynqAndJobs_Defaults(t *testing.T) {
 		t.Errorf("OutboxRetention = %v, want 7 days", j.OutboxRetention)
 	}
 	if j.ReconcilePublishesInterval != time.Minute || j.AnalyticsReconcileInterval != time.Minute ||
-		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.OutboxPruneInterval != time.Hour {
+		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.OutboxPruneInterval != time.Hour ||
+		j.RepairDerivedInterval != 15*time.Minute {
 		t.Errorf("interval defaults = %+v", j)
 	}
 }
@@ -66,6 +67,8 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"JOBS_ENROLLMENT_COUNT_INTERVAL", "90m"},
 		{"JOBS_IDEMPOTENCY_PRUNE_INTERVAL", "5h"},
 		{"JOBS_OUTBOX_PRUNE_INTERVAL", "48h"},
+		{"JOBS_REPAIR_DERIVED_INTERVAL", "45m"},
+		{"JOBS_REPAIR_DERIVED_INTERVAL", "30s"},
 	}
 	for _, c := range cases {
 		t.Run(c.key+"="+c.val, func(t *testing.T) {

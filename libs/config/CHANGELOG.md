@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Added `Config.Jobs.RepairDerivedInterval` (`JOBS_REPAIR_DERIVED_INTERVAL`, default `15m`): the tick of course-worker's search-index and cache repair job (ADR-0025 amendment). Same rule as the other intervals (whole minutes dividing 60, or whole hours dividing 24); a bad value fails `Load` in every binary. Additive. Tests: `TestLoad_AsynqAndJobs_Defaults`, `TestLoad_AsynqAndJobs_Rejects`.
+
 - Added `Requirements.Relay`. The startup check that `POSTGRES_MAX_OPEN_CONNS` is at least 2 x `RELAY_WORKERS` now applies only to a binary that runs a relay (`Load`/`AllRequirements`, identity-worker, course-worker). Before, every binary with Postgres was held to it, so a small pool on an API or the identity-admin CLI was rejected for a relay it does not run. Test: `TestLoadWith_NoRelay_SmallPoolIsAccepted`.
 
 - README and comments: stale `services/worker`, shared-worker and API-port `/metrics` statements corrected for the split (per-service `search_path` and role, `METRICS_HTTP_ADDR` is every binary's internal listener, Temporal users, `LoadWith(Requirements{})` for publishing-worker). No code change.

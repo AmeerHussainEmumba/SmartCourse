@@ -465,7 +465,7 @@ If the per-package library split proves to be overhead without a second owner, c
 
 ### Update 2026-11-26 — module counts and the worker's imports
 
-The counts in this entry are historical (13 library modules, 19 `go.mod` files, `identity-api` at 388 packages). The repository now has 33 Go modules: six services, 23 libraries (`libs/*`, including `libs/eventbus`, `libs/runtime` and `libs/contracts/publishing`), `test/e2e`, `tools/seed` and `tools/guardcheck`. The "not yet confirmed" point about the worker importing the `course` and `analytics` handler packages is moot: `services/worker` was deleted, and no service imports another service (ADR-0033; `scripts/check-module-graph.sh` enforces it). The seed tool now drives the HTTP APIs and requires no service module.
+The counts in this entry are historical (13 library modules, 19 `go.mod` files, `identity-api` at 388 packages). The repository now has 33 Go modules: six services, 24 libraries (`libs/*`, including `libs/eventbus`, `libs/runtime` and `libs/contracts/publishing`), `test/e2e`, `tools/seed` and `tools/guardcheck`. The "not yet confirmed" point about the worker importing the `course` and `analytics` handler packages is moot: `services/worker` was deleted, and no service imports another service (ADR-0033; `scripts/check-module-graph.sh` enforces it). The seed tool now drives the HTTP APIs and requires no service module.
 
 ---
 
@@ -531,7 +531,7 @@ RFC §15.1 says the header is "honoured on all non-idempotent writes" and §8.1 
 | Stored responses | Only 2xx responses with a JSON body up to 1 MiB. A 4xx, a 5xx, a panic or a larger response releases the key, so the retry runs again as it would without a key |
 | Same key, different request | 422 `idempotency_key_reused` (the RFC's "rejected as a client error"). The comparison covers method, path, query and body |
 | Retry while the first request runs | 409 `idempotency_request_in_progress` with `Retry-After: 1` |
-| Replay | Stored status and body, with `Idempotent-Replayed: true`. The body is kept as JSONB, so key order and whitespace may differ from the first response |
+| Replay | Stored status and body, with `Idempotent-Replayed: true`. The body is kept byte-for-byte (`response_raw`, migration `course/000009`, 2026-11-26), so a replay is identical to the first response; the original text of this row said JSONB |
 | Scope and lifetime | Per authenticated user and route pattern; 24 hours (RFC §15.2). An `in_progress` row older than 3 minutes is treated as abandoned and can be claimed |
 | Cleanup | `PruneExpired` exists; the scheduled job that calls it belongs to the worker wiring (Phase 5) and is not scheduled yet. *Update 2026-11-26: it is scheduled hourly by `course-worker`, over `course.idempotency_keys` (the table moved from `platform` to the `course` schema, ADR-0033).* |
 
