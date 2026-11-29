@@ -1,0 +1,90 @@
+# Week 3 final assessment
+
+**Date:** 2026-11-29 · **Branch:** `week3/microservices` / `week3/start-now` (PR #20) · **Source:** `docs/plans/week-3-acceptance-matrix.md` (122 rows). Every count below is read from that file's Status column; each rating has an evidence entry in its row.
+
+This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026-11-17 point-in-time record. This document re-rates the project against the baseline, the Execution Guidelines and the supervisor's reviews as of the date above. It is a draft for the project owner to confirm; ratings are the author's reading of the matrix evidence, not an audit by a third party.
+
+## Result
+
+| Rating | Meaning | Rows |
+|---|---|---|
+| Met | `proven` or `proven (existing)`: a command or test was run and passed, with the evidence in the row | 96 |
+| Partial | part of the proof ran; the row says which part is missing | 17 |
+| Attested | the project owner states it is addressed; the evidence is not in the repository | 5 |
+| Pending | not run | 3 |
+| Not built | deliberately or otherwise not built | 1 |
+| Total | | 122 |
+
+Met includes 90 `proven` and 6 `proven (existing)`. "Met" means the check passed when it was run (mostly 2026-11-26 on commits f7e9927 and fdac50c, and 2026-11-29 for the repair job); it is not a statement about later commits.
+
+By section of the matrix:
+
+| Section | Met | Partial | Attested | Pending | Not built |
+|---|---|---|---|---|---|
+| 1. Execution Guidelines, Week 3 deliverables | 3 | 0 | 0 | 0 | 0 |
+| 2. Execution Guidelines, Weeks 1 and 2 | 7 | 1 | 0 | 0 | 0 |
+| 3. Execution Guidelines, general asks | 3 | 2 | 1 | 1 | 0 |
+| 4. Baseline functional and non-functional rows | 27 | 4 | 0 | 1 | 1 |
+| 5. Baseline tech stack | 7 | 1 | 0 | 0 | 0 |
+| 6. Supervisor reviews and assessment section C | 8 | 0 | 4 | 0 | 0 |
+| 7. ADR commitments Week 3 closes | 10 | 4 | 0 | 0 | 0 |
+| 8. Phase 1 rough edges | 5 | 4 | 0 | 1 | 0 |
+| 9. Cross-cutting sweep and documentation | 12 | 1 | 0 | 0 | 0 |
+| 10. End-to-end scenarios E01 to E14 | 14 | 0 | 0 | 0 | 0 |
+
+(Section 3 shows EG-G-6 as Partial; section 9 now counts DOC-3 as Met.)
+
+## What the evidence supports
+
+- The Week 3 deliverables (event-driven flows, analytics pipeline, monitoring and tracing) are met: E01 to E14 passed in one full `make test-e2e` run on commit fdac50c (773 s, 14 PASS, 0 FAIL), and the live checks of `scripts/verify-deliverables.sh` passed against a cold-start stack on f7e9927.
+- The platform is six services, eleven binaries, 33 Go modules, with per-service schema, outbox, idempotency tables and Postgres role. Guards enforce the module and link graph. Lint (0 issues in 33 modules) and `govulncheck` (none found) were clean on f7e9927.
+- The search-index and cache repair job (AD-4, added 2026-11-29) is met, verified with testcontainers only.
+
+## Partial rows and what is missing
+
+- **EG-W1-2:** migrations up, down and up again passed on a throwaway Postgres; the `db-roles` step of `make migrate-up` was not run (no host `psql`).
+- **EG-G-3, B-OUT:** documentation reads fine but needs a reading judgement; the PRD does not itself mark M3 and M4 status and defers it to RFC section 21.
+- **EG-G-6:** a defence brief, demo scripts and a question bank exist outside the repository by the owner's decision; the demo has not been rehearsed on a live stack.
+- **B-2.2, P1-2:** asset verification is proven by tests; the live uploaded-asset publish was not run.
+- **B-2.4:** no test asserts the Redis key after a publish.
+- **B-6.2:** no flow was run on the live stack to see one log line carrying trace, span and event ids.
+- **TS-ASYNQ:** Asynq processes real jobs on the live stack; the 6:3:1 weighting is not what production runs (one server per queue, pools 10/5/3).
+- **AD-10, AD-11, AD-12:** the ADRs are `Accepted`; their test conditions are still recorded as pending.
+- **AD-14, P1-3:** idempotent replay is exercised by E09, E10 and E14; the ten-concurrent-requests-on-one-key case and the compose-stack check were not run.
+- **P1-8:** 19 stray agent branches were removed; 18 remain pending the owner's decision.
+- **P1-9:** a green CI run exists on PR #20, but every E2E job was skipped because the PR base is not main, and its head is not the current head.
+- **X-6-ENV:** starting each binary with each required variable unset was not done.
+
+## Attested (owner's statement, no evidence in the repository)
+
+SR-3 (one module per library; the supervisor's reply on DR-020), SR-7 (Week 2 minor fixes), SR-9 (review comments on PRs #12 to #18), SR-10 (review-exposed work ordering), EG-G-4 (reviewable history). A reviewer cannot re-run these; the owner holds the evidence.
+
+## Pending (not run)
+
+EG-G-2 (README quick start from a clean clone), P1-7 (`make seed` from a clean checkout), B-T2 (waits on TS-ASYNQ being fully proven).
+
+## Not built
+
+- **B-7.4:** fan-out/fan-in in the audit archiver or reconciliation batch. The baseline asks for channel pipelines "where appropriate"; this was a suggestion, and the owner decided on 2026-11-29 not to build it. The one production use of the pattern is `errgroup` asset verification in `services/course/course`.
+
+## Known product gaps (found while revising the RFC; not matrix rows)
+
+- Password-reset and email-verification mail is only logged; no real mail provider is integrated.
+- An Asynq job that exhausts its retries is logged and archived by Asynq; it is not recorded in `failed_events`.
+- No API route creates a new draft of a published course.
+- No asset download route, roster endpoint, `/admin/audit` or `/admin/events`.
+- The relay claims one row at a time.
+- A refused dead-letter park holds its partition (decision recorded in the ADR-0031 amendment); a real MongoDB outage has not been run against live Prometheus.
+
+## What was not verified
+
+- Most ratings come from the runs of 2026-11-26 (commits f7e9927 and fdac50c). Later commits changed code (the repair job, comments, scripts); the full E2E tier and the module suites were not re-run on the final head.
+- The CI paths that run only on main (the `skip-e2e` gate, E2E on PRs into main, the adversarial job on pushes to main) have never run on a runner; the non-owner label case needs a second account.
+- No load or throughput test exists; performance targets in the RFC are design targets.
+- Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.
+- Real behaviour with two replicas of any worker, and production deployment (Kubernetes, TLS, secrets manager, Alertmanager), were not built or tested.
+- The figures in `docs/plans/week-3-rework-analysis.md` are approximate.
+
+## Deploy note
+
+Run migration `course/000009` before deploying the new course binaries (idempotency responses are stored byte-for-byte).
