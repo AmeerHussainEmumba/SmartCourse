@@ -73,7 +73,7 @@ The distinction matters when something changes. Six months from now, a contribut
 
 ## ADR-0001 — Modular monolith over microservices
 
-**Status:** Accepted (single-`go.mod` aspect superseded in part by ADR-0026) · **Date:** 2026-09-24 · **RFC:** §4.1
+**Status:** Accepted (single-`go.mod` aspect superseded in part by ADR-0026; the single-deployable shape superseded in part by ADR-0033) · **Date:** 2026-09-24 · **RFC:** §4.1
 
 ### Context
 
@@ -1453,7 +1453,7 @@ If instrumentation overhead shows up in the latency targets (RFC §13.1), lower 
 - **Errors-always-sampled is only partly achievable.** The SDK cannot decide to keep a trace from a later error. The implementation records every span and exports a span that ends in error even when its trace was not sampled, so an unsampled failing request shows in Jaeger as a **fragment** (the failed span, not its siblings). Whole-trace capture needs tail sampling in a collector, which is not built. Say this plainly in the defense.
 - **Link-graph cost:** any binary that imports the module links gRPC (66 packages) and protobuf through the OTLP exporter. Wiring telemetry into identity-api and analytics-api will change their package counts; the budget in `scripts/check-link-graph.sh` must be extended deliberately when that happens, not silently.
 - **Metric names** are fixed (they are what the Prometheus alert rules and Grafana dashboard query): `http_requests_total{route,method,status}`, `http_request_duration_seconds{route,method}`, `outbox_backlog`, `outbox_oldest_unpublished_seconds`, `kafka_consumer_lag{group,topic}`, `asynq_queue_depth{queue}`, `asynq_retry_count{queue}`, `dead_letter_total{consumer}`, `workflow_started_total`, `workflow_completed_total`, `workflow_failed_total`, `db_connections_in_use`, `db_connections_max`, `event_processed_total{consumer,outcome}`. HTTP metrics label by route template, with a constant for unmatched routes; a test fires 20,000 distinct paths and expects a small constant number of series.
-- **Provisioning (`observability/`):** Prometheus v3.16.0, Grafana 13.3.1, Jaeger all-in-one 1.76.0, Mailpit v1.34.0; eight alert rules and one 12-panel dashboard. The alert thresholds are **development placeholders**, not tuned values. The worker's metrics port (9100 in `prometheus.yml`) is an **assumption** that must match what the worker serves once instrumented. `asynq_retry_count` is treated as a gauge.
+- **Provisioning (`observability/`):** Prometheus v3.16.0, Grafana 13.3.1, Jaeger all-in-one 1.76.0, Mailpit v1.34.0; eight alert rules and one 12-panel dashboard at the time (2026-11-25; there are now ten rules and the dashboard JSON has 13 panels). The alert thresholds are **development placeholders**, not tuned values. The worker's metrics port (9100 in `prometheus.yml`) is an **assumption** that must match what the worker serves once instrumented. `asynq_retry_count` is treated as a gauge.
 - Not verified: a trace through real Jaeger, the app scrape targets coming up, the dashboard rendering with data.
 
 ### Implementation notes (2026-11-24, Phase 7 instrumentation: HTTP, DB, Redis, Temporal, Asynq, metrics)
