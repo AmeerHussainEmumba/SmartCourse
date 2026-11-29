@@ -45,7 +45,17 @@ func TestEnsure_CreatesIdempotentlyAndNeverAlters(t *testing.T) {
 	if err := topics.Ensure(ctx, env.Brokers); err != nil {
 		t.Fatalf("first Ensure: %v", err)
 	}
-	got := partitions(t, env.Brokers)
+	// A freshly created topic can take a moment to appear in metadata on a slow
+	// broker (a CI runner), so wait for all of them instead of listing once.
+	var got map[string]int
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got = partitions(t, env.Brokers)
+		if len(got) == len(topics.Provisioned()) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
 	if len(got) != len(topics.Provisioned()) {
 		t.Fatalf("after Ensure the broker has %v, want all of %v", got, topics.ProvisionedNames())
 	}
