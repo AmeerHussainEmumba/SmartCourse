@@ -47,7 +47,7 @@ func field(v reflect.Value, names ...string) reflect.Value {
 // be given to it (identity consumes nothing), so it can never run another
 // service's code.
 func TestBuildRelay_IsPublishOnly(t *testing.T) {
-	rl := buildRelay(nil, testConfig("x"), nopPublisher{}, false)
+	rl := buildRelay(nil, testConfig("x"), nopPublisher{}, nil, false)
 	if field(reflect.ValueOf(rl), "publisher").IsNil() {
 		t.Fatal("identity relay has no publisher")
 	}
@@ -57,7 +57,7 @@ func TestBuildRelay_IsPublishOnly(t *testing.T) {
 func TestBuildRelay_UsesConfiguredWorkerCount(t *testing.T) {
 	cfg := testConfig("x")
 	cfg.Relay.Workers = 7
-	rl := buildRelay(nil, cfg, nopPublisher{}, false)
+	rl := buildRelay(nil, cfg, nopPublisher{}, nil, false)
 	if got := field(reflect.ValueOf(rl), "workerCount").Int(); got != 7 {
 		t.Fatalf("relay workerCount = %d, want 7", got)
 	}

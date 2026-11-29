@@ -4,7 +4,8 @@
 // others:
 //
 //   - relay: publishes identity.outbox to Kafka (libs/relay with a publisher
-//     and no handlers: identity consumes nothing);
+//     and no handlers: identity consumes nothing); a row it gives up on is
+//     parked in MongoDB failed_events when MONGO_URI is set (ADR-0031);
 //   - token-version-reseeder: repairs the `user:tv:<id>` Redis keys after a
 //     Redis flush (F-38); it used to run inside identity-api;
 //   - jobs: the Asynq scheduler and servers running housekeeping (PruneOutbox).
@@ -25,7 +26,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It publishes identity.outbox to Kafka and runs the token-version re-seeder and jobs; it signs no token and hashes no password.
+// the variables of any other group. It publishes identity.outbox to Kafka and runs the token-version re-seeder and jobs; it signs no token and hashes no password; MONGO_URI stays optional (dead-letter parking).
 var requirements = config.Requirements{Postgres: true, Redis: true, Kafka: true, Relay: true}
 
 // loadConfig is the runtime's configuration loader for this binary.

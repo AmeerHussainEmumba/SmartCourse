@@ -8,8 +8,8 @@ This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026
 
 | Rating | Meaning | Rows |
 |---|---|---|
-| Met | `proven` or `proven (existing)`: a command or test was run and passed, with the evidence in the row | 102 |
-| Partial | part of the proof ran; the row says which part is missing | 12 |
+| Met | `proven` or `proven (existing)`: a command or test was run and passed, with the evidence in the row | 105 |
+| Partial | part of the proof ran; the row says which part is missing | 9 |
 | Attested | the project owner states it is addressed; the evidence is not in the repository | 5 |
 | Pending | not run | 2 |
 | Not built | deliberately or otherwise not built | 1 |
@@ -24,22 +24,22 @@ By section of the matrix:
 | 1. Execution Guidelines, Week 3 deliverables | 3 | 0 | 0 | 0 | 0 |
 | 2. Execution Guidelines, Weeks 1 and 2 | 7 | 1 | 0 | 0 | 0 |
 | 3. Execution Guidelines, general asks | 4 | 1 | 1 | 1 | 0 |
-| 4. Baseline functional and non-functional rows | 29 | 3 | 0 | 0 | 1 |
+| 4. Baseline functional and non-functional rows | 30 | 2 | 0 | 0 | 1 |
 | 5. Baseline tech stack | 8 | 0 | 0 | 0 | 0 |
 | 6. Supervisor reviews and assessment section C | 8 | 0 | 4 | 0 | 0 |
-| 7. ADR commitments Week 3 closes | 12 | 2 | 0 | 0 | 0 |
-| 8. Phase 1 rough edges | 5 | 4 | 0 | 1 | 0 |
+| 7. ADR commitments Week 3 closes | 13 | 1 | 0 | 0 | 0 |
+| 8. Phase 1 rough edges | 6 | 3 | 0 | 1 | 0 |
 | 9. Cross-cutting sweep and documentation | 12 | 1 | 0 | 0 | 0 |
 | 10. End-to-end scenarios E01 to E14 | 14 | 0 | 0 | 0 | 0 |
 
 (Section 3 shows EG-G-6 as Partial; section 9 counts DOC-3 as Met.)
 
-Changes after the first version of this document, 2026-11-29 (documentation batch; commands and evidence are in the rows): AD-10, AD-12, EG-G-3, B-OUT, TS-ASYNQ and B-T2 `partial` or `pending` to `proven`; AD-11 stays `partial` because the identity relay's give-up path is not parked (ADR-0031 amendment). Counts before this batch: 96 Met, 17 Partial, 3 Pending.
+Changes after the first version of this document, 2026-11-29 (documentation batch; commands and evidence are in the rows): AD-10, AD-12, EG-G-3, B-OUT, TS-ASYNQ and B-T2 `partial` or `pending` to `proven`; AD-11 stayed `partial` then because the identity relay's give-up path was not parked (ADR-0031 amendment). Counts before this batch: 96 Met, 17 Partial, 3 Pending. A later batch the same day (identity dead-letter sink, B-2.4 cache-key test, X-6-ENV script) moved AD-11, B-2.4 and X-6-ENV to `proven`: 105 Met, 9 Partial, 5 Attested, 2 Pending, 1 Not built.
 
 ## What the evidence supports
 
 - The Week 3 deliverables (event-driven flows, analytics pipeline, monitoring and tracing) are met: E01 to E14 passed in one full `make test-e2e` run on commit fdac50c (773 s, 14 PASS, 0 FAIL), and the live checks of `scripts/verify-deliverables.sh` passed against a cold-start stack on f7e9927.
-- The platform is six services, eleven binaries, 33 Go modules, with per-service schema, outbox, idempotency tables and Postgres role. Guards enforce the module and link graph. Lint (0 issues in 33 modules) and `govulncheck` (none found) were clean on f7e9927.
+- The platform is six services, eleven binaries, 33 Go modules, with per-service schema, outbox, idempotency tables and Postgres role. Guards enforce the module and link graph. Lint (0 issues in 33 modules) and `govulncheck` (none found with the Go 1.26.11 toolchain) were clean again on 2026-11-29.
 - The search-index and cache repair job (AD-4, added 2026-11-29) is met, verified with testcontainers only.
 - TS-ASYNQ is met against its corrected expected result: production runs one Asynq server per queue (pools 10/5/3), not 6:3:1 weights; jobs run on `critical` and `low`, and no job uses `default`.
 
@@ -48,13 +48,10 @@ Changes after the first version of this document, 2026-11-29 (documentation batc
 - **EG-W1-2:** migrations up, down and up again passed on a throwaway Postgres; the `db-roles` step of `make migrate-up` was not run (no host `psql`).
 - **EG-G-6:** a defence brief, demo scripts and a question bank exist outside the repository by the owner's decision; the demo has not been rehearsed on a live stack.
 - **B-2.2, P1-2:** asset verification is proven by tests; the live uploaded-asset publish was not run.
-- **B-2.4:** no test asserts the Redis key after a publish.
 - **B-6.2:** no flow was run on the live stack to see one log line carrying trace, span and event ids.
-- **AD-11:** ADR-0031 is `Accepted` and its archive, parking by consumers, `course-worker`'s relay and replay are implemented and proven by E04 and E13; `identity-worker`'s relay has no dead-letter sink, so that give-up path drops the event instead of parking it. Recorded as not implemented in a dated ADR-0031 amendment.
-- **AD-14, P1-3:** idempotent replay is exercised by E09, E10 and E14; the ten-concurrent-requests-on-one-key case and the compose-stack check were not run.
+- - **AD-14, P1-3:** idempotent replay is exercised by E09, E10 and E14; the ten-concurrent-requests-on-one-key case and the compose-stack check were not run.
 - **P1-8:** 19 stray agent branches were removed; 18 remain pending the owner's decision.
 - **P1-9:** a green CI run exists on PR #20, but every E2E job was skipped because the PR base is not main, and its head is not the current head.
-- **X-6-ENV:** starting each binary with each required variable unset was not done.
 
 ## Attested (owner's statement, no evidence in the repository)
 
@@ -79,7 +76,7 @@ EG-G-2 (README quick start from a clean clone), P1-7 (`make seed` from a clean c
 
 ## What was not verified
 
-- Most ratings come from the runs of 2026-11-26 (commits f7e9927 and fdac50c). Later commits changed code (the repair job, comments, scripts); the full E2E tier and the module suites were not re-run on the final head.
+- Most ratings come from the runs of 2026-11-26 (commits f7e9927 and fdac50c). On 2026-11-29 the guards, `make test-e2e` (E01 to E14, 14 PASS, 800 s), the module suites under `-race` (one Docker start-up flake in `services/course/course`, which passed on re-run), `make lint` and `govulncheck` were re-run on the tree before the identity-sink and proof-test changes; the changed modules were re-tested after them, and the full E2E tier was not re-run on the very last commit.
 - The CI paths that run only on main (the `skip-e2e` gate, E2E on PRs into main, the adversarial job on pushes to main) have never run on a runner; the non-owner label case needs a second account.
 - No load or throughput test exists; performance targets in the RFC are design targets.
 - Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.

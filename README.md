@@ -126,7 +126,7 @@ docs/
 api/                 openapi.yaml — the public HTTP API contract of the four API services (one spec, per-path servers)
 proto/               Pointer only; the Protobuf event contracts live in libs/events (see proto/README.md)
 observability/       Prometheus config and rules, Grafana provisioning and dashboard (`make dev-observability`; placeholder alert thresholds; scrapes all ten binaries)
-scripts/             Guards and helpers: check-link-graph.sh, check-module-graph.sh, check-module-hygiene.sh, check-dockerfile-modules.sh, check-dev-defaults.sh, check-http-hardening.sh, test-guards.sh, verify-deliverables.sh, for-each-module.sh
+scripts/             Guards and helpers: check-link-graph.sh, check-module-graph.sh, check-module-hygiene.sh, check-dockerfile-modules.sh, check-dev-defaults.sh, check-http-hardening.sh, check-required-env.sh, test-guards.sh, verify-deliverables.sh, for-each-module.sh
 test/e2e/            Container-tier end-to-end scenarios: builds the binaries and runs them against testcontainers (its own Go module, requires no service module; `make test-e2e`; see test/README.md)
 go.work              Lists every Go module for local development; CI and Docker build with GOWORK=off
 ```

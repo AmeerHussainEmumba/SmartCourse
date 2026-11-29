@@ -57,10 +57,22 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 	// fails it (RFC §6.2).
 	p.Ready("kafka", kafka.HealthCheck(cfg.Kafka.Brokers), runtime.NonFatal())
 
+	// Dead letters: parked in MongoDB only when it is configured (ADR-0031). Without
+	// a store a sink would keep a poison row unpublished forever; with none the
+	// relay logs the event in full and drops it (the documented gap).
+	var sink relay.DeadLetterSink
+	if cfg.Mongo.Configured() {
+		mc := &mongoConn{cfg: cfg.Mongo}
+		sink = newParkSink(mc, p.Obs.Metrics)
+		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, p.Logger) })
+	} else {
+		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
+	}
+
 	// Independent components: one failing is logged and shown degraded in
 	// /health/ready, the others keep running (libs/runtime).
 	p.Go("relay", func(ctx context.Context) error {
-		return runRelay(ctx, p.Logger, infra.Of(p.Deps).DB, cfg, p.Obs.TracingEnabled(), newPublisher)
+		return runRelay(ctx, p.Logger, infra.Of(p.Deps).DB, cfg, p.Obs.TracingEnabled(), newPublisher, sink)
 	})
 	p.Go("token-version-reseeder", func(ctx context.Context) error {
 		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
@@ -98,26 +110,30 @@ func kafkaPublisher(p *runtime.Process) publisherFactory {
 // handler (identity consumes no events), so it never runs anything but "encode,
 // produce, mark published after the broker ack". It runs over the unqualified
 // outbox table, which the svc_identity connection's search_path resolves to
-// identity.outbox.
-func buildRelay(db *gorm.DB, cfg *config.Config, pub relay.Publisher, tracing bool, extra ...relay.Option) *relay.Relay {
+// identity.outbox. sink is optional (nil keeps log-and-drop for a row the relay
+// gives up on).
+func buildRelay(db *gorm.DB, cfg *config.Config, pub relay.Publisher, sink relay.DeadLetterSink, tracing bool) *relay.Relay {
 	opts := []relay.Option{relay.WithWorkerCount(cfg.Relay.Workers)}
 	if tracing {
 		opts = append(opts, relay.WithObserver(eventbus.RelayObserver()))
 	}
-	return relay.New(db, pub, append(opts, extra...)...)
+	if sink != nil { // a typed-nil sink must not reach the relay as a non-nil interface
+		opts = append(opts, relay.WithDeadLetterSink(sink))
+	}
+	return relay.New(db, pub, opts...)
 }
 
 // runRelay waits for Kafka (retrying with capped backoff: the worker's other
 // components must not wait on it, and an outbox row just stays unpublished
 // meanwhile), then runs the relay until ctx is cancelled.
-func runRelay(ctx context.Context, logger *slog.Logger, db *gorm.DB, cfg *config.Config, tracing bool, newPublisher publisherFactory) error {
+func runRelay(ctx context.Context, logger *slog.Logger, db *gorm.DB, cfg *config.Config, tracing bool, newPublisher publisherFactory, sink relay.DeadLetterSink) error {
 	backoff := time.Second
 	for {
 		pub, closePub, err := newPublisher(ctx)
 		if err == nil {
 			defer closePub()
 			logger.Info("outbox relay starting", slog.String("transport", "kafka"))
-			buildRelay(db, cfg, pub, tracing).Run(ctx) // blocks until ctx is cancelled, draining in-flight work first
+			buildRelay(db, cfg, pub, sink, tracing).Run(ctx) // blocks until ctx is cancelled, draining in-flight work first
 			return nil
 		}
 		logger.Error("kafka publisher not ready; the outbox buffers events meanwhile", slog.Any("error", err), slog.Duration("retry_in", backoff))

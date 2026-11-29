@@ -3,8 +3,12 @@
 package activities_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -118,5 +122,66 @@ func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testi
 	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.publish_failed' AND aggregate_id = ?`, courseID).Row().Scan(&events)
 	if events != 1 {
 		t.Fatalf("%d publish_failed rows in course.outbox, want 1", events)
+	}
+}
+
+// Acceptance row B-2.4: publishing leaves the version-scoped detail key in
+// Redis, with a TTL, holding the outline BuildOutline produces for that
+// version (the key is what GetPublishedDetail reads through).
+func TestActivities_Publish_WarmsTheVersionScopedRedisKey(t *testing.T) {
+	env := testenv.Setup(t)
+	env.DB = env.ServiceDB(t, "course")
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
+	acts := activities.NewActivities(svc)
+	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-cache-key")
+	ctx := context.Background()
+
+	key := fmt.Sprintf("course:detail:%s:v1", courseID)
+	if n := env.RDB.Exists(ctx, key).Val(); n != 0 {
+		t.Fatalf("%s exists before the publish", key)
+	}
+	in := publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
+	if err := runPublish(t, acts, in); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+
+	cached, err := env.RDB.Get(ctx, key).Bytes()
+	if err != nil {
+		t.Fatalf("GET %s after publish: %v", key, err)
+	}
+	if ttl := env.RDB.TTL(ctx, key).Val(); ttl <= 0 || ttl > 24*time.Hour {
+		t.Fatalf("TTL of %s is %v, want in (0, 24h]", key, ttl)
+	}
+
+	// Same bytes BuildOutline produces for the published version.
+	outline, err := svc.BuildOutline(ctx, courseID, versionID)
+	if err != nil {
+		t.Fatalf("BuildOutline: %v", err)
+	}
+	if outline.VersionNumber != 1 {
+		t.Fatalf("version number %d, want 1 (the key is v1)", outline.VersionNumber)
+	}
+	if !bytes.Equal(cached, outline.DetailJSON) {
+		t.Fatalf("cached value differs from BuildOutline's DetailJSON\n cached: %s\n outline: %s", cached, outline.DetailJSON)
+	}
+
+	// And the detail endpoint serves the same version and outline from it.
+	var fromCache course.CourseDetailResponse
+	if err := json.Unmarshal(cached, &fromCache); err != nil {
+		t.Fatalf("cached value is not a course detail: %v", err)
+	}
+	served, err := svc.GetPublishedDetail(ctx, "acts-cache-key")
+	if err != nil {
+		t.Fatalf("GetPublishedDetail: %v", err)
+	}
+	// Compare as JSON: the course block carries live enrollment counts and is
+	// replaced on every read (F-20), the version and modules are the cache's.
+	want, _ := json.Marshal([]any{served.Version, served.Modules})
+	got, _ := json.Marshal([]any{fromCache.Version, fromCache.Modules})
+	if !bytes.Equal(got, want) {
+		t.Fatalf("detail endpoint's version/modules differ from the cached ones\n cached: %s\n served: %s", got, want)
+	}
+	if len(fromCache.Modules) != 1 || len(fromCache.Modules[0].Lessons) != 1 || fromCache.Version.State != "ready" {
+		t.Fatalf("cached detail is not the published outline: %+v", fromCache)
 	}
 }

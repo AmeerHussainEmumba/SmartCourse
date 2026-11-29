@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -241,4 +244,77 @@ func TestIdentityWorker_AFailingRelayDoesNotStopTheReseederOrJobs(t *testing.T) 
 		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ?`, oldID).Row().Scan(&n)
 		return n == 0
 	})
+}
+
+// poisonPublisher refuses one event type the way the Kafka codec refuses an
+// unencodable row (eventbus.ErrUnencodable, not transient) and acks the rest.
+type poisonPublisher struct {
+	recordingPublisher
+	poison string
+}
+
+func (p *poisonPublisher) Publish(ctx context.Context, e relay.DecodedEvent) error {
+	if e.EventType == p.poison {
+		return fmt.Errorf("%w: unknown event type %q", eventbus.ErrUnencodable, e.EventType)
+	}
+	return p.recordingPublisher.Publish(ctx, e)
+}
+
+// ADR-0031, closing the identity-relay gap: with MONGO_URI set, a poison
+// identity.outbox row (unencodable, attempts exhausted) is parked in MongoDB
+// failed_events, where audit-api lists and replays it, and only then marked
+// published. A healthy row beside it is published normally.
+func TestIdentityWorker_PoisonOutboxRowIsParkedInFailedEvents(t *testing.T) {
+	env := testenv.Setup(t)
+	mongoEnv := testenv.SetupMongo(t)
+	db := env.ServiceDB(t, "identity")
+	t.Setenv("MONGO_URI", mongoEnv.URI)
+	t.Setenv("MONGO_DATABASE", "identity_worker_test")
+
+	poisonID := writeEvent(t, db, "identity.poison_event")
+	goodID := writeEvent(t, db, "identity.user_registered")
+	var outboxID int64
+	if err := env.Owner.Raw(`SELECT id FROM identity.outbox WHERE aggregate_id = ?`, poisonID).Row().Scan(&outboxID); err != nil {
+		t.Fatal(err)
+	}
+	var eventID uuid.UUID
+	if err := env.Owner.Raw(`SELECT event_id FROM identity.outbox WHERE aggregate_id = ?`, poisonID).Row().Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+
+	pub := &poisonPublisher{poison: "identity.poison_event"}
+	startWorker(t, env, func(context.Context) (relay.Publisher, func(), error) { return pub, func() {}, nil })
+
+	// The relay gives up (published_at set) only after the park succeeded.
+	eventually(t, "the poison row to be given up on", func() bool {
+		var n int
+		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ? AND published_at IS NOT NULL AND attempts >= 5`, poisonID).Row().Scan(&n)
+		return n == 1
+	})
+	eventually(t, "the good row to be published", func() bool {
+		var n int
+		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ? AND published_at IS NOT NULL`, goodID).Row().Scan(&n)
+		return n == 1
+	})
+
+	ctx := context.Background()
+	store, err := mongostore.Open(ctx, mongostore.Config{URI: mongoEnv.URI, Database: "identity_worker_test",
+		ConnectTimeout: 5 * time.Second, ServerSelectionTimeout: 5 * time.Second, OpTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close(ctx)
+	fe, err := store.GetFailedEvent(ctx, eventID.String(), relay.RelayConsumer)
+	if err != nil {
+		t.Fatalf("the poison row was not parked in failed_events: %v", err)
+	}
+	if fe.Consumer != relay.RelayConsumer || fe.EventType != "identity.poison_event" || fe.OutboxID != outboxID ||
+		fe.Attempts < 5 || fe.Status != mongostore.StatusParked || !strings.Contains(fe.Errors[len(fe.Errors)-1].Message, "cannot be encoded") ||
+		!strings.Contains(string(fe.Payload), "full_name") {
+		t.Errorf("parked record = %+v (payload %s)", fe, fe.Payload)
+	}
+	// The healthy row was not parked.
+	if _, err := store.GetFailedEvent(ctx, goodID.String(), relay.RelayConsumer); err == nil {
+		t.Error("a published row was parked")
+	}
 }
