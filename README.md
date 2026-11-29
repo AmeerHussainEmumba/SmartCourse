@@ -15,6 +15,8 @@ make seed                    # optional — creates the first admin (identity-ad
 
 On a fresh machine, `make stack-up` does the first-run sequence in one go: starts the infrastructure, runs `migrate-up`, registers the event schemas, starts every service and, when `IDENTITY_ADMIN_EMAIL` and `IDENTITY_ADMIN_PASSWORD` are set, creates the first admin (`identity-admin`).
 
+Notes from running this on a clean clone (2026-11-29): `make seed`, the `db-roles` fallback and `scripts/verify-deliverables.sh` call `docker compose`, so if you started the stack under a different project name, export the same `COMPOSE_PROJECT_NAME` in that shell first. After `make migrate-down-all` on a running stack, restart the app containers (their pooled connections hold dropped types and fail with `cache lookup failed for type`) before `make migrate-up && make seed`. Without `make dev-observability`, workers log one "traces export ... lookup jaeger" warning a minute; that is expected.
+
 Check it's alive (each binary also has an internal listener with `/health/ready` and `/metrics`, on `127.0.0.1` only):
 
 ```bash

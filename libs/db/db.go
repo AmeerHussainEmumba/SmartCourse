@@ -8,7 +8,9 @@ package db
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/url"
+	"os"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -29,7 +31,7 @@ func Open(cfg config.PostgresConfig) (*gorm.DB, error) {
 	}
 
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
-		Logger:                                   gormlogger.Default.LogMode(gormlogger.Warn),
+		Logger:                                   queryLogger(),
 		DisableForeignKeyConstraintWhenMigrating: true, // schema is owned by migrations/, not AutoMigrate (RFC §19.15)
 	})
 	if err != nil {
@@ -82,4 +84,16 @@ func Ping(ctx context.Context, gdb *gorm.DB) error {
 		return err
 	}
 	return sqlDB.PingContext(ctx)
+}
+
+// queryLogger is GORM's default logger at Warn, except that a First/Take that
+// finds no row is not logged: the repositories map gorm.ErrRecordNotFound to
+// their own not-found errors, so the line was noise (and printed an error-looking
+// trace on a normal first run of identity-admin).
+func queryLogger() gormlogger.Interface {
+	return gormlogger.New(log.New(os.Stdout, "\r\n", log.LstdFlags), gormlogger.Config{
+		SlowThreshold:             200 * time.Millisecond,
+		LogLevel:                  gormlogger.Warn,
+		IgnoreRecordNotFoundError: true,
+	})
 }
