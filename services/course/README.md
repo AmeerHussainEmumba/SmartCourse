@@ -36,6 +36,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 |---|---|
 | stale-publish reconciliation (ADR-0028) | `JOBS_RECONCILE_PUBLISHES_INTERVAL` (1 m) |
 | enrollment-count reconciliation | `JOBS_ENROLLMENT_COUNT_INTERVAL` (1 h) |
+| search-index and cache repair (ADR-0025 amendment): re-derives `course_search_index` rows and `course:detail:*` entries from Postgres; details in `course/README.md` | `JOBS_REPAIR_DERIVED_INTERVAL` (15 m) |
 | idempotency-key pruning | `JOBS_IDEMPOTENCY_PRUNE_INTERVAL` (1 h) |
 | outbox pruning (published rows only) | `JOBS_OUTBOX_PRUNE_INTERVAL` (1 h), `OUTBOX_RETENTION` (7 d) |
 | `processed_events` pruning | the outbox interval; `PROCESSED_EVENTS_RETENTION` (default 336h = 14 d) |

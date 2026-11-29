@@ -152,7 +152,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 			ConsumerShutdownTimeout: 5 * time.Second,
 		},
 		Jobs: config.JobsConfig{
-			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour,
+			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
 			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, OutboxRetention: 168 * time.Hour, ProcessedEventsRetention: 336 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{

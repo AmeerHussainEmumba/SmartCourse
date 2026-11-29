@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"reflect"
@@ -18,6 +20,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -77,7 +80,7 @@ func (r *recorder) RegisterActivityWithOptions(a any, o activity.RegisterOptions
 func jobsConfig() *config.Config {
 	return &config.Config{
 		Jobs: config.JobsConfig{
-			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour,
+			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
 			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, OutboxRetention: 168 * time.Hour,
 			ProcessedEventsRetention: 14 * 24 * time.Hour,
 		},
@@ -90,7 +93,7 @@ func jobsConfig() *config.Config {
 
 // Every job the course worker owns is scheduled, the stale-publish check every
 // minute, and a bad retention is a start-up error.
-func TestBuildJobs_SchedulesTheFiveCourseJobs(t *testing.T) {
+func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
 	js, err := buildJobs(&gorm.DB{}, jobsConfig(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -100,17 +103,25 @@ func TestBuildJobs_SchedulesTheFiveCourseJobs(t *testing.T) {
 		spec[j.Name] = j.Spec
 	}
 	for _, name := range []string{
-		TypeReconcileStalePublishes, TypeEnrollmentCounts, jobs.TypeIdempotencyPrune, jobs.TypeOutboxPrune, jobs.TypeProcessedPrune,
+		TypeReconcileStalePublishes, TypeEnrollmentCounts, TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeOutboxPrune, jobs.TypeProcessedPrune,
 	} {
 		if _, ok := spec[name]; !ok {
 			t.Errorf("job %s is not scheduled (have %v)", name, spec)
 		}
 	}
-	if len(js) != 5 {
-		t.Errorf("%d jobs, want 5", len(js))
+	if len(js) != 6 {
+		t.Errorf("%d jobs, want 6", len(js))
+	}
+	if spec[TypeRepairDerived] != "*/15 * * * *" {
+		t.Errorf("repair spec = %q, want every 15 minutes", spec[TypeRepairDerived])
 	}
 	if spec[TypeReconcileStalePublishes] != "* * * * *" {
 		t.Errorf("stale-publish spec = %q, want every minute", spec[TypeReconcileStalePublishes])
+	}
+	badRepair := jobsConfig()
+	badRepair.Jobs.RepairDerivedInterval = 0
+	if _, err := buildJobs(&gorm.DB{}, badRepair, nil); err == nil || !strings.Contains(err.Error(), "repair job interval") {
+		t.Errorf("zero repair interval accepted: %v", err)
 	}
 	zero := jobsConfig()
 	zero.Jobs.ProcessedEventsRetention = 0
@@ -135,5 +146,39 @@ func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
 	}
 	if servers.Namespace() != "course" || scheduler.Namespace() != "course" {
 		t.Errorf("namespaces: servers %q, scheduler %q, want course", servers.Namespace(), scheduler.Namespace())
+	}
+}
+
+type fakeRepairer struct {
+	res course.RepairResult
+	err error
+}
+
+func (f fakeRepairer) RepairDerivedData(context.Context) (course.RepairResult, error) {
+	return f.res, f.err
+}
+
+// The repair job passes the service's error through (so Asynq retries the tick)
+// and treats a run skipped for the advisory lock as success.
+func TestRepairDerivedData_JobResults(t *testing.T) {
+	boom := errors.New("redis down")
+	for name, tc := range map[string]struct {
+		f       fakeRepairer
+		wantErr error
+	}{
+		"nothing to repair": {fakeRepairer{}, nil},
+		"repaired":          {fakeRepairer{res: course.RepairResult{IndexRewritten: 1, CacheEvicted: 2}}, nil},
+		"skipped":           {fakeRepairer{res: course.RepairResult{Skipped: true}}, nil},
+		"failed":            {fakeRepairer{res: course.RepairResult{Errors: 1}, err: boom}, boom},
+	} {
+		t.Run(name, func(t *testing.T) {
+			j := repairDerivedData(tc.f, "*/15 * * * *")
+			if j.Name != TypeRepairDerived {
+				t.Fatalf("name = %q", j.Name)
+			}
+			if err := j.Run(context.Background()); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }

@@ -293,7 +293,7 @@ Don't assume the RFC describes the current state of the code — it describes th
 - **`Idempotency-Key`** on the course POST routes (`libs/idempotency`, DR-023).
 - **Certificates:** one per completed enrollment, owner-only list and get, public verification by code (`services/course/certificate`, DR-025).
 - **Analytics:** all 9 FR-5 metrics have a source, including Most Popular Courses and Workflow Issues (DR-026); per-course stats are owner-gated for instructors (DR-024); a reconciler recomputes everything from the mirrors every 60 s.
-- **Workers:** each service's worker runs its own relay and consumers (`libs/eventbus`). Asynq pools and scheduled jobs live in `course-worker` (stale-publish reconciliation, enrollment-counter and its own outbox, `processed_events` and idempotency-key pruning), `analytics-worker` (reconciler) and `notification-worker` (the dispatcher with an SMTP provider pointed at Mailpit, web UI on http://localhost:8025; no real mail provider is integrated, by decision).
+- **Workers:** each service's worker runs its own relay and consumers (`libs/eventbus`). Asynq pools and scheduled jobs live in `course-worker` (stale-publish reconciliation, enrollment-counter, search-index and cache repair, and its own outbox, `processed_events` and idempotency-key pruning), `analytics-worker` (reconciler) and `notification-worker` (the dispatcher with an SMTP provider pointed at Mailpit, web UI on http://localhost:8025; no real mail provider is integrated, by decision).
 - **Kafka transport:** Kafka is the only transport: each service's relay produces to Kafka after the broker acks, and a consumer group per consumer reads it (`libs/kafka`, `libs/eventbus`, ADR-0033).
 - **MongoDB and the audit service:** `audit-worker` archives every event; the workers park events that exhaust their retries in `failed_events`; `audit-api` lists them and replays them by republishing to `retry.<consumer>` (admin role only). `analytics-api` reads the Failed Events counts from the same collection and answers 503 on that one route when MongoDB is unavailable.
 - **Observability:** every binary serves `/metrics` and `/health/*` on its internal listener; the `observability` profile provisions Prometheus (scraping all ten long-running binaries), one Grafana dashboard and Jaeger, and `libs/telemetry` carries trace context through the event envelope (ADR-0032). Alert thresholds are placeholders.
@@ -303,7 +303,6 @@ Don't assume the RFC describes the current state of the code — it describes th
 
 **In progress or not wired yet:**
 - **Workflow Issues** (the other half of the ninth analytics metric): counts publishes that ended in `publish_failed`, from `course.publish_failed` events since that event existed (DR-026); failures before it are not counted.
-- **Search-index and cache reconciliation** (ADR-0025's gap).
 - **Unverified:** a Confluent-format consumer reading our Kafka bytes, multi-broker or TLS Kafka, MongoDB with authentication or TLS, and the Grafana dashboard and alert rules under real load (they are provisioned and placeholder-tuned).
 - **E2E scenarios:** E02 and E08 to E14 are still pending on the new container harness (`test/README.md`, `scripts/check-pending-e2e.sh`).
 

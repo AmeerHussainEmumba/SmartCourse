@@ -142,7 +142,7 @@ Derived state. Never a source of truth. Each is fully rebuildable.
 
 | Read model | Store | Staleness target (p95) | Rebuilt from |
 |---|---|---|---|
-| Search index | Postgres (`course_search_index`, `course` schema) | Written by the publish workflow before the version is promoted | Postgres (`course_versions`, modules, lessons). **Not built:** a scheduled reconciliation or rebuild job (§21.0) |
+| Search index | Postgres (`course_search_index`, `course` schema) | Written by the publish workflow before the version is promoted | Postgres (`course_versions`, modules, lessons). Repaired by the scheduled `maintenance:repair-derived-data` job in `course-worker` (2026-11-29; §5.6, ADR-0025 amendment) |
 | Course detail cache | Redis | Written by the publish workflow before promotion; 24 h TTL | Postgres, by read-through on a miss (§5.6) |
 | Analytics aggregates | Postgres (`analytics` schema) | Updated per event; the reconciler repairs drift about every 60 s (§9.2) | The analytics mirror tables, which are fed by Kafka (retention 7 days by broker default) |
 | Popularity ranking | Redis sorted set `analytics:popular_courses` | ≤ 60 s (rebuilt by the reconciler; 5 min TTL) | Postgres (`course_stats` and `course_mirror`); the read falls back to Postgres |
@@ -930,7 +930,7 @@ The publishing workflow's `BuildOutline` activity assembles the complete detail 
 
 Versioning the key means publication does not invalidate anything — it writes a new key before `PromoteAndPublish` swaps the published pointer, so there is no window where the cache is empty under load. Old keys expire by TTL. The cached document holds no per-student data: a student's completion state comes from `GET /enrollments/{id}/progress`, a separate read. *(The original design merged the student's progress into the cached outline in the handler; the built course detail does not.)*
 
-Redis being unavailable degrades latency, never correctness. **Not built:** reconciliation of the cache and of `course_search_index` (the ADR-0017 gap that ADR-0025 records). A document that falls out of sync with its course by a bug has no self-healing path.
+Redis being unavailable degrades latency, never correctness. Reconciliation of the cache and of `course_search_index` (the ADR-0017 gap that ADR-0025 records) is built (2026-11-29): `Service.RepairDerivedData`, run every `JOBS_REPAIR_DERIVED_INTERVAL` (default 15 minutes) by `course-worker`. It rebuilds from Postgres with the publish builders, never writes Postgres, takes the course row `FOR SHARE` so a promotion cannot be overwritten, and is bounded per run (200 index candidates, 200 courses compared for the cache, 2000 keys scanned for eviction). Verified with testcontainers only: not run against the Compose stack or two real replicas, and its per-run cost on a large catalogue is unmeasured.
 
 This also gives the "cache refresh" publishing step (FR-2) real work to do rather than being a token gesture.
 
@@ -1623,7 +1623,7 @@ The outbox is what makes the Kafka row read "no data loss" rather than "events l
 
 **Kafka outage:** none needed. The outbox accumulates and drains. Monitor `outbox_oldest_unpublished_seconds`.
 
-**Corrupted read model:** analytics aggregates are rebuilt by the reconciler (§9.2) or by recomputing from the mirrors; the course detail cache by eviction (read-through refills it); the search index has **no rebuild job** today (a rebuild would be a scripted upsert from Postgres, not built).
+**Corrupted read model:** analytics aggregates are rebuilt by the reconciler (§9.2) or by recomputing from the mirrors; the course detail cache by eviction (read-through refills it); the search index and the cache are repaired by the scheduled `RepairDerivedData` job (§5.6).
 
 **Poison message:** inspect `failed_events` (`GET /admin/failed-events`), fix the consumer, replay by `event_id` (`POST /admin/failed-events/{event_id}/replay`), which republishes to `retry.<consumer>` (§6.9).
 
@@ -1876,7 +1876,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 
 **Not built / not verified, each with its reason:**
 
-- **Search-index and course-detail-cache reconciliation are not built** (ADR-0025's gap): a document that falls out of sync with its course has no self-healing path, and there is no rebuild job (§5.6, §14.2).
+- Search-index and course-detail-cache reconciliation is built (2026-11-29, ADR-0025 amendment): not verified against the Compose stack, with two worker replicas or at scale; a drifted `enrollment_count` in the index row is deliberately not repaired, and with more than 200 published courses a wrong cache entry can survive several intervals.
 - **Not built (API):** the instructor roster, `GET /admin/audit` and `GET /admin/events` (§15); asset download URLs (§11.7); delivery of password-reset and email-verification mail, which is only logged (§5.3.1). No API route creates a new draft version of an already-published course (`PATCH` answers `409 no_draft`), so the blue-green swap of §7.2 for a second version is proven in the end-to-end tests with a draft created through SQL.
 - **Not built (data lifecycle):** user anonymisation and version pruning (§16, §20 D10).
 - **Not built (observability):** tail sampling (errors are exported as fragments, §12.2), Alertmanager, Prometheus business metrics, spans for outbound HTTP and object-store calls.
@@ -1893,7 +1893,7 @@ Bugs found and fixed *during* this build, kept here because they're the kind of 
 
 **M2 — Workflows.** *(Status 2026-11-29: built, with the workflow in `publishing-worker` and the activities in `course-worker`, ADR-0035; no API route yet creates a second draft of a published course, §21.0.)* Temporal publishing workflow, activities running concurrently where the graph allows, blue-green version promotion, failure handling, workflow tests, publish-status endpoint.
 
-**M3 — Events.** *(Status 2026-11-29: built in Week 3 and then split per service, except that the search indexer and cache invalidator stay inside the publish workflow, DR-018, and search and cache reconciliation is not built; §21.0 lists what is built.)* Protobuf schemas and registry. Outbox relay (one publish-only relay per producing service). Kafka topics and consumers: search indexer, analytics aggregator, notification dispatcher, audit archiver, cache invalidator. Asynq pools, scheduled reconciliation, dead-letter handling. Certificates.
+**M3 — Events.** *(Status 2026-11-29: built in Week 3 and then split per service, except that the search indexer and cache invalidator stay inside the publish workflow, DR-018, and search and cache reconciliation was added on 2026-11-29; §21.0 lists what is built.)* Protobuf schemas and registry. Outbox relay (one publish-only relay per producing service). Kafka topics and consumers: search indexer, analytics aggregator, notification dispatcher, audit archiver, cache invalidator. Asynq pools, scheduled reconciliation, dead-letter handling. Certificates.
 
 **M4 — Observability and hardening.** *(Status 2026-11-29: tracing, metrics, dashboards, alert rules, rate limiting and the failed-event admin endpoints are built; the audit-log and event-archive listing endpoints, tail sampling and Alertmanager are not built; the onboarding guide and final documentation are not finished, see the acceptance matrix; §21.0 lists what is built and what is not verified.)* OpenTelemetry with trace context through the event envelope. Prometheus metrics, Grafana dashboards as code, Jaeger. Rate limiting. Admin and audit endpoints. Onboarding guide and final documentation.
 
