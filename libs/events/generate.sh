@@ -9,7 +9,7 @@
 set -euo pipefail
 
 BUF_VERSION=v1.75.0
-PROTOC_GEN_GO_VERSION=v1.36.11 # keep equal to google.golang.org/protobuf in go.mod
+PROTOC_GEN_GO_VERSION=v1.36.11 # the generator version that wrote gen/; go.mod's runtime may be newer (v1.36.12 at 2026-11-29), never older. Bumping this changes gen/ headers: regenerate and commit
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tools="${EVENTS_TOOLS_DIR:-${TMPDIR:-/tmp}/smartcourse-events-tools}"

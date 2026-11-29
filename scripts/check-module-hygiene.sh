@@ -26,7 +26,12 @@ note() { echo "FAIL $*"; fail=1; }
 
 echo "== 1. go.work vs go.mod files =="
 listed=$(awk '/^\t/{print $1}' go.work | sed 's#^\./##' | sort)
-found=$(find . -name go.mod -not -path '*/node_modules/*' -not -path './.git/*' | sed 's#^\./##; s#/go.mod$##' | sort)
+# Enumerate through git (tracked plus untracked-but-not-ignored), not `find`, so
+# stray copies such as .claude/worktrees/* or node_modules are never counted.
+found=$(git ls-files --cached --others --exclude-standard -- '*go.mod' \
+  | grep -E '(^|/)go\.mod$' | grep -v -E '^\.claude/|(^|/)node_modules/' \
+  | while read -r f; do [ -f "$f" ] && echo "$f"; done \
+  | sed 's#/go.mod$##; s#^go.mod$#.#' | sort)
 for m in $(comm -13 <(echo "$listed") <(echo "$found")); do note "$m has a go.mod but is not in go.work"; done
 for m in $(comm -23 <(echo "$listed") <(echo "$found")); do note "go.work lists $m but it has no go.mod"; done
 [ $fail -eq 0 ] && echo "ok   $(echo "$listed" | wc -l | tr -d ' ') modules, go.work and go.mod files agree"
@@ -47,7 +52,7 @@ if [ $skip_tidy -eq 1 ]; then
   echo "skip (--skip-tidy)"
 else
   tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-  rsync -a --exclude .git ./ "$tmp/"
+  rsync -a --exclude .git --exclude .claude ./ "$tmp/"
   before=$fail
   for m in $listed; do
     [ -f "$m/go.mod" ] || continue

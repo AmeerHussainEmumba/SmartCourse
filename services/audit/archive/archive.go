@@ -9,9 +9,10 @@
 // event if the outage outlasts the retry budget), never a panic and never a
 // silent drop.
 //
-// Register Handlers only when events travel over Kafka. In in-process mode
-// a failing handler fails the whole relay row, so a MongoDB outage would
-// stall every other consumer behind the archiver (see README).
+// Events always arrive over Kafka (the relay only publishes, ADR-0033; there
+// is no in-process mode). Each consumer has its own consumer group, so a
+// MongoDB outage holds back the archiver's partitions and not other
+// consumers' (see the ADR-0031 amendment of 2026-11-27 and services/audit/README.md).
 package archive
 
 import (
@@ -44,7 +45,7 @@ type Store interface {
 // SchemaResolver returns the Schema Registry id of the payload schema an event
 // of eventType was written against at schemaVersion, or 0 when unknown. It is a
 // fallback: over Kafka the runner puts the frame's schema id in the context
-// (relay.SourceFrom) and that wins. The in-process transport has no registry, so
+// (relay.SourceFrom) and that wins. A record that carries no frame schema id has none, so
 // without a resolver the stored id is 0 and the header schema_id_source says
 // "none".
 type SchemaResolver func(eventType string, schemaVersion int) int32
@@ -109,8 +110,8 @@ func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt relay.DecodedEven
 //
 // Over Kafka the context carries the record's relay.Source: its frame's schema
 // id is stored as schema_id (header schema_id_source "registry_frame") and its
-// topic, key, partition and offset as top-level fields. In-process delivery has
-// none of that: schema_id is the resolver's answer or 0, the header says
+// topic, key, partition and offset as top-level fields. A delivery without a relay.Source
+// has none of that: schema_id is the resolver's answer or 0, the header says
 // "resolver" or "none", and no Kafka field is stored.
 func (a *archiver) eventDoc(ctx context.Context, evt relay.DecodedEvent) mongostore.Event {
 	h := map[string]string{"payload_encoding": "json"}

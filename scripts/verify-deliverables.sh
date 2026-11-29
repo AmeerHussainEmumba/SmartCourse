@@ -668,20 +668,22 @@ ROWS=(
   "E14|e2e-auth-on-new-surface|check_E14"
 )
 
-# Rows whose check hits the stack. Pending stubs never do.
+# Rows whose check hits the running stack (or the observability profile, or
+# `docker compose exec`): every non-E row. All of them are implemented; no check
+# function calls pending() any more.
 needs_stack() {
   case "$1" in
-    EG-W1-4|X-6-*|B-1.3|B-1.1|SR-F37|B-2.6|B-2.3|B-1.4|B-3.1|B-5a) return 0 ;;
+    E[0-9][0-9]) return 1 ;;
   esac
-  return 1
+  return 0
 }
 
-# E01 and E03 to E07 run through `go test -tags=e2e` in test/e2e, which starts
-# its own containers (they need Docker, not the running stack). E02 and E08 to
-# E14 are pending until Wave C3b ports them to the ten-binary harness.
+# E01 to E14 run through `go test -tags=e2e` in test/e2e, which starts its own
+# containers (they need Docker, not the running stack). All fourteen are
+# implemented on the ten-binary harness.
 is_e2e() {
   case "$1" in
-    E01|E0[3-7]) return 0 ;;
+    E[0-9][0-9]) return 0 ;;
   esac
   return 1
 }

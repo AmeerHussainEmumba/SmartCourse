@@ -249,7 +249,7 @@ Nine parallel agents, each in an isolated worktree with separate file ownership,
 - **The relay pool check is a hard startup error for every binary** (`POSTGRES_MAX_OPEN_CONNS` must be at least 2 x `RELAY_WORKERS`), because a starved pool burns attempts and eventually gives events up. Defaults pass.
 - **`AddLesson` now rejects an `asset_key` not issued by `upload-url`,** and a lesson that references an asset fails closed when no store is attached. Both are API behaviour changes.
 - **Search and cache reconciliation (ADR-0025's open gap) is assigned to Phase 5**, alongside analytics reconciliation, as scheduled Asynq jobs.
-- **`sync.RWMutex`:** kept as decided in DR-016 and D9; the matrix row says so.
+- **`sync.RWMutex`:** kept as decided in DR-016 and D9; the matrix row says so. *Pointer added 2026-11-29: the "not forced in" wording here and in D9 is the original decision. DR-016's update of 2026-11-26 records that `sync.RWMutex` is now used organically in `libs/kafka` (`producer.go`), `libs/temporal` (`observability.go`) and `publishing-worker` (`wire.go`); read the DR-016 update for the current position.*
 - **`govulncheck` can fail an unrelated PR** when a new advisory is published. Accepted for now; move it to a scheduled job if it becomes noisy.
 
 ### Wiring backlog (the review no longer gates it: see the 2026-11-19 entry; status of each item is noted there)

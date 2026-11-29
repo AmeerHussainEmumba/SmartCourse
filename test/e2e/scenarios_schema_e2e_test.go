@@ -59,7 +59,7 @@ import (
 //     the real registry through a proxy that answers 404 (subject not found,
 //     error_code 40401) for the StudentEnrolled subject only; it stays up
 //     but starts no consumer and logs which subject is missing (the old
-//     binary exited; the split workers degrade readiness instead). (A proxy, not a deletion, so the shared registry is not
+//     binary exited; analytics-worker retries instead, while course-worker and notification-worker still exit). (A proxy, not a deletion, so the shared registry is not
 //     changed for the scenarios that follow.)
 func TestE2E_E11_SchemaIncompatibility(t *testing.T) {
 	regURL := harness.Shared(t).RegistryURL
@@ -296,10 +296,11 @@ func TestE2E_E11_SchemaIncompatibility(t *testing.T) {
 		if err := p.Start(); err != nil {
 			t.Fatal(err)
 		}
-		// The binaries of the split do not exit on a missing subject: a broker
-		// or registry problem at start degrades readiness instead of
-		// crash-looping the pod (runConsumers, services/*/cmd/*-worker/wire.go),
-		// so the contract is: no consumer starts, and the log names the subject.
+		// analytics-worker does not exit on a missing subject: runConsumers
+		// (services/analytics/cmd/analytics-worker/wire.go) retries
+		// eventbus.Prepare instead of crash-looping the pod. (course-worker and
+		// notification-worker do exit on a Prepare error; they are not tested
+		// here.) So the contract is: no consumer starts, and the log names the subject.
 		harness.Eventually(t, 90*time.Second, "the worker to report the missing subject", func() error {
 			if !p.Running() {
 				return harness.Errf("the worker exited; output:\n%s", tail(p.Logs(), 2000))

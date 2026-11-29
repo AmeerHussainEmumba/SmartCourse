@@ -36,7 +36,7 @@ Every operation takes a context and also applies `Config.OpTimeout` (default 5 s
 Per ADR-0004 and ADR-0031, MongoDB is off every synchronous user path, so callers must treat these errors as degradation, not failure of the request:
 
 - **Archiver / audit writers**: retry with backoff or leave the event unacknowledged so it is redelivered; `ArchiveEvent` is safe to repeat.
-- **Consumers that cannot park**: do not drop the event. Keep it retryable (do not advance past it) or surface it loudly; parking is the only record that it was given up on. Design the consumer runner's behaviour for "park failed" explicitly (open question for the Phase 3 owner).
+- **Consumers that cannot park**: do not drop the event. Keep it retryable (do not advance past it) or surface it loudly; parking is the only record that it was given up on. Decided (ADR-0031, amendment 2026-11-27): when the sink refuses a record, `libs/eventbus` holds that record and retries, the partition stalls behind it, and the alert `DeadLetterRecordHeld` (held for 5 minutes, severity page) makes the stall visible. Not exercised against a live Prometheus during a real MongoDB outage.
 - **Admin failed-events view and the failed-events metric**: show unavailable or stale, not zero.
 - **Readiness**: use `Ping` for a readiness probe if the service should report degraded; do not make API readiness depend on it unless the owner decides so.
 
