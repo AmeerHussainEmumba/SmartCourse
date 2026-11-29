@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/temporal
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/google/uuid v1.6.0 // indirect

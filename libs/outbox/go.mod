@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/outbox
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0

@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/db
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/jackc/pgx/v5 v5.10.0 // indirect

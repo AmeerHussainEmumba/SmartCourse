@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/services/notification
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx v0.0.0

@@ -130,8 +130,28 @@ func TestServers_TaskGetsSpanAndJobIDLogger(t *testing.T) {
 	if !found {
 		t.Errorf("no span for the task with job id job-42; spans: %d", len(exp.GetSpans()))
 	}
+	// The completion line is logged after the handler returns.
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(logs.String(), "job completed") && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	out := logs.String()
 	if !strings.Contains(out, `"job_id":"job-42"`) || !strings.Contains(out, `"trace_id"`) {
 		t.Errorf("handler log line lacks job_id and trace_id: %s", out)
+	}
+	// The completion line: one per job, with the job_id, the trace ids and the
+	// type, each key once.
+	var completed []string
+	for _, l := range strings.Split(out, "\n") {
+		if strings.Contains(l, `"msg":"job completed"`) {
+			completed = append(completed, l)
+		}
+	}
+	if len(completed) != 1 {
+		t.Fatalf("want one 'job completed' line, got %d: %s", len(completed), out)
+	}
+	for _, key := range []string{`"job_id":"job-42"`, `"trace_id":`, `"span_id":`, `"type":"greet"`, `"queue":`, `"duration_ms":`} {
+		if n := strings.Count(completed[0], key[:strings.Index(key, ":")+1]); n != 1 || !strings.Contains(completed[0], key) {
+			t.Errorf("completion line: %s count %d, want once: %s", key, n, completed[0])
+		}
 	}
 }

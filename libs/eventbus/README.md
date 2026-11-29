@@ -56,7 +56,7 @@ err = pub.PublishRetry(ctx, consumer, schemaID, evt)         // produce it; nil 
 
 ## Codec and routing
 
-`Codec.Encode` (outbox row to message), `Decode` (record to event, needs no registry state), `TopicFor(eventType)` (the topic follows the event type's prefix, not the aggregate type), `TopicsFor(handler)`, `LoadSchemas`, `Schemas`. Record headers: `event_id`, `event_type`, `outbox_id`, `traceparent`. `RelayObserver()` is the relay's observability seam (`HandlerCounter` went with the in-process relay; consumers count `event_processed_total` themselves).
+`Codec.Encode` (outbox row to message), `Decode` (record to event, needs no registry state), `TopicFor(eventType)` (the topic follows the event type's prefix, not the aggregate type), `TopicsFor(handler)`, `LoadSchemas`, `Schemas`. Record headers: `event_id`, `event_type`, `outbox_id`, `traceparent`. `RelayObserver()` is the relay's observability seam (`HandlerCounter` went with the in-process relay; consumers count `event_processed_total` themselves). Each handled event logs one INFO line, `event handled` (consumer, event_type, event_id, outbox_id, duration_ms, trace_id, span_id; no payload); a duplicate skip is a DEBUG line.
 
 ## transporttest
 
