@@ -48,7 +48,7 @@ Changes after the first version of this document, 2026-11-29 (documentation batc
 - **EG-G-6:** a defence brief, demo scripts and a question bank exist outside the repository by the owner's decision; the demo has not been rehearsed on a live stack.
 - **B-2.2, P1-2:** asset verification is proven by tests; the live uploaded-asset publish was not run.
 - **B-6.2:** a worker log line carrying trace, span and event ids was seen only on a failure path (a relay publish failure with Kafka stopped); workers log nothing at INFO on the success path. Known minor defect: the relay line carries `event_id` twice.
-- **P1-8:** 19 stray agent branches were removed; 18 remain pending the owner's decision.
+- **P1-8:** 35 stray agent branches and worktrees were removed (every unique commit has a counterpart in `week3/start-now`); two locked worktrees remain, both clean.
 - **P1-9:** a green CI run exists on PR #20, but every E2E job was skipped because the PR base is not main, and its head is not the current head.
 
 ## Attested (owner's statement, no evidence in the repository)
