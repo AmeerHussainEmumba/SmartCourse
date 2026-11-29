@@ -364,7 +364,13 @@ JAEGER_URL=${JAEGER_URL:-http://localhost:16686}
 EVENT_TOPICS="identity.events course.events enrollment.events progress.events"
 
 dc() { docker compose "$@" 2>/dev/null; }
-need_docker() { docker info >/dev/null 2>&1 || { skip "Docker is not reachable: this check reads the stack's containers"; return 1; }; }
+# A shell without the stack's COMPOSE_PROJECT_NAME sees no containers and every
+# docker-based check would read empty values: stop with a clear message instead.
+project_has_containers() { [ -n "$(docker compose ps -q 2>/dev/null)" ]; }
+need_docker() {
+  docker info >/dev/null 2>&1 || { skip "Docker is not reachable: this check reads the stack's containers"; return 1; }
+  project_has_containers || { fail "no containers in compose project '${COMPOSE_PROJECT_NAME:-<default>}': export the stack's COMPOSE_PROJECT_NAME"; return 1; }
+}
 
 check_B_1_2() {
   ensure_instructor || { fixture_fail; return; }

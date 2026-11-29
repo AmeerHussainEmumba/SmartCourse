@@ -131,7 +131,9 @@ migrate-down:
 	$(MIGRATE) -path migrations/$(service) -database "$(DSN)&x-migrations-table=$(service)_schema_migrations" down 1
 
 # Full teardown of every service's schema, reverse of migrate-up's order —
-# a local dev reset, not something CI or production ever calls.
+# a local dev reset, not something CI or production ever calls. It drops the
+# citext type, so restart the app containers before the next `make migrate-up
+# && make seed` (their pooled connections fail with "cache lookup failed for type").
 migrate-down-all:
 	@for svc in $(MIGRATION_SERVICES_REVERSED); do \
 		echo "--- $$svc ---"; \
