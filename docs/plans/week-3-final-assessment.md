@@ -8,8 +8,8 @@ This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026
 
 | Rating | Meaning | Rows |
 |---|---|---|
-| Met | `proven` or `proven (existing)`: a command or test was run and passed, with the evidence in the row | 113 |
-| Partial | part of the proof ran; the row says which part is missing | 3 |
+| Met | `proven` or `proven (existing)`: a command or test was run and passed, with the evidence in the row | 114 |
+| Partial | part of the proof ran; the row says which part is missing | 2 |
 | Attested | the project owner states it is addressed; the evidence is not in the repository | 5 |
 | Pending | not run | 0 |
 | Not built | deliberately or otherwise not built | 1 |
@@ -28,13 +28,13 @@ By section of the matrix:
 | 5. Baseline tech stack | 8 | 0 | 0 | 0 | 0 |
 | 6. Supervisor reviews and assessment section C | 8 | 0 | 4 | 0 | 0 |
 | 7. ADR commitments Week 3 closes | 14 | 0 | 0 | 0 | 0 |
-| 8. Phase 1 rough edges | 8 | 2 | 0 | 0 | 0 |
+| 8. Phase 1 rough edges | 9 | 1 | 0 | 0 | 0 |
 | 9. Cross-cutting sweep and documentation | 13 | 0 | 0 | 0 | 0 |
 | 10. End-to-end scenarios E01 to E14 | 14 | 0 | 0 | 0 | 0 |
 
 (Section 3 shows EG-G-6 as Partial; section 9 counts DOC-3 as Met.)
 
-Changes after the first version of this document, 2026-11-29 (documentation batch; commands and evidence are in the rows): AD-10, AD-12, EG-G-3, B-OUT, TS-ASYNQ and B-T2 `partial` or `pending` to `proven`; AD-11 stayed `partial` then because the identity relay's give-up path was not parked (ADR-0031 amendment). Counts before this batch: 96 Met, 17 Partial, 3 Pending. A Docker session the same day (clean clone, quick start, seed, migrations, live idempotency check) then moved EG-G-2, P1-7, EG-W1-2, P1-3 and AD-14 to `proven`: 110 Met, 6 Partial, 5 Attested, 0 Pending, 1 Not built. A last batch (INFO log lines per handled event and job, `event_id` duplicate removed, live asset upload and publish check) moved B-6.2, B-2.2 and P1-2 to `proven`: 113 Met, 3 Partial, 5 Attested, 0 Pending, 1 Not built. Before that, a batch the same day (identity dead-letter sink, B-2.4 cache-key test, X-6-ENV script) moved AD-11, B-2.4 and X-6-ENV to `proven`: 105 Met, 9 Partial, 5 Attested, 2 Pending, 1 Not built.
+Changes after the first version of this document, 2026-11-29 (documentation batch; commands and evidence are in the rows): AD-10, AD-12, EG-G-3, B-OUT, TS-ASYNQ and B-T2 `partial` or `pending` to `proven`; AD-11 stayed `partial` then because the identity relay's give-up path was not parked (ADR-0031 amendment). Counts before this batch: 96 Met, 17 Partial, 3 Pending. A Docker session the same day (clean clone, quick start, seed, migrations, live idempotency check) then moved EG-G-2, P1-7, EG-W1-2, P1-3 and AD-14 to `proven`: 110 Met, 6 Partial, 5 Attested, 0 Pending, 1 Not built. A last batch (INFO log lines per handled event and job, `event_id` duplicate removed, live asset upload and publish check) moved B-6.2, B-2.2 and P1-2 to `proven`: 113 Met, 3 Partial, 5 Attested, 0 Pending, 1 Not built. The CI run on PR #22 then moved P1-9 to `proven`: 114 Met, 2 Partial. Before that, a batch the same day (identity dead-letter sink, B-2.4 cache-key test, X-6-ENV script) moved AD-11, B-2.4 and X-6-ENV to `proven`: 105 Met, 9 Partial, 5 Attested, 2 Pending, 1 Not built.
 
 ## What the evidence supports
 
@@ -47,7 +47,6 @@ Changes after the first version of this document, 2026-11-29 (documentation batc
 
 - **EG-G-6:** a defence brief, demo scripts and a question bank exist outside the repository by the owner's decision; the demo has not been rehearsed on a live stack.
 - **P1-8:** 35 stray agent branches and worktrees were removed (every unique commit has a counterpart in `week3/start-now`); two locked worktrees remain, both clean.
-- **P1-9:** a green CI run exists on PR #20, but every E2E job was skipped because the PR base is not main, and its head is not the current head.
 
 ## Attested (owner's statement, no evidence in the repository)
 
@@ -73,7 +72,7 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 ## What was not verified
 
 - Most ratings come from the runs of 2026-11-26 (commits f7e9927 and fdac50c). On 2026-11-29 the guards, `make test-e2e` (E01 to E14, 14 PASS, 800 s), the module suites under `-race` (one Docker start-up flake in `services/course/course`, which passed on re-run), `make lint` and `govulncheck` were re-run on the tree before the identity-sink and proof-test changes; the changed modules were re-tested after them, and the full E2E tier was not re-run on the very last commit.
-- The CI paths that run only on main (the `skip-e2e` gate, E2E on PRs into main, the adversarial job on pushes to main) have never run on a runner; the non-owner label case needs a second account.
+- CI: run 46295702695 on draft PR #22 (base `main`, head b055d35) passed, including the E2E gate and the E2E job on a PR into main (P1-9). Not yet proven: the `skip-e2e` label (owner and non-owner; the latter needs a second account) and the adversarial job on a push to main.
 - No load or throughput test exists; performance targets in the RFC are design targets.
 - Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.
 - Real behaviour with two replicas of any worker, and production deployment (Kubernetes, TLS, secrets manager, Alertmanager), were not built or tested.
