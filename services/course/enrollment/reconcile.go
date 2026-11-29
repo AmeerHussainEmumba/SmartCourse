@@ -28,7 +28,7 @@ type ReconcileResult struct {
 }
 
 // ReconcileEnrollmentCounts recomputes courses.enrollment_count from the
-// enrollments table and repairs any course where the two disagree (RFC §9.5
+// enrollments table and repairs any course where the two disagree (RFC §9.2
 // counter reconciliation). The counter is a denormalised seat count that Enroll,
 // Withdraw and handleCourseArchived maintain by delta; a crash cannot drift it
 // (each delta commits with its enrollment row), but a manual edit or a bug

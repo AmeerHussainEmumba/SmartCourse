@@ -1,6 +1,6 @@
 -- Notification dispatcher (RFC §6.5 "notification-dispatcher", §6.7, ADR-0014).
--- Owns its own schema (ADR-0024): written only by services/worker/notification,
--- fed only by relay events — never a query into identity.users or
+-- Owns its own schema (ADR-0024): written only by services/notification (the
+-- notification-worker), fed only by events consumed from Kafka — never a query into identity.users or
 -- course.courses. Application SQL qualifies these tables as `notification.x`
 -- because the worker's search_path also contains the analytics and course
 -- schemas, and a bare name must never resolve by accident to another

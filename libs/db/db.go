@@ -30,7 +30,7 @@ func Open(cfg config.PostgresConfig) (*gorm.DB, error) {
 
 	gdb, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger:                                   gormlogger.Default.LogMode(gormlogger.Warn),
-		DisableForeignKeyConstraintWhenMigrating: true, // schema is owned by migrations/, not AutoMigrate (ADR-0015 §19.15)
+		DisableForeignKeyConstraintWhenMigrating: true, // schema is owned by migrations/, not AutoMigrate (RFC §19.15)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("open postgres: %w", err)

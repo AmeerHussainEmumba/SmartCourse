@@ -72,7 +72,7 @@ Pinned: buf v1.75.0 (Apache-2.0), protoc-gen-go v1.36.11 (BSD-3-Clause), kept eq
 ## Registering schemas
 
 ```
-docker compose --profile events up -d kafka schema-registry
+docker compose --profile core up -d kafka schema-registry
 go run ./cmd/register-schemas -registry http://localhost:8081   # or SCHEMA_REGISTRY_URL
 ```
 
