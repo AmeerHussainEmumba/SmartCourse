@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/hibiken/asynq v0.26.0

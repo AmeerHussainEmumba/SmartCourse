@@ -1,3 +1,3 @@
 module github.com/AmeerHussainEmumba/SmartCourse/tools/seed
 
-go 1.26.5
+go 1.26.11

@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore
 
-go 1.26.5
+go 1.26.11
 
 replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../config

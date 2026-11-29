@@ -76,11 +76,11 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          # 1.26.11 rather than the go.mod floor (1.26.5): govulncheck reports
-          # reachable standard-library vulnerabilities in net/http, crypto/tls,
-          # crypto/x509 and others for every release below 1.26.11, so the
-          # govulncheck step cannot pass on 1.26.5. go.mod's `go 1.26.5`
-          # is a minimum and stays as is.
+          # 1.26.11, which is also the go.mod floor (raised from 1.26.5 on
+          # 2026-11-29): govulncheck reports reachable standard-library
+          # vulnerabilities in net/http, crypto/tls, crypto/x509 and others for
+          # every release below 1.26.11, so the govulncheck step cannot pass on
+          # an older toolchain.
           go-version: "1.26.11"
           cache: true
           cache-dependency-path: "**/go.sum"

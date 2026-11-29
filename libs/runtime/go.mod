@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/runtime
 
-go 1.26.5
+go 1.26.11
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
