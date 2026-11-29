@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -114,5 +115,100 @@ func TestPostEnroll_TenConcurrentSameKey_OneRow(t *testing.T) {
 	}
 	if n := enrollmentRows(t, env, studentID); n != 1 {
 		t.Fatalf("%d enrollment rows after 10 concurrent requests, want 1 (%v)", n, codes)
+	}
+}
+
+// The row-count test above allows 409 and does not look at bodies. This one
+// pins the rest of the RFC §15.1 / DR-023 promise: exactly one request runs,
+// none gets a 5xx, and every caller ends up with the one stored response, byte
+// for byte. A caller that arrives while the owner is in flight is answered 409
+// with Retry-After (never a second execution), so each worker retries on 409
+// the way a client honouring Retry-After does.
+func TestPostEnroll_TenConcurrentSameKeySameBody_OneExecutionOneStoredResponse(t *testing.T) {
+	env := testenv.Setup(t)
+	env.DB = env.ServiceDB(t, "course")
+	r := newIdempotentEngine(env)
+	courseID := seedCourse(t, env, nil)
+	studentID := seedStudent(t, env)
+	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
+
+	const workers = 10
+	first := make([]int, workers)
+	final := make([]*httptest.ResponseRecorder, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for attempt := 0; attempt < 50; attempt++ {
+				rec := postEnroll(r, token, "enroll-race-bytes", courseID.String())
+				if attempt == 0 {
+					first[i] = rec.Code
+				}
+				final[i] = rec
+				if rec.Code != http.StatusConflict {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+		}()
+	}
+	wg.Wait()
+
+	for i, code := range first {
+		if code >= 500 {
+			t.Errorf("worker %d got %d on its first request; none may get a 5xx", i, code)
+		}
+	}
+	if n := enrollmentRows(t, env, studentID); n != 1 {
+		t.Fatalf("%d enrollment rows, want exactly one execution (first-round codes %v)", n, first)
+	}
+	owner := -1
+	for i, rec := range final {
+		if rec == nil || rec.Code != http.StatusCreated {
+			t.Fatalf("worker %d ended with %v, want the stored 201", i, rec)
+		}
+		if rec.Header().Get(idempotency.ReplayedHeader) != "true" {
+			if owner >= 0 {
+				t.Fatalf("workers %d and %d both executed the handler", owner, i)
+			}
+			owner = i
+		}
+	}
+	if owner < 0 {
+		t.Fatal("no worker executed the handler")
+	}
+	want := final[owner]
+	for i, rec := range final {
+		if rec.Body.String() != want.Body.String() {
+			t.Errorf("worker %d body %q != owner's %q", i, rec.Body.String(), want.Body.String())
+		}
+		if rec.Header().Get("Content-Type") != want.Header().Get("Content-Type") {
+			t.Errorf("worker %d Content-Type %q != owner's %q", i, rec.Header().Get("Content-Type"), want.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// DR-023: a key reused with a different request is refused (422
+// idempotency_key_reused) and runs nothing, whether the first request is
+// finished or still being stored.
+func TestPostEnroll_SameKeyDifferentBody_Refused(t *testing.T) {
+	env := testenv.Setup(t)
+	env.DB = env.ServiceDB(t, "course")
+	r := newIdempotentEngine(env)
+	courseA := seedCourse(t, env, nil)
+	courseB := seedCourse(t, env, nil)
+	studentID := seedStudent(t, env)
+	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
+
+	if rec := postEnroll(r, token, "enroll-reuse", courseA.String()); rec.Code != http.StatusCreated {
+		t.Fatalf("first: %d %s", rec.Code, rec.Body.String())
+	}
+	rec := postEnroll(r, token, "enroll-reuse", courseB.String())
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "idempotency_key_reused") {
+		t.Fatalf("same key, different body: %d %s; want 422 idempotency_key_reused", rec.Code, rec.Body.String())
+	}
+	if n := enrollmentRows(t, env, studentID); n != 1 {
+		t.Fatalf("%d enrollment rows, want 1: the refused request must not enroll", n)
 	}
 }

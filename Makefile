@@ -34,7 +34,7 @@ MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity pl
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
@@ -196,6 +196,12 @@ check-dev-defaults:
 
 check-http-hardening:
 	scripts/check-http-hardening.sh
+
+# Builds each of the eleven binaries and starts it once per required variable
+# with that variable unset: it must exit non-zero, name the variable, and start
+# no server. No Docker or running service needed.
+check-required-env:
+	scripts/check-required-env.sh
 
 # Fails when an end-to-end spec (E1 to E14, test/e2e) is still a skipped
 # placeholder past the phase that owns it: scripts/check-pending-e2e.sh.

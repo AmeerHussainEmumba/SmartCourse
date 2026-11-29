@@ -22,7 +22,7 @@ Schema `identity` (migrations `migrations/identity`): `users`, `refresh_tokens`,
 
 Each is independent: one failing is logged and shown as `component:<name>: failed` in `/health/ready` (status `degraded`) and never stops the others (`libs/runtime`).
 
-- `relay`: `libs/relay` with a publisher and no handlers, over `identity.outbox`. Topics and schemas are prepared with `libs/eventbus` (`Prepare`); the relay waits for Kafka with capped backoff, so the other components do not.
+- `relay`: `libs/relay` with a publisher and no handlers, over `identity.outbox`. Topics and schemas are prepared with `libs/eventbus` (`Prepare`); the relay waits for Kafka with capped backoff, so the other components do not. With `MONGO_URI` set it has a dead-letter sink: a row it gives up on is parked in MongoDB `failed_events` (listable and replayable through `audit-api`, ADR-0031); without it the row is logged and dropped.
 - `token-version-reseeder`: after a Redis flush, re-writes every `token_version` above 1 (`SET NX`, sentinel-guarded, safe on several replicas) so other services stop answering `token_stale` (F-38). It used to run inside `identity-api`.
 - `jobs`: the Asynq scheduler and servers (pool sizes from `ASYNQ_*`); `PruneOutbox` only (`JOBS_OUTBOX_PRUNE_INTERVAL`, `OUTBOX_RETENTION`).
 
@@ -41,9 +41,9 @@ Creates the first admin through the service layer (`Service.BootstrapAdmin`): th
 
 ```
 go run ./services/identity/cmd/identity-api      # needs POSTGRES_DSN (svc_identity), REDIS_ADDR, JWT_SIGNING_KEY, ...
-go run ./services/identity/cmd/identity-worker   # also KAFKA_BROKERS, SCHEMA_REGISTRY_URL
+go run ./services/identity/cmd/identity-worker   # also KAFKA_BROKERS, SCHEMA_REGISTRY_URL (optional MONGO_URI)
 go test ./...                                    # unit
-go test -race -tags=integration -count=1 ./...   # Docker: Postgres and Redis containers, service-role connections
+go test -race -tags=integration -count=1 ./...   # Docker: Postgres, Redis and (worker dead-letter test) MongoDB containers, service-role connections
 ```
 
 Integration tests use `env.ServiceDB(t, "identity")` (the connection a binary has). The Kafka producer is replaced by a recording publisher in the worker's wiring tests; a live broker is covered by `libs/eventbus` and the container E2E harness, not here. Module docs: `identity/README.md` (the domain), `cmd/*/README.md` (each binary).

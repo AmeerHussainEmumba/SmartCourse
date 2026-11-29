@@ -345,7 +345,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-kafka]
+      <<: [*env-base, *env-redis, *env-kafka, *env-mongo]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       RELAY_WORKERS: "4"

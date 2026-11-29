@@ -109,6 +109,9 @@ jobs:
       - name: HTTP hardening (server timeouts, body cap, trusted proxies)
         run: make check-http-hardening
 
+      - name: Required variables (every binary refuses to start with one unset)
+        run: make check-required-env
+
       - name: Pending E2E specs (no spec E1 to E14 is skipped past its phase)
         run: make check-pending-e2e
 
