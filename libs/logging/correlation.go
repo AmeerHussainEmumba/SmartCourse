@@ -30,12 +30,42 @@ func Correlated(ctx context.Context) *slog.Logger {
 }
 
 // WithEventID returns l with event_id set. The relay and Kafka consumers use
-// it for every line about one event (RFC §12.4). An empty id is ignored.
+// it for every line about one event (RFC §12.4). An empty id is ignored. It
+// cannot tell whether l already carries an event_id; code that has a context
+// uses ContextWithEventID and EventLogger so the key appears once.
 func WithEventID(l *slog.Logger, eventID string) *slog.Logger {
 	if eventID == "" {
 		return l
 	}
 	return l.With(slog.String(KeyEventID, eventID))
+}
+
+type eventKey struct{}
+
+// ContextWithEventID returns ctx with its logger enriched with event_id, and
+// remembers the id so EventLogger does not add it a second time. Calling it
+// again with the same id is a no-op. An empty id returns ctx unchanged.
+func ContextWithEventID(ctx context.Context, eventID string) context.Context {
+	if eventID == "" {
+		return ctx
+	}
+	if cur, _ := ctx.Value(eventKey{}).(string); cur == eventID {
+		return ctx
+	}
+	ctx = WithContext(ctx, WithEventID(FromContext(ctx), eventID))
+	return context.WithValue(ctx, eventKey{}, eventID)
+}
+
+// EventLogger is Correlated(ctx) for a line about one event: the context
+// logger plus event_id, unless ctx already carries that id (ContextWithEventID),
+// in which case the key is not repeated. JSON objects with duplicate keys are
+// invalid for strict parsers.
+func EventLogger(ctx context.Context, eventID string) *slog.Logger {
+	l := Correlated(ctx)
+	if cur, _ := ctx.Value(eventKey{}).(string); cur == eventID {
+		return l
+	}
+	return WithEventID(l, eventID)
 }
 
 // WithJobID returns l with job_id set. Asynq task handlers use it for every

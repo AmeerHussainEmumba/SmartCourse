@@ -178,13 +178,16 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 // Each attempt also runs inside a CONSUMER span (libs/telemetry StartJob; a
 // no-op unless tracing was set up) and gets a logger carrying job_id in its
 // context: use logging.Correlated(ctx) in a handler to log with job_id,
-// trace_id and span_id (RFC §12.4). The span is a child of the enqueuing span
-// when the task carries a traceparent header (Client.Enqueue sets it from the
-// enqueuer's context), and starts a fresh trace otherwise (scheduler-driven
-// jobs, tasks enqueued before the header existed).
+// trace_id and span_id (RFC §12.4). A completed attempt logs one INFO line,
+// "job completed" (type, duration_ms; the task id is the job_id, and Servers' logger adds queue). The
+// span is a child of the enqueuing span when the task carries a traceparent
+// header (Client.Enqueue sets it from the enqueuer's context), and starts a
+// fresh trace otherwise (scheduler-driven jobs, tasks enqueued before the
+// header existed).
 func (s *Server) Handle(typ string, h HandlerFunc) {
 	s.mux.HandleFunc(typ, func(ctx context.Context, t *asynq.Task) (err error) {
 		ctx, span := s.startJob(ctx, typ, t.Headers()[telemetry.TraceparentHeader])
+		start := time.Now()
 		defer func() {
 			if r := recover(); r != nil {
 				s.panics.Add(1)
@@ -192,6 +195,14 @@ func (s *Server) Handle(typ string, h HandlerFunc) {
 				err = panicError(r)
 			}
 			telemetry.EndSpan(span, err)
+			if err == nil {
+				// One line per completed job, no payload, after the span has ended
+				// (callers that wait on the handler then find the span). The ctx
+				// logger carries job_id (the task id) and, under Servers, queue;
+				// Correlated adds trace_id and span_id. The task headers carry no
+				// event id, so there is none to log.
+				logging.Correlated(ctx).Info("job completed", "type", typ, "duration_ms", time.Since(start).Milliseconds())
+			}
 		}()
 		return h(ctx, t)
 	})

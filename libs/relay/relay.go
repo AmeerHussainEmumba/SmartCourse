@@ -349,6 +349,8 @@ func (r *Relay) publish(ctx context.Context, evt DecodedEvent) (failures []consu
 			slog.Bool("transient", IsTransient(err)), slog.Any("error", err))
 		return []consumerFailure{{RelayConsumer, err}}
 	}
+	eventLog(ctx, evt).Debug("relay published event",
+		slog.String("event_type", evt.EventType), slog.Int64("outbox_id", evt.OutboxID))
 	return nil
 }
 
@@ -424,8 +426,10 @@ func (r *Relay) setCooldown(id int64, d time.Duration) {
 
 // eventLog is the logger for a line about one event: event_id (RFC §12.4) plus
 // the trace_id and span_id of the active span when the observer started one.
+// The observer's context logger already carries event_id; EventLogger does not
+// add it twice.
 func eventLog(ctx context.Context, evt DecodedEvent) *slog.Logger {
-	return logging.WithEventID(logging.Correlated(ctx), evt.EventID.String())
+	return logging.EventLogger(ctx, evt.EventID.String())
 }
 
 // observe starts the observer's span for evt, or returns ctx and a no-op. A

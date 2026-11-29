@@ -393,6 +393,91 @@ check_B_1_2() {
   if [ "$head" = 200 ]; then pass "upload-url 200, PUT 200, object $key exists in MinIO (HEAD 200)"; else fail "object not found in MinIO: HEAD $MINIO_BUCKET/$key gave $head"; fi
 }
 
+# asset_course LABEL: a draft course whose only lesson references an asset_key
+# the API issued for it (type application/pdf, 64 bytes). The bytes are NOT
+# uploaded here. Sets AC_ID, AC_SLUG, AC_KEY, AC_URL and AC_HDRS (curl -H args).
+AC_ID=""; AC_SLUG=""; AC_KEY=""; AC_URL=""; AC_HDRS=()
+asset_course() {
+  local label=$1 body mod h
+  AC_SLUG="assets-$label-$RUN_ID"
+  body=$(jq -nc --arg t "Assets $label $RUN_ID" --arg s "$AC_SLUG" '{title:$t,slug:$s,description:"VerifyAssets check",enrollment_limit:10}')
+  req POST "$COURSE_URL/api/v1/courses" "$INSTR_TOKEN" "$body"
+  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create course: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  AC_ID=$(jqr .course.id)
+  req POST "$COURSE_URL/api/v1/assets/upload-url" "$INSTR_TOKEN" "$(jq -nc --arg c "$AC_ID" '{course_id:$c,content_type:"application/pdf",size_bytes:64}')"
+  [ "$HTTP_CODE" = 200 ] || { FIX_ERR="upload-url: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  AC_URL=$(jqr .upload_url); AC_KEY=$(jqr .asset_key); AC_HDRS=()
+  while IFS= read -r h; do AC_HDRS+=(-H "$h"); done < <(jq -r '.headers // {} | to_entries[] | "\(.key): \(.value)"' <<<"$HTTP_BODY")
+  req POST "$COURSE_URL/api/v1/courses/$AC_ID/modules" "$INSTR_TOKEN" '{"title":"Module 1","position":1}'
+  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create module: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  mod=$(jqr .id)
+  body=$(jq -nc --arg k "$AC_KEY" '{title:"Lesson 1",position:1,content_type:"pdf",asset_key:$k,duration_s:60}')
+  req POST "$COURSE_URL/api/v1/modules/$mod/lessons" "$INSTR_TOKEN" "$body"
+  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create lesson with asset_key: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+}
+
+# publish_and_wait COURSE_ID: publish, poll to ready|publish_failed. Sets PW_STATE, PW_ERROR.
+PW_STATE=""; PW_ERROR=""
+publish_and_wait() {
+  PW_STATE=""; PW_ERROR=""
+  req POST "$COURSE_URL/api/v1/courses/$1/publish" "$INSTR_TOKEN" ''
+  [ "$HTTP_CODE" = 202 ] || { FIX_ERR="publish: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  local deadline=$((SECONDS + PUBLISH_TIMEOUT_S))
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    req GET "$COURSE_URL/api/v1/courses/$1/publish-status" "$INSTR_TOKEN" ''
+    PW_STATE=$(jqr .state); PW_ERROR=$(jqr '.error // ""')
+    case "$PW_STATE" in ready|publish_failed) return 0 ;; esac
+    sleep 2
+  done
+  FIX_ERR="publish-status still '$PW_STATE' after ${PUBLISH_TIMEOUT_S}s"; return 1
+}
+
+# minio_put KEY CONTENT_TYPE FILE: a direct, admin-signed PUT, to plant an object
+# the pre-signed URL would have refused (wrong type, empty). Prints the HTTP code.
+minio_put() {
+  curl -sS --max-time 20 --aws-sigv4 "aws:amz:us-east-1:s3" --user "$MINIO_KEY:$MINIO_SECRET" -X PUT \
+    -H "Content-Type: $2" -H 'x-amz-content-sha256: UNSIGNED-PAYLOAD' --data-binary "@$3" -o /dev/null -w '%{http_code}' "$MINIO_URL/$MINIO_BUCKET/$1" 2>/dev/null || echo 000
+}
+
+check_B_2_2() {
+  ensure_instructor || { fixture_fail; return; }
+  local put
+
+  # 1. An asset really uploaded through the pre-signed URL: publish reaches ready.
+  asset_course good || { fail "$FIX_ERR"; return; }
+  head -c 64 /dev/zero >"$TMPDIR_V/asset-good.bin"
+  put=$(curl -sS --max-time 20 -X PUT "${AC_HDRS[@]}" --data-binary "@$TMPDIR_V/asset-good.bin" -o /dev/null -w '%{http_code}' "$AC_URL" 2>/dev/null) || put=000
+  [ "$put" = 200 ] || { fail "PUT to the pre-signed URL: want 200, got $put"; return; }
+  publish_and_wait "$AC_ID" || { fail "$FIX_ERR"; return; }
+  [ "$PW_STATE" = ready ] || { fail "uploaded asset: publish ended '$PW_STATE' ($PW_ERROR), want ready"; return; }
+  req GET "$COURSE_URL/api/v1/courses/$AC_SLUG" "" ''
+  [ "$HTTP_CODE" = 200 ] || { fail "uploaded asset: ready, but GET /courses/$AC_SLUG gave $HTTP_CODE"; return; }
+  local detail="uploaded asset: publish ready, course live"
+
+  # 2. Assets that fail verification: issued but never uploaded; a wrong content
+  # type; an empty object. Each is a course of its own. The publish must end
+  # publish_failed with a readable reason, and nothing may go live (these
+  # courses have no earlier version, so "untouched" means still not public).
+  local kind reason
+  for kind in never-uploaded:"asset not found" wrong-type:"wrong content type" empty:"asset is empty"; do
+    reason=${kind#*:}; kind=${kind%%:*}
+    asset_course "$kind" || { fail "$kind: $FIX_ERR"; return; }
+    case $kind in
+      wrong-type) printf 'plain text, not a pdf' >"$TMPDIR_V/asset-bad.bin"
+        put=$(minio_put "$AC_KEY" text/plain "$TMPDIR_V/asset-bad.bin"); [ "$put" = 200 ] || { fail "$kind: planting the object in MinIO: HTTP $put"; return; } ;;
+      empty) : >"$TMPDIR_V/asset-empty.bin"
+        put=$(minio_put "$AC_KEY" application/pdf "$TMPDIR_V/asset-empty.bin"); [ "$put" = 200 ] || { fail "$kind: planting the object in MinIO: HTTP $put"; return; } ;;
+    esac
+    publish_and_wait "$AC_ID" || { fail "$kind: $FIX_ERR"; return; }
+    [ "$PW_STATE" = publish_failed ] || { fail "$kind: publish ended '$PW_STATE', want publish_failed"; return; }
+    case $PW_ERROR in *"$reason"*) ;; *) fail "$kind: publish error '$PW_ERROR' does not say '$reason'"; return ;; esac
+    req GET "$COURSE_URL/api/v1/courses/$AC_SLUG" "" ''
+    [ "$HTTP_CODE" = 404 ] || { fail "$kind: publish failed but GET /courses/$AC_SLUG gave $HTTP_CODE (want 404, nothing live)"; return; }
+    detail="$detail; $kind: publish_failed '$PW_ERROR', not live"
+  done
+  pass "$detail"
+}
+
 # probe_enrollment: one fresh student enrols in the published course; counters
 # are read before and after, so B-3.2, B-4.2, B-4.4, TS-KAFKA, TS-MONGO and
 # TS-ASYNQ all judge the same event. Sets PROBE_* and PROBE_ERR.
@@ -643,6 +728,7 @@ ROWS=(
   "B-3.1|enrollment-and-progress-initialised|check_B_3_1"
   "B-5a|analytics-seven-metrics-routes-and-access-rules|check_B_5a"
   "B-1.2|asset-upload-url-and-object-exists|check_B_1_2"
+  "B-2.2|verifyassets-real-upload-ready-and-bad-assets-fail|check_B_2_2"
   "B-3.2|enrollment-notification-in-mailpit|check_B_3_2"
   "B-4.2|notification-delivery-as-asynq-job|check_B_4_2"
   "B-4.4|kafka-topics-carry-events|check_B_4_4"

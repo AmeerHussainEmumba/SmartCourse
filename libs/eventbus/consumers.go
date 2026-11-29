@@ -310,7 +310,7 @@ func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err 
 	defer cancel()
 	// Where the record came from, for handlers that keep it (relay.SourceFrom).
 	ctx = relay.WithSource(ctx, SourceOf(rec, schemaID))
-	ctx = logging.WithContext(ctx, logging.WithEventID(logging.FromContext(ctx), evt.EventID.String()))
+	ctx = logging.ContextWithEventID(logging.WithContext(ctx, r.log), evt.EventID.String())
 	if r.cfg.Tracing {
 		var span trace.Span
 		ctx, span = telemetry.StartConsume(ctx, consumeTraceparent(rec, evt), g.name, rec.Topic, evt.EventType, evt.EventID.String())
@@ -321,10 +321,24 @@ func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err 
 		if !h.Handles(evt.EventType) {
 			continue
 		}
+		start := time.Now()
 		duplicate, err := r.deliver(ctx, h, evt)
 		r.count(g.name, outcomeOf(duplicate, err))
-		if err != nil {
+		switch {
+		case err != nil:
 			errs = append(errs, err)
+		case duplicate:
+			logging.Correlated(ctx).Debug("event already handled; skipped",
+				slog.String("consumer", h.ConsumerName), slog.String("event_type", evt.EventType))
+		default:
+			// One line per event and consumer on the success path, no payload. The
+			// ctx logger carries event_id; Correlated adds trace_id and span_id.
+			attrs := []any{slog.String("consumer", h.ConsumerName), slog.String("event_type", evt.EventType),
+				slog.Int64("duration_ms", time.Since(start).Milliseconds())}
+			if evt.OutboxID != 0 {
+				attrs = append(attrs, slog.Int64("outbox_id", evt.OutboxID))
+			}
+			logging.Correlated(ctx).Info("event handled", attrs...)
 		}
 	}
 	return errors.Join(errs...)
@@ -335,8 +349,8 @@ func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err 
 func deliverStream(ctx context.Context, h relay.Handler, evt relay.DecodedEvent) (duplicate bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			logging.FromContext(ctx).Error("event handler panicked",
-				slog.String("consumer", h.ConsumerName), slog.String("event_id", evt.EventID.String()),
+			logging.Correlated(ctx).Error("event handler panicked",
+				slog.String("consumer", h.ConsumerName),
 				slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
 			duplicate, err = false, fmt.Errorf("handler panic: %v", p)
 		}

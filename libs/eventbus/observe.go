@@ -23,7 +23,7 @@ const HeaderTraceparent = telemetry.TraceparentHeader
 func RelayObserver() relay.Observer {
 	return func(ctx context.Context, evt relay.DecodedEvent, mode string) (context.Context, func(error)) {
 		ctx, span := telemetry.StartRelay(ctx, telemetry.TraceparentFromIDs(evt.TraceID, evt.SpanID), mode, evt.EventType, evt.EventID.String())
-		ctx = logging.WithContext(ctx, logging.WithEventID(logging.FromContext(ctx), evt.EventID.String()))
+		ctx = logging.ContextWithEventID(ctx, evt.EventID.String())
 		return ctx, func(err error) { telemetry.EndSpan(span, err) }
 	}
 }

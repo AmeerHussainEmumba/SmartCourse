@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel/trace"
@@ -61,5 +62,26 @@ func TestWithEventIDAndJobID(t *testing.T) {
 	}
 	if _, ok := m[KeyJobID]; ok {
 		t.Errorf("empty job id was logged: %v", m)
+	}
+}
+
+// event_id appears once whether the id came through the context or only the
+// line adds it.
+func TestEventLogger_EventIDOnce(t *testing.T) {
+	var buf bytes.Buffer
+	base := WithContext(context.Background(), slog.New(slog.NewJSONHandler(&buf, nil)))
+
+	EventLogger(base, "e1").Info("x")
+	ctx := ContextWithEventID(base, "e1")
+	ctx = ContextWithEventID(ctx, "e1")
+	buf.Reset()
+	EventLogger(ctx, "e1").Info("y")
+	if n := strings.Count(buf.String(), `"event_id":`); n != 1 {
+		t.Errorf("event_id appears %d times: %s", n, buf.String())
+	}
+	buf.Reset()
+	FromContext(ctx).Info("z")
+	if n := strings.Count(buf.String(), `"event_id":`); n != 1 {
+		t.Errorf("event_id appears %d times on the context logger: %s", n, buf.String())
 	}
 }

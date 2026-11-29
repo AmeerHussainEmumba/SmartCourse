@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Added `ContextWithEventID(ctx, id)` and `EventLogger(ctx, id)`: the context logger gets `event_id` once, and a line that asks for it again (the relay's, under the observer's context) does not repeat the key. Before, `relay`'s failure lines carried `event_id` twice (duplicate JSON keys). `WithEventID` is unchanged.
+
 - README: states which service binaries use the module (microservices split). No code change.
 
 - Added `Correlated(ctx)` (logger from `ctx` plus `trace_id` and `span_id` of the active span), `WithEventID`, `WithJobID` and the key constants (RFC section 12.4).

@@ -224,7 +224,7 @@ func Run(ctx context.Context, name string, wire func(*Process) error, opts ...Op
 	if logger == nil {
 		logger = logging.New(cfg.Env, logging.LevelFromEnv())
 	}
-	logger.Info("starting", slog.String("service", name), slog.String("env", cfg.Env))
+	logger.Info("starting", slog.String("service", name))
 
 	var deps Dependencies
 	if o.connect != nil {

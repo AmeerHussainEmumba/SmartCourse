@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Logs (B-6.2): `Server.Handle` logs one INFO line `job completed` per task whose handler returned nil (`type`, `duration_ms`; `job_id` is the task id, `queue` comes from the logger under `Servers`, `trace_id` and `span_id` of the job span), logged after the job span has ended. A failed attempt does not log it. The task headers carry only the `traceparent`, so there is no event id to log. Tests: `TestHandle_LogsOneLineWhenTheJobCompletes`, and the completion line in `TestServers_TaskGetsSpanAndJobIDLogger`.
+
 - README: current users (identity-worker, course-worker, analytics-worker, notification-worker) and the real module imports (`libs/logging`, `libs/telemetry`); the "does not depend on telemetry" sentence was stale. No code change.
 
 - Per-service queue namespace (fixes workers of different services consuming and archiving each other's tasks on shared queue names). `ServersConfig.Namespace`, `ServerConfig.Namespace`, `SchedulerConfig.Namespace` and `NewClient/NewInspector(redis, asynqx.WithNamespace(ns))` map the logical queues (`QueueCritical`, ...) to `<ns>:<queue>`; `Servers.Queues()`, `Result.Queue`, `QueueStats.Queue`, `MetaFrom().Queue` and the `queue` metric label carry the prefixed name. Tick task IDs include the namespace (`TickIDIn`). A prefixed name passed as a queue is rejected, so another service's queue cannot be named. The default (empty namespace) is unchanged. `Servers`, `Scheduler`, `Client` and `Inspector` gain `Namespace()`.

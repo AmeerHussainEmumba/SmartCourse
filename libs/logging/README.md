@@ -14,4 +14,4 @@ No dedicated test file — this package has no business logic to verify beyond "
 
 ## Correlation helpers (RFC section 12.4)
 
-`Correlated(ctx)` returns the context logger plus `trace_id` and `span_id` of the active span (nothing extra when there is none). `WithEventID` and `WithJobID` add `event_id` and `job_id`; the Asynq server attaches a `job_id` logger to each handler context, and the relay and Kafka steps are meant to use `WithEventID`. The key names are constants (`KeyTraceID`, ...).
+`Correlated(ctx)` returns the context logger plus `trace_id` and `span_id` of the active span (nothing extra when there is none). `WithEventID` and `WithJobID` add `event_id` and `job_id`; the Asynq server attaches a `job_id` logger to each handler context, and the relay and Kafka steps are meant to use `WithEventID`. The key names are constants (`KeyTraceID`, ...). `ContextWithEventID(ctx, id)` puts `event_id` on the context logger and remembers it; `EventLogger(ctx, id)` is `Correlated(ctx)` for a line about one event and adds `event_id` only when the context does not carry it, so the key appears once.
