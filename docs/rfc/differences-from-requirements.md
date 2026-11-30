@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-11-26 |
+| Last updated | 2026-11-30 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 
 ## Purpose
@@ -15,7 +15,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 **Rules for this document**, mirroring the ADR register:
 
 - An entry is never edited to reflect a reversal. It is marked `Superseded` and a new entry is appended.
-- Entries are categorized: **Addition** (we added something the baseline doesn't mention), **Interpretation** (the baseline is silent or ambiguous and we made a judgment call), or **Correction** (we found and fixed an error in our own prior documentation, not in the baseline).
+- Entries are categorized: **Addition** (we added something the baseline doesn't mention), **Interpretation** (the baseline is silent or ambiguous and we made a judgment call), **Correction** (we found and fixed an error in our own prior documentation, not in the baseline), or **Clarification** (the RFC or the brief names a behaviour but not its edges, and we recorded the edges we chose, for example DR-022 to DR-026).
 
 ---
 
@@ -31,10 +31,10 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-006](#dr-006--weekly-milestones-are-review-checkpoints-not-a-build-order) | Weekly milestones are review checkpoints, not a build order | Interpretation | Accepted |
 | [DR-007](#dr-007--celery-citation-correction) | Celery citation correction | Correction | Accepted |
 | [DR-008](#dr-008--password-reset-and-email-verification) | Password reset and email verification | Addition | Accepted |
-| [DR-009](#dr-009--separate-api-and-worker-binaries-per-supervisor-review) | Separate API and worker binaries, per supervisor review | Addition | Accepted; the single worker superseded in part 2026-11-26 (ADR-0033) |
+| [DR-009](#dr-009--separate-api-and-worker-binaries-per-supervisor-review) | Separate API and worker binaries, per supervisor review | Addition | Accepted; the single worker superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
 | [DR-010](#dr-010--per-service-table-ownership-and-liquibase-deferred-pending-discussion) | Per-service table ownership and Liquibase — deferred pending discussion | Interpretation | Resolved — both halves confirmed by 2026-11-03 (see entry's updates; tables → DR-013, Liquibase → entry itself) |
-| [DR-011](#dr-011--further-splitting-cmdapi-into-per-domain-deployable-services) | Further splitting cmd/api into per-domain deployable services | Interpretation | Accepted; four images superseded in part 2026-11-26 (ADR-0033) |
-| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Proposed |
+| [DR-011](#dr-011--further-splitting-cmdapi-into-per-domain-deployable-services) | Further splitting cmd/api into per-domain deployable services | Interpretation | Accepted; four images superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
+| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Proposed; still open (2026-11-30) |
 | [DR-013](#dr-013--schema-per-service-reverses-dr-010s-shared-schema-position) | Schema-per-service reverses DR-010's shared-schema position | Interpretation | Accepted |
 | [DR-014](#dr-014--search-indexing-and-course-detail-caching-pulled-forward-into-m2) | Search indexing and course-detail caching pulled forward into M2 | Addition | Accepted |
 | [DR-015](#dr-015--dr-008s-existing-asynq-notification-path-was-inaccurate) | DR-008's "existing Asynq notification path" was inaccurate | Correction | Accepted |
@@ -42,13 +42,13 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-017](#dr-017--course_stats-and-daily_enrollments-were-computed-but-unreadable) | course_stats and daily_enrollments were computed but unreadable | Correction | Accepted |
 | [DR-018](#dr-018--search-indexer-and-cache-invalidator-stay-inside-the-publish-workflow-not-rehomed-as-kafka-consumers) | search-indexer and cache-invalidator stay inside the publish workflow | Interpretation | Accepted |
 | [DR-019](#dr-019--observability-stays-m4-week-3s-literal-ask-notwithstanding) | Observability stays M4, Week 3's literal ask notwithstanding | Interpretation | Superseded by ADR-0032 |
-| [DR-020](#dr-020--one-go-module-per-service-and-per-shared-library-beyond-the-baselines-clear-moduleservice-separation) | One Go module per service and per shared library, beyond the baseline's "clear module/service separation" | Interpretation | Accepted |
+| [DR-020](#dr-020--one-go-module-per-service-and-per-shared-library-beyond-the-baselines-clear-moduleservice-separation) | One Go module per service and per shared library, beyond the baseline's "clear module/service separation" | Interpretation | Accepted; supervisor confirmation open |
 | [DR-021](#dr-021--the-analytics-metric-count-is-nine-not-ten) | The analytics metric count is nine, not ten | Correction | Accepted |
 | [DR-022](#dr-022--limits-and-behaviours-chosen-during-the-bug-fix-pass-confirmed) | Limits and behaviours chosen during the bug-fix pass, confirmed | Clarification | Accepted |
-| [DR-023](#dr-023--idempotency-key-scope-and-replay-semantics) | `Idempotency-Key` scope and replay semantics | Clarification | Proposed |
-| [DR-024](#dr-024--analytics-ownership-and-the-metric-count-after-week-3) | Analytics ownership gate, nullable owner, and 8 of 9 metrics (9 of 9 after DR-026) | Clarification | Proposed |
-| [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Proposed |
-| [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Proposed |
+| [DR-023](#dr-023--idempotency-key-scope-and-replay-semantics) | `Idempotency-Key` scope and replay semantics | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
+| [DR-024](#dr-024--analytics-ownership-and-the-metric-count-after-week-3) | Analytics ownership and the metric count after Week 3 | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
+| [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
+| [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
 
 ---
 
@@ -252,6 +252,10 @@ A later written review asked for Liquibase again ("own Liquibase changelog" per 
 
 The per-service data ownership direction confirmed in DR-013 was completed by the microservices split (ADR-0033): the shared `platform` schema (outbox, `processed_events`, `idempotency_keys`) is removed, each service owns those tables in its own schema, and each service connects with its own Postgres role. One database remains. The migration sets are now `migrations/{platform,identity,course,analytics,notification,cutover}/`; `platform` keeps only the extensions. Liquibase is unaffected.
 
+### Status (2026-11-30)
+
+Resolved, as the index says: both halves were confirmed by the supervisor (updates of 2026-10-26 and 2026-11-03). The sections above, including "logged as proposed", are the original 2026-10-19 reasoning and are kept as written. The `docs/for-the-devs/` pushback document cited in the header was hosted on Claude and is not in this repository (`docs/for-the-devs/` holds only `GETTING_STARTED.md`); its case is summarised in the sections above, which are the record in the repository.
+
 ---
 
 ## DR-011 — Further splitting cmd/api into per-domain deployable services
@@ -291,6 +295,10 @@ This wasn't received as a specific, detailed ask (unlike DR-009/DR-011) — it's
 ### If this turns out to be wrong
 
 If a plain SQL seed script is actually required (e.g., to match a company convention, or because the service-layer approach is unacceptable for some reason not yet stated), `cmd/seed/main.go` would be replaced by a `.sql` file (or a `golang-migrate`-style seed migration) populating the same dataset directly, accepting the loss of validation-by-construction and the idempotency behavior unless reimplemented separately.
+
+### Update 2026-11-30 — where the seed tool lives now
+
+The seed tool is `tools/seed` (`make seed`), not `cmd/seed/main.go`, and it no longer calls the service layer: it is an HTTP client of the running APIs, after `identity-admin` creates the first admin (see `tools/seed/README.md` and the DR-020 update). It still goes through validation and transactions, now those of the real HTTP routes. The status stays Proposed: no reply on the SQL-script question is recorded in this repository.
 
 ---
 

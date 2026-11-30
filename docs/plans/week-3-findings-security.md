@@ -15,7 +15,7 @@
 > | O-10 (`Dockerfile.worker` copies `libs/testenv`) | `Dockerfile.worker` | there is no `Dockerfile.worker`; one `Dockerfile.<binary>` per long-running binary (ten, plus `Dockerfile.schema-init`; the `identity-admin` CLI is built into `Dockerfile.identity-api`); not re-read for `libs/testenv` |
 > | S-03, S-04, S-05, O-5 (idempotency) | `libs/idempotency`, `platform.idempotency_keys` | same library; table is `course.idempotency_keys` |
 > | S-06, S-07, S-09, O-6, all others | `services/{analytics,course,identity}/...`, `libs/...` | unchanged paths |
-> | Run commands below | `services/worker` (admin, notification) | `services/audit` (`./admin/`), `services/notification` (`./notification/`); the E2E tier now runs the ten-binary topology, and the older adversarial E2E files are in `test/e2e/legacy/` |
+> | Run commands below | `services/worker` (admin, notification) | `services/audit` (`./admin/`), `services/notification` (`./notification/`); the E2E tier now runs the ten-process topology, and the older adversarial E2E files are in `test/e2e/legacy/` |
 
 > **Status update, 2026-11-26 (libs/idempotency).** **S-03, S-04, S-05 are fixed** together with behaviour B-02/B-03: the response is stored byte for byte (`response_raw`, `response_headers`; migration `course/000009`). Regression tests: `TestS03_ResponseWithNULEscape_IsStoredHandlerRunsOnce`, `TestS04_ReplayIsByteIdentical`, `TestS05_EmptyBody2xx_IsIdempotent` in `libs/idempotency`. The register rows below are kept as written.
 

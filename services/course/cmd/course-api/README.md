@@ -1,6 +1,6 @@
 # services/course/cmd/course-api
 
-SmartCourse's course/enrollment/progress HTTP service — one of the services `cmd/api` was split into (ADR-0023, extending ADR-0022's api/worker split).
+SmartCourse's course/enrollment/progress HTTP service — one of the services the former single `cmd/api` was split into (that directory no longer exists; ADR-0023, extending ADR-0022's api/worker split).
 
 ```
 go run ./services/course/cmd/course-api

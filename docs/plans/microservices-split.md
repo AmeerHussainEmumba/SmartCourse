@@ -1,5 +1,7 @@
 # Microservices split: design and work plan
 
+> **Status (2026-11-30):** implemented. The eleven binaries, per-service tables and roles, compose profiles and the E2E harness are in the tree, and E01 to E14 passed in the full runs of 2026-11-26 and 2026-11-29 (`docs/plans/week-3-acceptance-matrix.md`, `docs/plans/week-3-final-assessment.md`). The status row below ("Wave D ... in progress as of 2026-11-26") is kept as written and is historical.
+
 | Field | Value |
 |---|---|
 | Status | Approved by the project owner on 2026-11-25; implemented on branch `week3/microservices` (the eleven binaries, per-service tables, roles, compose profiles and the E2E harness are in the tree); Wave D (documentation, adversarial re-run, remaining behaviour fixes) in progress as of 2026-11-26. Decision records: ADR-0033, ADR-0034, ADR-0035. Where this plan and the code differ, the code and the notes marked *(2026-11-26)* below win |
@@ -104,7 +106,7 @@ Migration order in `make migrate-up` and `libs/testenv`: `platform identity cour
 
 - `scripts/check-module-graph.sh`: **no service may require any other service**; `tools/seed` and `test/e2e` require no service either. Only `libs/*` edges remain.
 - `scripts/check-link-graph.sh` and its package budgets are redone per binary; `scripts/check-dockerfile-modules.sh` covers all ten Dockerfiles.
-- The cross-service tests that lived in `services/worker/cmd/worker` (events to certificate and mail, one trace across the pipeline, metrics under a Kafka outage) become E2E tests on the container harness, which starts the ten-binary topology. `tools/seed` drives the HTTP APIs after `identity-admin` creates the first admin.
+- The cross-service tests that lived in `services/worker/cmd/worker` (events to certificate and mail, one trace across the pipeline, metrics under a Kafka outage) become E2E tests on the container harness, which starts the ten-process topology. `tools/seed` drives the HTTP APIs after `identity-admin` creates the first admin.
 - Every migration has a tested down path where the old ones did; the cutover has a test that seeds `platform` rows and proves they land in the right service with ids and ordering intact.
 - Reproducers from the two adversarial passes are re-run on the new topology.
 

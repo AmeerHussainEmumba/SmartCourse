@@ -30,6 +30,8 @@ res, err := p.Produce(ctx, kafka.Message{
 
 ## Consumer-group runner
 
+**Library defaults and what the binaries run.** The values below (`MaxInFlight` 10, `MaxAttempts` 5; `DefaultMaxInFlight` and `DefaultMaxAttempts` in `consumer.go`) are this library's defaults, used when a caller leaves a field at zero. The service binaries do not rely on them: they pass the values from `libs/config` (`KAFKA_CONSUMER_MAX_IN_FLIGHT`, default 4; `KAFKA_CONSUMER_MAX_ATTEMPTS`, default 8; `libs/config/kafka.go`, `env.example`). In flight is lower there because every running handler holds a Postgres connection of its service's pool; attempts is higher because a handler that waits on another consumer group (the certificate issuer needs the student name mirrored by a different group) must outlast that group lagging, about a minute of backoff. Both sets of numbers are correct; which applies depends on whether you are calling `libs/kafka` directly or running a binary.
+
 ```go
 c, _ := kafka.NewConsumer(kafka.ConsumerConfig{
     Brokers:     brokers,
