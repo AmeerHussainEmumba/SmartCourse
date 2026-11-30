@@ -37,6 +37,8 @@ Restated from the brief in outcome terms — each goal is something a reviewer c
 | G5 | Any request or background job's outcome can be explained by looking at traces and metrics, not by reading logs line by line |
 | G6 | A new contributor can run the system locally and make a safe first change without asking the original author |
 
+*Numbering note (2026-11-30): the goals in this table are the PRD's own. The RFC numbers its goals separately: RFC G4 (diagnosability) is PRD G5, RFC G5 (contributor accessibility) is PRD G6, and RFC G6 (scale headroom) has no PRD goal; the scalability row below cites RFC G6. Other numbers do not correspond, so a bare "G5" is always ambiguous: write "PRD G5" or "RFC G5".*
+
 G6 exists because of a decision made explicit during scoping: **the team is one person today and is expected to grow.** Documentation and test coverage are treated as first-class deliverables, not polish, specifically so growth doesn't create a bottleneck on the original author. See §7 (Non-functional requirements) and §9 (Documentation and test requirements).
 
 ## 3. Actors
@@ -44,7 +46,7 @@ G6 exists because of a decision made explicit during scoping: **the team is one 
 | Actor | Description |
 |---|---|
 | **Student** | Browses, enrolls, tracks progress, completes lessons, earns certificates |
-| **Instructor** | Authors courses, modules, and lessons; publishes and updates them; views their course roster and stats |
+| **Instructor** | Authors courses, modules, and lessons; publishes and updates them; views their course roster and stats *(roster endpoint not built, DR-028; updating a published course has no API entry point, DR-029)* |
 | **Admin** | Manages user roles, investigates audit and failure data, has platform-wide visibility |
 
 A user holds exactly one role (RFC assumption A6). Reversal trigger, per the RFC: if a user ever needs more than one role, the enum becomes a role/permission table.
@@ -55,11 +57,15 @@ Each use case names the actor, the trigger, the expected outcome, and the requir
 
 ### UC-1 — Instructor authors and publishes a course
 
-An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, builds a search index entry, warms the outline cache, and initializes analytics — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
+An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, builds a search index entry, warms the outline cache, and initializes analytics (see the status note below) — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
+
+*Status (2026-11-30): analytics is initialised by the analytics service when it consumes `course.course_published`, not by a workflow step; the outcome is the same (DR-027).*
 
 ### UC-2 — Instructor updates an already-published course
 
 An instructor edits a live course (adds a lesson, fixes a typo) and republishes. Currently-enrolled students see no interruption and no broken state while the update processes. Their existing progress is not lost, even though the update creates new content rows internally. *(FR-2)*
+
+*Status (2026-11-30): the promotion mechanism (immutable versions, blue-green, no broken in-between state) is built and tested; no API route yet creates a second draft of a published course, so the edit-and-republish entry point is open (DR-029).*
 
 ### UC-3 — Student discovers and enrolls in a course
 
@@ -96,7 +102,7 @@ Numbered to match the brief's own FR groupings (`docs/baseline/SmartCourse.md` �
 
 ### FR-2 — Content publishing workflow
 
-- Publishing validates metadata, verifies assets, updates the search index, refreshes caches, and initializes analytics.
+- Publishing validates metadata, verifies assets, updates the search index, refreshes caches, and initializes analytics. *(Analytics is initialised by the analytics consumer, DR-027.)*
 - The course is marked Ready only once every step above has succeeded.
 - A partial failure never corrupts the already-published version — students see either the old version or the new one, never a broken in-between state.
 - **Acceptance criteria:** covered by UC-1, UC-2; the "no broken in-between state" requirement is specifically what blue-green version promotion (ADR-0010) exists to guarantee, and is verified by workflow failure-injection tests (RFC §18.6).
@@ -143,11 +149,11 @@ Full detail lives in the RFC; this section states the product-level commitment e
 |---|---|---|
 | Consistency | Anything a user can assert as fact about their own account is never wrong or missing | §3 |
 | Latency | Users never wait for work that doesn't affect what they're told | §3.4, §13.1 |
-| Scalability | Design carries no known failure mode at tens of thousands of concurrent learners, even though that load isn't generated in this phase | §13.3, G6 |
+| Scalability | Design carries no known failure mode at tens of thousands of concurrent learners, even though that load isn't generated in this phase | RFC §13.3, RFC G6 |
 | Availability & degradation | Every dependency's failure mode is known in advance and is a degradation, not silent data loss, with PostgreSQL as the sole accepted exception | §13.4 |
 | Security | Credential theft, token replay, privilege escalation, horizontal data access, mass assignment, injection, enumeration, and unauthorized asset access are all in scope and mitigated | §11 |
 | Observability | Any request or background task is diagnosable end to end via one trace | §12 |
-| Contributor accessibility | A competent engineer new to Go or this domain can run the system and make a safe change without the original author (G5/G6) | §22 |
+| Contributor accessibility | A competent engineer new to Go or this domain can run the system and make a safe change without the original author (PRD G6; RFC G5) | RFC §22 |
 
 ## 7. Non-goals
 
