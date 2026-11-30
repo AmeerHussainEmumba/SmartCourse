@@ -49,6 +49,9 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-024](#dr-024--analytics-ownership-and-the-metric-count-after-week-3) | Analytics ownership and the metric count after Week 3 | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
 | [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
 | [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
+| [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Proposed |
+| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed; not built |
+| [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Proposed; no API entry point |
 
 ---
 
@@ -633,6 +636,60 @@ The baseline names the metric but not its source, and the RFC lists events the c
 ### If this turns out to be wrong
 
 The count's definition is one query in `analytics/workflow_issues.go`; the event is one `outbox.Write` in each producer; the migration has a tested down path that drops both tables.
+
+---
+
+## DR-027 — Publishing does not initialise analytics; the analytics consumer creates the row
+
+**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD UC-1 and FR-2, RFC §7.4, ADR-0025, ADR-0035
+
+### What differs
+
+The PRD says publishing "initializes analytics" (UC-1, FR-2). The original workflow design had a seventh activity, `InitAnalytics`, that created the `course_stats` row. It was not built as a workflow step (RFC §7.4, ADR-0025 and ADR-0035 record this): the publishing service does not touch analytics tables. The analytics service creates the `course_stats` row when it consumes `course.course_published`.
+
+### Why
+
+Per-service ownership (ADR-0033): `course_stats` belongs to analytics, which is fed by events only. The outcome the PRD wants (the stats row exists once a course is published) is delivered, by a consumer instead of a workflow step. E2E E01 asserts the `course_stats` row after a publish.
+
+### If this turns out to be wrong
+
+If publish must not complete before analytics is ready, a workflow step that waits for the consumer's effect would be needed; it would reintroduce a cross-service wait that ADR-0033 avoided.
+
+---
+
+## DR-028 — The instructor roster endpoint is not built
+
+**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD §3 (Instructor actor), RFC §21.0
+
+### What differs
+
+The PRD lists "views their course roster and stats" among what an instructor does. Course stats exist (`GET /analytics/...`, per-instructor ownership, S-07 accepted limitation). A roster, the list of students enrolled in an instructor's course, has no endpoint: RFC §21.0 lists it as not built.
+
+### Why
+
+No baseline requirement names a roster; it came from our own PRD wording and was not scheduled. The enrollment data to build it exists (`course.enrollments`).
+
+### If this turns out to be wrong
+
+If reviewers read the actor description as a requirement, a read-only `GET /courses/{id}/enrollments` for the owning instructor (and admin) is a small addition on the course service; it needs an authorisation test like the other instructor-owned routes.
+
+---
+
+## DR-029 — A published course cannot be edited and republished through the API
+
+**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD UC-2 and FR-2, RFC §7 and §21.0, ADR-0010
+
+### What differs
+
+PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `services/course/course/service.go`).
+
+### Why
+
+The first delivery covered the publish path (draft to ready, failure leaves nothing live) and the promotion mechanics. A "start a new draft from the live version" operation (copy modules and lessons, keeping `lesson_key` stable per ADR-0011) was not scheduled.
+
+### If this turns out to be wrong
+
+If UC-2 must be demonstrable end to end, the missing piece is one operation that copies the live version into a new draft, plus its tests (progress is keyed by `lesson_key`, so existing progress survives). Until then UC-2 is "mechanism built and tested, no API entry point".
 
 ---
 
