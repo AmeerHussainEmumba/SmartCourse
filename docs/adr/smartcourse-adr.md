@@ -3,10 +3,12 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-11-29 |
+| Last updated | 2026-11-30 |
 | Related | `smartcourse-rfc.md` |
 
 ## Review status (2026-09-24)
+
+> **Historical (pointer added 2026-11-30).** This section describes the state of ADR-0001 to ADR-0018 on 2026-09-24 and is kept as written. The current status of every record is in the index below and in each record's `Status` line; later changes are dated notes and amendments inside the records.
 
 ADR-0001 through ADR-0018 were drafted and marked `Accepted` the same day, with no review cycle, and were reset to `Proposed` pending a joint technical review. That review is now complete. Six concrete issues were raised and resolved: MongoDB's role (ADR-0004, confirmed as designed — see note below), JWT revocation on privilege changes (ADR-0015 addendum), a missing password-reset/email-verification surface (RFC §5.3.1, §15.2; `differences-from-requirements.md` DR-008), an unstated CSRF/CORS posture (RFC §11.9), fixed-window rate limiting's boundary-burst flaw (ADR-0020, new), and an unaudited lock-ordering claim in ADR-0012 (addendum + RFC §8.5). The remaining ADRs were reviewed with no issues found. All are now `Accepted`. Ratification isn't permanent, though — any ADR can still be reopened and superseded as implementation surfaces new information; `Accepted` here means "reviewed and current," not "closed to discussion."
 
@@ -29,14 +31,26 @@ The distinction matters when something changes. Six months from now, a contribut
 
 **Statuses:** `Accepted` · `Superseded by ADR-NNNN` · `Deprecated` · `Proposed`
 
+Values actually used in the index and in the `Status` lines (note added 2026-11-30; the four above remain the formal set, the rest are qualified forms of them):
+
+- `Accepted (project owner, <date>)`: accepted, with who and when.
+- `Accepted — amended by ADR-NNNN` or `Accepted — <what> amended <date>`: still in force; a later record or a dated amendment changed one mechanism. The original text is kept.
+- `Accepted — extended by ADR-NNNN`: still in force; a later record builds on it.
+- `Accepted for <scope> only` (for example `Accepted for the relay pool only`): the decision stands for the named part only; the rest is closed by a later record.
+- `Superseded in part by ADR-NNNN`: some of the decision is replaced; the rest stands.
+- `Superseded in substance by ADR-NNNN`: the decision's main effect is replaced, while a smaller part survives (for example ADR-0001: each service stays a modular monolith).
+- `Superseded by ADR-NNNN`: fully replaced.
+
+The status text in the index is a summary; the record's `Status` line and its dated notes are authoritative.
+
 ### Index
 
 | ADR | Title | Status | RFC |
 |---|---|---|---|
-| [0001](#adr-0001--modular-monolith-over-microservices) | Modular monolith over microservices | Superseded in substance by ADR-0033 (each service stays a modular monolith) | §4.1 |
+| [0001](#adr-0001--modular-monolith-over-microservices) | Modular monolith over microservices | Superseded in substance by ADR-0033 (each service stays a modular monolith) | §4.1, §19.1 |
 | [0002](#adr-0002--postgresql-as-the-single-system-of-record) | PostgreSQL as the single system of record | Accepted | §5.1 |
 | [0003](#adr-0003--course-content-in-postgresql-with-jsonb) | Course content in PostgreSQL with JSONB | Accepted | §5.5 |
-| [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §5.4 |
+| [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §3.4, §5.1, §5.4, §19.9 |
 | [0005](#adr-0005--uuidv7-for-primary-keys) | UUIDv7 for primary keys | Accepted | §5.2 |
 | [0006](#adr-0006--transactional-outbox-for-event-publication) | Transactional outbox for event publication | Accepted — claim mechanism amended by ADR-0027 | §6.2 |
 | [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted | §6.5 |
@@ -45,7 +59,7 @@ The distinction matters when something changes. Six months from now, a contribut
 | [0010](#adr-0010--immutable-course-versions-with-blue-green-promotion) | Immutable course versions with blue-green promotion | Accepted | §7.2 |
 | [0011](#adr-0011--lesson_key-stable-across-versions) | `lesson_key` stable across versions | Accepted | §5.3.3 |
 | [0012](#adr-0012--row-level-locking-for-enrollment-limits) | Row-level locking for enrollment limits | Accepted | §8.1 |
-| [0013](#adr-0013--asynq-over-rabbitmq) | Asynq over RabbitMQ | Accepted | §19.3 |
+| [0013](#adr-0013--asynq-over-rabbitmq) | Asynq over RabbitMQ | Accepted | §5.7, §6.7, §19.3 |
 | [0014](#adr-0014--kafka-to-asynq-handoff-for-notifications-only) | Kafka to Asynq handoff for notifications only | Accepted | §6.7 |
 | [0015](#adr-0015--jwt-access-tokens-with-rotating-refresh-tokens) | JWT access tokens with rotating refresh tokens | Accepted | §11.2 |
 | [0016](#adr-0016--postgresql-full-text-search-over-a-dedicated-engine) | PostgreSQL full-text search over a dedicated engine | Accepted | §19.2 |
@@ -57,7 +71,7 @@ The distinction matters when something changes. Six months from now, a contribut
 | [0022](#adr-0022--separate-api-and-worker-binaries-one-shared-codebase-and-database) | Separate API and worker binaries, one shared codebase and database | Superseded in part by ADR-0033 (shared codebase and shared worker removed) | §4.2 |
 | [0023](#adr-0023--split-cmdapi-into-identity-api-course-api-and-analytics-api) | Split cmd/api into identity-api, course-api, and analytics-api | Accepted — extended by ADR-0026 | §4.2 |
 | [0024](#adr-0024--schema-per-service-within-one-shared-database) | Schema-per-service within one shared database | Accepted — deferred `go.mod` item resolved by ADR-0026; superseded in part by ADR-0033 (`platform` schema removed) | §5.3 |
-| [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028 | §7.4 |
+| [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028 | §5.6, §7.4 |
 | [0026](#adr-0026--one-go-module-per-service-and-per-shared-library) | One Go module per service and per shared library | Accepted — superseded in part by ADR-0033 (the worker's coupling) | §4.1, §4.2, §4.4 |
 | [0027](#adr-0027--the-relay-holds-each-rows-claim-through-handling) | The relay holds each row's claim through handling | Accepted | §6.3 |
 | [0028](#adr-0028--publish-claims-the-version-before-starting-the-workflow) | Publish claims the version before starting the workflow | Accepted | §7.5 |
@@ -65,9 +79,9 @@ The distinction matters when something changes. Six months from now, a contribut
 | [0030](#adr-0030--event-contracts-protobuf-generated-code-and-client-library-selection) | Event contracts: Protobuf, generated code, and client library selection | Accepted (project owner, 2026-11-26) | §6.4, §6.8 |
 | [0031](#adr-0031--mongodb-archive-dead-letter-parking-and-replay) | MongoDB archive, dead-letter parking, and replay | Accepted (project owner, 2026-11-26); the identity relay's give-up path was wired to the sink on 2026-11-29, see the amendment of that date | §5.4, §6.9 |
 | [0032](#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) | Observability in Week 3: trace context through the event envelope | Accepted (project owner, 2026-11-26) | §12 |
-| [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted | §4.4, §6 |
-| [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.8, §6.9 |
-| [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Accepted | §7 |
+| [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted | §4.1, §4.2, §4.4, §5.3.5, §6 |
+| [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
+| [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Accepted | §7.4, §7.6 |
 
 ---
 
@@ -1349,6 +1363,10 @@ ADR-0008 chose Protobuf with Schema Registry at BACKWARD compatibility but named
 
 If registry compatibility checks block legitimate evolution more than they prevent breakage, or if generated-code churn dominates review, revisit the encoding (the RFC's Avro alternative was rejected for Go ergonomics, ADR-0008).
 
+### Note (2026-11-30): section order
+
+This record's order is Context, Decision, Consequences, Reversal trigger, then dated implementation notes. It has no Options section (the alternatives are named inside Decision). `Reversal trigger` after `Consequences` is the template's order (Appendix); records 0031 and 0032 follow the same order.
+
 ### Implementation notes (2026-11-18, `libs/events`, `libs/asynqx`, `libs/mongostore`, `libs/telemetry`)
 
 These record what was built and chosen. The ADR was `Proposed` until the Kafka client library was chosen and the owner accepted it on 2026-11-26.
@@ -1431,6 +1449,8 @@ If the archive's only users are replay and the failed-events metric, and operati
 **Not verified:** the relay's give-up path (`libs/relay`) still marks a poison row published until the dead-letter hook is wired to `Sink`; replay under Kafka and of Protobuf payloads; a MongoDB replica set, authentication or TLS; the admin port from the built image or Compose; anything about throughput. Replay is not written to `audit_log` (who replayed what is not recorded).
 
 ### Note (2026-11-25, E10 and E13 fixes; still Proposed)
+
+*Historical pointer (2026-11-30): "still Proposed" is the status on 2026-11-25. The project owner accepted this ADR on 2026-11-26; see the `Status` line, the index, and the amendments of 2026-11-27 and 2026-11-29.*
 
 - **Admin surface fails closed.** The 2026-11-18 note above says the worker's `RequireFreshPrivilege` treats a Redis miss as version 1. E10 showed the consequence: after a Redis flush the old token of an admin demoted from version 1 got 200 on `GET /api/v1/admin/failed-events`. The worker (and `GET /analytics/issues` in analytics-api) now use `auth.RequireFreshPrivilegeStrict`: a miss is 401 `token_stale`. Cost: a bounded lockout of admins from these two surfaces after a flush (identity's re-seeder runs every 15 s and rewrites versions above 1; a version-1 admin is unlocked by login, refresh or any identity `/me` or admin call). The alternative (reading `identity.users`) is refused by ADR-0022 to 0024. See DR-022.
 - **Replay is audited.** Each replay attempt appends an `audit_log` entry per consumer outcome (`failed_event_replayed`: admin id from the verified token, event id, consumer, outcome); entries are per attempt (no `event_id`, so the unique partial index does not collapse them). A failed audit write is logged and counted and does not undo the replay.
@@ -1539,35 +1559,6 @@ Decisions. (1) The trace rides in Asynq task headers, not the payload, because t
 
 ---
 
-## Appendix — Template for new records
-
-```markdown
-## ADR-NNNN — <Title>
-
-**Status:** Proposed | Accepted | Superseded by ADR-NNNN · **Date:** YYYY-MM-DD · **RFC:** §N
-
-### Context
-What situation forces a decision. Constraints and requirements in play.
-State the problem, not the preferred answer.
-
-### Options
-Each genuinely considered option, with its merits. A rejected option
-described fairly is what makes this record useful later.
-
-### Decision
-What was chosen and why. Address the strongest counter-argument directly.
-
-### Consequences
-**Positive.** What this buys.
-**Negative.** What it costs. An ADR with no negative consequences is incomplete.
-
-### Reversal trigger
-The observable condition that should prompt revisiting this.
-"None anticipated" is acceptable when true, with a reason.
-```
-
----
-
 ## ADR-0033 — Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles
 
 **Status:** Accepted (project owner, 2026-11-25) · **Date:** 2026-11-25 · **RFC:** §4.4, §6 · **Supersedes in part:** ADR-0021 (in-process relay), ADR-0024 (the shared `platform` schema), ADR-0026 (the worker's coupling), ADR-0029 (dual transport), DR-009 (one worker) · **Plan:** `docs/plans/microservices-split.md`
@@ -1632,6 +1623,10 @@ With services independent, nothing may re-run another service's handlers. The We
 
 Each service owning its own dead letters and replay endpoint is purer but an operator would have to query every service and there would be no unified audit trail.
 
+### Reversal trigger (note 2026-11-30)
+
+None stated when this record was written. ADR-0033's reversal trigger applies to the process count this record adds (`audit-api`, `audit-worker`): if operating ten long-running binaries proves too costly, API and worker are merged per service. No trigger specific to the audit store, the park-before-drop rule or replay as republish has been recorded.
+
 ---
 
 ## ADR-0035 — The publishing service: workflows and activities on separate task queues
@@ -1654,6 +1649,43 @@ The publish workflow's activities touch course data, the object store, the searc
 **Positive.** Orchestration and business logic deploy and fail independently; no code import and no new API between the services.
 
 **Negative.** The combined workflow-and-activities path is only proven by the container end-to-end tests (E01, E12); a Temporal outage degrades the publishing worker's readiness instead of crashing it. In-flight workflows scheduled before a contract change must be drained or versioned.
+
+### Reversal trigger (note 2026-11-30)
+
+None stated when this record was written. ADR-0033's reversal trigger (merge API and worker per service if operating ten long-running binaries proves too costly) covers the extra process; no trigger specific to the workflow/activity queue split or the contract in `libs/contracts/publishing` has been recorded.
+
+---
+
+## Appendix — Template for new records
+
+```markdown
+## ADR-NNNN — <Title>
+
+**Status:** Proposed | Accepted | Superseded by ADR-NNNN · **Date:** YYYY-MM-DD · **RFC:** §N
+
+### Context
+What situation forces a decision. Constraints and requirements in play.
+State the problem, not the preferred answer.
+
+### Options
+Each genuinely considered option, with its merits. A rejected option
+described fairly is what makes this record useful later.
+
+### Decision
+What was chosen and why. Address the strongest counter-argument directly.
+
+### Consequences
+**Positive.** What this buys.
+**Negative.** What it costs. An ADR with no negative consequences is incomplete.
+
+### Reversal trigger
+The observable condition that should prompt revisiting this.
+"None anticipated" is acceptable when true, with a reason.
+```
+
+### Note (2026-11-30): counts in this record
+
+The counts in this record are dated and differ because the provisioning grew; they are not contradictions. Current facts, verified 2026-11-30 in `observability/`: **10 alert rules** (`prometheus/rules/smartcourse.yml`) and **13 dashboard panels** (`grafana/dashboards/smartcourse-overview.json`). "Eight alert rules and one 12-panel dashboard" in the Implementation notes is the count at 2026-11-25. The 2026-11-24 live verification says "13 panels"; that figure was not re-derived for that date and is superseded by the current count above.
 
 ---
 

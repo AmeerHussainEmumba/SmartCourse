@@ -20,4 +20,4 @@
 
 If you're trying to understand *why* something is built a certain way: check the relevant module's own README first (e.g. `services/course/enrollment/README.md`), then the ADR it links to, then the RFC section for full context.
 
-**Currency note.** The RFC has not been fully revised for the six-service split (ADR-0033 to ADR-0035, `plans/microservices-split.md`); where it still describes a shared worker, the `platform` schema or an in-process transport, the ADRs and the plan are current. The ADR index marks which older decisions are superseded in part.
+**Currency note.** The RFC was revised on 2026-11-29 for the six-service split (ADR-0033 to ADR-0035, `plans/microservices-split.md`; see the revision note at the top of the RFC). Where it still describes a shared worker, the `platform` schema or an in-process transport, that text is a dated *Superseded* note or a historical record, and the ADRs and the plan carry the reasoning. The ADR index marks which older decisions are superseded in part.

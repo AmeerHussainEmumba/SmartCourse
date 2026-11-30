@@ -31,7 +31,7 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 
 ## Which series have data
 
-Observed on 2026-11-25 against the live ten-binary stack after one registration / publish / enrollment flow (details in `docs/guides/local-stack.md`): every dashboard expression returned a successful result.
+Observed on 2026-11-25 against the live ten-process stack after one registration / publish / enrollment flow (details in `docs/guides/local-stack.md`): every dashboard expression returned a successful result.
 
 | Series | Fed by | Seen |
 |---|---|---|

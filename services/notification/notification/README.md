@@ -91,7 +91,7 @@ A failed send puts the row back to `pending` and returns the error; the queue re
 
 Notification preferences (RFC §21), push notifications, a real mail provider, unsubscribe handling, per-recipient rate limiting beyond the queue's own, an admin view of failed deliveries, a status feed from `identity.user_role_changed`.
 
-See `services/README.md`'s module status table and `docs/rfc/smartcourse-rfc.md` §21.0 for what is deferred across the codebase.
+See the "Domain packages" table in `services/README.md` and `docs/rfc/smartcourse-rfc.md` §21.0 for what is deferred across the codebase.
 
 ## Mutation note: `cleanLine`
 

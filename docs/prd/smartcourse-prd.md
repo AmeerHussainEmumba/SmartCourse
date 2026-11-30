@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Delivered with Week 3 (2026-11-29); pending the supervisor's review. Milestone status is in §11 |
+| Status | Delivered with Week 3 (2026-11-29); pending the supervisor's review. All milestones M0 to M4 are built except the items §11 lists as not built (milestone status is in §11) |
 | Version | 0.2 |
-| Last updated | 2026-11-29 |
+| Last updated | 2026-11-30 |
 | Source of truth for scope | `docs/baseline/SmartCourse.md` (frozen — this PRD may not contradict it, only elaborate it) |
 | Source of truth for architecture | `docs/rfc/smartcourse-rfc.md`, `docs/adr/smartcourse-adr.md` |
 | Divergences from the baseline | `docs/rfc/differences-from-requirements.md` |
@@ -175,7 +175,7 @@ Elevated to their own section because of A9: documentation and tests are how a o
 - Contract tests — event schema compatibility against the registry
 - Query-shape tests — mechanical N+1 and offset-pagination regressions
 
-A `docs/guides/testing.md` (to be authored alongside the test suite as it's built) will index every test category: what it checks, how to run it, and what a failure means — the "how to run them" and "what they check" the product owner asked to be maintained.
+`docs/guides/testing.md` (written alongside the test suite and kept current; see also `test/README.md` for the end-to-end tier) indexes every test category: what it checks, how to run it, and what a failure means — the "how to run them" and "what they check" the product owner asked to be maintained.
 
 ## 10. Traceability matrix
 
@@ -221,13 +221,17 @@ Status at 2026-11-29. The RFC owns the delivery plan and the mapping to the Exec
 | M1 Core services | Identity, course/module/lesson CRUD with versioning, enrollment with row locking, progress, catalogue | 1 | Built. Certificates were added in M3 |
 | M2 Workflows | Temporal publishing workflow, concurrent activities, blue-green promotion, failure handling, publish-status endpoint | 2 | Built: workflow in `publishing-worker`, activities in `course-worker` (ADR-0035). No API route yet creates a second draft of an already-published course (RFC §21.0) |
 | M3 Events | Protobuf schemas and registry, outbox relay, Kafka topics and consumers, Asynq pools, scheduled reconciliation, dead-letter handling, certificates | 3 | Built in Week 3 and split into six independent services (ADR-0033 to ADR-0035). The search indexer and cache invalidator stay inside the publish workflow (DR-018). The search-index and cache repair job was added on 2026-11-29 and is tested against Postgres and Redis containers only |
-| M4 Observability and hardening | OpenTelemetry with trace context through the envelope, Prometheus metrics, Grafana dashboard as code, Jaeger, rate limiting, admin and audit endpoints, onboarding guide, final documentation | 3 | In progress. Built: tracing, metrics, dashboard, alert rules, rate limiting, and the failed-event admin endpoints (list, detail, replay). Not built: `GET /admin/audit` and `GET /admin/events`, tail sampling, Alertmanager. The onboarding guide and final documentation are in progress (matrix rows EG-G-2 and DOC-2 hold their state) |
+| M4 Observability and hardening | OpenTelemetry with trace context through the envelope, Prometheus metrics, Grafana dashboard as code, Jaeger, rate limiting, admin and audit endpoints, onboarding guide, final documentation | 3 | Built, with the exceptions listed here (status at 2026-11-29; was "In progress" earlier the same week). Built: tracing, metrics, dashboard, alert rules, rate limiting, the failed-event admin endpoints (list, detail, replay), the onboarding guide and the final documentation (matrix rows EG-G-2 and DOC-2 are `proven`). Not built: `GET /admin/audit` and `GET /admin/events`, tail sampling, Alertmanager |
 
 One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The one production fan-out is the bounded `errgroup` in `VerifyAssets`. Owner decision of 2026-11-29, matrix row B-7.4.
 
 ## 12. Open questions
 
-Tracked as they arise; resolved items move to §8 (Assumptions) with a confirmation date, or trigger a new entry in `differences-from-requirements.md` if resolving them changes scope.
+Tracked as they arise; resolved items move to §8 (Assumptions) with a confirmation date, or trigger a new entry in `differences-from-requirements.md` if resolving them changes scope. Open as of 2026-11-30:
+
+- Whether one Go module per library package is acceptable in place of a single `libs/common` (DR-020; supervisor confirmation open, RFC §21.0).
+- Whether a plain SQL seed script is required in place of the HTTP-driven seed tool (DR-012, still Proposed).
+- Owner confirmation of the choices in DR-023 to DR-026 (`Idempotency-Key` edges, analytics ownership, certificates and notifications, the Workflow Issues source); they are implemented and logged as Proposed.
 
 ---
 

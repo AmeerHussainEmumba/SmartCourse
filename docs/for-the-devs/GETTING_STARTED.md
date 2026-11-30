@@ -297,14 +297,14 @@ Don't assume the RFC describes the current state of the code — it describes th
 - **Kafka transport:** Kafka is the only transport: each service's relay produces to Kafka after the broker acks, and a consumer group per consumer reads it (`libs/kafka`, `libs/eventbus`, ADR-0033).
 - **MongoDB and the audit service:** `audit-worker` archives every event; the workers park events that exhaust their retries in `failed_events`; `audit-api` lists them and replays them by republishing to `retry.<consumer>` (admin role only). `analytics-api` reads the Failed Events counts from the same collection and answers 503 on that one route when MongoDB is unavailable.
 - **Observability:** every binary serves `/metrics` and `/health/*` on its internal listener; the `observability` profile provisions Prometheus (scraping all ten long-running binaries), one Grafana dashboard and Jaeger, and `libs/telemetry` carries trace context through the event envelope (ADR-0032). Alert thresholds are placeholders.
-- **End-to-end tests:** `make test-e2e` (`test/e2e`, build tag `e2e`) builds the binaries and runs them as processes against testcontainers for Postgres, Redis, Kafka, the Schema Registry, MongoDB, Mailpit and Temporal; it needs Docker and takes several minutes. Not every scenario is ported to the new harness yet: see `test/README.md`.
+- **End-to-end tests:** `make test-e2e` (`test/e2e`, build tag `e2e`) builds the binaries and runs them as processes against testcontainers for Postgres, Redis, Kafka, the Schema Registry, MongoDB, Mailpit and Temporal; it needs Docker and takes several minutes. All of E01 to E14 are ported to the harness: see `test/README.md`.
 
 **Where to look for patterns:** concurrency in production code is in `libs/relay/`, `libs/eventbus/`, `libs/kafka/`, `libs/asynqx/` and `services/publishing/publish/workflow.go`, not only in the RFC. To run the publish workflow locally use `make dev-workflow` (not `dev-core`).
 
-**In progress or not wired yet:**
+**Recently completed, or not verified:**
 - **Workflow Issues** (the other half of the ninth analytics metric): counts publishes that ended in `publish_failed`, from `course.publish_failed` events since that event existed (DR-026); failures before it are not counted.
 - **Unverified:** a Confluent-format consumer reading our Kafka bytes, multi-broker or TLS Kafka, MongoDB with authentication or TLS, and the Grafana dashboard and alert rules under real load (they are provisioned and placeholder-tuned).
-- **E2E scenarios:** E02 and E08 to E14 are still pending on the new container harness (`test/README.md`, `scripts/check-pending-e2e.sh`).
+- **E2E scenarios:** E01 to E14 are all implemented on the container harness and no spec is pending (`test/README.md`; `scripts/check-pending-e2e.sh` fails on a pending spec that is not allowlisted, and the allowlist is empty). All passed in the full run of 2026-11-29 (`docs/plans/week-3-acceptance-matrix.md`); a SKIP is not proof.
 
 Full detail: `docs/rfc/smartcourse-rfc.md` §21.0.
 

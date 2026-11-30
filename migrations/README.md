@@ -52,7 +52,7 @@ make migrate-create service=course name=add_something
 
 `make migrate-up`'s order is fixed and matters: `platform` first (its migration installs `citext`/`pg_trgm`, which `identity` and `course` need), then `identity`, `course`, `analytics`, `notification`, and `cutover` last (it needs every service's own tables to exist). Order everywhere: `platform identity course analytics notification cutover`. Each service is tracked by its own `x-migrations-table` (e.g. `course_schema_migrations`) so the independent sequences don't collide on a single shared `schema_migrations` row.
 
-Under the hood these call `golang-migrate`'s CLI via `go run`, against `$POSTGRES_DSN` (see `.env.example`). Migrations run as an explicit step, never automatically on service start (RFC §5.8) — an API replica starting mid-rolling-restart must not race another replica to alter a table.
+Under the hood these call `golang-migrate`'s CLI via `go run`, against `$POSTGRES_DSN` (see `env.example`). Migrations run as an explicit step, never automatically on service start (RFC §5.8) — an API replica starting mid-rolling-restart must not race another replica to alter a table.
 
 Test code (`libs/testenv`) runs the same six migration sets (and the roles script), in the same order, against each test's own ephemeral `testcontainers-go` Postgres — see that package for why tests always apply every service's schema regardless of which module is under test (fixtures commonly span schemas).
 

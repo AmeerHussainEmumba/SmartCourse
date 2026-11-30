@@ -1,6 +1,6 @@
 # The local stack
 
-How `docker-compose.yml` runs the ten-binary topology (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
+How `docker-compose.yml` runs the ten-process topology (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
 
 ## Profiles
 

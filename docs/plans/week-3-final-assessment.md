@@ -15,7 +15,7 @@ This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026
 | Not built | deliberately or otherwise not built | 1 |
 | Total | | 122 |
 
-Met includes 96 `proven` and 6 `proven (existing)`. "Met" means the check passed when it was run (mostly 2026-11-26 on commits f7e9927 and fdac50c, and 2026-11-29 for the repair job); it is not a statement about later commits.
+Met includes 108 `proven` and 6 `proven (existing)` (as of 2026-11-29). "Met" means the check passed when it was run (mostly 2026-11-26 on commits f7e9927 and fdac50c, and 2026-11-29 for the repair job); it is not a statement about later commits.
 
 By section of the matrix:
 

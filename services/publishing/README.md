@@ -36,4 +36,4 @@ Not verified here: the workflow against a live Temporal server together with the
 
 ## Image and budget
 
-`Dockerfile.publishing-worker`. `scripts/check-link-graph.sh` budgets the binary and forbids other services, Kafka, Mongo, Asynq and migration code. The Postgres driver still links through `libs/runtime` -> `libs/infra` (see the script's comment), though the binary never opens a connection.
+`Dockerfile.publishing-worker`. `scripts/check-link-graph.sh` budgets the binary and forbids other services, Kafka, Mongo, Asynq, migration code and the Postgres and Redis drivers (pgx, GORM, go-redis). `libs/runtime` imports only `libs/infra/observe` (telemetry), not `libs/infra`, and a binary that needs a database opts in with `runtime.WithDependencies(infra.Connect)`; this one does not, so it links no database driver (see the script's comment).
