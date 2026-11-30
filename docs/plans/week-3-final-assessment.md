@@ -72,10 +72,10 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 ## What was not verified
 
 - Most ratings come from the runs of 2026-11-26 (commits f7e9927 and fdac50c). On 2026-11-29 the guards, `make test-e2e` (E01 to E14, 14 PASS, 800 s), the module suites under `-race` (one Docker start-up flake in `services/course/course`, which passed on re-run), `make lint` and `govulncheck` were re-run on the tree before the identity-sink and proof-test changes; the changed modules were re-tested after them, and the full E2E tier was not re-run on the very last commit.
-- CI: run 46295702695 on draft PR #22 (base `main`, head b055d35) passed, including the E2E gate and the E2E job on a PR into main (P1-9). Not yet proven: the `skip-e2e` label (owner and non-owner; the latter needs a second account) and the adversarial job on a push to main.
+- CI: run 46295702695 on draft PR #22 (base `main`, head b055d35) passed, including the E2E gate and the E2E job on a PR into main (P1-9). PR #20 run 46303315355 (head a245175) also passed (49 passed, 4 skipped); the earlier PR #20 run 46297854397 failed on one flaky test, `libs/kafka` `TestEnsure_CreatesIdempotentlyAndNeverAlters`, which listed topics once straight after creating them (the test now polls, commit 5788f14). Not yet proven: the `skip-e2e` label (owner and non-owner; the latter needs a second account) and the adversarial job on a push to main.
 - No load or throughput test exists; performance targets in the RFC are design targets.
 - Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.
-- Real behaviour with two replicas of any worker, and production deployment (Kubernetes, TLS, secrets manager, Alertmanager), were not built or tested.
+- Two worker replicas killed in turn passed on the earlier four-binary harness (346 s, 2026-11-25, `week-3-findings-behaviour.md`); the ported ten-process version has no recorded pass, and API replicas and publishing-worker replicas were not run. Production deployment (Kubernetes, TLS, secrets manager, Alertmanager) was not built or tested.
 - The figures in `docs/plans/week-3-rework-analysis.md` are approximate.
 
 ## Deploy note
