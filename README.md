@@ -145,7 +145,7 @@ REST over JSON, versioned under `/api/v1`, on four ports (8090 identity, 8091 co
 |---|---|
 | `identity` | register, login, refresh, logout, profile, password reset, email verification |
 | `course` | course/module/lesson CRUD, catalogue (keyset-paginated), publish, asset upload URLs (`POST /assets/upload-url`) |
-| `enrollment` | enroll, withdraw, my-courses, roster (`POST /enrollments` honours `Idempotency-Key`, as do the other course POST routes; DR-023) |
+| `enrollment` | enroll, withdraw, my-courses (`POST /enrollments` honours `Idempotency-Key`, as do the other course POST routes; DR-023) |
 | `progress` | mark lesson complete, progress, certificates (`GET /certificates`, `GET /certificates/{id}`, public `GET /certificates/verify/{code}`); issued by a `progress.course_completed` consumer in `services/course/certificate`, run by `course-worker` |
 | `analytics` | platform metrics and per-course stats (`/analytics/*`) — populated asynchronously from Kafka events by `analytics-worker`, not written directly by any handler above |
 | `audit` | admin failed-event list, inspect and replay (`/admin/failed-events`), served by `audit-api` |

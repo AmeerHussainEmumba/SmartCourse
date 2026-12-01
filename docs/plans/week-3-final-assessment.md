@@ -63,7 +63,7 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 ## Known product gaps (found while revising the RFC; not matrix rows)
 
 - Password-reset and email-verification mail is only logged; no real mail provider is integrated.
-- No asset download route, roster endpoint, `/admin/audit` or `/admin/events`.
+- No asset download route, `/admin/audit` or `/admin/events`. The instructor roster endpoint was proposed and rejected as not needed (DR-028, 2026-12-01).
 - The relay claims one row at a time.
 - A refused dead-letter park holds its partition (decision recorded in the ADR-0031 amendment); a real MongoDB outage has not been run against live Prometheus.
 

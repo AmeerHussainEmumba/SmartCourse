@@ -47,7 +47,7 @@ G6 exists because of a decision made explicit during scoping: **the team is one 
 | Actor | Description |
 |---|---|
 | **Student** | Browses, enrolls, tracks progress, completes lessons, earns certificates |
-| **Instructor** | Authors courses, modules, and lessons; publishes and updates them; views their course roster and stats *(roster endpoint not built, DR-028; a published course gets a new draft through `POST /courses/{id}/draft`, DR-029)* |
+| **Instructor** | Authors courses, modules, and lessons; publishes and updates them; views their course roster and stats *(roster endpoint rejected as not needed and not built, DR-028; a published course gets a new draft through `POST /courses/{id}/draft`, DR-029)* |
 | **Admin** | Manages user roles, investigates audit and failure data, has platform-wide visibility |
 
 A user holds exactly one role (RFC assumption A6). Reversal trigger, per the RFC: if a user ever needs more than one role, the enum becomes a role/permission table.
