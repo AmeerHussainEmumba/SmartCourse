@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-29 · **Branch:** `week3/microservices` / `week3/start-now` (PR #20) · **Source:** `docs/plans/week-3-acceptance-matrix.md` (122 rows). Every count below is read from that file's Status column; each rating has an evidence entry in its row.
 
-This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026-11-17 point-in-time record. This document re-rates the project against the baseline, the Execution Guidelines and the supervisor's reviews as of the date above. It is a draft for the project owner to confirm; ratings are the author's reading of the matrix evidence, not an audit by a third party.
+This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026-11-17 point-in-time record. This document re-rates the project against the baseline, the Execution Guidelines and the supervisor's reviews as of the date above. It was confirmed by the project owner at the final code review (2026-12-01); ratings are the author's reading of the matrix evidence, not an audit by a third party.
 
 ## Result
 
@@ -78,7 +78,7 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 
 ## Supervisor review of PR #20 (received 2026-12-01)
 
-The supervisor asked for three changes and three things to show in the final review. Each is mapped below; the work was done on `week3/microservices` and pushed to PR #20.
+The supervisor asked for three changes and three things to show in the final review. Each is mapped below; the work was done on `week3/microservices` and pushed to PR #20, which was then merged to `main` (next section).
 
 | Her point | Status | Evidence |
 |---|---|---|
@@ -86,6 +86,10 @@ The supervisor asked for three changes and three things to show in the final rev
 | Test a worker with two replicas | Run 2026-12-01 | `TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant` passed on the ten-binary harness, 246.58 s. API replicas and publishing-worker replicas were not run |
 | A published course can still not get a new draft | Built 2026-12-01 | `POST /courses/{id}/draft` (`Service.CreateDraft`); `services/course/course/new_draft_integration_test.go` (6 tests incl. 12 concurrent calls, one draft); DR-029 update |
 | Show an event surviving a Kafka restart, one trace in Jaeger, and a bad event landing in `failed_events` | Written into the demo scripts; not yet rehearsed by the owner (EG-G-6) | the demo pages list the commands and expected output |
+
+## Merge to main (2026-12-01)
+
+PR #20 (`week3/start-now`, retargeted to `main`) was merged with a merge commit (6fa64c0), not squashed, so the 462-commit history is preserved. `main` was a single initial commit before. The heads of PR #1 (`feat/m0-m1-foundations`) and PR #11 (`feat/m2-publish-workflow`) are ancestors of `main`; PR #1 shows as merged and PR #11 was closed as superseded. CI on the PR against `main`: 51 jobs passed, 2 skipped, `ci-ok` and the `e2e` job passed (head 9e85f6f). The CI run triggered by the push to `main` (including the `e2e-adversarial` job) is recorded below once it finishes. Not yet proven: the `skip-e2e` label (owner and non-owner).
 
 ## Deploy note
 

@@ -4,7 +4,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Approved by the project owner on 2026-11-25; implemented on branch `week3/microservices` (the eleven binaries, per-service tables, roles, compose profiles and the E2E harness are in the tree); Wave D (documentation, adversarial re-run, remaining behaviour fixes) finished; Week 3 was delivered on PR #20 (2026-11-29). Decision records: ADR-0033, ADR-0034, ADR-0035. Where this plan and the code differ, the code and the notes marked *(2026-11-26)* below win |
+| Status | Approved by the project owner on 2026-11-25; implemented on branch `week3/microservices` and merged to `main` on 2026-12-01 (merge commit 6fa64c0, PR #20) (the eleven binaries, per-service tables, roles, compose profiles and the E2E harness are in the tree); Wave D (documentation, adversarial re-run, remaining behaviour fixes) finished; Week 3 was delivered on PR #20 (2026-11-29). Decision records: ADR-0033, ADR-0034, ADR-0035. Where this plan and the code differ, the code and the notes marked *(2026-11-26)* below win |
 | Origin | Supervisor feedback on the Week 2 PR: the worker still imports `course` and `analytics` code, so Temporal workflows move into their own service and each service runs its own relay; each service needs its own outbox table instead of `platform.outbox` |
 | Decisions confirmed | One Postgres database (confirmed by the supervisor); a separate `-api` and `-worker` binary per service; Kafka in the default dev profile; an independent audit service with its own ADR; the seed tool drives the HTTP APIs |
 | Supersedes in part | ADR-0021 (in-process relay), ADR-0024 (the shared `platform` schema), ADR-0026 (worker coupling), ADR-0029 (dual transport), DR-009 (the single worker) |
