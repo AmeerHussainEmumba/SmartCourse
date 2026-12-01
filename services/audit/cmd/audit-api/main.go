@@ -1,3 +1,4 @@
+// CI check for the skip-e2e label (throwaway, never merged).
 // Command audit-api serves the failed-events admin surface (ADR-0031): list,
 // inspect and replay parked events, admin role only, behind the fail-closed
 // token-version check. Replay republishes to the consumer's retry topic. Port
