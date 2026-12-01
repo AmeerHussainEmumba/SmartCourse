@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-11-30 |
+| Last updated | 2026-12-01 |
 | Related | `smartcourse-rfc.md` |
 | Audience | Engineers and reviewers who want to know why a design choice was made, what was rejected, and what would reverse it. Each record is meant to be read on its own; the RFC gives the surrounding design |
 

@@ -2,9 +2,9 @@
 
 | Field | Value |
 |---|---|
-| Status | Delivered with Week 3 (2026-11-29); pending the supervisor's review. All milestones M0 to M4 are built except the items §11 lists as not built (milestone status is in §11) |
+| Status | Final: delivered with Week 3 (2026-11-29), accepted at the final code review (2026-12-01). All milestones M0 to M4 are built except the items §11 lists as not built (milestone status is in §11) |
 | Version | 0.2 |
-| Last updated | 2026-11-30 |
+| Last updated | 2026-12-01 |
 | Source of truth for scope | `docs/baseline/SmartCourse.md` (frozen — this PRD may not contradict it, only elaborate it) |
 | Source of truth for architecture | `docs/rfc/smartcourse-rfc.md`, `docs/adr/smartcourse-adr.md` |
 | Divergences from the baseline | `docs/rfc/differences-from-requirements.md` |
@@ -236,9 +236,9 @@ One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in ch
 
 Tracked as they arise; resolved items move to §8 (Assumptions) with a confirmation date, or trigger a new entry in `differences-from-requirements.md` if resolving them changes scope. Open as of 2026-11-30:
 
-- Whether one Go module per library package is acceptable in place of a single `libs/common` (DR-020; supervisor confirmation open, RFC §21.0).
-- Whether a plain SQL seed script is required in place of the HTTP-driven seed tool (DR-012, still Proposed).
-- Owner confirmation of the choices in DR-023 to DR-026 (`Idempotency-Key` edges, analytics ownership, certificates and notifications, the Workflow Issues source); they are implemented and logged as Proposed.
+- Whether one Go module per library package is acceptable in place of a single `libs/common` (DR-020): accepted; the supervisor's confirmation is attested by the owner (matrix SR-3), with no written reply in the repository (RFC §21.0).
+- ~~Whether a plain SQL seed script is required in place of the HTTP-driven seed tool (DR-012).~~ Closed 2026-12-01: DR-012 accepted, the HTTP-driven seed tool stands.
+- ~~Owner confirmation of the choices in DR-023 to DR-026 (`Idempotency-Key` edges, analytics ownership, certificates and notifications, the Workflow Issues source).~~ Closed 2026-12-01: accepted by the project owner at the final review.
 
 ---
 

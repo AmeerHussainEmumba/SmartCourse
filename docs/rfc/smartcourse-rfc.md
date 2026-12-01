@@ -2,11 +2,11 @@
 
 | Field | Value                       |
 |---|-----------------------------|
-| Status | Delivered with Week 3 (2026-11-29); documentation final; pending the supervisor's review |
+| Status | Final: delivered with Week 3 (2026-11-29), accepted at the final code review (2026-12-01) |
 | Version | 1.0                         |
 | Author | Ameer Hussain               |
 | Reviewers | Vajiha                      |
-| Last updated | 2026-11-30                  |
+| Last updated | 2026-12-01                  |
 | Supersedes | —                           |
 | Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `docs/plans/microservices-split.md`, `/docs` |
 | Audience | Engineers who build or review the backend, and the supervisor reviewing the design. It assumes you know Go, REST and SQL. Product background is in the PRD; read §4 first for the overall picture, then the section for the area you work on |
@@ -1883,9 +1883,9 @@ The design is one system. The milestones below are review checkpoints, not archi
 - **Not built (observability):** tail sampling (errors are exported as fragments, §12.2), Alertmanager, Prometheus business metrics, spans for outbound HTTP and object-store calls.
 - **Not verified:** any alert firing; a real MongoDB outage against a live Prometheus (the end-to-end scenarios stopped MongoDB and observed the behaviour, §13.4); a Redis wipe against a live stack with the workers watching the recovery (ADR-0013 amendment); behaviour on a multi-broker Kafka cluster or under load; a Confluent client reading the produced bytes (§6.8); a Temporal workflow span inside the publish request's trace.
 - **Accepted limitations (owner decision 2026-11-26, S-07 and S-09):** a suspended instructor's token reads their own course analytics until it expires and can write in a window of up to about 15 s after a Redis flush (§11.2).
-- **Unconfirmed with the supervisor:** DR-020, that one Go module per library package is acceptable in place of a single `libs/common`. The acceptance matrix records the owner's statement that it is addressed (row SR-3, `attested`); no reply is recorded in the repository.
+- **Supervisor confirmation of DR-020** (one Go module per library package instead of a single `libs/common`): the acceptance matrix records the owner's statement that it is addressed (row SR-3, `attested`); no written reply is recorded in the repository.
 - **Documentation:** final as of 2026-11-30 (owner decision); any further change is an enhancement. The onboarding guide is `docs/for-the-devs/GETTING_STARTED.md` (§22 describes the onboarding path), and the final assessment that `docs/plans/week-3.md` says replaces `module-split-assessment.md` is `docs/plans/week-3-final-assessment.md`, which the project owner confirms.
-- **Where the PRD claims more than is built:** `differences-from-requirements.md` records three cases, all proposed: DR-027 (the analytics consumer, not the publish workflow, creates the `course_stats` row), DR-028 (no instructor roster endpoint) and DR-029 (a second draft of a published course; the route was built on 2026-12-01).
+- **Where the PRD claims more than is built:** `differences-from-requirements.md` records three cases: DR-027 (the analytics consumer, not the publish workflow, creates the `course_stats` row), DR-028 (no instructor roster endpoint; proposed, not built) and DR-029 (a second draft of a published course; the route was built on 2026-12-01).
 
 Bugs found and fixed *during* this build, kept here because they're the kind of thing worth knowing happened rather than quietly erasing from history: `EnrolledAt` was being sent as Go's zero-value time instead of deferring to the database's `DEFAULT now()` (GORM includes every non-pointer field in an INSERT regardless of whether the naming convention auto-populates it); `pq.StringArray`, not `[]string`, is required for GORM to serialize a Postgres `text[]` correctly; course creation's three-table transaction has a specific required order because of a two-way foreign key; and the course detail API was missing `lesson_key` entirely, which would have made the progress-completion endpoint uncallable by any real client. All four were caught by this project's own integration tests or an end-to-end smoke test, not by code review — which is itself a small piece of evidence for RFC §18.2's argument against mocking the database.
 

@@ -2,8 +2,8 @@
 
 | Field | Value |
 |---|---|
-| Status | Living document |
-| Last updated | 2026-11-30 |
+| Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which is proposed and not built |
+| Last updated | 2026-12-01 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
@@ -35,7 +35,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-009](#dr-009--separate-api-and-worker-binaries-per-supervisor-review) | Separate API and worker binaries, per supervisor review | Addition | Accepted; the single worker superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
 | [DR-010](#dr-010--per-service-table-ownership-and-liquibase-deferred-pending-discussion) | Per-service table ownership and Liquibase — deferred pending discussion | Interpretation | Resolved — both halves confirmed by 2026-11-03 (see entry's updates; tables → DR-013, Liquibase → entry itself) |
 | [DR-011](#dr-011--further-splitting-cmdapi-into-per-domain-deployable-services) | Further splitting cmd/api into per-domain deployable services | Interpretation | Accepted; four images superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
-| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Proposed; still open (2026-11-30) |
+| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Accepted by the project owner at the final review (2026-12-01); the seed tool is an HTTP client of the running APIs, built |
 | [DR-013](#dr-013--schema-per-service-reverses-dr-010s-shared-schema-position) | Schema-per-service reverses DR-010's shared-schema position | Interpretation | Accepted |
 | [DR-014](#dr-014--search-indexing-and-course-detail-caching-pulled-forward-into-m2) | Search indexing and course-detail caching pulled forward into M2 | Addition | Accepted |
 | [DR-015](#dr-015--dr-008s-existing-asynq-notification-path-was-inaccurate) | DR-008's "existing Asynq notification path" was inaccurate | Correction | Accepted |
@@ -43,16 +43,16 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-017](#dr-017--course_stats-and-daily_enrollments-were-computed-but-unreadable) | course_stats and daily_enrollments were computed but unreadable | Correction | Accepted |
 | [DR-018](#dr-018--search-indexer-and-cache-invalidator-stay-inside-the-publish-workflow-not-rehomed-as-kafka-consumers) | search-indexer and cache-invalidator stay inside the publish workflow | Interpretation | Accepted |
 | [DR-019](#dr-019--observability-stays-m4-week-3s-literal-ask-notwithstanding) | Observability stays M4, Week 3's literal ask notwithstanding | Interpretation | Superseded by ADR-0032 |
-| [DR-020](#dr-020--one-go-module-per-service-and-per-shared-library-beyond-the-baselines-clear-moduleservice-separation) | One Go module per service and per shared library, beyond the baseline's "clear module/service separation" | Interpretation | Accepted; supervisor confirmation open |
+| [DR-020](#dr-020--one-go-module-per-service-and-per-shared-library-beyond-the-baselines-clear-moduleservice-separation) | One Go module per service and per shared library, beyond the baseline's "clear module/service separation" | Interpretation | Accepted; supervisor confirmation attested by the owner (matrix SR-3), no written reply in the repository |
 | [DR-021](#dr-021--the-analytics-metric-count-is-nine-not-ten) | The analytics metric count is nine, not ten | Correction | Accepted |
 | [DR-022](#dr-022--limits-and-behaviours-chosen-during-the-bug-fix-pass-confirmed) | Limits and behaviours chosen during the bug-fix pass, confirmed | Clarification | Accepted |
-| [DR-023](#dr-023--idempotency-key-scope-and-replay-semantics) | `Idempotency-Key` scope and replay semantics | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
-| [DR-024](#dr-024--analytics-ownership-and-the-metric-count-after-week-3) | Analytics ownership and the metric count after Week 3 | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
-| [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
-| [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
-| [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Proposed |
-| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed; not built |
-| [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
+| [DR-023](#dr-023--idempotency-key-scope-and-replay-semantics) | `Idempotency-Key` scope and replay semantics | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
+| [DR-024](#dr-024--analytics-ownership-and-the-metric-count-after-week-3) | Analytics ownership and the metric count after Week 3 | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
+| [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
+| [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
+| [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Accepted by the project owner at the final review (2026-12-01); built (the analytics consumer creates the row) |
+| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed; **not built** (no baseline requirement names a roster; our own PRD wording; reviewed at the final review 2026-12-01, not scheduled) |
+| [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 
 ---
 
@@ -515,7 +515,7 @@ The 38-defect fix pass (module-split-findings.md) left several values and behavi
 | HTTP hardening (F-29) | `MAX_BODY_BYTES` 1 MiB; read timeout 15 s, write timeout 30 s, idle timeout 120 s; all overridable by environment variable |
 | Argon2 (F-26) | Defaults 64 MiB, 3 iterations, parallelism 2; values outside the validated range stop the service starting |
 | Analytics (F-18) | Any authenticated user reads platform totals; a student reads per-course stats only for a course they are actively or completed-enrolled in, and a withdrawn student gets 404; instructors may read any course (ownership not enforced, see the assessment) | **Superseded in Week 3 for instructors by DR-024:** an instructor now reads only the courses they own.
-| Admin-only reads after a Redis flush (E10, 2026-11-25; **Proposed**, not yet confirmed by the project owner) | The admin failed-event API and `GET /analytics/issues` cannot read identity's tables (ADR-0022 to 0024), so a missing token-version key in Redis fails closed there (401 `token_stale`) instead of reading as version 1. After a flush an admin is locked out of those two surfaces until identity's re-seeder (15 s tick, versions above 1; it now runs in `identity-worker`) or a login, refresh or identity `/me` or admin call rewrites the key. The instructor routes in course-api keep "miss means version 1" (F-38) so a flush does not lock out instructors. Decision rationale in `libs/auth/README.md`. *Update 2026-11-26: the "worker admin API" is now `audit-api` (ADR-0034), with the same fail-closed rule.* |
+| Admin-only reads after a Redis flush (E10, 2026-11-25; **Proposed** on 2026-11-25; accepted by the project owner at the final review 2026-12-01) | The admin failed-event API and `GET /analytics/issues` cannot read identity's tables (ADR-0022 to 0024), so a missing token-version key in Redis fails closed there (401 `token_stale`) instead of reading as version 1. After a flush an admin is locked out of those two surfaces until identity's re-seeder (15 s tick, versions above 1; it now runs in `identity-worker`) or a login, refresh or identity `/me` or admin call rewrites the key. The instructor routes in course-api keep "miss means version 1" (F-38) so a flush does not lock out instructors. Decision rationale in `libs/auth/README.md`. *Update 2026-11-26: the "worker admin API" is now `audit-api` (ADR-0034), with the same fail-closed rule.* |
 | Admin role (F-33) | An admin may demote themselves when another active admin exists; otherwise 409 `last_admin` |
 | Ownership (F-36) | A non-owner of an existing course gets 404 `not_found`, identical to an unknown id (an API contract change from 403 `not_owner`) |
 
