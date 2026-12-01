@@ -2,7 +2,7 @@
 
 | Field | Value |
 |---|---|
-| Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which is proposed and not built |
+| Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
 | Last updated | 2026-12-01 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
@@ -51,7 +51,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
 | [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
 | [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Accepted by the project owner at the final review (2026-12-01); built (the analytics consumer creates the row) |
-| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed; **not built** (no baseline requirement names a roster; our own PRD wording; reviewed at the final review 2026-12-01, not scheduled) |
+| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 
 ---
@@ -660,7 +660,7 @@ If publish must not complete before analytics is ready, a workflow step that wai
 
 ## DR-028 — The instructor roster endpoint is not built
 
-**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD §3 (Instructor actor), RFC §21.0
+**Category:** Correction · **Date:** 2026-11-30 · **Status:** Proposed, then rejected as not needed by the project owner at the final review (2026-12-01); not built, by decision · **Related:** PRD §3 (Instructor actor), RFC §21.0
 
 ### What differs
 
@@ -669,6 +669,10 @@ The PRD lists "views their course roster and stats" among what an instructor doe
 ### Why
 
 No baseline requirement names a roster; it came from our own PRD wording and was not scheduled. The enrollment data to build it exists (`course.enrollments`).
+
+### Decision (2026-12-01)
+
+Rejected as not needed: the brief does not ask for it, and instructors get per-course statistics, which is what the analytics requirement asks for. The route is not built and no work is scheduled.
 
 ### If this turns out to be wrong
 
