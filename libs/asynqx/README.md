@@ -50,6 +50,7 @@ err := srv.Run(ctx) // blocks; cancel ctx to drain
 - **Retry delay**: `Base * 2^n` capped at `Max`, with jitter that only shortens (default 2s, 10m cap, 20%). Asynq stores the retry time with one-second resolution, so a retry can run up to a second earlier than the exact delay.
 - **Graceful shutdown**: cancelling the context to `Run` stops pulling new tasks and waits up to `ShutdownTimeout` for in-flight handlers. At the deadline their contexts are cancelled and the tasks return to the queue to be retried (at-least-once, so handlers must be idempotent).
 - **OnExhausted** is called once, on the final failed attempt (retries used up, or the handler returned `asynqx.SkipRetry`), before Asynq archives the task. A task whose handler returns `asynq.RevokeTask` is a deliberate discard and does not call it. If the process dies between the final attempt and the hook, the hook is not replayed.
+- **`ExhaustedHandler(log, park)`** is the ready-made `OnExhausted` the workers use: it logs the task at ERROR, then calls `park` (the worker's failed-events sink) and logs the result; a park error is logged, never raised.
 - **Panics** in a handler are recovered and returned as an error wrapping `asynqx.ErrPanic`: an ordinary failure (retry, then `OnExhausted`), never a crash. `Server.PanicCount()` counts them.
 
 ## Queue namespaces

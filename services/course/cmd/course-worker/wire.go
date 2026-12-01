@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -34,9 +35,11 @@ func wire(p *runtime.Process) error {
 	// store a sink would keep every poison event unpublished forever; with none
 	// the transport logs the event in full and drops it (the documented gap).
 	var sink relay.DeadLetterSink
+	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}
-		sink = newParkSink(mc, obs.Metrics)
+		ps := newParkSink(mc, obs.Metrics)
+		sink, park = ps, ps.ParkJob
 		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, logger) })
 	} else {
 		logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
@@ -81,7 +84,7 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, logger, js)
+	servers, scheduler, err := buildAsynq(cfg, logger, js, park)
 	if err != nil {
 		return fmt.Errorf("asynq: %w", err)
 	}

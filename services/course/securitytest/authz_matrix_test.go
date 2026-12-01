@@ -57,6 +57,10 @@ func courseMatrix() []matrixCase {
 			fx := w.newDraft(instrA)
 			return "POST", "/api/v1/courses/" + fx.CourseID.String() + "/modules", map[string]any{"title": "M2", "position": 2}, fx.Title
 		}, [6]string{"401", "403", "403", allow200, "D", "403"}},
+		{"POST /courses/:id/draft", func(w *world) (string, string, any, string) {
+			fx := pub(w)
+			return "POST", "/api/v1/courses/" + fx.CourseID.String() + "/draft", nil, fx.Title
+		}, [6]string{"401", "403", "403", allow200, "D", "403"}},
 		{"POST /courses/:id/publish", func(w *world) (string, string, any, string) {
 			fx := w.newDraft(instrA)
 			return "POST", "/api/v1/courses/" + fx.CourseID.String() + "/publish", nil, fx.Title

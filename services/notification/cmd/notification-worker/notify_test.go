@@ -37,7 +37,7 @@ func testServers(t *testing.T) *asynqx.Servers {
 		CriticalConcurrency: 2, DefaultConcurrency: 1, LowConcurrency: 1,
 		BackoffBase: time.Second, BackoffMax: time.Second, ShutdownTimeout: time.Second,
 	}}
-	servers, scheduler, err := buildAsynq(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	servers, scheduler, err := buildAsynq(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

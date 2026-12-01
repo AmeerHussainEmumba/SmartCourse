@@ -145,7 +145,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 // queue, RFC §6.7, where libs/jobs installs every job) sized by
 // ASYNQ_LOW_CONCURRENCY, and the scheduler that enqueues js on their ticks.
 // Nothing is started here.
-func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx.Servers, *asynqx.Scheduler, error) {
+func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
 	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
@@ -154,11 +154,8 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx
 		Pools:           map[string]int{asynqx.QueueLow: a.LowConcurrency},
 		ShutdownTimeout: a.ShutdownTimeout,
 		Backoff:         asynqx.BackoffConfig{Base: a.BackoffBase, Max: a.BackoffMax, Jitter: asynqx.DefaultBackoff.Jitter},
-		OnExhausted: func(_ context.Context, f asynqx.FailedTask) {
-			logger.Error("asynq task exhausted its retries and is archived",
-				slog.String("id", f.ID), slog.String("type", f.Type), slog.String("queue", f.Queue), slog.Any("error", f.Err))
-		},
-		Logger: logger,
+		OnExhausted:     asynqx.ExhaustedHandler(logger, park),
+		Logger:          logger,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("build asynq servers: %w", err)

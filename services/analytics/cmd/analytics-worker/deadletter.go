@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
@@ -157,6 +158,32 @@ func (d *deadLetters) Park(ctx context.Context, dl relay.DeadLetter) (err error)
 	}
 	if d.metrics != nil {
 		d.metrics.DeadLettered(dl.Consumer) // only an event really parked is a dead letter
+	}
+	return nil
+}
+
+// ParkJob records an Asynq task that used its whole retry budget in failed_events
+// (RFC §6.9). Detached from ctx's cancellation and bounded by parkTimeout. The
+// record is visible to audit-api but not replayable: the jobs recur on their
+// next scheduled run.
+func (d *deadLetters) ParkJob(ctx context.Context, f asynqx.FailedTask) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("deadletter: panic parking job: %v", r)
+		}
+	}()
+	store, err := d.get()
+	if err != nil {
+		return fmt.Errorf("deadletter: park job %s (%s): %w", f.ID, f.Type, err)
+	}
+	in := mongostore.JobParkInput(f.Queue, f.ID, f.Type, f.Payload, f.Retried+1, errMessage(f.Err))
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), parkTimeout)
+	defer cancel()
+	if _, err := store.ParkFailedEvent(pctx, in); err != nil {
+		return fmt.Errorf("deadletter: park job %s (%s): %w", f.ID, f.Type, err)
+	}
+	if d.metrics != nil {
+		d.metrics.DeadLettered(in.Consumer)
 	}
 	return nil
 }

@@ -18,7 +18,7 @@ import (
 type Handler struct{ svc *Service }
 
 // postMW runs after authentication on the non-idempotent POST routes only
-// (create course, add module/lesson, publish, archive, upload URL); wire.go
+// (create course, add module/lesson, new draft, publish, archive, upload URL); wire.go
 // passes the Idempotency-Key middleware here (RFC §15.1). PATCH and DELETE are
 // idempotent by construction and are left alone.
 func RegisterRoutes(r *gin.RouterGroup, svc *Service, jwtCfg config.JWTConfig, postMW ...gin.HandlerFunc) {
@@ -44,6 +44,7 @@ func RegisterRoutes(r *gin.RouterGroup, svc *Service, jwtCfg config.JWTConfig, p
 	instructor.POST("", post(h.createCourse)...)
 	instructor.PATCH("/:id", h.updateDraft)
 	instructor.POST("/:id/modules", post(h.addModule)...)
+	instructor.POST("/:id/draft", post(h.createDraft)...)
 	instructor.POST("/:id/publish", post(h.publish)...)
 	// :slug, not :id: gin's router (httprouter-based) panics at startup if
 	// two routes for the same HTTP method share a path depth with
@@ -107,6 +108,23 @@ func (h *Handler) updateDraft(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// createDraft backs POST /courses/{id}/draft: start a new draft of a published
+// course (DR-029).
+func (h *Handler) createDraft(c *gin.Context) {
+	id, _ := identityauth.FromContext(c.Request.Context())
+	courseID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+		return
+	}
+	resp, err := h.svc.CreateDraft(c.Request.Context(), courseID, id.UserID)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, resp)
 }
 
 func (h *Handler) addModule(c *gin.Context) {

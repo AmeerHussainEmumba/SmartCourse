@@ -22,9 +22,11 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -282,5 +284,56 @@ func TestParkSink_ParksIntoMongoDB(t *testing.T) {
 	}
 	if fe.Consumer != "certificate-issuer" {
 		t.Errorf("parked %+v", fe)
+	}
+}
+
+// An Asynq job that fails every attempt is parked in failed_events (RFC §6.9):
+// real Redis, real Asynq server built by buildAsynq, real MongoDB.
+func TestAsynqJobThatExhaustsItsRetriesIsParkedInFailedEvents(t *testing.T) {
+	env := testenv.Setup(t)
+	mongoEnv := testenv.SetupMongo(t)
+	mc := &mongoConn{cfg: mongoCfg(mongoEnv.URI)}
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = mc.run(ctx, quiet()) }()
+	defer func() { cancel(); wg.Wait() }()
+	eventually(t, "the MongoDB connection", func() bool { return mc.Ping(context.Background()) == nil })
+
+	cfg := jobsConfig()
+	cfg.Redis.Addr = env.RDB.Options().Addr
+	cfg.Asynq.BackoffBase, cfg.Asynq.BackoffMax = 50*time.Millisecond, 100*time.Millisecond
+	servers, scheduler, err := buildAsynq(cfg, quiet(), nil, newParkSink(mc, nil).ParkJob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Shutdown()
+	const taskType = "test:always-fails"
+	if err := servers.Register(taskType, asynqx.QueueLow, func(context.Context, []byte) error { return errors.New("the job always fails") }); err != nil {
+		t.Fatal(err)
+	}
+	if err := servers.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer servers.Shutdown()
+
+	client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Addr, "", 0), asynqx.WithNamespace(asynqNamespace))
+	defer func() { _ = client.Close() }()
+	if _, err := client.Enqueue(ctx, asynqx.Job{Type: taskType, ID: "job-1", Queue: asynqx.QueueLow, MaxRetry: 1, Payload: []byte(`{"k":"v"}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	store, _ := mc.get()
+	eventID, consumer := mongostore.JobEventID("course:low", "job-1"), mongostore.JobConsumerPrefix+taskType
+	var fe *mongostore.FailedEvent
+	eventually(t, "the exhausted job to be parked", func() bool {
+		fe, err = store.GetFailedEvent(ctx, eventID, consumer)
+		return err == nil
+	})
+	if fe.Status != mongostore.StatusParked || fe.Attempts != 2 || fe.EventType != mongostore.JobEventType || fe.AggregateID != "job-1" || string(fe.Payload) != `{"k":"v"}` {
+		t.Errorf("parked job record = %+v", fe)
+	}
+	if len(fe.Errors) == 0 || !strings.Contains(fe.Errors[0].Message, "the job always fails") {
+		t.Errorf("error history = %+v", fe.Errors)
 	}
 }

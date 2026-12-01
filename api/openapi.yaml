@@ -370,6 +370,23 @@ paths:
       responses:
         '201': { description: Created }
 
+  /courses/{id}/draft:
+    servers: [*srv-course]
+    post:
+      summary: >
+        Start a new draft of a published course (instructor, owner only; PRD
+        UC-2, DR-029). Copies the live version's metadata, modules and lessons
+        into a new draft with the same module and lesson keys, so progress
+        survives the next publish; the live version is not touched. Edit it
+        with the draft routes, then POST .../publish. Takes no request body.
+      security: [{ bearerAuth: [] }]
+      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }, { name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '201': { description: The new draft version, content: { application/json: { schema: { $ref: '#/components/schemas/Version' } } } }
+        '400': { description: Malformed course id, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: "Course not found, or not owned by the caller", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "The course already has a draft (draft_exists), has no published version (not_published) or is archived (course_archived)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
   /modules/{id}/lessons:
     servers: [*srv-course]
     post:

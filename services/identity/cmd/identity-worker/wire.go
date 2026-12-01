@@ -61,9 +61,11 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 	// a store a sink would keep a poison row unpublished forever; with none the
 	// relay logs the event in full and drops it (the documented gap).
 	var sink relay.DeadLetterSink
+	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}
-		sink = newParkSink(mc, p.Obs.Metrics)
+		ps := newParkSink(mc, p.Obs.Metrics)
+		sink, park = ps, ps.ParkJob
 		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, p.Logger) })
 	} else {
 		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
@@ -78,7 +80,7 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
 		return nil
 	})
-	p.Go("jobs", func(ctx context.Context) error { return runJobs(ctx, p.Logger, infra.Of(p.Deps), cfg, p.Obs) })
+	p.Go("jobs", func(ctx context.Context) error { return runJobs(ctx, p.Logger, infra.Of(p.Deps), cfg, p.Obs, park) })
 	return nil
 }
 
@@ -165,7 +167,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool
 // sizes from cfg, and the scheduler that enqueues js on their ticks. Nothing is
 // started here.
-func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx.Servers, *asynqx.Scheduler, error) {
+func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
 	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
@@ -178,11 +180,8 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx
 		},
 		ShutdownTimeout: a.ShutdownTimeout,
 		Backoff:         asynqx.BackoffConfig{Base: a.BackoffBase, Max: a.BackoffMax, Jitter: asynqx.DefaultBackoff.Jitter},
-		OnExhausted: func(_ context.Context, f asynqx.FailedTask) {
-			logger.Error("asynq task exhausted its retries and is archived",
-				slog.String("id", f.ID), slog.String("type", f.Type), slog.String("queue", f.Queue), slog.Any("error", f.Err))
-		},
-		Logger: logger,
+		OnExhausted:     asynqx.ExhaustedHandler(logger, park),
+		Logger:          logger,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("build asynq servers: %w", err)
@@ -201,12 +200,12 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx
 // runJobs runs the Asynq servers and the scheduler until ctx is cancelled, then
 // stops the scheduler first (no new ticks) and drains the pools. Start does not
 // fail while Redis is down: Asynq keeps trying and picks up when it returns.
-func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability) error {
+func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error) error {
 	js, err := buildJobs(deps.DB, cfg)
 	if err != nil {
 		return fmt.Errorf("jobs not started: %w", err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, logger, js)
+	servers, scheduler, err := buildAsynq(cfg, logger, js, park)
 	if err != nil {
 		return fmt.Errorf("asynq not started: %w", err)
 	}

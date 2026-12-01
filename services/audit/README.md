@@ -26,6 +26,8 @@ It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). It h
 3. Encode with `eventbus.EncodeForRetry` and produce with `Publisher.PublishRetry` to `retry.<consumer>`; it returns after the broker's ack. A produce failure leaves the record parked and answers `503` with no detail.
 4. **Only then** `MarkReplayed` (one conditional update) and append an `audit_log` entry (`failed_event_replayed`: the admin's user id from the verified token, event id, consumer, outcome). An audit write failure does not undo the replay: it is logged at error level and counted (`admin.AuditFailures()`).
 
+**Job records.** An Asynq job that used its retries is also parked in `failed_events` by the worker that ran it (consumer `job:<task type>`, event type `asynq.job_failed`, the task id as aggregate id; RFC §6.9, ADR-0031 amendment 2026-12-01). The list and show routes return it like any record; a replay is refused (`422 replay_refused`, record stays parked), because it is not an event and the job runs again on its next schedule.
+
 The consuming service's own consumer group reads `retry.<consumer>` through its normal idempotent path (handler and `processed_events` in one transaction), in `libs/eventbus`.
 
 ### The ordering argument (produce, then mark)

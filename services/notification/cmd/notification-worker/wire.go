@@ -48,9 +48,10 @@ func wire(p *runtime.Process) error {
 	// Dead-letter sink: only with MONGO_URI. Without it an event that exhausts
 	// its budget is logged in full and dropped (the documented gap).
 	var sink relay.DeadLetterSink
+	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		ms := newMongoSink(cfg.Mongo, p.Obs.Metrics)
-		sink = ms
+		sink, park = ms, ms.ParkJob
 		p.Go("mongodb", func(ctx context.Context) error { return ms.run(ctx, logger) })
 		p.Ready("mongodb", ms.Ping, runtime.NonFatal())
 	} else {
@@ -83,7 +84,7 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return err
 	}
-	servers, scheduler, err := buildAsynq(cfg, logger, js)
+	servers, scheduler, err := buildAsynq(cfg, logger, js, park)
 	if err != nil {
 		return err
 	}
@@ -139,7 +140,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 
 // buildAsynq builds the Asynq side: one server per queue with the pool sizes
 // from cfg, and the scheduler that enqueues js on their ticks. Nothing is started.
-func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx.Servers, *asynqx.Scheduler, error) {
+func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
 	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
@@ -152,11 +153,8 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job) (*asynqx
 		},
 		ShutdownTimeout: a.ShutdownTimeout,
 		Backoff:         asynqx.BackoffConfig{Base: a.BackoffBase, Max: a.BackoffMax, Jitter: asynqx.DefaultBackoff.Jitter},
-		OnExhausted: func(_ context.Context, f asynqx.FailedTask) {
-			logger.Error("asynq task exhausted its retries and is archived",
-				slog.String("id", f.ID), slog.String("type", f.Type), slog.String("queue", f.Queue), slog.Any("error", f.Err))
-		},
-		Logger: logger,
+		OnExhausted:     asynqx.ExhaustedHandler(logger, park),
+		Logger:          logger,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("build asynq servers: %w", err)

@@ -111,7 +111,7 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, nil, js)
+	servers, scheduler, err := buildAsynq(cfg, nil, js, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 func TestBuildAsynq_RejectsABrokenPoolConfig(t *testing.T) {
 	cfg := testConfig("127.0.0.1:1")
 	cfg.Asynq.LowConcurrency = 0
-	if _, _, err := buildAsynq(cfg, nil, nil); err == nil {
+	if _, _, err := buildAsynq(cfg, nil, nil, nil); err == nil {
 		t.Fatal("a zero-size pool must be refused")
 	}
 }
