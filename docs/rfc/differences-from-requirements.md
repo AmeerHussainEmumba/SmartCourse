@@ -52,7 +52,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Proposed; implemented, confirmation not recorded (2026-11-30) |
 | [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Proposed |
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed; not built |
-| [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Proposed; no API entry point |
+| [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 
 ---
 
@@ -691,6 +691,10 @@ The first delivery covered the publish path (draft to ready, failure leaves noth
 ### If this turns out to be wrong
 
 If UC-2 must be demonstrable end to end, the missing piece is one operation that copies the live version into a new draft, plus its tests (progress is keyed by `lesson_key`, so existing progress survives). Until then UC-2 is "mechanism built and tested, no API entry point".
+
+### Update (2026-12-01): the entry point is built
+
+The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `services/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
 
 ---
 

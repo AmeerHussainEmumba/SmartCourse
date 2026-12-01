@@ -1,5 +1,7 @@
 # Week 3 acceptance matrix
 
+> **Supervisor review (2026-12-01):** the changes she asked for after delivery (Asynq give-up to `failed_events`, the two-replica test, a new draft of a published course) and the three things to show in the final review are mapped in `docs/plans/week-3-final-assessment.md`; they are not matrix rows and do not change the counts below.
+
 > **Status (2026-11-30):** as of 2026-11-29 the Status column holds 108 `proven`, 6 `proven (existing)`, 5 `attested`, 2 `partial` (EG-G-6, P1-8), 1 `not built` (B-7.4) and 0 `pending`: 122 rows, summarised in `docs/plans/week-3-final-assessment.md`. The 2026-11-18 header and the "Known state when this file was written" section below are historical. "Ten-process" means the ten long-running binaries (`services/README.md`).
 
 **Status:** every row is closed or has a stated reason it is not (see the Status note above); a row is `pending` only if its Evidence column records no run, and none is (last update 2026-11-29) · **Date:** 2026-11-18 · **Source:** `docs/plans/week-3.md` section 7 (and section 5 for E01 to E14) · **Companions:** `scripts/verify-deliverables.sh`, `test/e2e/`
