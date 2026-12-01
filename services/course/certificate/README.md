@@ -39,7 +39,7 @@ A 200 from the public route means "this certificate was issued", not "the holder
 
 - **`progress.certificate_issued` (DR-026, 2026-11-24).** `IssueForCompletion` writes it (`CertificateIssuedPayload`: certificate id, enrollment, student, course, course title, `issued_at`) in the transaction that inserts the certificate, only when the outcome is `issued`: a replay, a duplicate with a new event id, a concurrent delivery that lost the insert and a skipped event write none (`TestIssue_*`, including 20 concurrent deliveries and a rollback). The verification code is deliberately not in the payload (a bearer token; it would land in Kafka and the permanent archive). The notification dispatcher mails the student from it. Certificates issued before this change have no event and were not mailed.
 - No rendered PDF (A3), no admin re-issue or revoke.
-- No audit-log row for issuance (RFC §5.4 lists it; `audit_log` is Mongo, Week 3 Phase 4).
+- No audit-log write in this service. The `audit_log` row for issuance (RFC §5.4) is written by the audit archiver in `audit-worker` from the `progress.certificate_issued` event (`services/audit/archive/archive.go`, `auditSpec`).
 
 ## Testing
 

@@ -8,6 +8,7 @@
 | Source of truth for scope | `docs/baseline/SmartCourse.md` (frozen — this PRD may not contradict it, only elaborate it) |
 | Source of truth for architecture | `docs/rfc/smartcourse-rfc.md`, `docs/adr/smartcourse-adr.md` |
 | Divergences from the baseline | `docs/rfc/differences-from-requirements.md` |
+| Audience | Anyone who needs to know what the platform is for and what it must do: the supervisor, product and delivery staff, and engineers before they read the RFC. It uses no implementation detail beyond what a requirement needs |
 
 > This document did not exist in the original brief. `docs/baseline/SmartCourse.md` is the commissioning problem statement; it lists "PRD Requirement — key use-cases, functional and non-functional requirements, timeline/milestones, traceability" as an expected outcome without itself being structured that way. This PRD fills that gap (logged as DR-005). It restates and elaborates the frozen brief; it does not add scope the brief didn't ask for. Where a requirement here needs architectural detail, it links to the RFC rather than duplicating it — the RFC is authoritative on *how*, this document is authoritative on *what* and *why it matters to the product*.
 

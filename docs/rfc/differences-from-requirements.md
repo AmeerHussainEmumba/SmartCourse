@@ -5,6 +5,7 @@
 | Status | Living document |
 | Last updated | 2026-11-30 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
+| Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
 ## Purpose
 

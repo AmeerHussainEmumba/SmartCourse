@@ -75,7 +75,7 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 - CI: run 46295702695 on draft PR #22 (base `main`, head b055d35) passed, including the E2E gate and the E2E job on a PR into main (P1-9). PR #20 run 46303315355 (head a245175) also passed (49 passed, 4 skipped); the earlier PR #20 run 46297854397 failed on one flaky test, `libs/kafka` `TestEnsure_CreatesIdempotentlyAndNeverAlters`, which listed topics once straight after creating them (the test now polls, commit 5788f14). Not yet proven: the `skip-e2e` label (owner and non-owner; the latter needs a second account) and the adversarial job on a push to main.
 - No load or throughput test exists; performance targets in the RFC are design targets.
 - Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.
-- Two worker replicas killed in turn passed on the earlier four-binary harness (346 s, 2026-11-25, `week-3-findings-behaviour.md`); the ported ten-process version has no recorded pass, and API replicas and publishing-worker replicas were not run. Production deployment (Kubernetes, TLS, secrets manager, Alertmanager) was not built or tested.
+- Two worker replicas killed in turn passed on the earlier four-binary harness (346 s, 2026-11-25, `week-3-findings-behaviour.md`); the ported ten-binary version has no recorded pass, and API replicas and publishing-worker replicas were not run. Production deployment (Kubernetes, TLS, secrets manager, Alertmanager) was not built or tested.
 - The figures in `docs/plans/week-3-rework-analysis.md` are approximate.
 
 ## Deploy note
