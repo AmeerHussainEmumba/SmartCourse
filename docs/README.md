@@ -10,7 +10,7 @@
 | [`prd/`](prd/) | The product requirements: use cases, functional/non-functional requirements, traceability | Living — revised as scope is clarified |
 | [`rfc/`](rfc/) | The architecture: `smartcourse-rfc.md` (the design, in full) and `differences-from-requirements.md` (every place the design adds to or reinterprets the frozen baseline, and why) | Living |
 | [`adr/`](adr/) | Every individual architecture decision, recorded as a point-in-time event with its context intact — including decisions that were later reconsidered | Append-only — a reversed decision gets a new entry marked `Superseded`, the old one is never deleted |
-| [`plans/`](plans/) | Working plans for multi-step changes (e.g. `module-split.md`: per-service and per-library Go modules; `microservices-split.md`: the approved split into six independent services with per-service outbox, roles and Kafka-only integration), with a progress log | Living — updated as phases land |
+| [`plans/`](plans/) (start with its [index](plans/README.md)) | Working plans for multi-step changes (e.g. `module-split.md`: per-service and per-library Go modules; `microservices-split.md`: the approved split into six independent services with per-service outbox, roles and Kafka-only integration), with a progress log | Living — updated as phases land |
 | [`guides/`](guides/) | How-to references: `local-stack.md` (the compose stack, ports, roles), `testing.md` (what's tested, why, how to run it), `versioning.md` | Living |
 | [`for-the-devs/`](for-the-devs/) | Onboarding — the thing to read before any of the above | Living |
 

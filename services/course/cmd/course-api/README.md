@@ -1,6 +1,6 @@
 # services/course/cmd/course-api
 
-SmartCourse's course/enrollment/progress HTTP service — one of the services the former single `cmd/api` was split into (that directory no longer exists; ADR-0023, extending ADR-0022's api/worker split).
+The public HTTP API of the course service: courses, enrollments, progress, certificates and asset upload URLs. Its background half is `cmd/course-worker` (ADR-0022, ADR-0023).
 
 ```
 go run ./services/course/cmd/course-api

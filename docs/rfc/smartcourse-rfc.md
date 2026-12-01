@@ -2,13 +2,14 @@
 
 | Field | Value                       |
 |---|-----------------------------|
-| Status | Draft — open for review     |
-| Version | 0.1                         |
-| Author | [Engineer]                  |
-| Reviewers | [Mentor]                    |
+| Status | Delivered with Week 3 (2026-11-29); documentation final; pending the supervisor's review |
+| Version | 1.0                         |
+| Author | Ameer Hussain               |
+| Reviewers | Vajiha                      |
 | Last updated | 2026-11-30                  |
 | Supersedes | —                           |
 | Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `docs/plans/microservices-split.md`, `/docs` |
+| Audience | Engineers who build or review the backend, and the supervisor reviewing the design. It assumes you know Go, REST and SQL. Product background is in the PRD; read §4 first for the overall picture, then the section for the area you work on |
 
 > This document describes the system as currently designed. It is expected to change. When a decision is reversed during implementation, this document is edited **and** a superseding ADR is added to `docs/adr/`, so the reasoning history survives the edit. A decision changed with a recorded rationale is a healthy outcome; a decision changed silently is not.
 
@@ -250,7 +251,7 @@ Not every module has every file: the layout is a convention, and a module has th
 | `notification` | Recipient mirror, delivery records | — (no HTTP API) | Dispatcher consumer, delivery jobs |
 | `audit` | Event archive, audit log, failed events | Admin list, inspect, replay | Archive consumer |
 
-There is no standalone `search` module: the index table and its query live inside `services/course/course` (the write is the `IndexSearch` publish activity, ADR-0025, DR-018). A roster endpoint for instructors (`GET /courses/{id}/roster`) is **not built**. The `publishing` service holds only the workflow (§7.6).
+There is no standalone `search` module: the index table and its query live inside `services/course/course` (the write is the `IndexSearch` publish activity, ADR-0025, DR-018). A roster endpoint for instructors is **not built** (DR-028 proposes `GET /courses/{id}/enrollments` if it is added). The `publishing` service holds only the workflow (§7.6).
 
 **Shared kernel** (`libs/`, one Go module per package — ADR-0026): outbox, relay, errors, config, logging, database and Redis clients (`db`, `cache`, `infra`), the Temporal client (`temporal`), HTTP helpers and router (`httpx`, `router`), auth middleware (`auth`), rate limiting (`ratelimit`), idempotency keys (`idempotency`), the Kafka client (`kafka`, with the topic list in `kafka/topics`), the Protobuf contracts and registry codec (`events`), the Kafka publisher and consumer runner shared by every service (`eventbus`), process bootstrap (`runtime`: signals, config, telemetry, the internal listener, graceful shutdown), the Asynq wrapper and the housekeeping jobs (`asynqx`, `jobs`), the MongoDB store (`mongostore`), telemetry (`telemetry`), the publishing workflow contract (`contracts/publishing`, ADR-0035) and the integration-test environment (`testenv`). The `processed_events` idempotency marker is written by `libs/eventbus` in the consuming service's own schema (§6.6). See §21.0 for the status of what is built.
 
@@ -1653,7 +1654,7 @@ Full specification in `api/openapi.yaml`, which is the contract (one spec, four 
 | Analytics | `analytics-api` | `GET /analytics/platform`; `/analytics/courses/{id}`; `/analytics/courses/{id}/daily-enrollments`; `/analytics/popular-courses`; `/analytics/issues` (admin) |
 | Admin | `identity-api`, `audit-api` | `PATCH /admin/users/{id}/role` (`identity-api`); `GET /admin/failed-events`; `GET /admin/failed-events/{event_id}`; `POST /admin/failed-events/{event_id}/replay` (`audit-api`) |
 
-**Not built** (in the original design, absent from `api/openapi.yaml` and the code): `GET /courses/{id}/roster` (instructor roster), `GET /admin/audit` and `GET /admin/events` (listing the audit log and the event archive; the data is in MongoDB but only failed events have an HTTP surface), and a time-series route named `/analytics/enrollments/timeseries` (the per-course `daily-enrollments` route serves that metric).
+**Not built** (in the original design, absent from `api/openapi.yaml` and the code): `GET /courses/{id}/roster` (instructor roster; DR-028 proposes `GET /courses/{id}/enrollments` for it), `GET /admin/audit` and `GET /admin/events` (listing the audit log and the event archive; the data is in MongoDB but only failed events have an HTTP surface), and a time-series route named `/analytics/enrollments/timeseries` (the per-course `daily-enrollments` route serves that metric).
 
 ---
 
@@ -1883,7 +1884,8 @@ The design is one system. The milestones below are review checkpoints, not archi
 - **Not verified:** any alert firing; a real MongoDB outage against a live Prometheus (the end-to-end scenarios stopped MongoDB and observed the behaviour, §13.4); a Redis wipe against a live stack with the workers watching the recovery (ADR-0013 amendment); behaviour on a multi-broker Kafka cluster or under load; a Confluent client reading the produced bytes (§6.8); a Temporal workflow span inside the publish request's trace.
 - **Accepted limitations (owner decision 2026-11-26, S-07 and S-09):** a suspended instructor's token reads their own course analytics until it expires and can write in a window of up to about 15 s after a Redis flush (§11.2).
 - **Unconfirmed with the supervisor:** DR-020, that one Go module per library package is acceptable in place of a single `libs/common`. The acceptance matrix records the owner's statement that it is addressed (row SR-3, `attested`); no reply is recorded in the repository.
-- **Unfinished documentation:** the onboarding guide and final documentation are not finished (acceptance matrix row DOC-2), and the final assessment that `docs/plans/week-3.md` says replaces `module-split-assessment.md` exists since 2026-11-29 as `docs/plans/week-3-final-assessment.md`, a draft for the project owner to confirm. §22 describes the intended onboarding path; `docs/for-the-devs/GETTING_STARTED.md` exists and was refreshed for the six-service topology on 2026-11-26.
+- **Documentation:** final as of 2026-11-30 (owner decision); any further change is an enhancement. The onboarding guide is `docs/for-the-devs/GETTING_STARTED.md` (§22 describes the onboarding path), and the final assessment that `docs/plans/week-3.md` says replaces `module-split-assessment.md` is `docs/plans/week-3-final-assessment.md`, which the project owner confirms.
+- **Where the PRD claims more than is built:** `differences-from-requirements.md` records three cases, all proposed: DR-027 (the analytics consumer, not the publish workflow, creates the `course_stats` row), DR-028 (no instructor roster endpoint) and DR-029 (no API route starts a second draft of a published course).
 
 Bugs found and fixed *during* this build, kept here because they're the kind of thing worth knowing happened rather than quietly erasing from history: `EnrolledAt` was being sent as Go's zero-value time instead of deferring to the database's `DEFAULT now()` (GORM includes every non-pointer field in an INSERT regardless of whether the naming convention auto-populates it); `pq.StringArray`, not `[]string`, is required for GORM to serialize a Postgres `text[]` correctly; course creation's three-table transaction has a specific required order because of a two-way foreign key; and the course detail API was missing `lesson_key` entirely, which would have made the progress-completion endpoint uncallable by any real client. All four were caught by this project's own integration tests or an end-to-end smoke test, not by code review — which is itself a small piece of evidence for RFC §18.2's argument against mocking the database.
 
@@ -1895,7 +1897,7 @@ Bugs found and fixed *during* this build, kept here because they're the kind of 
 
 **M3 — Events.** *(Status 2026-11-29: built in Week 3 and then split per service, except that the search indexer and cache invalidator stay inside the publish workflow, DR-018, and search and cache reconciliation was added on 2026-11-29; §21.0 lists what is built.)* Protobuf schemas and registry. Outbox relay (one publish-only relay per producing service). Kafka topics and consumers: search indexer, analytics aggregator, notification dispatcher, audit archiver, cache invalidator. Asynq pools, scheduled reconciliation, dead-letter handling. Certificates.
 
-**M4 — Observability and hardening.** *(Status 2026-11-29: tracing, metrics, dashboards, alert rules, rate limiting and the failed-event admin endpoints are built; the audit-log and event-archive listing endpoints, tail sampling and Alertmanager are not built; the onboarding guide and final documentation are not finished, see the acceptance matrix; §21.0 lists what is built and what is not verified.)* OpenTelemetry with trace context through the event envelope. Prometheus metrics, Grafana dashboards as code, Jaeger. Rate limiting. Admin and audit endpoints. Onboarding guide and final documentation.
+**M4 — Observability and hardening.** *(Status 2026-11-29: tracing, metrics, dashboards, alert rules, rate limiting and the failed-event admin endpoints are built; the audit-log and event-archive listing endpoints, tail sampling and Alertmanager are not built; the onboarding guide and final documentation are finished, see §21.0; §21.0 lists what is built and what is not verified.)* OpenTelemetry with trace context through the event envelope. Prometheus metrics, Grafana dashboards as code, Jaeger. Rate limiting. Admin and audit endpoints. Onboarding guide and final documentation.
 
 ### 21.1 Mapping to the assignment's weekly checkpoints
 

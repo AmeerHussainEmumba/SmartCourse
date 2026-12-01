@@ -4,9 +4,8 @@ package e2e_test
 
 // The tests in the scenarios_*_e2e_test.go files are the executable form of
 // docs/plans/week-3.md section 5 (E1 to E14). They began as skipped specs whose
-// doc comment is the exact procedure; E01 and E03 to E07 are implemented on the
-// ten-binary harness, E02 and E08 to E14 are pending (Wave C3b), and the comment
-// stays above each test. Rules for all of them:
+// doc comment is the exact procedure; E01 to E14 are all implemented on the
+// ten-binary harness, and the comment stays above each test. Rules for all of them:
 //
 //   - Black box. HTTP in; assertions on HTTP responses, Kafka topics, MongoDB,
 //     Redis, Mailpit, Jaeger and /metrics out. No calls into service packages.

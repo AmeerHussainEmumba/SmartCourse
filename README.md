@@ -27,7 +27,7 @@ curl localhost:8093/health/ready    # audit-api      (:9104)
 curl localhost:9111/health/ready    # identity-worker; course-worker 9112, analytics-worker 9113, notification-worker 9114, publishing-worker 9115, audit-worker 9116
 ```
 
-Browse and run every endpoint without writing curl by hand: **http://localhost:8089** (a Swagger UI reading `api/openapi.yaml` live, also started by `make dev-core`) — or `File → Import` that same file into Postman. See `docs/for-the-devs/GETTING_STARTED.md`'s "Browsing and running the API" section for both.
+Browse and run every endpoint without writing curl by hand: **http://localhost:8089** (a Swagger UI reading `api/openapi.yaml` live, also started by `make dev-core`) — or `File → Import` that same file into Postman. See `docs/for-the-devs/GETTING_STARTED.md`, "Where to look while it runs".
 
 ### Services and binaries
 
@@ -177,7 +177,7 @@ make test-e2e        # container-tier end-to-end scenarios (Docker, several minu
 
 | Document | What it's for |
 |---|---|
-| [`docs/for-the-devs/GETTING_STARTED.md`](docs/for-the-devs/GETTING_STARTED.md) | Onboarding: setup, tests, architecture in brief, prerequisite knowledge. Start here. |
+| [`docs/for-the-devs/GETTING_STARTED.md`](docs/for-the-devs/GETTING_STARTED.md) | Onboarding: setup, tests, how the system is laid out, the ideas behind the code. Start here. |
 | [`docs/baseline/SmartCourse.md`](docs/baseline/SmartCourse.md) | The original commissioning brief. Frozen; never edited. |
 | [`docs/baseline/Execution Guidelines.md`](docs/baseline/Execution%20Guidelines.md) | The original execution/assignment guidelines. Frozen; never edited. |
 | [`docs/prd/smartcourse-prd.md`](docs/prd/smartcourse-prd.md) | Product requirements: use cases, FR/NFR, traceability. |
