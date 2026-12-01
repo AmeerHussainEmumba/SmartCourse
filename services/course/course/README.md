@@ -28,7 +28,7 @@ Courses, versions, modules, lessons, and the publish lifecycle (RFC §4.3, §7).
 
 ## Endpoints
 
-The `POST` routes below (create course, add module, add lesson, publish, archive, `POST /assets/upload-url`) honour an optional `Idempotency-Key` header through `libs/idempotency`, passed to `RegisterRoutes` as optional middleware; `PATCH` and `DELETE` are idempotent by construction and are not wrapped (DR-023).
+The `POST` routes below (create course, add module, add lesson, new draft, publish, archive, `POST /assets/upload-url`) honour an optional `Idempotency-Key` header through `libs/idempotency`, passed to `RegisterRoutes` as optional middleware; `PATCH` and `DELETE` are idempotent by construction and are not wrapped (DR-023).
 
 | Method & path | Auth | Notes |
 |---|---|---|
@@ -43,11 +43,14 @@ The `POST` routes below (create course, add module, add lesson, publish, archive
 | `PATCH /lessons/{id}` | instructor, owner (resolved via lesson → module → version → course) | Draft-only |
 | `DELETE /modules/{id}`, `DELETE /lessons/{id}` | instructor, owner | |
 | `POST /assets/upload-url` | instructor, owner of the named course | Pre-signed MinIO/S3 `PUT` URL for a server-generated key; see above |
+| `POST /courses/{id}/draft` | instructor, owner | Starts the next version of a published course — see "Editing a published course" below |
 | `POST /courses/{id}/publish` | instructor, owner | Starts the publish workflow, returns `202` — see above |
 | `GET /courses/{id}/publish-status` | instructor, owner | Polls the workflow's result (route registered as `:slug`, not `:id` — a gin routing requirement, not a URL contract change; see `handler.go`) |
 | `POST /courses/{id}/archive` | instructor, owner | Soft delete — see below |
 
 ### Why archive, not delete
+
+**Editing a published course (`CreateDraft`, `POST /courses/{id}/draft`, DR-029).** Promotion clears the draft pointer, so a published course has no draft until the owner asks for one. `CreateDraft` locks the course row and, if the course is archived (`409 course_archived`), already has a draft (`409 draft_exists`) or was never published (`409 not_published`), refuses. Otherwise it inserts version `max + 1` as a `draft` with the live version's title, description, category, level, tags, language and totals, copies every module and lesson into it with new row ids and the same `module_key` and `lesson_key` (ADR-0011: progress joins on `lesson_key`, so existing progress carries over to the next publish), and points `draft_version_id` at it. The live version, `published_version_id`, the search row and the cache are not touched, so readers keep seeing the live version until a publish promotes the new one. A non-owner and an unknown course id both get `404`. It writes no outbox event, like `CreateCourse` and `AddModule`: a draft is invisible outside this service. Two concurrent calls make one draft (the row lock; the `idx_one_draft_per_course` index is the backstop). Tests: `new_draft_integration_test.go`.
 
 There's no `DELETE /courses/{id}`. Deleting a course a student has enrollment, progress, or (eventually) a certificate against would orphan every row referencing it — this is the RFC's documented soft-delete design, not a gap. `POST /courses/{id}/archive` sets `archived_at`; `ListCatalogue` and `enrollment.Service.Enroll` both already gate on `archived_at IS NULL` (the latter predates this endpoint — it was written anticipating archival), so one column takes effect everywhere a student-facing read or write touches the course. There's deliberately no "unarchive" — nothing in the brief calls for one, and adding it speculatively just to look complete isn't the goal.
 

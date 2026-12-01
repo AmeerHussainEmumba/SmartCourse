@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Changed (`notification-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
+
 - Asynq queues are namespaced per service: `notification-worker` prefixes its queues with `notification:` (`libs/asynqx` `Namespace`), so the workers can share one Redis database without taking each other's tasks (a worker used to archive another service's task as `handler not found`).
 - `PROCESSED_EVENTS_RETENTION` (default 336h) is now a field of `libs/config` (`cfg.Jobs.ProcessedEventsRetention`; zero, negative or unparsable stops startup). The earlier entries below that say the binary reads it with `os.Getenv` describe the first version of the split.
 - `services/worker` no longer exists; every concern it ran now lives in the owning service's binaries (microservices split, ADR-0033). The copy of `notification/` the entries below mention is gone from the old location.

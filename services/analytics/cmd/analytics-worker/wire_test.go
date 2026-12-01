@@ -248,7 +248,7 @@ func TestBuildAsynq_QueuesAreTheAnalyticsNamespace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, slog.Default(), js)
+	servers, scheduler, err := buildAsynq(cfg, slog.Default(), js, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

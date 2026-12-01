@@ -136,7 +136,7 @@ func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers, scheduler, err := buildAsynq(jobsConfig(), quiet(), js)
+	servers, scheduler, err := buildAsynq(jobsConfig(), quiet(), js, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

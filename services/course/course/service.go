@@ -45,6 +45,9 @@ var (
 	errSlugFormat      = apperrors.New(400, "invalid_slug", "Slug must be lowercase letters, numbers, and hyphens only.")
 	errCourseArchived  = apperrors.New(409, "course_archived", "This course is archived and cannot be published.")
 	errNoDraft         = apperrors.New(409, "no_draft", "This course has no draft version to edit.")
+	errDraftExists     = apperrors.New(409, "draft_exists", "This course already has a draft version; edit it instead of starting another.")
+	errNotPublished    = apperrors.New(409, "not_published", "This course has no published version to start a new draft from.")
+	errArchivedDraft   = apperrors.New(409, "course_archived", "This course is archived; a new draft cannot be started.")
 	errPublishRunning  = apperrors.New(409, "publish_in_progress", "A publish is already running for this course. Poll GET /courses/{id}/publish-status for the result.")
 	errContentTooLarge = apperrors.New(400, "content_too_large", "Lesson content exceeds the maximum allowed size.")
 )
@@ -194,6 +197,77 @@ func (s *Service) UpdateDraft(ctx context.Context, courseID, instructorID uuid.U
 		return nil, apperrors.ErrInternal.Wrap(err)
 	}
 	resp := toVersionResponse(v)
+	return &resp, nil
+}
+
+// CreateDraft starts the next version of a published course (PRD UC-2,
+// DR-029): a new draft that copies the live version's metadata, modules and
+// lessons, with every module_key and lesson_key unchanged so progress, which
+// joins on lesson_key (ADR-0011), survives the next publish. The live version
+// is not touched. The course row is locked for the whole operation, so two
+// concurrent calls produce one draft and the other answers draft_exists.
+// Like the other authoring writes (CreateCourse, AddModule) it writes no
+// outbox event: nothing outside this service can observe a draft.
+func (s *Service) CreateDraft(ctx context.Context, courseID, instructorID uuid.UUID) (*VersionResponse, error) {
+	if _, err := s.requireOwner(ctx, courseID, instructorID); err != nil {
+		return nil, err
+	}
+	var created *CourseVersion
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txRepo := s.repo.WithTx(tx)
+		c, err := txRepo.GetCourseForUpdate(ctx, courseID)
+		if err != nil {
+			return err
+		}
+		switch {
+		case c.ArchivedAt != nil:
+			return errArchivedDraft
+		case c.DraftVersionID != nil:
+			return errDraftExists
+		case c.PublishedVersionID == nil:
+			return errNotPublished
+		}
+		live, err := txRepo.GetVersionByID(ctx, *c.PublishedVersionID)
+		if err != nil {
+			return err
+		}
+		next, err := txRepo.NextVersionNumber(ctx, courseID)
+		if err != nil {
+			return err
+		}
+		v := &CourseVersion{
+			ID: uuid.Must(uuid.NewV7()), CourseID: courseID, VersionNumber: next, State: StateDraft,
+			Title: live.Title, Description: live.Description, Category: live.Category, Level: live.Level,
+			Tags: live.Tags, Language: live.Language, TotalLessons: live.TotalLessons, TotalDurationS: live.TotalDurationS,
+		}
+		if v.Tags == nil {
+			v.Tags = pq.StringArray{}
+		}
+		if err := txRepo.CreateVersion(ctx, v); err != nil {
+			return err
+		}
+		if err := txRepo.CopyContentTree(ctx, live.ID, v.ID); err != nil {
+			return err
+		}
+		if err := txRepo.SetDraftVersion(ctx, courseID, v.ID); err != nil {
+			return err
+		}
+		created = v
+		return nil
+	})
+	var appErr *apperrors.AppError
+	switch {
+	case err == nil:
+	case errors.As(err, &appErr):
+		return nil, err
+	case errors.Is(err, ErrNotFound):
+		return nil, apperrors.ErrNotFound
+	case isUniqueViolation(err):
+		return nil, errDraftExists // idx_one_draft_per_course: a draft or publishing version already exists
+	default:
+		return nil, dbError(err)
+	}
+	resp := toVersionResponse(created)
 	return &resp, nil
 }
 

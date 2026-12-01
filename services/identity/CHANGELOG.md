@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Changed (`identity-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
+
 - `identity-worker`: the outbox relay now has a dead-letter sink (closes the ADR-0031 gap). With `MONGO_URI` set, a row the relay gives up on (unencodable event, attempts exhausted) is parked in MongoDB `failed_events` before it is marked published, and stays unpublished if parking is refused; without `MONGO_URI` it logs and drops as before (start-up warning). `MONGO_URI` stays optional. `cmd/identity-worker` gains `deadletter.go` (same shape as course-worker's); `buildRelay` takes a `relay.DeadLetterSink`. go.mod requires `libs/mongostore`; `Dockerfile.identity-api` and `Dockerfile.identity-worker` copy it (the link-graph rule forbids it only for identity-api and identity-admin).
 
 - Asynq queues are namespaced per service: `identity-worker` prefixes its queues with `identity:` (`libs/asynqx` `Namespace`), so the workers can share one Redis database without taking each other's tasks (a worker used to archive another service's task as `handler not found`).

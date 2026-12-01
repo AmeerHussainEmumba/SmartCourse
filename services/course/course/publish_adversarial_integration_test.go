@@ -50,10 +50,12 @@ func newCourse(t *testing.T, svc *course.Service, instructorID uuid.UUID, slug, 
 	return uuid.MustParse(c.ID), uuid.MustParse(v.ID)
 }
 
-// startVersion2 does what a future "edit published course" feature will: a
-// new draft row (version_number 2) pointed at by courses.draft_version_id.
-// No production code creates a second version today (CreateCourse is the only
-// caller of CreateVersion), so this is done in SQL.
+// startVersion2 makes an EMPTY version 2 draft in SQL: a new draft row
+// (version_number 2) pointed at by courses.draft_version_id, with no modules
+// copied. Service.CreateDraft (POST /courses/{id}/draft, DR-029) is the real
+// entry point and copies the live tree; its tests are in
+// new_draft_integration_test.go. These blue-green tests use the empty draft
+// so they control exactly what version 2 contains.
 func startVersion2(t *testing.T, env *testenv.Env, courseID uuid.UUID, title string) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())

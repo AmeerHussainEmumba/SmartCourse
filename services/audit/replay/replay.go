@@ -259,6 +259,9 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 		return o, nil
 	}
 
+	if mongostore.IsJobConsumer(rec.Consumer) {
+		return r.refuse(o, rec, "this record is a background job that used its retries, not a Kafka event: there is no retry topic, and the job runs again on its next schedule", nil), nil
+	}
 	if !r.known[rec.Consumer] {
 		return r.refuse(o, rec, "the record's consumer is not a known consumer, so nothing reads its retry topic", nil), nil
 	}

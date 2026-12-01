@@ -63,8 +63,6 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 ## Known product gaps (found while revising the RFC; not matrix rows)
 
 - Password-reset and email-verification mail is only logged; no real mail provider is integrated.
-- An Asynq job that exhausts its retries is logged and archived by Asynq; it is not recorded in `failed_events`.
-- No API route creates a new draft of a published course.
 - No asset download route, roster endpoint, `/admin/audit` or `/admin/events`.
 - The relay claims one row at a time.
 - A refused dead-letter park holds its partition (decision recorded in the ADR-0031 amendment); a real MongoDB outage has not been run against live Prometheus.
@@ -75,8 +73,19 @@ None. EG-G-2 (README quick start), P1-7 (`make seed`) and EG-W1-2 (migrate down,
 - CI: run 46295702695 on draft PR #22 (base `main`, head b055d35) passed, including the E2E gate and the E2E job on a PR into main (P1-9). PR #20 run 46303315355 (head a245175) also passed (49 passed, 4 skipped); the earlier PR #20 run 46297854397 failed on one flaky test, `libs/kafka` `TestEnsure_CreatesIdempotentlyAndNeverAlters`, which listed topics once straight after creating them (the test now polls, commit 5788f14). Not yet proven: the `skip-e2e` label (owner and non-owner; the latter needs a second account) and the adversarial job on a push to main.
 - No load or throughput test exists; performance targets in the RFC are design targets.
 - Behaviour on a Redis wipe, a Schema Registry outage and an object-store outage was not exercised on a live stack.
-- Two worker replicas killed in turn passed on the earlier four-binary harness (346 s, 2026-11-25, `week-3-findings-behaviour.md`); the ported ten-binary version has no recorded pass, and API replicas and publishing-worker replicas were not run. Production deployment (Kubernetes, TLS, secrets manager, Alertmanager) was not built or tested.
+- Two worker replicas killed in turn: `TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant` passed on the ten-binary harness on 2026-12-01 (246.58 s, all invariants: exact analytics counts, one certificate per student, the archive holds every event once and nothing is parked, no doubled mails beyond the documented window, no stuck delivery, one `processed_events` row per consumer and event); it also passed on the earlier four-binary harness (346 s, 2026-11-25). API replicas and publishing-worker replicas were not run. Production deployment (Kubernetes, TLS, secrets manager, Alertmanager) was not built or tested.
 - The figures in `docs/plans/week-3-rework-analysis.md` are approximate.
+
+## Supervisor review of PR #20 (received 2026-12-01)
+
+The supervisor asked for three changes and three things to show in the final review. Each is mapped below; the work was done on `week3/microservices` and pushed to PR #20.
+
+| Her point | Status | Evidence |
+|---|---|---|
+| An Asynq job that fails all its retries should go to `failed_events` | Built 2026-12-01 | `asynqx.ExhaustedHandler`, `mongostore.JobParkInput`, a `ParkJob` on each worker's sink (course, identity, analytics, notification); `TestAsynqJobThatExhaustsItsRetriesIsParkedInFailedEvents` (real Redis, Asynq and MongoDB); ADR-0031 amendment 2026-12-01. A job record is listed by `audit-api` but a replay is refused (422): it is a job, not an event, and it runs again on its next schedule |
+| Test a worker with two replicas | Run 2026-12-01 | `TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant` passed on the ten-binary harness, 246.58 s. API replicas and publishing-worker replicas were not run |
+| A published course can still not get a new draft | Built 2026-12-01 | `POST /courses/{id}/draft` (`Service.CreateDraft`); `services/course/course/new_draft_integration_test.go` (6 tests incl. 12 concurrent calls, one draft); DR-029 update |
+| Show an event surviving a Kafka restart, one trace in Jaeger, and a bad event landing in `failed_events` | Written into the demo scripts; not yet rehearsed by the owner (EG-G-6) | the demo pages list the commands and expected output |
 
 ## Deploy note
 

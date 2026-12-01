@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `ExhaustedHandler(log, park)` builds the `OnExhausted` hook the four workers had written by hand: it logs the exhausted task at ERROR, then calls `park` (a worker's failed-events sink) and logs the outcome. A park error does not stop anything. Additive. Tests: `TestExhaustedHandler`.
+
 - Logs (B-6.2): `Server.Handle` logs one INFO line `job completed` per task whose handler returned nil (`type`, `duration_ms`; `job_id` is the task id, `queue` comes from the logger under `Servers`, `trace_id` and `span_id` of the job span), logged after the job span has ended. A failed attempt does not log it. The task headers carry only the `traceparent`, so there is no event id to log. Tests: `TestHandle_LogsOneLineWhenTheJobCompletes`, and the completion line in `TestServers_TaskGetsSpanAndJobIDLogger`.
 
 - README: current users (identity-worker, course-worker, analytics-worker, notification-worker) and the real module imports (`libs/logging`, `libs/telemetry`); the "does not depend on telemetry" sentence was stale. No code change.
