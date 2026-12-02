@@ -35,7 +35,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-009](#dr-009--separate-api-and-worker-binaries-per-supervisor-review) | Separate API and worker binaries, per supervisor review | Addition | Accepted; the single worker superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
 | [DR-010](#dr-010--per-service-table-ownership-and-liquibase-deferred-pending-discussion) | Per-service table ownership and Liquibase — deferred pending discussion | Interpretation | Resolved — both halves confirmed by 2026-11-03 (see entry's updates; tables → DR-013, Liquibase → entry itself) |
 | [DR-011](#dr-011--further-splitting-cmdapi-into-per-domain-deployable-services) | Further splitting cmd/api into per-domain deployable services | Interpretation | Accepted; four images superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
-| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Accepted by the project owner at the final review (2026-12-01); the seed tool is an HTTP client of the running APIs, built |
+| [DR-012](#dr-012--seed-data-created-through-the-service-layer-not-a-sql-script) | Seed data created through the service layer, not a SQL script | Interpretation | Accepted by the project owner at the final review (2026-12-01); no supervisor reply recorded; the seed tool is an HTTP client of the running APIs, built |
 | [DR-013](#dr-013--schema-per-service-reverses-dr-010s-shared-schema-position) | Schema-per-service reverses DR-010's shared-schema position | Interpretation | Accepted |
 | [DR-014](#dr-014--search-indexing-and-course-detail-caching-pulled-forward-into-m2) | Search indexing and course-detail caching pulled forward into M2 | Addition | Accepted |
 | [DR-015](#dr-015--dr-008s-existing-asynq-notification-path-was-inaccurate) | DR-008's "existing Asynq notification path" was inaccurate | Correction | Accepted |
@@ -302,7 +302,7 @@ If a plain SQL seed script is actually required (e.g., to match a company conven
 
 ### Update 2026-11-30 — where the seed tool lives now
 
-The seed tool is `tools/seed` (`make seed`), not `cmd/seed/main.go`, and it no longer calls the service layer: it is an HTTP client of the running APIs, after `identity-admin` creates the first admin (see `tools/seed/README.md` and the DR-020 update). It still goes through validation and transactions, now those of the real HTTP routes. The status stays Proposed: no reply on the SQL-script question is recorded in this repository.
+The seed tool is `tools/seed` (`make seed`), not `cmd/seed/main.go`, and it no longer calls the service layer: it is an HTTP client of the running APIs, after `identity-admin` creates the first admin (see `tools/seed/README.md` and the DR-020 update). It still goes through validation and transactions, now those of the real HTTP routes. Accepted by the project owner at the final review (2026-12-01). No supervisor reply on the SQL-script question is recorded in this repository.
 
 ---
 
