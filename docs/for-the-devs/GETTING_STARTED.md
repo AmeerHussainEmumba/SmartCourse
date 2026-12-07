@@ -62,7 +62,7 @@ The local admin account is `admin@smartcourse.local` with the password `change-m
 | http://localhost:8088 | Temporal UI, to watch a course publish run |
 | http://localhost:9003 | MinIO console, the object store for lesson assets |
 
-`make dev-observability` adds Prometheus (http://localhost:9090), Grafana (http://localhost:3001) and Jaeger (http://localhost:16686). Postgres is on port 5433 and Redis on 6380 so they do not collide with copies already on your machine. The full port list and the other start-up profiles are in `docs/guides/local-stack.md`.
+`make dev-observability` adds Prometheus (http://localhost:9090), Grafana (http://localhost:3001), Jaeger (http://localhost:16686) and Kafka UI (http://localhost:8094), a read-only browser for the Kafka topics, the events on them and each consumer's lag. Postgres is on port 5433 and Redis on 6380 so they do not collide with copies already on your machine. The full port list and the other start-up profiles are in `docs/guides/local-stack.md`.
 
 ### Stop and reset
 

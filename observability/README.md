@@ -64,10 +64,10 @@ Not verified: panels rendered in a browser; any alert firing (none was triggered
 ## Starting
 
 ```sh
-make dev-observability          # workflow profile + Prometheus, Grafana, Jaeger
+make dev-observability          # workflow profile + Prometheus, Grafana, Jaeger, Kafka UI
 # or everything: make dev-full
-# only the three observability services on top of a running stack:
-docker compose --profile observability up -d prometheus grafana jaeger
+# only the four observability services on top of a running stack:
+docker compose --profile observability up -d prometheus grafana jaeger kafka-ui
 ```
 
 Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local data volumes.
@@ -82,6 +82,7 @@ Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local
 | Mailpit UI / API | http://localhost:8025 (SMTP on `localhost:1025`) |
 | Schema Registry | http://localhost:8081/subjects |
 | Kafka (host listener) | `localhost:29092` |
+| Kafka UI | http://localhost:8094 (read-only: topics, decoded events and headers including `traceparent`, consumer groups and lag) |
 
 Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events`, `progress.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
 

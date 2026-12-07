@@ -1560,6 +1560,19 @@ Decisions. (1) The trace rides in Asynq task headers, not the payload, because t
 
 **Not verified or not built.** `dead_letter_total` and the outage metrics were checked by tests, not in the live stack. The SMTP send has no span of its own (the job span covers it). The stored span id is the HTTP server span, so a row written by code that ran under a child span (a DB span is never put back in the context, so none today) would parent the relay under that child. The sampled flag is always set when continuing from the row's ids, so a trace the HTTP side sampled out (ratio below 1) is still exported from the relay onward, as a fragment without its root. Tail sampling, behaviour under load and tracing overhead, Temporal workflow spans in the same trace (the publish workflow starts from the HTTP request but was not part of this run), Grafana panel rendering, and alert firing remain as before. The in-process relay does not count `dead_lettered` in `event_processed_total` (its give-up is counted by `dead_letter_total`).
 
+### Amendment (2026-12-07): Kafka UI added to the local observability profile
+
+**Status:** Accepted, implemented (project owner request, 2026-12-07).
+
+A read-only Kafka UI (`kafbat/kafka-ui`, open source, self-hosted; pinned by tag and digest) is added to the `observability` profile of `docker-compose.yml` on `127.0.0.1:8094`. It lets a reader see the topics, the decoded events (through the Schema Registry), the message headers including `traceparent`, and each consumer group's lag, which until now needed `kafka-topics.sh` and log greps.
+
+- **Read-only and optional.** `KAFKA_CLUSTERS_0_READONLY=true` and `DYNAMIC_CONFIG_ENABLED=false`: no topic or message can be created, changed or deleted from it. No service depends on it; the `core` and `workflow` profiles are unchanged (checked: the service lists are identical to before).
+- **Not a consumer of the system's groups.** It browses with its own short-lived consumers and creates no consumer group of its own (the six existing groups were the only ones listed afterwards), so it does not hold partitions or add lag.
+- **Local only.** Like Swagger UI, Grafana and Mailpit it has no authentication and is bound to loopback. It is a development and demo tool, not a production component; production would need authentication in front of it or no UI at all.
+- **Alternatives.** AKHQ and Redpanda Console were not evaluated here. Kafka UI was chosen because it is open source and self-hosted, has a read-only switch, and was verified against this stack's Schema Registry on 2026-12-07.
+
+Verified 2026-12-07: it came up healthy, listed the 12 topics, decoded a `enrollment.events` record and showed its `traceparent` header, showed the undecodable demo record as raw text, and recovered on its own after Kafka was stopped and started. Not verified: behaviour with a multi-broker cluster or with broker authentication (the compose stack has neither), and a long-running session.
+
 ---
 
 ## ADR-0033 — Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles
