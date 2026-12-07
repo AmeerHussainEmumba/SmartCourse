@@ -10,7 +10,7 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 |---|---|
 | `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, swagger-ui, and nine binaries: identity-api, identity-worker, course-api, course-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
 | `workflow` / `make dev-workflow` | `core` + temporal, temporal-ui, publishing-worker |
-| `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running) |
+| `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger, kafka-ui (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running; Kafka UI is a read-only browser for topics, events and consumer lag on port 8094, nothing depends on it) |
 | `full` / `make dev-full` | everything |
 
 **Course publishing needs `workflow`.** `publishing-worker` is not in `core`: on plain `core`, `POST /courses/{id}/publish` starts a Temporal workflow that nothing executes (and without Temporal the call answers 503). `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
@@ -43,6 +43,7 @@ The `identity-admin` binary ships in the identity-api image; `--entrypoint ident
 | 8088 | Temporal UI | 9112 | course-worker internal listener |
 | 8025 / 1025 | Mailpit web+API / SMTP | 9113 | analytics-worker internal listener |
 | 8081 | Schema Registry | 9114 | notification-worker internal listener |
+| 8094 | Kafka UI (read-only) | | |
 | 5433 / 6380 | Postgres / Redis | 9115 | publishing-worker internal listener |
 | 9002 / 9003 | MinIO S3 / console | 9116 | audit-worker internal listener |
 | 29092 | Kafka (host listener) | 7233 | Temporal |
@@ -72,6 +73,7 @@ The default Docker Desktop VM is about 8 GB (`docker info` here: 7.75 GiB). Meas
 |---|---|---|
 | `workflow` profile, a minute after the flow below | 20 running | about 2.6 GB |
 | `workflow` + Prometheus, Grafana, Jaeger, a few minutes later | 23 | about 2.6 GB (Grafana alone about 620 MiB; the Go services had settled to 15 to 150 MiB each) |
+| `observability` profile with Kafka UI, after a drill session (2026-12-07, Docker 29.5.3) | 24 | about 3.8 GB in total; Kafka UI itself about 315 to 375 MiB (`JAVA_OPTS=-Xmx384m`). The total is higher than the row above because this stack had run seeds, drills and a larger data set, so do not read the difference as the cost of Kafka UI alone |
 
 Largest consumers (second snapshot): Kafka about 405 to 490 MiB, Schema Registry about 340 MiB, Temporal about 280 MiB, MongoDB 95 to 285 MiB, Postgres about 200 MiB, MinIO about 140 MiB, identity-api about 150 MiB (argon2 hashing), Grafana about 620 MiB. Every Go binary stayed under 150 MiB.
 

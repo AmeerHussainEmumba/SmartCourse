@@ -7,7 +7,7 @@ name: smartcourse
 #                 analytics-api/-worker, notification-worker, audit-api/-worker.
 #                 Course publishing needs the `workflow` profile (below).
 #   workflow      core + Temporal, Temporal UI and publishing-worker.
-#   observability workflow + Prometheus, Grafana, Jaeger.
+#   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI.
 #   full          everything.
 # Every service lists every profile tier it belongs to. `make dev-core` starts
 # `core`, `make dev-full` starts everything. See README.md, docs/guides/local-stack.md
@@ -622,6 +622,36 @@ services:
       - "127.0.0.1:16686:16686" # UI
       - "127.0.0.1:4317:4317"   # OTLP gRPC
       - "127.0.0.1:4318:4318"   # OTLP HTTP
+
+  # Kafka UI (kafbat, open source): browse topics, decoded events (through the
+  # Schema Registry), message headers (trace id), consumer groups and lag.
+  # Read-only on purpose: no topic or message can be created, changed or
+  # deleted from it, and dynamic cluster config is off. Nothing depends on it.
+  # Pinned by tag and digest. Port 8094 is the next free one after Swagger UI
+  # (8089) and the APIs (8090-8093). See docs/guides/local-stack.md.
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
+    profiles: *profiles-observability
+    restart: unless-stopped
+    environment:
+      DYNAMIC_CONFIG_ENABLED: "false"
+      KAFKA_CLUSTERS_0_NAME: smartcourse
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_SCHEMAREGISTRY: http://schema-registry:8081
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      JAVA_OPTS: -Xmx384m
+    ports: ["127.0.0.1:8094:8080"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      schema-registry:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
 
 volumes:
   pgdata:
