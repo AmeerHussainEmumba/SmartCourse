@@ -1573,6 +1573,20 @@ A read-only Kafka UI (`kafbat/kafka-ui`, open source, self-hosted; pinned by tag
 
 Verified 2026-12-07: it came up healthy, listed the 12 topics, decoded a `enrollment.events` record and showed its `traceparent` header, showed the undecodable demo record as raw text, and recovered on its own after Kafka was stopped and started. Not verified: behaviour with a multi-broker cluster or with broker authentication (the compose stack has neither), and a long-running session.
 
+### Amendment (2026-12-08): pgAdmin, Redis Commander and Mongo Express added to the local observability profile
+
+**Status:** Accepted, implemented (project owner request, 2026-12-08).
+
+Three browsers for the local data stores are added to the `observability` profile of `docker-compose.yml`, all bound to `127.0.0.1`: pgAdmin (`dpage/pgadmin4`, port 8095), Redis Commander (`ghcr.io/joeferner/redis-commander`, port 8096) and Mongo Express (`mongo-express`, port 8097). They replace the need for a desktop client such as DBeaver. All are open source and self-hosted, and pinned by tag and digest.
+
+- **Optional.** No service depends on them and the `core` and `workflow` profiles are unchanged.
+- **Read-only where the tool allows it.** Redis Commander runs with `READ_ONLY=true` and Mongo Express with `ME_CONFIG_OPTIONS_READONLY=true`. pgAdmin has no read-only switch; its preloaded server is opened with `default_transaction_read_only=on`, which is a guard against slips and not a lock: the login is the local `smartcourse` superuser and a user can turn the setting off in the UI.
+- **Local only, no authentication.** Redis and MongoDB have no password in the local stack, and pgAdmin runs in desktop mode with no login page. The `smartcourse` Postgres credentials are written into the compose file (the same local placeholder the `postgres` service already uses) and into a `/tmp/pgpass` created at container start. None of this is suitable beyond a developer machine.
+- **Data is not kept.** The containers have no volumes. Restarting pgAdmin resets its own settings; the databases are untouched.
+- **Alternatives.** RedisInsight and DBeaver were not adopted: RedisInsight is source-available rather than open source, and DBeaver is a desktop install, which is what the owner wanted to avoid.
+
+Verified 2026-12-08: all three came up and answered on their ports; Mongo Express refused a database create with 403; Redis Commander refused a key write (403, "read-only mode") and a `SET` through its command console, while key listing worked; pgAdmin imported the preloaded server with the read-only connection option stored. Not verified: that a write attempted in the pgAdmin query tool is refused (checked only that the option is stored), the UIs in a browser, and behaviour on a populated Redis or MongoDB beyond the seeded demo data.
+
 ---
 
 ## ADR-0033 — Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles

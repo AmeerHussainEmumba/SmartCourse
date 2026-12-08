@@ -64,10 +64,10 @@ Not verified: panels rendered in a browser; any alert firing (none was triggered
 ## Starting
 
 ```sh
-make dev-observability          # workflow profile + Prometheus, Grafana, Jaeger, Kafka UI
+make dev-observability          # workflow profile + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander, Mongo Express
 # or everything: make dev-full
 # only the four observability services on top of a running stack:
-docker compose --profile observability up -d prometheus grafana jaeger kafka-ui
+docker compose --profile observability up -d prometheus grafana jaeger kafka-ui pgadmin redis-commander mongo-express
 ```
 
 Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local data volumes.
@@ -83,6 +83,9 @@ Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local
 | Schema Registry | http://localhost:8081/subjects |
 | Kafka (host listener) | `localhost:29092` |
 | Kafka UI | http://localhost:8094 (read-only: topics, decoded events and headers including `traceparent`, consumer groups and lag) |
+| pgAdmin | http://localhost:8095 (Postgres; no login page, the `smartcourse` server is preloaded from `observability/pgadmin/servers.json`; expand Servers, then Schemas to see each service's schema) |
+| Redis Commander | http://localhost:8096 (read-only key browser) |
+| Mongo Express | http://localhost:8097 (read-only; the `smartcourse` database holds `failed_events` and the audit data) |
 
 Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events`, `progress.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
 

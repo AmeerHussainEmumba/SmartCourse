@@ -1,0 +1,17 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "smartcourse (local, read-only session)",
+      "Group": "SmartCourse",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "smartcourse",
+      "Username": "smartcourse",
+      "SSLMode": "prefer",
+      "PassFile": "/tmp/pgpass",
+      "ConnectionParameters": {
+        "options": "-c default_transaction_read_only=on"
+      }
+    }
+  }
+}

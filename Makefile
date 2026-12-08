@@ -44,7 +44,8 @@ MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity pl
 #                      service except publishing-worker, so course PUBLISHING
 #                      does not work on `core`).
 #   dev-workflow       core + Temporal, Temporal UI and publishing-worker.
-#   dev-observability  workflow + Prometheus, Grafana, Jaeger, Kafka UI.
+#   dev-observability  workflow + Prometheus, Grafana, Jaeger, Kafka UI,
+#                     pgAdmin, Redis Commander, Mongo Express.
 #   dev-full           everything.
 # `up -d` builds only images that do not exist yet; after a code change run
 # `make dev-core UP_FLAGS=--build` (or `docker compose --profile core build`).
