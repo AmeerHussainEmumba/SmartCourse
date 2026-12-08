@@ -53,7 +53,7 @@ Six services, eleven binaries (ten long-running processes and the `identity-admi
 |---|---|
 | `make dev-core` | Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry (+ schema bootstrap), MongoDB, Swagger UI and nine binaries: identity-api/-worker, course-api/-worker, analytics-api/-worker, notification-worker, audit-api/-worker |
 | `make dev-workflow` | `core` + Temporal, Temporal UI and `publishing-worker`. **Course publishing needs this profile**: on plain `core` there is no `publishing-worker`, so `POST /courses/{id}/publish` starts a workflow that nothing executes |
-| `make dev-observability` | `workflow` + Prometheus, Grafana, Jaeger, Kafka UI |
+| `make dev-observability` | `workflow` + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander, Mongo Express |
 | `make dev-full` | everything |
 
 `make dev-events` still works as an alias of `dev-core` (Kafka is in `core` now); `make dev-down` stops everything (volumes are kept). `make build` / `make build-<binary>` and `make run-<binary>` build and run the binaries natively. See [`docs/guides/local-stack.md`](docs/guides/local-stack.md) for ports, per-service Postgres roles, memory and known issues, and [`docs/adr/smartcourse-adr.md` ADR-0018](docs/adr/smartcourse-adr.md#adr-0018--docker-compose-profiles-for-tiered-local-development) for why the environment is tiered.
@@ -64,6 +64,9 @@ Six services, eleven binaries (ten long-running processes and the `identity-admi
 | 9101-9104 / 9111-9116 | internal listeners (`/metrics`, `/health/*`) of the APIs / of the workers (identity, course, analytics, notification, publishing, audit) |
 | 8089 / 8025 / 8088 | Swagger UI / Mailpit web / Temporal UI |
 | 8094 | Kafka UI (read-only; `observability` profile) |
+| 8095 | pgAdmin (Postgres browser; `observability` profile) |
+| 8096 | Redis Commander (read-only; `observability` profile) |
+| 8097 | Mongo Express (read-only; `observability` profile) |
 | 5433 / 6380 / 9002 / 9003 | Postgres / Redis / MinIO S3 / MinIO console |
 | 29092 / 8081 / 27017 | Kafka (host listener) / Schema Registry / MongoDB |
 | 7233 / 9090 / 3001 / 16686 | Temporal / Prometheus / Grafana / Jaeger UI |
@@ -105,7 +108,7 @@ flowchart LR
     aapi --> pg
 ```
 
-The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger and Kafka UI run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0035) and `docs/plans/microservices-split.md`.
+The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger, Kafka UI and the pgAdmin, Redis Commander and Mongo Express data browsers run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0035) and `docs/plans/microservices-split.md`.
 
 ## Repository layout
 
@@ -157,7 +160,7 @@ Errors are always `{ "code", "message", "details" }` with a stable, documented `
 
 Go 1.26+ (toolchain 1.26.11 in CI and the images), Gin, GORM (bounded to simple CRUD — see [DR-004](docs/rfc/differences-from-requirements.md#dr-004--gorm-is-bounded-to-simple-crud-raw-sql-elsewhere)) + raw SQL for complex queries, PostgreSQL, Redis, MongoDB, Apache Kafka + Confluent Schema Registry, Temporal, Asynq, MinIO (S3-compatible — [ADR-0019](docs/adr/smartcourse-adr.md#adr-0019--minio-for-learning-asset-object-storage)), OpenTelemetry + Prometheus + Grafana + Jaeger, Kafka UI (kafbat, read-only, local only; [ADR-0032](docs/adr/smartcourse-adr.md#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) amendment 2026-12-07), Docker Compose.
 
-**Running in the compose stack** (checked end to end on 2026-11-25, see `docs/guides/local-stack.md`): Go, Gin, GORM, PostgreSQL (one database, a schema and a role per service), Redis (cache, rate limiting, Asynq), Kafka with Schema Registry and Protobuf events, MongoDB (audit archive and failed events), Temporal (course publishing), Mailpit (a local SMTP sink, not a mail provider) and, under the `observability` profile, Prometheus, Grafana, Jaeger and Kafka UI (read-only, local). What is built versus designed is tracked in `docs/plans/week-3.md` (§10 progress log) and `docs/rfc/smartcourse-rfc.md` §21.0, which are not all revised for the split yet.
+**Running in the compose stack** (checked end to end on 2026-11-25, see `docs/guides/local-stack.md`): Go, Gin, GORM, PostgreSQL (one database, a schema and a role per service), Redis (cache, rate limiting, Asynq), Kafka with Schema Registry and Protobuf events, MongoDB (audit archive and failed events), Temporal (course publishing), Mailpit (a local SMTP sink, not a mail provider) and, under the `observability` profile, Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander and Mongo Express (browsers, read-only where the tool allows it, local). What is built versus designed is tracked in `docs/plans/week-3.md` (§10 progress log) and `docs/rfc/smartcourse-rfc.md` §21.0, which are not all revised for the split yet.
 
 ## Testing
 

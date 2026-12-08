@@ -7,7 +7,8 @@ name: smartcourse
 #                 analytics-api/-worker, notification-worker, audit-api/-worker.
 #                 Course publishing needs the `workflow` profile (below).
 #   workflow      core + Temporal, Temporal UI and publishing-worker.
-#   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI.
+#   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin,
+#                 Redis Commander, Mongo Express.
 #   full          everything.
 # Every service lists every profile tier it belongs to. `make dev-core` starts
 # `core`, `make dev-full` starts everything. See README.md, docs/guides/local-stack.md
@@ -652,6 +653,68 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+
+  # Browsable views of the three data stores, local only. Each one is an
+  # isolated optional service: nothing depends on them and the core/workflow
+  # service lists do not change. Pinned by tag (and digest where the registry
+  # gives one). Ports 8095-8097 follow Kafka UI (8094). Read-only where the tool
+  # allows it; see ADR-0032 (amendment) and docs/guides/local-stack.md.
+  # pgAdmin: desktop mode (no login page), server preloaded from servers.json.
+  # The session is opened with default_transaction_read_only=on, which is a
+  # guard against slips, not a lock: a user can turn it off in the UI, and the
+  # login is the local superuser (smartcourse), so treat it as local-only.
+  pgadmin:
+    image: dpage/pgadmin4:9.19.0@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83
+    profiles: *profiles-observability
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: smartcourse
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_SERVER_JSON_FILE: /pgadmin4/servers.json
+      PGPASSFILE: /tmp/pgpass
+    entrypoint:
+      - /bin/sh
+      - -c
+      - echo 'postgres:5432:*:smartcourse:smartcourse' > /tmp/pgpass && chmod 600 /tmp/pgpass && exec /entrypoint.sh
+    volumes:
+      - ./observability/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    ports: ["127.0.0.1:8095:80"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Redis Commander (MIT), started with READ_ONLY=true so keys can be browsed but
+  # not written or deleted. Redis has no password in the local stack.
+  redis-commander:
+    image: ghcr.io/joeferner/redis-commander:0.12.0@sha256:5161a28cf3057d7945798a7aea60999d3b0f4ebf35dde1dc4d924861daab01ad
+    profiles: *profiles-observability
+    restart: unless-stopped
+    environment:
+      REDIS_HOSTS: local:redis:6379
+      HTTP_USER: ""
+      HTTP_PASSWORD: ""
+      READ_ONLY: "true"
+    ports: ["127.0.0.1:8096:8081"]
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # Mongo Express (MIT), read-only. The MongoDB service runs without
+  # authentication in the local stack, so no credentials here.
+  mongo-express:
+    image: mongo-express:1.0.2-20-alpine3.19@sha256:1aae0077525133249133d42980ba23998712a1077e02ac0ac295b50a7a79d550
+    profiles: *profiles-observability
+    restart: unless-stopped
+    environment:
+      ME_CONFIG_MONGODB_URL: mongodb://mongodb:27017
+      ME_CONFIG_BASICAUTH: "false"
+      ME_CONFIG_OPTIONS_READONLY: "true"
+    ports: ["127.0.0.1:8097:8081"]
+    depends_on:
+      mongodb:
+        condition: service_healthy
 
 volumes:
   pgdata:
