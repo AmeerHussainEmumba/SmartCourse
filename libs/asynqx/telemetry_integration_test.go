@@ -112,19 +112,25 @@ func TestServers_TaskGetsSpanAndJobIDLogger(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("task did not run")
 	}
-	if err := tp.ForceFlush(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-
+	// The handler signals done before its span ends, so flush and look until the
+	// span shows up rather than once.
 	var found bool
-	for _, s := range exp.GetSpans() {
-		if s.Name != "greet process" {
-			continue
+	for deadline := time.Now().Add(5 * time.Second); !found && time.Now().Before(deadline); {
+		if err := tp.ForceFlush(context.Background()); err != nil {
+			t.Fatal(err)
 		}
-		for _, a := range s.Attributes {
-			if a.Key == "smartcourse.job.id" && a.Value.AsString() == "job-42" {
-				found = true
+		for _, s := range exp.GetSpans() {
+			if s.Name != "greet process" {
+				continue
 			}
+			for _, a := range s.Attributes {
+				if a.Key == "smartcourse.job.id" && a.Value.AsString() == "job-42" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 	if !found {

@@ -59,10 +59,12 @@ func TestServers_RetryGapsFollowTheBackoffWithDefaultCheckInterval(t *testing.T)
 	defer mu.Unlock()
 	// Requested delays 1s, 2s, 4s, shortened by up to 20% jitter, truncated to
 	// whole seconds by Asynq, and noticed at the next check (1s at most once the
-	// interval is tight). So each gap lies in [delay*0.8 - 1s, delay + 1.5s].
+	// interval is tight). So each gap lies in [delay*0.8 - 1s, delay + 2.5s]; the
+	// extra second over the ideal bound absorbs a loaded CI runner (3.79s was seen
+	// for the 2s delay) and still sits below the ~5s every gap collapsed to.
 	for i, delay := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
 		gap := attempts[i+1].Sub(attempts[i])
-		lo, hi := time.Duration(float64(delay)*0.8)-time.Second, delay+1500*time.Millisecond
+		lo, hi := time.Duration(float64(delay)*0.8)-time.Second, delay+2500*time.Millisecond
 		t.Logf("gap before retry %d: %v (requested %v, allowed %v..%v)", i+1, gap.Round(10*time.Millisecond), delay, max(lo, 0), hi)
 		if gap < lo || gap > hi {
 			t.Errorf("gap before retry %d = %v, want within [%v, %v] of the %v backoff: the retry was not scheduled when the backoff says", i+1, gap, max(lo, 0), hi, delay)
