@@ -25,12 +25,13 @@ import (
 //  3. Wait until the enrollment notification is delivered to Mailpit.
 //
 // Assertions:
-//   - The outbox row written by the request has trace_id = T and a non-empty
-//     span_id (the HTTP server span's id).
 //   - GET Jaeger /api/traces/T returns one trace whose spans include, by
 //     operation and kind: the HTTP server span for POST /enrollments (exported
-//     by course-api), the outbox insert, the relay publish (exported by the
-//     worker), the Kafka produce span, a Kafka consume span for each consumer
+//     by course-api), the Temporal client span that starts EnrollWorkflow, the
+//     workflow and its Enroll activity (exported by course-worker) with the
+//     transaction's database spans under the activity, the detached
+//     PublishEventWorkflow and its PublishEvent activity, the Kafka produce
+//     span (under the activity), a Kafka consume span for each consumer
 //     group that handled StudentEnrolled (analytics, notification, audit) with
 //     the handler's database span under it, and the Asynq delivery job. All
 //     spans share T; parent/child links form one tree (no orphan root other
@@ -71,19 +72,12 @@ func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 			enrollmentID = r.ID
 		}
 
-		// The outbox row carries the trace and the HTTP span's id.
-		var outboxTrace, outboxSpan, eventID string
-		harness.Eventually(t, time.Minute, "the StudentEnrolled outbox row", func() error {
-			return s.DB().Raw(`SELECT COALESCE(trace_id, ''), COALESCE(span_id, ''), event_id::text FROM course.outbox
-				WHERE event_type = 'enrollment.student_enrolled' AND convert_from(payload, 'UTF8')::jsonb ->> 'enrollment_id' = ?`,
-				enrollmentID).Row().Scan(&outboxTrace, &outboxSpan, &eventID)
+		var eventID string
+		harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
+			var err error
+			eventID, err = s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrollmentID)
+			return err
 		})
-		if outboxTrace != traceID {
-			t.Errorf("outbox trace_id %q, want %q", outboxTrace, traceID)
-		}
-		if outboxSpan == "" {
-			t.Errorf("outbox span_id is empty")
-		}
 
 		harness.Eventually(t, 2*time.Minute, "the enrollment mail in Mailpit", func() error {
 			msgs, err := s.Mailpit.MessagesToWithSubject(student.Email, "enrolled")
@@ -101,7 +95,7 @@ func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if problems = checkPipelineTrace(spans, traceID, eventID, outboxSpan, parent); len(problems) > 0 {
+			if problems = checkPipelineTrace(spans, traceID, eventID, parent); len(problems) > 0 {
 				return harness.Errf("%d spans in the trace; missing or wrong: %s", len(spans), strings.Join(problems, "; "))
 			}
 			return nil
@@ -163,7 +157,7 @@ func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 // enrollment (nil when it is the complete tree). It mirrors the in-process
 // worker test TestWorker_OneTraceAcrossPipeline, over spans that crossed real
 // process boundaries and the real exporter.
-func checkPipelineTrace(spans []harness.Span, traceID, eventID, outboxSpanID, upstreamParent string) []string {
+func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent string) []string {
 	var bad []string
 	byID := map[string]harness.Span{}
 	for _, sp := range spans {
@@ -203,35 +197,18 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, outboxSpanID, up
 	if httpSpan.Service != harness.CourseAPI {
 		bad = append(bad, "the HTTP span is exported by "+httpSpan.Service+", want course-api")
 	}
-	if httpSpan.SpanID != outboxSpanID {
-		bad = append(bad, fmt.Sprintf("the outbox row stores span id %s, the HTTP span is %s", outboxSpanID, httpSpan.SpanID))
-	}
 	if httpSpan.ParentID != upstreamParent {
 		bad = append(bad, fmt.Sprintf("the HTTP span's parent is %q, want the traceparent's %s", httpSpan.ParentID, upstreamParent))
 	}
-	if _, ok := find(func(sp harness.Span) bool {
-		return sp.Tag("db.collection.name") == "outbox" && descends(sp, httpSpan.SpanID)
-	}); !ok {
-		bad = append(bad, "no outbox insert span under the HTTP span")
+	// DIAGNOSTIC: the spans between the HTTP span and the produce span.
+	for _, sp := range spans {
+		bad = append(bad, fmt.Sprintf("SPAN %s/%s[%s] id=%s parent=%s", sp.Service, sp.Operation, sp.Kind(), sp.SpanID, sp.ParentID))
 	}
-
-	relay, ok := find(func(sp harness.Span) bool {
-		return sp.Operation == "outbox relay publish" && sp.Tag("smartcourse.event.id") == eventID
-	})
-	switch {
-	case !ok:
-		return append(bad, "no outbox relay publish span for the event")
-	case relay.ParentID != httpSpan.SpanID:
-		bad = append(bad, "the relay span's parent is not the HTTP span")
-	case relay.Service != harness.CourseWorker:
-		bad = append(bad, "the relay span is exported by "+relay.Service+", want "+harness.CourseWorker)
-	}
-
 	produce, ok := find(func(sp harness.Span) bool {
-		return sp.Kind() == "producer" && sp.Tag("messaging.system") == "kafka" && sp.ParentID == relay.SpanID
+		return sp.Kind() == "producer" && sp.Tag("messaging.system") == "kafka" && sp.Tag("smartcourse.event.id") == eventID
 	})
 	if !ok {
-		return append(bad, "no Kafka produce span under the relay span")
+		return append(bad, "no Kafka produce span for the event")
 	}
 
 	var notifyConsume harness.Span

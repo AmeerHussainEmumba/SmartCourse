@@ -81,6 +81,26 @@
     "TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant": {
       "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "two replicas of every stateful worker killed in turn"
+    },
+    "TestE2E_F1_EventsKeepTheirActor": {
+      "services": ["identity", "course", "audit"],
+      "note": "actor_id of events travels through the workflows"
+    },
+    "TestE2E_F2_TemporalDown": {
+      "services": ["identity", "course"],
+      "note": "a flow write is refused cleanly while Temporal is unreachable"
+    },
+    "TestE2E_F3_WorkerKilledBetweenCommitAndPublish": {
+      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "note": "worker killed after the commit and before the publish"
+    },
+    "TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent": {
+      "services": ["identity", "course"],
+      "note": "a repeated request makes one enrollment and one event"
+    },
+    "TestE2E_F5_ConcurrentEnrollAndWithdrawConverge": {
+      "services": ["identity", "course", "analytics"],
+      "note": "mirrors converge under concurrent enroll and withdraw"
     }
   }
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/activity"
@@ -97,35 +96,4 @@ func Run[T any](ctx context.Context, db *gorm.DB, f Flow, fn func(tx *gorm.DB) (
 		return zero, err
 	}
 	return out, nil
-}
-
-// pruneBatch bounds one DELETE, like the other maintenance prunes.
-const pruneBatch = 1000
-
-// PruneResults deletes flow_results rows older than olderThan and returns how
-// many it removed. A row is only needed while Temporal can still retry the
-// activity that wrote it, so olderThan must comfortably exceed the namespace's
-// workflow retention. olderThan must be positive.
-func PruneResults(ctx context.Context, db *gorm.DB, olderThan time.Duration) (int64, error) {
-	if olderThan <= 0 {
-		return 0, errors.New("eventflow: PruneResults retention must be positive")
-	}
-	cutoff := time.Now().UTC().Add(-olderThan)
-	var total int64
-	for {
-		res := db.WithContext(ctx).Exec(`
-			DELETE FROM flow_results WHERE key IN (
-				SELECT key FROM flow_results WHERE created_at < ? ORDER BY created_at LIMIT ?
-			)`, cutoff, pruneBatch)
-		if res.Error != nil {
-			return total, fmt.Errorf("prune flow_results: %w", res.Error)
-		}
-		total += res.RowsAffected
-		if res.RowsAffected < pruneBatch {
-			return total, nil
-		}
-		if err := ctx.Err(); err != nil {
-			return total, err
-		}
-	}
 }

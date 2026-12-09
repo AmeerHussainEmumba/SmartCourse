@@ -23,7 +23,6 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 )
 
@@ -143,13 +142,14 @@ func PruneIdempotencyKeys(db *gorm.DB, spec string) Job {
 // PruneFlowResults deletes the service's flow_results rows older than retention.
 // A row is only needed while Temporal can still retry the activity that wrote
 // it, so retention must comfortably exceed the namespace's workflow retention
-// (eventflow.PruneResults).
+// (the table is written by libs/eventflow; this package does not import it so
+// the analytics and notification workers do not link the Temporal SDK).
 func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
 	if retention <= 0 {
 		return Job{}, errors.New("jobs: flow_results retention must be positive")
 	}
 	return Job{Name: TypeFlowResultsPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := eventflow.PruneResults(ctx, db, retention)
+		n, err := pruneFlowResults(ctx, db, retention)
 		if err == nil && n > 0 {
 			slog.Info("flow_results pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
 		}
@@ -172,4 +172,35 @@ func PruneProcessedEvents(db *gorm.DB, retention time.Duration, spec string) (Jo
 		}
 		return err
 	}}, nil
+}
+
+// flowPruneBatch bounds one DELETE, like the other maintenance prunes.
+const flowPruneBatch = 1000
+
+// pruneFlowResults deletes flow_results rows older than olderThan and returns how
+// many it removed. A row is only needed while Temporal can still retry the
+// activity that wrote it, so olderThan must comfortably exceed the namespace's
+// workflow retention. olderThan must be positive.
+func pruneFlowResults(ctx context.Context, db *gorm.DB, olderThan time.Duration) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("eventflow: PruneFlowResults retention must be positive")
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	var total int64
+	for {
+		res := db.WithContext(ctx).Exec(`
+			DELETE FROM flow_results WHERE key IN (
+				SELECT key FROM flow_results WHERE created_at < ? ORDER BY created_at LIMIT ?
+			)`, cutoff, flowPruneBatch)
+		if res.Error != nil {
+			return total, fmt.Errorf("prune flow_results: %w", res.Error)
+		}
+		total += res.RowsAffected
+		if res.RowsAffected < flowPruneBatch {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
 }
