@@ -72,7 +72,7 @@ func (s *Stack) ReplayFailedEvent(t testing.TB, eventID string) (int, *ReplayRes
 	return code, &r, raw
 }
 
-// CourseMetrics scrapes course-api's internal /metrics (its outbox gauges).
+// CourseMetrics scrapes course-api's internal /metrics.
 func (s *Stack) CourseMetrics() (Metrics, error) { return s.Metrics(CourseAPI) }
 
 // CheckReady is GET /health/ready on a public API port.

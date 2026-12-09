@@ -231,22 +231,26 @@ func TestBug_Login_SuspendedAccountRevealsPasswordCorrectness(t *testing.T) {
 }
 
 // A role change for an id that is not a user must have no side effects (F-33).
-func TestBug_AdminRoleChange_NonexistentUserLeavesOutboxAndRedisResidue(t *testing.T) {
+func TestBug_AdminRoleChange_NonexistentUserLeavesEventAndRedisResidue(t *testing.T) {
 	h := newHarness(t)
 	admin := h.mustRegister(uniq("adm"), "correct-horse-battery")
 	h.setRoleSQL(admin.User.ID, "admin")
 	adm := mustAccess(t, h, uuid.MustParse(admin.User.ID), "admin", 1)
 	ghost := uuid.NewString()
 	rec := h.call("PATCH", "/api/v1/admin/users/"+ghost+"/role", map[string]any{"role": "admin", "status": "active"}, withToken(adm))
-	var events int64
-	h.env.DB.Raw(`SELECT count(*) FROM outbox WHERE payload->>'user_id' = ?`, ghost).Row().Scan(&events)
+	events := 0
+	for _, ev := range flowsOf(h.svc).Events() {
+		if ev.AggregateID.String() == ghost {
+			events++
+		}
+	}
 	redisKeys, _ := h.env.RDB.Exists(t.Context(), "user:tv:"+ghost).Result()
-	t.Logf("status=%d outbox_events=%d redis_key_exists=%d", rec.Code, events, redisKeys)
+	t.Logf("status=%d events=%d redis_key_exists=%d", rec.Code, events, redisKeys)
 	if rec.Code != 404 {
 		t.Fatalf("want 404, got %d", rec.Code)
 	}
 	if events != 0 || redisKeys != 0 {
-		t.Fatalf("role change for a nonexistent user wrote %d outbox event(s) and %d redis key(s)", events, redisKeys)
+		t.Fatalf("role change for a nonexistent user produced %d event(s) and %d redis key(s)", events, redisKeys)
 	}
 }
 

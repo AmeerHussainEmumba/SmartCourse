@@ -3,9 +3,12 @@ package eventflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 )
 
@@ -19,6 +22,10 @@ type Runner interface {
 	Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error)
 }
 
+// StartTimeout bounds starting a workflow, so a request fails fast (503) when
+// Temporal cannot be reached.
+const StartTimeout = 5 * time.Second
+
 // TemporalRunner runs flows on a Temporal client and task queue.
 type TemporalRunner struct {
 	Client client.Client
@@ -27,7 +34,12 @@ type TemporalRunner struct {
 
 // Run implements Runner.
 func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error) {
-	run, err := r.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+	// Starting is bounded on its own: with Temporal unreachable the client would
+	// otherwise retry for as long as the request lives. The wait for the result
+	// is bounded by the caller's context only.
+	sctx, cancel := context.WithTimeout(ctx, StartTimeout)
+	defer cancel()
+	run, err := r.Client.ExecuteWorkflow(sctx, client.StartWorkflowOptions{
 		ID:                       workflowID,
 		TaskQueue:                r.Queue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
@@ -40,4 +52,29 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 		return nil, Decode(err)
 	}
 	return out, nil
+}
+
+// Starter starts a flow nobody waits on (a flow a Kafka consumer starts and moves
+// on from). Starting an id that is already running or has run attaches to it, so
+// a redelivered event starts nothing new.
+type Starter interface {
+	Start(ctx context.Context, workflowName, workflowID string, in any) error
+}
+
+// Start implements Starter. The error is handler-ready (see Decode).
+func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID string, in any) error {
+	_, err := r.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                       workflowID,
+		TaskQueue:                r.Queue,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+	}, workflowName, in)
+	if err != nil {
+		var already *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &already) {
+			return nil // a finished run of this id: the event was handled
+		}
+		return Decode(fmt.Errorf("start %s: %w", workflowName, err))
+	}
+	return nil
 }

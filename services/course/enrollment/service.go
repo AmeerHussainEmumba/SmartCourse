@@ -14,7 +14,6 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
@@ -144,29 +143,42 @@ func (s *Service) DoEnroll(ctx context.Context, f eventflow.Flow, studentID, cou
 	return out.Enrollment, out.Event, nil
 }
 
-// Withdraw locks the course row FIRST, exactly like Enroll — RFC §8.5's
-// lock-ordering rule, not an accident of this method's own logic being
-// "obviously safe." See repository.go's package doc and RFC §8.5's audit
-// table for why this matters even though a single decrement UPDATE would
-// be safe in isolation.
+// Withdraw withdraws studentID's enrollment by running WithdrawWorkflow and
+// waiting for its database step; the answer is nil (also for an enrollment that
+// is already withdrawn) or the rejection the transaction always returned. The
+// event is published by the workflow afterwards.
 func (s *Service) Withdraw(ctx context.Context, studentID, enrollmentID uuid.UUID) error {
-	e, err := s.repo.GetByID(ctx, enrollmentID)
-	if errors.Is(err, ErrNotFound) {
-		return apperrors.ErrNotFound
-	}
-	if err != nil {
-		return apperrors.ErrInternal.Wrap(err)
-	}
-	if e.StudentID != studentID {
-		return errNotYourEnrollment
-	}
-	if e.Status != StatusActive {
-		return nil // idempotent: already withdrawn/completed is not an error
-	}
+	_, err := s.runner.Run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(enrollmentID, uuid.NewString()),
+		courseflow.WithdrawInput{StudentID: studentID, EnrollmentID: enrollmentID})
+	return err
+}
 
-	return s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+// DoWithdraw is the database step of WithdrawWorkflow. It locks the course row
+// FIRST, exactly like DoEnroll — RFC §8.5's lock-ordering rule, not an accident
+// of this method's own logic being "obviously safe." See repository.go's package
+// doc and RFC §8.5's audit table for why this matters even though a single
+// decrement UPDATE would be safe in isolation. The returned event is nil when the
+// call changed nothing (already withdrawn or completed).
+func (s *Service) DoWithdraw(ctx context.Context, f eventflow.Flow, studentID, enrollmentID uuid.UUID) (*eventflow.EventInput, error) {
+	return eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+		// Read on the step's own transaction: a second connection here, with every
+		// activity slot holding one, could starve the pool.
+		var e Enrollment
+		if err := tx.WithContext(ctx).Where("id = ?", enrollmentID).First(&e).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, apperrors.ErrNotFound
+			}
+			return nil, apperrors.ErrInternal.Wrap(err)
+		}
+		if e.StudentID != studentID {
+			return nil, errNotYourEnrollment
+		}
+		if e.Status != StatusActive {
+			return nil, nil // idempotent: already withdrawn/completed is not an error
+		}
+
 		if _, err := lockCourseForEnrollment(ctx, tx, e.CourseID); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return nil, apperrors.ErrInternal.Wrap(err)
 		}
 		// The status read above happened before the lock, so a concurrent
 		// withdrawal may have won. The guarded UPDATE is the authority: only
@@ -174,21 +186,20 @@ func (s *Service) Withdraw(ctx context.Context, studentID, enrollmentID uuid.UUI
 		// event (F-01).
 		changed, err := s.repo.UpdateStatusWithdrawn(ctx, tx, enrollmentID)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return nil, apperrors.ErrInternal.Wrap(err)
 		}
 		if !changed {
-			return nil
+			return nil, nil
 		}
 		if err := incrementEnrollmentCount(ctx, tx, e.CourseID, -1); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return nil, apperrors.ErrInternal.Wrap(err)
 		}
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "course",
-			AggregateID:   e.CourseID,
-			EventType:     "enrollment.student_withdrawn",
-			SchemaVersion: 1,
-			Payload:       map[string]any{"enrollment_id": enrollmentID, "student_id": studentID, "course_id": e.CourseID},
-		})
+		ev, err := f.Event(ctx, tx, "enrollment.student_withdrawn", "course", e.CourseID,
+			map[string]any{"enrollment_id": enrollmentID, "student_id": studentID, "course_id": e.CourseID}, nil)
+		if err != nil {
+			return nil, apperrors.ErrInternal.Wrap(err)
+		}
+		return &ev, nil
 	})
 }
 

@@ -93,6 +93,7 @@ func newHarnessRDB(t *testing.T, env *testenv.Env, rdb *redis.Client, argon conf
 	jwtCfg := secJWTCfg()
 	mail := &captureMailer{reset: map[string]string{}, verify: map[string]string{}}
 	svc := identity.NewService(identity.NewRepository(env.DB), rdb, jwtCfg, argon, mail)
+	trackFlows(svc)
 	gin.SetMode(gin.TestMode)
 	r := router.New("test", nil)
 	identity.RegisterRoutes(r.Group("/api/v1"), svc, jwtCfg, rdb)

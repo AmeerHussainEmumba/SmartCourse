@@ -131,7 +131,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner)
 	enrollment.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
 
-	progressSvc := progress.NewService(progress.NewRepository(deps.DB))
+	progressSvc := progress.NewService(progress.NewRepository(deps.DB)).WithRunner(runner)
 	progress.RegisterRoutes(api, progressSvc, cfg.JWT)
 
 	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a

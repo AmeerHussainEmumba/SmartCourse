@@ -16,13 +16,13 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// The dead-letter path (RFC §6.9, ADR-0031). When the relay cannot publish an
-// identity.outbox row (an unencodable event, or attempts exhausted), the event is parked in
+// The dead-letter path (RFC §6.9, ADR-0031). When the publish step cannot
+// publish an identity event (an unencodable event, or a record the broker rejects), the event is parked in
 // MongoDB `failed_events` before it is dropped; audit-api lists and replays
 // those records (by republishing to retry.<consumer>, never by re-invoking a
 // handler here). The identity-worker only WRITES. With MONGO_URI unset there is
-// no sink at all: the relay logs the event in full and drops it (ADR-0031's
-// documented gap), rather than keeping a poison event unpublished forever.
+// no sink at all: the publish step logs the event and fails without retry
+// (ADR-0031's documented gap), rather than retrying a poison event forever.
 
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.

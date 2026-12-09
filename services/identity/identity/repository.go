@@ -24,7 +24,7 @@ func NewRepository(db *gorm.DB) *Repository {
 
 // WithTx returns a Repository bound to tx instead of the base connection —
 // used when a caller needs multiple repository calls inside one
-// transaction (e.g. Register: create user + write outbox row atomically).
+// transaction (e.g. Register: create user + its verification token atomically).
 func (r *Repository) WithTx(tx *gorm.DB) *Repository {
 	return &Repository{db: tx}
 }

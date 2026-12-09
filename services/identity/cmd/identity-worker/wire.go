@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -12,12 +13,14 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
+	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
 )
 
@@ -38,7 +41,7 @@ const (
 	publisherRetryMax = 30 * time.Second
 )
 
-// publisherFactory builds the relay's publisher (topics, schemas, producer) and
+// publisherFactory builds the events' publisher (topics, schemas, producer) and
 // the function that releases it. Tests replace it; production uses
 // kafkaPublisher.
 type publisherFactory func(ctx context.Context) (relay.Publisher, func(), error)
@@ -51,15 +54,15 @@ func wire(p *runtime.Process) error {
 func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 	cfg := p.Config
 	if len(cfg.Kafka.Brokers) == 0 {
-		return errors.New("KAFKA_BROKERS is required: identity-worker publishes identity.outbox to Kafka")
+		return errors.New("KAFKA_BROKERS is required: identity-worker publishes identity events to Kafka")
 	}
-	// The outbox buffers a Kafka outage, so Kafka degrades readiness and never
-	// fails it (RFC §6.2).
+	// A Kafka outage delays events (the publish step retries) and never stops the
+	// identity workflows, so Kafka degrades readiness and never fails it.
 	p.Ready("kafka", kafka.HealthCheck(cfg.Kafka.Brokers), runtime.NonFatal())
 
 	// Dead letters: parked in MongoDB only when it is configured (ADR-0031). Without
-	// a store a sink would keep a poison row unpublished forever; with none the
-	// relay logs the event in full and drops it (the documented gap).
+	// a store a sink would keep a poison event unpublished forever; with none the
+	// publish step fails it without retry (the documented gap).
 	var sink relay.DeadLetterSink
 	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
@@ -68,14 +71,23 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 		sink, park = ps, ps.ParkJob
 		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, p.Logger) })
 	} else {
-		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
+		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event that cannot be published is logged and fails its workflow step")
 	}
 
+	// Temporal: the identity workflows' worker. Its publisher is built on first use
+	// and retried, so a Kafka outage at start-up delays events, not the process.
+	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled(), Metrics: p.Obs.Metrics})
+	ts := &temporalState{}
+	p.Ready("temporal", ts.check, runtime.NonFatal())
+	pub := &lazyPublisher{newPublisher: newPublisher}
+	p.OnShutdown("kafka-producer", func(context.Context) error { pub.close(); return nil })
+
 	// Independent components: one failing is logged and shown degraded in
-	// /health/ready, the others keep running (libs/runtime).
-	p.Go("relay", func(ctx context.Context) error {
-		return runRelay(ctx, p.Logger, infra.Of(p.Deps).DB, cfg, p.Obs.TracingEnabled(), newPublisher, sink)
-	})
+	// /health/ready, the others keep running (libs/runtime). The Temporal worker is
+	// critical only for a configuration that can never work (see runTemporal).
+	p.Go("temporal", func(ctx context.Context) error {
+		return runTemporal(ctx, p.Logger, infra.Of(p.Deps), cfg, ts, &eventflow.Activities{Pub: pub, Sink: sink, Metrics: p.Obs.Metrics, Logger: p.Logger})
+	}, runtime.Critical())
 	p.Go("token-version-reseeder", func(ctx context.Context) error {
 		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
 		return nil
@@ -108,60 +120,57 @@ func kafkaPublisher(p *runtime.Process) publisherFactory {
 	}
 }
 
-// buildRelay builds the identity relay: PUBLISH ONLY. It has a publisher and no
-// handler (identity consumes no events), so it never runs anything but "encode,
-// produce, mark published after the broker ack". It runs over the unqualified
-// outbox table, which the svc_identity connection's search_path resolves to
-// identity.outbox. sink is optional (nil keeps log-and-drop for a row the relay
-// gives up on).
-func buildRelay(db *gorm.DB, cfg *config.Config, pub relay.Publisher, sink relay.DeadLetterSink, tracing bool) *relay.Relay {
-	opts := []relay.Option{relay.WithWorkerCount(cfg.Relay.Workers)}
-	if tracing {
-		opts = append(opts, relay.WithObserver(eventbus.RelayObserver()))
-	}
-	if sink != nil { // a typed-nil sink must not reach the relay as a non-nil interface
-		opts = append(opts, relay.WithDeadLetterSink(sink))
-	}
-	return relay.New(db, pub, opts...)
+// lazyPublisher is a relay.Publisher that builds the real one on first use. A
+// failure to build it (Kafka or the schema registry unreachable) is transient, so
+// the publish step retries; the identity workflows themselves never wait for it.
+type lazyPublisher struct {
+	newPublisher publisherFactory
+	mu           sync.Mutex
+	pub          relay.Publisher
+	closePub     func()
 }
 
-// runRelay waits for Kafka (retrying with capped backoff: the worker's other
-// components must not wait on it, and an outbox row just stays unpublished
-// meanwhile), then runs the relay until ctx is cancelled.
-func runRelay(ctx context.Context, logger *slog.Logger, db *gorm.DB, cfg *config.Config, tracing bool, newPublisher publisherFactory, sink relay.DeadLetterSink) error {
-	backoff := time.Second
-	for {
-		pub, closePub, err := newPublisher(ctx)
-		if err == nil {
-			defer closePub()
-			logger.Info("outbox relay starting", slog.String("transport", "kafka"))
-			buildRelay(db, cfg, pub, sink, tracing).Run(ctx) // blocks until ctx is cancelled, draining in-flight work first
-			return nil
+func (l *lazyPublisher) Publish(ctx context.Context, evt relay.DecodedEvent) error {
+	l.mu.Lock()
+	if l.pub == nil {
+		pub, closePub, err := l.newPublisher(ctx)
+		if err != nil {
+			l.mu.Unlock()
+			return relay.Transient(fmt.Errorf("kafka publisher not ready: %w", err))
 		}
-		logger.Error("kafka publisher not ready; the outbox buffers events meanwhile", slog.Any("error", err), slog.Duration("retry_in", backoff))
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(backoff):
-		}
-		if backoff *= 2; backoff > publisherRetryMax {
-			backoff = publisherRetryMax
-		}
+		l.pub, l.closePub = pub, closePub
+	}
+	pub := l.pub
+	l.mu.Unlock()
+	return pub.Publish(ctx, evt)
+}
+
+func (l *lazyPublisher) close() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closePub != nil {
+		l.closePub()
 	}
 }
 
-// buildJobs assembles identity's scheduled jobs from cfg: PruneOutbox only
-// (identity has no consumers, so no processed_events, and no idempotency table).
+// flowResultsRetention is how long a flow_results row is kept: it must comfortably
+// exceed the Temporal namespace's workflow retention, because a row is only needed
+// while Temporal can still retry the activity that wrote it.
+const flowResultsRetention = 7 * 24 * time.Hour
+
+// buildJobs assembles identity's scheduled jobs from cfg: the flow_results prune
+// only (identity has no consumers, so no processed_events, and no idempotency
+// table).
 func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 	spec, err := config.CronSpec(cfg.Jobs.OutboxPruneInterval)
 	if err != nil {
-		return nil, fmt.Errorf("outbox job interval: %w", err)
+		return nil, fmt.Errorf("flow_results job interval: %w", err)
 	}
-	pruneOutbox, err := jobs.PruneOutbox(db, cfg.Jobs.OutboxRetention, spec)
+	pruneFlowResults, err := jobs.PruneFlowResults(db, flowResultsRetention, spec)
 	if err != nil {
 		return nil, err
 	}
-	return []jobs.Job{pruneOutbox}, nil
+	return []jobs.Job{pruneFlowResults}, nil
 }
 
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool

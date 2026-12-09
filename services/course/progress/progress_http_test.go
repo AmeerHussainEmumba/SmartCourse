@@ -39,7 +39,7 @@ func newTestEngine(t *testing.T, env *testenv.Env) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	progress.RegisterRoutes(api, svc, testJWTConfig())
 	return r
 }

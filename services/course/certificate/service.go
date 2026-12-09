@@ -11,7 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
 // Outcome says what Issue did, so the relay handler and tests can tell a
@@ -34,11 +34,20 @@ type Service struct {
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
-// IssueForCompletion issues the certificate for one completed enrollment, on
-// the caller's transaction. It is idempotent: UNIQUE (enrollment_id) in the
-// database is the guarantee (RFC §8.4, F13), so a duplicate or concurrent
-// delivery returns OutcomeAlreadyIssued. The relay's processed_events marker
-// is only the second line.
+// issued is what the issuing step stores and returns.
+type issued struct {
+	Outcome Outcome
+	Event   *eventflow.EventInput
+}
+
+// DoIssue is the database step of IssueCertificateWorkflow: it issues the
+// certificate for one completed enrollment in one eventflow.Run and returns what
+// it did and, for a first issuance, certificate_issued for the workflow to
+// publish.
+//
+// It is idempotent: UNIQUE (enrollment_id) in the database is the guarantee (RFC
+// §8.4, F13), so a duplicate or concurrent run returns OutcomeAlreadyIssued with
+// no event, and Temporal retrying the activity gets its own result back.
 //
 // RFC §8.3/§8.4: a certificate is never revoked. If the enrollment has since
 // moved off `completed` (a republish added lessons, assumption A5) the event
@@ -47,36 +56,44 @@ func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 // A `withdrawn` enrollment never completed (the status/timestamp CHECKs and
 // Withdraw's guard make completed -> withdrawn unreachable), so an event for
 // one is inconsistent and is skipped with a logged reason, not issued.
-func (s *Service) IssueForCompletion(ctx context.Context, tx *gorm.DB, enrollmentID, studentID uuid.UUID) (Outcome, error) {
+func (s *Service) DoIssue(ctx context.Context, f eventflow.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
+	out, err := eventflow.Run(ctx, s.repo.db, f, func(tx *gorm.DB) (issued, error) {
+		o, ev, err := s.issueForCompletion(ctx, tx, f, enrollmentID, studentID)
+		return issued{Outcome: o, Event: ev}, err
+	})
+	return out.Outcome, out.Event, err
+}
+
+func (s *Service) issueForCompletion(ctx context.Context, tx *gorm.DB, f eventflow.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
 	src, err := s.repo.loadEnrollmentSource(ctx, tx, enrollmentID)
 	if errors.Is(err, ErrEnrollmentNotFound) {
 		slog.Warn("certificate not issued: enrollment does not exist; event acknowledged",
 			slog.String("enrollment_id", enrollmentID.String()))
-		return OutcomeSkipped, nil
+		return OutcomeSkipped, nil, nil
 	}
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if src.StudentID != studentID {
 		slog.Warn("certificate not issued: event student_id does not match the enrollment; event acknowledged",
 			slog.String("enrollment_id", enrollmentID.String()))
-		return OutcomeSkipped, nil
+		return OutcomeSkipped, nil, nil
 	}
 	if src.Status == "withdrawn" {
 		slog.Warn("certificate not issued: enrollment is withdrawn; event acknowledged",
 			slog.String("enrollment_id", enrollmentID.String()))
-		return OutcomeSkipped, nil
+		return OutcomeSkipped, nil, nil
 	}
 	if src.Title == nil {
-		return "", fmt.Errorf("certificate: course %s has no version to take a title from", src.CourseID)
+		return "", nil, fmt.Errorf("certificate: course %s has no version to take a title from", src.CourseID)
 	}
 
 	// Cheap pre-check so a replay does not burn a random code or a name
 	// lookup; the ON CONFLICT below is what makes it correct under races.
 	if exists, err := s.exists(ctx, tx, enrollmentID); err != nil {
-		return "", err
+		return "", nil, err
 	} else if exists {
-		return OutcomeAlreadyIssued, nil
+		return OutcomeAlreadyIssued, nil, nil
 	}
 
 	// The name is a snapshot (RFC §5.3.4). instructor_mirror is fed by
@@ -84,11 +101,11 @@ func (s *Service) IssueForCompletion(ctx context.Context, tx *gorm.DB, enrollmen
 	// error here makes the relay retry rather than issue a nameless certificate.
 	name, err := s.repo.studentName(ctx, tx, src.StudentID)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	code, err := newVerificationCode()
 	if err != nil {
-		return "", fmt.Errorf("generate verification code: %w", err)
+		return "", nil, fmt.Errorf("generate verification code: %w", err)
 	}
 	cert := &Certificate{
 		ID:               uuid.Must(uuid.NewV7()),
@@ -102,28 +119,23 @@ func (s *Service) IssueForCompletion(ctx context.Context, tx *gorm.DB, enrollmen
 	}
 	issuedAt, inserted, err := s.repo.insertIfAbsent(ctx, tx, cert)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if !inserted {
-		return OutcomeAlreadyIssued, nil
+		return OutcomeAlreadyIssued, nil, nil
 	}
-	// Same transaction as the row (ADR-0006), and only on the inserting path:
-	// a replay or a concurrent delivery that lost the race writes nothing, so
-	// the event is emitted once per certificate. The verification code is not
-	// part of the payload (it is a bearer token).
-	if err := outbox.Write(ctx, tx, outbox.Event{
-		AggregateType: "enrollment",
-		AggregateID:   enrollmentID,
-		EventType:     EventCertificateIssued,
-		SchemaVersion: 1,
-		Payload: CertificateIssuedPayload{
-			CertificateID: cert.ID, EnrollmentID: enrollmentID, StudentID: cert.StudentID,
-			CourseID: cert.CourseID, CourseTitle: cert.CourseTitle, IssuedAt: issuedAt,
-		},
-	}); err != nil {
-		return "", fmt.Errorf("write %s: %w", EventCertificateIssued, err)
+	// Described in the same transaction as the row, and only on the inserting
+	// path: a replay or a concurrent run that lost the race has no event, so the
+	// event exists once per certificate. The verification code is not part of the
+	// payload (it is a bearer token).
+	ev, err := f.Event(ctx, tx, EventCertificateIssued, "enrollment", enrollmentID, CertificateIssuedPayload{
+		CertificateID: cert.ID, EnrollmentID: enrollmentID, StudentID: cert.StudentID,
+		CourseID: cert.CourseID, CourseTitle: cert.CourseTitle, IssuedAt: issuedAt,
+	}, nil)
+	if err != nil {
+		return "", nil, fmt.Errorf("describe %s: %w", EventCertificateIssued, err)
 	}
-	return OutcomeIssued, nil
+	return OutcomeIssued, &ev, nil
 }
 
 func (s *Service) exists(ctx context.Context, tx *gorm.DB, enrollmentID uuid.UUID) (bool, error) {

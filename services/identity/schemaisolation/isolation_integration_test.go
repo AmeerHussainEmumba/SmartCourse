@@ -13,6 +13,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identitytest"
 )
 
 type tokenSender struct {
@@ -50,6 +51,8 @@ func TestSchemaIsolation_IdentityServiceMainFlows(t *testing.T) {
 	jwtCfg := config.JWTConfig{SigningKey: "integration-test-signing-key-32-bytes!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 24 * time.Hour, Issuer: "iso"}
 	argon := config.Argon2Config{MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
 	svc := identity.NewService(identity.NewRepository(conn), env.RDB, jwtCfg, argon, sender)
+	flows := identitytest.NewInline(svc)
+	svc.WithRunner(flows)
 
 	reg, err := svc.Register(ctx, identity.RegisterRequest{Email: "iso@example.com", Password: "correct-horse-battery", FullName: "Iso User"})
 	if err != nil {
@@ -99,9 +102,14 @@ func TestSchemaIsolation_IdentityServiceMainFlows(t *testing.T) {
 		t.Fatalf("Logout: %v", err)
 	}
 
-	// Events were written through identity.outbox via the service role.
+	// The flows described three events and stored their results in identity's own
+	// flow_results through the service role, whose search_path takes event_seq
+	// and flow_results from the identity schema.
+	if n := len(flows.Events()); n != 3 {
+		t.Fatalf("expected 3 identity events from the flows, got %d", n)
+	}
 	var n int64
-	if err := conn.Raw(`SELECT count(*) FROM outbox WHERE event_type IN ('identity.user_registered','identity.user_profile_updated','identity.user_role_changed')`).Row().Scan(&n); err != nil || n != 3 {
-		t.Fatalf("expected 3 identity events in the outbox, got %d (%v)", n, err)
+	if err := conn.Raw(`SELECT count(*) FROM flow_results`).Row().Scan(&n); err != nil || n != 3 {
+		t.Fatalf("expected 3 flow_results rows in the identity schema, got %d (%v)", n, err)
 	}
 }

@@ -44,21 +44,21 @@ type spec struct {
 	registry bool
 	mongo    bool
 	smtp     bool
-	// temporal adds the Temporal host, namespace and task queue (course-api
-	// starts the workflow on it, course-worker runs the workflow and its
-	// activities from it).
+	// temporal adds the Temporal host, namespace and both service task queues
+	// (the API starts a workflow on its service's queue, the worker runs the
+	// workflow and its activities from it).
 	temporal bool
 	// groups is how many Kafka consumer groups the process starts: its
 	// readiness waits for that many "kafka consumer started" log lines.
 	groups int
-	// pgConns is POSTGRES_MAX_OPEN_CONNS (relay workers hold two connections
-	// each; every consumer group runs up to four handlers).
+	// pgConns is POSTGRES_MAX_OPEN_CONNS (every consumer group runs up to four handlers, and
+	// the worker runs up to TEMPORAL_MAX_CONCURRENT_ACTIVITIES database steps).
 	pgConns int
 }
 
 var specs = map[string]spec{
-	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, pgConns: 8},
-	IdentityWorker:     {schema: "identity", redis: true, kafka: true, registry: true, pgConns: 12},
+	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, pgConns: 8},
+	IdentityWorker:     {schema: "identity", redis: true, kafka: true, registry: true, mongo: true, temporal: true, pgConns: 20},
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, pgConns: 8},
 	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
 	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},

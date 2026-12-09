@@ -19,8 +19,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identitytest"
 )
 
 func newTestService(t *testing.T) (*identity.Service, *testenv.Env) {
@@ -35,7 +37,28 @@ func newTestServiceWithEmail(t *testing.T, sender identity.EmailSender) (*identi
 	jwtCfg := config.JWTConfig{SigningKey: "integration-test-signing-key-32-bytes!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: 7 * 24 * time.Hour, Issuer: "smartcourse-test"}
 	argonCfg := config.Argon2Config{MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
 	svc := identity.NewService(repo, env.RDB, jwtCfg, argonCfg, sender)
+	trackFlows(svc)
 	return svc, env
+}
+
+// inlines remembers the in-process workflow runner each test service uses, so a
+// test can read the events its flows produced.
+var inlines sync.Map // *identity.Service -> *eventflowtest.Inline
+
+// trackFlows gives svc an in-process runner for the identity workflows (no
+// Temporal server) and remembers it for flowsOf.
+func trackFlows(svc *identity.Service) *eventflowtest.Inline {
+	in := identitytest.NewInline(svc)
+	svc.WithRunner(in)
+	inlines.Store(svc, in)
+	return in
+}
+
+// flowsOf is the runner trackFlows gave svc; its Events() are what the flows
+// would have published.
+func flowsOf(svc *identity.Service) *eventflowtest.Inline {
+	v, _ := inlines.Load(svc)
+	return v.(*eventflowtest.Inline)
 }
 
 // capturingEmailSender records the raw tokens it's asked to send, so a
@@ -480,9 +503,10 @@ func TestGetMe_ReturnsCurrentUser_RejectsUnknownID(t *testing.T) {
 // only stays current because this exact write emits
 // identity.user_profile_updated in the same transaction as the column
 // update — a module boundary this test can't reach across (RFC §4.4), so
-// it asserts on the one thing it can see directly: the outbox row.
+// it asserts on the one thing it can see directly: the event the profile
+// workflow publishes.
 func TestUpdateMe_PersistsChangeAndWritesProfileUpdatedEvent(t *testing.T) {
-	svc, env := newTestService(t)
+	svc, _ := newTestService(t)
 	ctx := context.Background()
 
 	authResp, err := svc.Register(ctx, identity.RegisterRequest{Email: "updateme@example.com", Password: "correct-horse-battery", FullName: "Old Name"})
@@ -510,11 +534,14 @@ func TestUpdateMe_PersistsChangeAndWritesProfileUpdatedEvent(t *testing.T) {
 		t.Fatalf("expected the persisted name to be updated, got %q", again.FullName)
 	}
 
-	var eventCount int64
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'identity.user_profile_updated' AND aggregate_id = ?`, userID).
-		Row().Scan(&eventCount)
+	var eventCount int
+	for _, ev := range flowsOf(svc).Events() {
+		if ev.EventType == "identity.user_profile_updated" && ev.AggregateID == userID {
+			eventCount++
+		}
+	}
 	if eventCount != 1 {
-		t.Fatalf("expected exactly 1 identity.user_profile_updated outbox event, got %d", eventCount)
+		t.Fatalf("expected exactly 1 identity.user_profile_updated event, got %d", eventCount)
 	}
 }
 

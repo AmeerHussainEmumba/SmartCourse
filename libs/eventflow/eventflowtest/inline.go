@@ -22,10 +22,11 @@ type Inline struct {
 	mu     sync.Mutex
 	steps  map[string]Step
 	events []eventflow.EventInput
+	ran    map[string]bool
 }
 
 // NewInline returns an Inline with no steps.
-func NewInline() *Inline { return &Inline{steps: map[string]Step{}} }
+func NewInline() *Inline { return &Inline{steps: map[string]Step{}, ran: map[string]bool{}} }
 
 // On registers the database step of workflowName and returns i for chaining.
 func (i *Inline) On(workflowName string, s Step) *Inline {
@@ -52,10 +53,16 @@ func (i *Inline) Run(ctx context.Context, workflowName, workflowID string, in an
 	if err != nil {
 		return nil, eventflow.Decode(eventflow.Fail(err))
 	}
-	if out.Event != nil {
-		i.mu.Lock()
-		i.events = append(i.events, *out.Event)
-		i.mu.Unlock()
+	// A workflow id that has run before attaches to that run in Temporal (USE_EXISTING),
+	// so its events are recorded once, however often the id is started.
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.ran[workflowID] {
+		i.ran[workflowID] = true
+		if out.Event != nil {
+			i.events = append(i.events, *out.Event)
+		}
+		i.events = append(i.events, out.Events...)
 	}
 	return out.Result, nil
 }
@@ -72,4 +79,19 @@ func (i *Inline) Reset() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.events = nil
+}
+
+// Start implements eventflow.Starter by running the flow to completion in process.
+func (i *Inline) Start(ctx context.Context, workflowName, workflowID string, in any) error {
+	_, err := i.Run(ctx, workflowName, workflowID, in)
+	return err
+}
+
+// Record adds ev to the recorded events, for a step that runs several database
+// changes under one workflow and so produces more than the one event its Outcome
+// can carry. Events recorded by the step come before the one it returns.
+func (i *Inline) Record(ev eventflow.EventInput) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.events = append(i.events, ev)
 }

@@ -19,6 +19,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // authorDraft adds `modules` modules with `lessons` lessons each to the
@@ -169,7 +170,7 @@ func TestAdvPublish_BlueGreen_ReadersNeverSeeHalfPublishedVersion(t *testing.T) 
 		}
 	}
 	waitSeen(func(o obs) bool { return o.versionID == v1.String() }, "v1 in the warm-but-not-promoted window")
-	if err := svc.PromoteAndPublish(ctx, courseID, v2, &v1, outline.Title); err != nil {
+	if err := flowtest.Promote(svc, ctx, courseID, v2, &v1, outline.Title); err != nil {
 		t.Fatal(err)
 	}
 	waitSeen(func(o obs) bool { return o.versionID == v2.String() }, "v2 after promotion")
@@ -415,18 +416,18 @@ func TestAdvPublish_PartialPipelineLeavesLiveVersionUntouched(t *testing.T) {
 	if err != nil || d.Version.ID != v1.String() {
 		t.Fatalf("live version changed before promote: %v", err)
 	}
-	if n := count(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID); n != 1 {
+	if n := len(flowtest.Produced(svc, "course.course_published", courseID)); n != 1 {
 		t.Fatalf("course_published events before the second promote: %d", n)
 	}
 	// MarkPublishFailed then leaves the draft retryable.
-	if err := svc.MarkPublishFailed(ctx, v2, "boom", "BuildOutline"); err != nil {
+	if err := flowtest.MarkFailed(svc, ctx, v2, "boom", "BuildOutline"); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := svc.GetPublishStatus(ctx, courseID, instr)
 	if st.State != "publish_failed" || st.Error == nil || *st.Error != "boom" {
 		t.Fatalf("status after failure: %+v", st)
 	}
-	if err := svc.PromoteAndPublish(ctx, courseID, v2, &v1, "Partial V2"); err != nil {
+	if err := flowtest.Promote(svc, ctx, courseID, v2, &v1, "Partial V2"); err != nil {
 		t.Fatalf("retry after failure: %v", err)
 	}
 	if n := count(t, env, `SELECT count(*) FROM course_versions WHERE course_id = ? AND state = 'ready'`, courseID); n != 1 {

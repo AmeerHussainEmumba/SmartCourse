@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // course.course_published carries instructor_id (additive; unblocks
@@ -22,15 +23,15 @@ func TestCoursePublishedPayload_CarriesInstructorID(t *testing.T) {
 	courseID, draft := newCourse(t, svc, instr, "payload-instr", "Payload")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
-	if err := svc.PromoteAndPublish(context.Background(), courseID, draft, nil, "Payload"); err != nil {
+	if err := flowtest.Promote(svc, context.Background(), courseID, draft, nil, "Payload"); err != nil {
 		t.Fatal(err)
 	}
 
-	var raw []byte
-	if err := env.DB.Raw(`SELECT payload FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID).
-		Row().Scan(&raw); err != nil {
-		t.Fatalf("read outbox: %v", err)
+	evs := flowtest.Produced(svc, "course.course_published", courseID)
+	if len(evs) != 1 {
+		t.Fatalf("course_published events: %d, want 1", len(evs))
 	}
+	raw := []byte(evs[0].Payload)
 	var got struct {
 		CourseID     uuid.UUID `json:"course_id"`
 		VersionID    uuid.UUID `json:"version_id"`

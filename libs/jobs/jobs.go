@@ -23,6 +23,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 )
@@ -32,6 +33,7 @@ import (
 const (
 	TypeIdempotencyPrune = "maintenance:idempotency-prune"
 	TypeOutboxPrune      = "maintenance:outbox-prune"
+	TypeFlowResultsPrune = "maintenance:flow-results-prune"
 	TypeProcessedPrune   = "maintenance:processed-events-prune"
 )
 
@@ -150,6 +152,23 @@ func PruneOutbox(db *gorm.DB, retention time.Duration, spec string) (Job, error)
 		n, err := outbox.Prune(ctx, db, retention)
 		if err == nil && n > 0 {
 			slog.Info("published outbox rows pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
+		}
+		return err
+	}}, nil
+}
+
+// PruneFlowResults deletes the service's flow_results rows older than retention.
+// A row is only needed while Temporal can still retry the activity that wrote
+// it, so retention must comfortably exceed the namespace's workflow retention
+// (eventflow.PruneResults).
+func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
+	if retention <= 0 {
+		return Job{}, errors.New("jobs: flow_results retention must be positive")
+	}
+	return Job{Name: TypeFlowResultsPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
+		n, err := eventflow.PruneResults(ctx, db, retention)
+		if err == nil && n > 0 {
+			slog.Info("flow_results pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
 		}
 		return err
 	}}, nil

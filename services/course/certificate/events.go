@@ -6,8 +6,8 @@ import (
 	"github.com/google/uuid"
 )
 
-// EventCertificateIssued is the outbox event_type written in the transaction
-// that inserts the certificate row.
+// EventCertificateIssued is the event_type of the event described in the
+// transaction that inserts the certificate row.
 const EventCertificateIssued = "progress.certificate_issued"
 
 // CertificateIssuedPayload is progress.v1.CertificateIssued (libs/events). The

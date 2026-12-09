@@ -22,6 +22,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // repairEnv is a course service over the svc_course role with a Redis, plus a
@@ -616,7 +617,7 @@ func TestRepairDerivedData_NeverChangesAuthoritativeData(t *testing.T) {
 			(SELECT coalesce(md5(string_agg(v::text, '|' ORDER BY id)), '') FROM course_versions v) ||
 			(SELECT coalesce(md5(string_agg(m::text, '|' ORDER BY id)), '') FROM modules m) ||
 			(SELECT coalesce(md5(string_agg(l::text, '|' ORDER BY id)), '') FROM lessons l) ||
-			(SELECT count(*)::text FROM outbox)`).Row().Scan(&s)
+			(SELECT count(*)::text FROM flow_results)`).Row().Scan(&s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -627,7 +628,7 @@ func TestRepairDerivedData_NeverChangesAuthoritativeData(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	if after := snapshot(); after != before {
-		t.Fatal("the repair changed courses, versions, modules, lessons or the outbox")
+		t.Fatal("the repair changed courses, versions, modules, lessons or the flow results")
 	}
 }
 
@@ -641,7 +642,7 @@ func TestRepairDerivedData_RedisDownStillRepairsTheIndex(t *testing.T) {
 
 	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond, MaxRetries: -1})
 	t.Cleanup(func() { _ = dead.Close() })
-	svc := course.NewService(course.NewRepository(r.env.DB), dead, nil, "")
+	svc := course.NewService(course.NewRepository(r.env.DB), dead, nil, "").WithRunner(flowtest.Runner(r.env.DB))
 	res, err := svc.RepairDerivedData(context.Background())
 	if err == nil || res.Errors == 0 {
 		t.Fatalf("want the Redis failure reported, got %+v, %v", res, err)

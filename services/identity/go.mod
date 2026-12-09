@@ -22,9 +22,11 @@ require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal v0.0.0
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -151,13 +153,24 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
 	go.opentelemetry.io/otel/sdk v1.47.0
+	go.temporal.io/sdk v1.50.0
 )
 
 require (
+	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
+	github.com/gogo/protobuf v1.3.2 // indirect
+	github.com/golang/mock v1.6.0 // indirect
+	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.2 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
+	github.com/nexus-rpc/nexus-proto-annotations v0.1.0 // indirect
+	github.com/nexus-rpc/sdk-go v0.7.0 // indirect
+	github.com/robfig/cron v1.2.0 // indirect
+	github.com/stretchr/objx v0.5.3 // indirect
 	github.com/xdg-go/scram v1.4.0 // indirect
 	github.com/xdg-go/stringprep v1.0.4 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect
+	go.temporal.io/api v1.63.5 // indirect
+	go.temporal.io/sdk/contrib/opentelemetry v0.8.1 // indirect
 )
 
 replace (
@@ -168,6 +181,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../../libs/eventbus
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../../libs/events
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../../libs/httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../../libs/idempotency
@@ -181,6 +195,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/relay => ../../libs/relay
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime => ../../libs/runtime
+	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal => ../../libs/temporal
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../../libs/testenv
 )
 

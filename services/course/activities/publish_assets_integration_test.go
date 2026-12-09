@@ -6,11 +6,13 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
@@ -33,14 +35,17 @@ import (
 func runPublish(t *testing.T, a *activities.Activities, in publishflow.PublishWorkflowInput) error {
 	t.Helper()
 	ctx := context.Background()
+	a.WithFlow(func(context.Context) eventflow.Flow { return eventflow.NewFlow() })
 	fail := func(name string, err error) error {
 		var appErr *temporal.ApplicationError
 		if !errors.As(err, &appErr) || appErr.Type() != publishflow.FailureType {
 			t.Fatalf("%s failed with %v, want an ApplicationError of type %s", name, err, publishflow.FailureType)
 		}
-		if mErr := a.MarkPublishFailed(ctx, in.VersionID, appErr.Message(), name); mErr != nil {
+		ev, mErr := a.MarkPublishFailed(ctx, in.VersionID, appErr.Message(), name)
+		if mErr != nil {
 			t.Fatalf("MarkPublishFailed: %v", mErr)
 		}
+		record(a, ev)
 		return err
 	}
 	if err := a.ValidateMetadata(ctx, in.VersionID); err != nil {
@@ -62,10 +67,41 @@ func runPublish(t *testing.T, a *activities.Activities, in publishflow.PublishWo
 	if err := a.WarmCache(ctx, *outline); err != nil {
 		return fail(publishflow.ActivityWarmCache, err)
 	}
-	if err := a.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title); err != nil {
+	ev, err := a.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
+	if err != nil {
 		return fail(publishflow.ActivityPromoteAndPublish, err)
 	}
+	record(a, ev)
 	return nil
+}
+
+// recorded holds the events the publish activities returned, per Activities: what
+// the workflow would hand to the publish step.
+var recorded sync.Map
+
+func record(a *activities.Activities, ev *eventflow.EventInput) {
+	if ev == nil {
+		return
+	}
+	v, _ := recorded.LoadOrStore(a, &[]eventflow.EventInput{})
+	p := v.(*[]eventflow.EventInput)
+	*p = append(*p, *ev)
+}
+
+// countEvents is how many events of eventType for aggregateID the activities
+// returned.
+func countEvents(a *activities.Activities, eventType string, aggregateID uuid.UUID) int {
+	v, ok := recorded.Load(a)
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, e := range *v.(*[]eventflow.EventInput) {
+		if e.EventType == eventType && e.AggregateID == aggregateID {
+			n++
+		}
+	}
+	return n
 }
 
 func seedInstructor(t *testing.T, env *testenv.Env) uuid.UUID {
@@ -151,7 +187,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 		t.Fatalf("students no longer see the live version: %v %+v", err, detail)
 	}
 	var events int
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID).Row().Scan(&events)
+	events = countEvents(acts, "course.course_published", courseID)
 	if events != 1 {
 		t.Fatalf("%d course_published events, want only the first publish's", events)
 	}

@@ -1,0 +1,156 @@
+package courseflow_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
+)
+
+// What this file checks, with Temporal's in-process test environment and stub
+// activities registered by name (the way course-worker registers the real ones):
+// each workflow returns its activity's result, hands every event the activity
+// returned to a detached publish, ends a rejection without retry, and retries an
+// infrastructure error until the activity answers.
+
+type flowCase struct {
+	name     string
+	workflow any
+	activity string
+	input    any
+	// async workflows publish inside the workflow; the others hand off.
+}
+
+var cases = []flowCase{
+	{"enroll", courseflow.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{StudentID: uuid.New(), CourseID: uuid.New()}},
+	{"withdraw", courseflow.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
+	{"complete lesson", courseflow.CompleteLessonWorkflow, courseflow.ActivityCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
+	{"archive", courseflow.ArchiveCourseWorkflow, courseflow.ActivityArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
+	{"issue certificate", courseflow.IssueCertificateWorkflow, courseflow.ActivityIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+}
+
+// recorder is the publisher behind the real PublishEvent activity.
+type recorder struct {
+	mu   sync.Mutex
+	seen []relay.DecodedEvent
+}
+
+func (r *recorder) Publish(_ context.Context, e relay.DecodedEvent) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen = append(r.seen, e)
+	return nil
+}
+
+func event(typ string) eventflow.EventInput {
+	id := uuid.New()
+	return eventflow.EventInput{
+		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "course", AggregateID: id,
+		SchemaVersion: 1, Payload: json.RawMessage(`{}`), OccurredAt: time.Now().UTC(), Seq: 7,
+	}
+}
+
+func env(t *testing.T, c flowCase, do func(context.Context, any) (eventflow.Outcome, error)) (*testsuite.TestWorkflowEnvironment, *recorder) {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	courseflow.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	e.RegisterActivityWithOptions(do, activity.RegisterOptions{Name: c.activity})
+	return e, rec
+}
+
+func TestWorkflows_ReturnTheResultAndHandOffEveryEvent(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			first, second := event("x.first"), event("x.second")
+			e, rec := env(t, c, func(context.Context, any) (eventflow.Outcome, error) {
+				o, err := eventflow.NewOutcome(map[string]string{"ok": "yes"}, &first)
+				o.Events = []eventflow.EventInput{second}
+				return o, err
+			})
+			e.ExecuteWorkflow(c.workflow, c.input)
+			require.NoError(t, e.GetWorkflowError())
+			var out json.RawMessage
+			require.NoError(t, e.GetWorkflowResult(&out))
+			require.JSONEq(t, `{"ok":"yes"}`, string(out))
+			require.Len(t, rec.seen, 2, "both events must be published")
+		})
+	}
+}
+
+func TestWorkflows_NoEventPublishesNothing(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, rec := env(t, c, func(context.Context, any) (eventflow.Outcome, error) { return eventflow.NewOutcome(nil, nil) })
+			e.ExecuteWorkflow(c.workflow, c.input)
+			require.NoError(t, e.GetWorkflowError())
+			require.Empty(t, rec.seen)
+		})
+	}
+}
+
+func TestWorkflows_ARejectionIsNotRetriedAndDecodesToTheSameAppError(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			e, rec := env(t, c, func(context.Context, any) (eventflow.Outcome, error) {
+				calls++
+				return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "course_full", "full"))
+			})
+			e.ExecuteWorkflow(c.workflow, c.input)
+			err := eventflow.Decode(e.GetWorkflowError())
+			var ae *apperrors.AppError
+			require.ErrorAs(t, err, &ae)
+			require.Equal(t, http.StatusConflict, ae.HTTPStatus)
+			require.Equal(t, "course_full", ae.Code)
+			require.Equal(t, 1, calls, "a rejection must not be retried")
+			require.Empty(t, rec.seen)
+		})
+	}
+}
+
+func TestWorkflows_AnInfrastructureErrorIsRetriedUntilTheActivityAnswers(t *testing.T) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			calls := 0
+			ev := event("x.y")
+			e, rec := env(t, c, func(context.Context, any) (eventflow.Outcome, error) {
+				calls++
+				if calls < 3 {
+					return eventflow.Outcome{}, eventflow.Fail(apperrors.ErrInternal.Wrap(errors.New("connection reset")))
+				}
+				return eventflow.NewOutcome(nil, &ev)
+			})
+			e.ExecuteWorkflow(c.workflow, c.input)
+			require.NoError(t, e.GetWorkflowError())
+			require.Equal(t, 3, calls)
+			require.Len(t, rec.seen, 1)
+		})
+	}
+}
+
+func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
+	s, c := uuid.New(), uuid.New()
+	a := courseflow.EnrollWorkflowID(s, c, "key-1")
+	require.Equal(t, a, courseflow.EnrollWorkflowID(s, c, "key-1"), "the same request key is the same run")
+	require.NotEqual(t, a, courseflow.EnrollWorkflowID(s, c, "key-2"), "a later request for the same student and course is a new run (re-enrollment after a withdrawal)")
+	require.NotEqual(t, a, courseflow.EnrollWorkflowID(uuid.New(), c, "key-1"))
+
+	ev := uuid.New()
+	require.Equal(t, courseflow.IssueCertificateWorkflowID(ev), courseflow.IssueCertificateWorkflowID(ev), "a redelivered course_completed event names the same workflow")
+}

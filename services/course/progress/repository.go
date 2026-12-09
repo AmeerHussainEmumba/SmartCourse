@@ -146,7 +146,7 @@ func (r *Repository) isFullyComplete(ctx context.Context, tx *gorm.DB, enrollmen
 
 // markEnrollmentCompleted also reports whether a row changed, so the caller
 // emits course_completed exactly once (F-22). It returns the completed_at it wrote so the caller
-// can put the exact same value in the progress.course_completed outbox
+// can put the exact same value in the progress.course_completed
 // event (ADR-0024 — analytics.enrollment_mirror needs completed_at, and a
 // second time.Now() call here would drift from what's actually in the row).
 func (r *Repository) markEnrollmentCompleted(ctx context.Context, tx *gorm.DB, enrollmentID uuid.UUID) (time.Time, bool, error) {

@@ -22,9 +22,11 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 type fixture struct {
@@ -105,18 +107,27 @@ func completedEvent(t *testing.T, enrollmentID, studentID uuid.UUID) relay.Decod
 	}
 }
 
-// deliver runs the registered handler for evt the way relay.runOne does: in a
-// transaction of its own, without the processed_events marker, so these tests
-// exercise the database guarantee on its own.
+// runners holds one in-process flow runner per database connection, so the events
+// a test's deliveries produce can be read back with issuedEvents.
+var runners sync.Map
+
+func runnerFor(db *gorm.DB) *eventflowtest.Inline {
+	r, _ := runners.LoadOrStore(db, flowtest.Runner(db))
+	return r.(*eventflowtest.Inline)
+}
+
+// deliver runs the registered handler for evt the way the consumer does, with the
+// certificate workflow run in process: the handler starts the workflow with an id
+// taken from the event id, and the workflow's database step issues the
+// certificate. The database guarantee (UNIQUE enrollment_id) is exercised on its
+// own: no processed_events marker is involved.
 func deliver(t *testing.T, db *gorm.DB, evt relay.DecodedEvent) error {
 	t.Helper()
-	hs := certificate.Handlers()
+	hs := certificate.Handlers(runnerFor(db))
 	if len(hs) != 1 || !hs[0].EventTypes["progress.course_completed"] {
 		t.Fatalf("Handlers() should register exactly one handler for progress.course_completed, got %+v", hs)
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		return hs[0].Handle(context.Background(), tx, evt)
-	})
+	return hs[0].Handle(context.Background(), nil, evt)
 }
 
 func TestHandler_IssuesCertificateWithSnapshot(t *testing.T) {

@@ -8,9 +8,11 @@ import (
 	"go.temporal.io/sdk/temporal"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
@@ -24,16 +26,41 @@ import (
 // not know this package exists, since the dependency can only run one way
 // — see publishflow.WorkflowName's doc comment).
 type Activities struct {
-	svc        *course.Service
-	enrollment *enrollment.Service
+	svc          *course.Service
+	enrollment   *enrollment.Service
+	progress     *progress.Service
+	certificates *certificate.Service
+	flow         func(context.Context) eventflow.Flow
 }
 
-func NewActivities(svc *course.Service) *Activities { return &Activities{svc: svc} }
+func NewActivities(svc *course.Service) *Activities {
+	return &Activities{svc: svc, flow: eventflow.FlowOf}
+}
 
-// WithEnrollment adds the enrollment service the enrollment flows use. Returns a
-// for chaining.
+// WithFlow replaces how an activity learns its Flow (the identity eventflow.Run
+// deduplicates on); the default reads it from the Temporal activity context. A test
+// that calls activity methods directly, outside a Temporal worker, supplies one:
+// a fixed Flow to replay an activity as Temporal would after a lost acknowledgement,
+// or eventflow.NewFlow for independent runs. Returns a for chaining.
+func (a *Activities) WithFlow(f func(context.Context) eventflow.Flow) *Activities {
+	a.flow = f
+	return a
+}
+
+// WithEnrollment, WithProgress and WithCertificates add the services the flows
+// of courseflow use. Each returns a for chaining.
 func (a *Activities) WithEnrollment(s *enrollment.Service) *Activities {
 	a.enrollment = s
+	return a
+}
+
+func (a *Activities) WithProgress(s *progress.Service) *Activities {
+	a.progress = s
+	return a
+}
+
+func (a *Activities) WithCertificates(s *certificate.Service) *Activities {
+	a.certificates = s
 	return a
 }
 
@@ -86,7 +113,7 @@ func (a *Activities) WarmCache(ctx context.Context, outline publishflow.PublishO
 // the call made no change): the database step and the event's description are
 // one transaction (eventflow.Run), and the workflow publishes it next.
 func (a *Activities) PromoteAndPublish(ctx context.Context, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) (*eventflow.EventInput, error) {
-	ev, err := a.svc.PromoteAndPublish(ctx, eventflow.FlowOf(ctx), courseID, versionID, oldVersionID, title)
+	ev, err := a.svc.PromoteAndPublish(ctx, a.flow(ctx), courseID, versionID, oldVersionID, title)
 	return ev, failure(ctx, "PromoteAndPublish", err)
 }
 
@@ -94,21 +121,66 @@ func (a *Activities) PromoteAndPublish(ctx context.Context, courseID, versionID 
 // course.publish_failed. Workflows already running when this was added were
 // scheduled with two arguments; see the README's deployment note.
 func (a *Activities) MarkPublishFailed(ctx context.Context, versionID uuid.UUID, reason, failedActivity string) (*eventflow.EventInput, error) {
-	return a.svc.MarkPublishFailed(ctx, eventflow.FlowOf(ctx), versionID, reason, failedActivity)
+	return a.svc.MarkPublishFailed(ctx, a.flow(ctx), versionID, reason, failedActivity)
 }
 
 // ReleaseStalePublish is the database step of the release workflow the
 // stale-publish reconciler starts.
 func (a *Activities) ReleaseStalePublish(ctx context.Context, in publishflow.ReleaseStaleInput) (*eventflow.EventInput, error) {
-	return a.svc.ReleaseStalePublish(ctx, eventflow.FlowOf(ctx), course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
+	return a.svc.ReleaseStalePublish(ctx, a.flow(ctx), course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
 }
 
 // Enroll is the database step of courseflow.EnrollWorkflow. A rejection ("course
 // full", "already enrolled") ends the workflow without retry (eventflow.Fail).
 func (a *Activities) Enroll(ctx context.Context, in courseflow.EnrollInput) (eventflow.Outcome, error) {
-	e, ev, err := a.enrollment.DoEnroll(ctx, eventflow.FlowOf(ctx), in.StudentID, in.CourseID)
+	e, ev, err := a.enrollment.DoEnroll(ctx, a.flow(ctx), in.StudentID, in.CourseID)
 	if err != nil {
 		return eventflow.Outcome{}, eventflow.Fail(err)
 	}
 	return eventflow.NewOutcome(e, ev)
+}
+
+// Withdraw is the database step of courseflow.WithdrawWorkflow.
+func (a *Activities) Withdraw(ctx context.Context, in courseflow.WithdrawInput) (eventflow.Outcome, error) {
+	ev, err := a.enrollment.DoWithdraw(ctx, a.flow(ctx), in.StudentID, in.EnrollmentID)
+	if err != nil {
+		return eventflow.Outcome{}, eventflow.Fail(err)
+	}
+	return eventflow.NewOutcome(nil, ev)
+}
+
+// CompleteLesson is the database step of courseflow.CompleteLessonWorkflow: its
+// events are lesson_completed and, for the last lesson, course_completed.
+func (a *Activities) CompleteLesson(ctx context.Context, in courseflow.CompleteLessonInput) (eventflow.Outcome, error) {
+	evs, err := a.progress.DoMarkComplete(ctx, a.flow(ctx), in.StudentID, in.EnrollmentID, in.LessonKey)
+	if err != nil {
+		return eventflow.Outcome{}, eventflow.Fail(err)
+	}
+	out := eventflow.Outcome{}
+	if len(evs) > 0 {
+		out.Event = &evs[0]
+		out.Events = evs[1:]
+	}
+	return out, nil
+}
+
+// ArchiveCourse is the database step of courseflow.ArchiveCourseWorkflow.
+func (a *Activities) ArchiveCourse(ctx context.Context, in courseflow.ArchiveInput) (eventflow.Outcome, error) {
+	ev, err := a.svc.DoArchiveCourse(ctx, a.flow(ctx), in.CourseID, in.InstructorID)
+	if err != nil {
+		return eventflow.Outcome{}, eventflow.Fail(err)
+	}
+	return eventflow.NewOutcome(nil, ev)
+}
+
+// IssueCertificate is the database step of courseflow.IssueCertificateWorkflow.
+// An event that can never produce a certificate is a skip (no event, no error); an
+// error such as a student name not mirrored yet is retried.
+func (a *Activities) IssueCertificate(ctx context.Context, in courseflow.IssueCertificateInput) (eventflow.Outcome, error) {
+	outcome, ev, err := a.certificates.DoIssue(ctx, a.flow(ctx), in.EnrollmentID, in.StudentID)
+	if err != nil {
+		return eventflow.Outcome{}, eventflow.Fail(err)
+	}
+	slog.DebugContext(ctx, "certificate step done", slog.String("outcome", string(outcome)))
+	return eventflow.NewOutcome(nil, ev)
 }

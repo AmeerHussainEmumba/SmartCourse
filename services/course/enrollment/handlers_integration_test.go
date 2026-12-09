@@ -1,10 +1,10 @@
 //go:build integration
 
-// What this file checks, against real Postgres and the real relay (RFC
-// §18.2): that archiving a course actually withdraws its active students,
-// end to end through the same outbox -> relay -> handler path production
-// traffic uses — not a direct call to an unexported function, which would
-// only prove the function does what it does, not that it's wired up.
+// What this file checks, against real Postgres (RFC §18.2): that a
+// course.course_archived event actually withdraws the course's active students,
+// through the registered consumer handler (enrollment.Handlers) — not a direct
+// call to an unexported function, which would only prove the function does what
+// it does, not that it's wired up.
 package enrollment_test
 
 import (
@@ -15,11 +15,10 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay/relaytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // TestHandleCourseArchived_WithdrawsActiveEnrollments is the regression
@@ -31,14 +30,14 @@ import (
 func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseID := seedCourse(t, env, nil)
 	studentA, studentB, studentC := seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)
 
 	for _, sid := range []uuid.UUID{studentA, studentB, studentC} {
-		if _, err := svc.Enroll(ctx, sid, courseID); err != nil {
+		if _, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID); err != nil {
 			t.Fatalf("Enroll %s: %v", sid, err)
 		}
 	}
@@ -58,41 +57,20 @@ func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 		t.Fatalf("expected enrollment_count 2 after one withdrawal of three enrollments, got %d", countBefore)
 	}
 
-	// The real trigger: course.ArchiveCourse writes this event in the same
-	// transaction as setting archived_at. Written directly here via
-	// outbox.Write (not through services/course/course) because this test file,
-	// like service_integration_test.go, doesn't import services/course/course —
+	// The real trigger: course.ArchiveCourse sets archived_at and produces this
+	// event, which reaches the consumer from Kafka. Delivered directly here (not
+	// through services/course/course) because this test file, like
+	// service_integration_test.go, doesn't import services/course/course —
 	// RFC §4.4's module boundary applies to test code too.
+	archived := relay.DecodedEvent{
+		EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
+		SchemaVersion: 1, Payload: []byte(`{"course_id":"` + courseID.String() + `"}`),
+	}
 	if err := env.DB.Transaction(func(tx *gorm.DB) error {
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "course", AggregateID: courseID,
-			EventType: "course.course_archived", SchemaVersion: 1,
-			Payload: map[string]any{"course_id": courseID},
-		})
+		return enrollment.Handlers()[0].Handle(ctx, tx, archived)
 	}); err != nil {
-		t.Fatalf("write course.course_archived event: %v", err)
+		t.Fatalf("archival handler: %v", err)
 	}
-
-	rl := relay.New(env.DB, relaytest.DeliverTo(env.DB, enrollment.Handlers()...), relay.WithWorkerCount(1), relay.WithPollInterval(50*time.Millisecond))
-	runCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	go rl.Run(runCtx)
-
-	deadline := time.After(2500 * time.Millisecond)
-	for {
-		var activeCount int
-		env.DB.Raw(`SELECT count(*) FROM enrollments WHERE course_id = ? AND status = 'active'`, courseID).Row().Scan(&activeCount)
-		if activeCount == 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatalf("active enrollments never reached 0; still %d active after the archive event", activeCount)
-		case <-time.After(50 * time.Millisecond):
-		}
-	}
-	cancel()
-	time.Sleep(200 * time.Millisecond) // let the handler's transaction land fully before the final assertions
 
 	var statuses []string
 	env.DB.Raw(`SELECT status FROM enrollments WHERE course_id = ? ORDER BY student_id`, courseID).

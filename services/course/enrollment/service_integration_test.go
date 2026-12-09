@@ -19,6 +19,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // seedCourse creates a published course with the given enrollment limit
@@ -77,7 +78,7 @@ func seedStudent(t *testing.T, env *testenv.Env) uuid.UUID {
 func TestEnroll_SeatLimit_NeverExceededUnderConcurrency(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	const seatLimit = 10
@@ -98,7 +99,7 @@ func TestEnroll_SeatLimit_NeverExceededUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(sid uuid.UUID) {
 			defer wg.Done()
-			_, err := svc.Enroll(ctx, sid, courseID)
+			_, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -153,7 +154,7 @@ func TestEnroll_SeatLimit_NeverExceededUnderConcurrency(t *testing.T) {
 func TestEnroll_DuplicateAttempt_ExactlyOneSucceeds(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseID := seedCourse(t, env, nil) // unlimited seats — isolates duplicate-detection from seat-limit logic
@@ -168,7 +169,7 @@ func TestEnroll_DuplicateAttempt_ExactlyOneSucceeds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.Enroll(ctx, studentID, courseID)
+			_, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -197,13 +198,13 @@ func TestEnroll_DuplicateAttempt_ExactlyOneSucceeds(t *testing.T) {
 func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseID := seedCourse(t, env, nil)
 	studentID := seedStudent(t, env)
 
-	e, err := svc.Enroll(ctx, studentID, courseID)
+	e, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
 	if err != nil {
 		t.Fatalf("initial enroll: %v", err)
 	}
@@ -213,7 +214,7 @@ func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 
 	// A plain unique constraint would block this; the partial index
 	// (WHERE status IN ('active','completed')) must permit it.
-	if _, err := svc.Enroll(ctx, studentID, courseID); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID); err != nil {
 		t.Fatalf("expected re-enrollment after withdrawal to succeed, got: %v", err)
 	}
 }
@@ -221,7 +222,7 @@ func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 func TestEnroll_UnpublishedCourse_Rejected(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	instructorID := uuid.Must(uuid.NewV7())
@@ -229,7 +230,7 @@ func TestEnroll_UnpublishedCourse_Rejected(t *testing.T) {
 	env.DB.Exec(`INSERT INTO courses (id, instructor_id, slug) VALUES (?, ?, ?)`, courseID, instructorID, courseID.String())
 	studentID := seedStudent(t, env)
 
-	_, err := svc.Enroll(ctx, studentID, courseID)
+	_, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
 	if err == nil {
 		t.Fatal("expected enrollment in an unpublished course to be rejected")
 	}
@@ -246,14 +247,14 @@ func TestEnroll_UnpublishedCourse_Rejected(t *testing.T) {
 func TestGetByID_ReturnsOwnEnrollment_RejectsOthers(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseID := seedCourse(t, env, nil)
 	owner := seedStudent(t, env)
 	other := seedStudent(t, env)
 
-	e, err := svc.Enroll(ctx, owner, courseID)
+	e, err := svc.Enroll(ctx, uuid.NewString(), owner, courseID)
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -285,7 +286,7 @@ func TestGetByID_ReturnsOwnEnrollment_RejectsOthers(t *testing.T) {
 func TestListMine_ReturnsOnlyCallersOwnEnrollments(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseA := seedCourse(t, env, nil)
@@ -293,15 +294,15 @@ func TestListMine_ReturnsOnlyCallersOwnEnrollments(t *testing.T) {
 	mine := seedStudent(t, env)
 	someoneElse := seedStudent(t, env)
 
-	eA, err := svc.Enroll(ctx, mine, courseA)
+	eA, err := svc.Enroll(ctx, uuid.NewString(), mine, courseA)
 	if err != nil {
 		t.Fatalf("Enroll courseA: %v", err)
 	}
-	eB, err := svc.Enroll(ctx, mine, courseB)
+	eB, err := svc.Enroll(ctx, uuid.NewString(), mine, courseB)
 	if err != nil {
 		t.Fatalf("Enroll courseB: %v", err)
 	}
-	if _, err := svc.Enroll(ctx, someoneElse, courseA); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), someoneElse, courseA); err != nil {
 		t.Fatalf("Enroll someoneElse: %v", err)
 	}
 

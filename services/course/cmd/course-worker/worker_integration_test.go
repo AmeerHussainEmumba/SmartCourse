@@ -1,15 +1,15 @@
 //go:build integration
 
 // What this file checks, against real Postgres (as svc_course), Redis, Kafka and
-// MongoDB: the relay is publish-only over course.outbox; course-worker boots
-// through libs/runtime with every component and the readiness checks it should
-// have; an event the course service itself wrote comes back through Kafka into
-// its OWN consumer (enrollment archival) with the marker in course.processed_events;
-// the dead-letter connection parks into MongoDB.
+// MongoDB: course-worker boots through libs/runtime with every component and the
+// readiness checks it should have; a course.course_archived event published to
+// Kafka comes back into its OWN consumer (enrollment archival) with the marker in
+// course.processed_events; the dead-letter connection parks into MongoDB.
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -24,10 +24,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -64,9 +64,8 @@ func get(url string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-// seedArchivedCourse inserts a course with one active enrollment and writes the
-// course.course_archived event the way ArchiveCourse does (state change and
-// outbox row in one transaction, in the course schema). It returns the ids.
+// seedArchivedCourse inserts a course with one active enrollment, the state
+// ArchiveCourse leaves behind. It returns the ids.
 func seedArchivedCourse(t *testing.T, db *gorm.DB) (courseID, enrollmentID uuid.UUID) {
 	t.Helper()
 	courseID, enrollmentID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
@@ -74,13 +73,7 @@ func seedArchivedCourse(t *testing.T, db *gorm.DB) (courseID, enrollmentID uuid.
 		if err := tx.Exec(`INSERT INTO courses (id, instructor_id, slug, enrollment_count) VALUES (?, ?, ?, 1)`, courseID, uuid.New(), courseID.String()).Error; err != nil {
 			return err
 		}
-		if err := tx.Exec(`INSERT INTO enrollments (id, student_id, course_id, status) VALUES (?, ?, ?, 'active')`, enrollmentID, uuid.New(), courseID).Error; err != nil {
-			return err
-		}
-		return outbox.Write(context.Background(), tx, outbox.Event{
-			AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived", SchemaVersion: 1,
-			Payload: map[string]any{"course_id": courseID},
-		})
+		return tx.Exec(`INSERT INTO enrollments (id, student_id, course_id, status) VALUES (?, ?, ?, 'active')`, enrollmentID, uuid.New(), courseID).Error
 	})
 	if err != nil {
 		t.Fatalf("seed: %v", err)
@@ -88,56 +81,27 @@ func seedArchivedCourse(t *testing.T, db *gorm.DB) (courseID, enrollmentID uuid.
 	return courseID, enrollmentID
 }
 
-type recordingPublisher struct {
-	mu   sync.Mutex
-	seen []relay.DecodedEvent
-}
-
-func (p *recordingPublisher) Publish(_ context.Context, evt relay.DecodedEvent) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.seen = append(p.seen, evt)
-	return nil
-}
-
-func (p *recordingPublisher) count() int {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return len(p.seen)
-}
-
-// The relay publishes course.outbox and runs no handler: not even the course
-// service's own enrollment-archival handler, which only the consumers run.
-func TestBuildRelay_PublishesCourseOutboxAndRunsNoHandlers(t *testing.T) {
-	env := testenv.Setup(t)
-	db := env.ServiceDB(t, "course")
-	_, enrollmentID := seedArchivedCourse(t, db)
-
-	pub := &recordingPublisher{}
-	rl := buildRelay(db, &config.Config{Relay: config.RelayConfig{Workers: 2}}, pub, nil, false)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { rl.Run(ctx); close(done) }()
-	defer func() { cancel(); <-done }()
-
-	eventually(t, "the row to be published", func() bool {
-		var n int64
-		db.Raw(`SELECT count(*) FROM outbox WHERE published_at IS NOT NULL`).Scan(&n)
-		return n == 1 && pub.count() == 1
+// publishArchived produces course.course_archived for courseID to Kafka the way
+// the publish step of a workflow does (libs/eventbus's publisher).
+func publishArchived(t *testing.T, brokers []string, registryURL string, courseID uuid.UUID) {
+	t.Helper()
+	ctx := context.Background()
+	schemas, err := eventbus.Prepare(ctx, brokers, registryURL)
+	if err != nil {
+		t.Fatalf("prepare topics and schemas: %v", err)
+	}
+	pub, err := eventbus.NewPublisherFor(config.KafkaConfig{Brokers: brokers, ProduceTimeout: 10 * time.Second}, schemas, false)
+	if err != nil {
+		t.Fatalf("publisher: %v", err)
+	}
+	defer pub.Close()
+	payload, _ := json.Marshal(map[string]any{"course_id": courseID})
+	err = pub.Publish(ctx, relay.DecodedEvent{
+		OutboxID: 1, EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
+		SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
 	})
-	if got := pub.seen[0].EventType; got != "course.course_archived" {
-		t.Errorf("published %s", got)
-	}
-	var status string
-	db.Raw(`SELECT status::text FROM enrollments WHERE id = ?`, enrollmentID).Scan(&status)
-	if status != "active" {
-		t.Errorf("enrollment is %q: the relay ran the archival handler", status)
-	}
-	// The relay used the course schema's tables, not any other service's.
-	var inOwner int64
-	env.Owner.Raw(`SELECT count(*) FROM course.outbox WHERE published_at IS NOT NULL`).Scan(&inOwner)
-	if inOwner != 1 {
-		t.Errorf("course.outbox has %d published rows, want 1", inOwner)
+	if err != nil {
+		t.Fatalf("publish: %v", err)
 	}
 }
 
@@ -147,7 +111,6 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 		Env:      "test",
 		Postgres: config.PostgresConfig{DSN: env.ServiceDSN(t, "course"), MaxOpenConns: 12, MaxIdleConns: 4, SearchPath: "course,public"},
 		Redis:    config.RedisConfig{Addr: env.RDB.Options().Addr},
-		Relay:    config.RelayConfig{Workers: 2},
 		Kafka: config.KafkaConfig{
 			Brokers: brokers, SchemaRegistryURL: registryURL, ProduceTimeout: 10 * time.Second,
 			ConsumerMaxAttempts: 3, ConsumerBackoffBase: 100 * time.Millisecond, ConsumerBackoffMax: time.Second,
@@ -155,7 +118,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 		},
 		Jobs: config.JobsConfig{
 			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
-			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, OutboxRetention: 168 * time.Hour, ProcessedEventsRetention: 336 * time.Hour,
+			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,
@@ -170,10 +133,10 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 	return cfg
 }
 
-// The whole worker through libs/runtime: ready with Kafka reported, an event the
-// course wrote reaches Kafka via the publish-only relay and returns through the
-// worker's own consumer, whose marker lands in course.processed_events.
-func TestBoot_RelayPublishesAndTheWorkersOwnConsumerApplies(t *testing.T) {
+// The whole worker through libs/runtime: ready with Kafka reported, and a
+// course.course_archived event on Kafka is applied by the worker's own consumer,
+// whose marker lands in course.processed_events.
+func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	env := testenv.Setup(t)
 	kb := testenv.SetupKafka(t)
 	reg := transporttest.NewRegistry(t)
@@ -186,7 +149,7 @@ func TestBoot_RelayPublishesAndTheWorkersOwnConsumerApplies(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, "course-worker", wire,
-			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithOutbox(),
+			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithWorkflows(),
 			runtime.WithLogger(quiet()))
 	}()
 	t.Cleanup(cancel)
@@ -195,20 +158,23 @@ func TestBoot_RelayPublishesAndTheWorkersOwnConsumerApplies(t *testing.T) {
 		code, body := get("http://" + internal + "/health/ready")
 		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis":"ok"`) && strings.Contains(body, `"kafka":"ok"`)
 	})
+	publishArchived(t, kb.Brokers, reg.URL, courseID)
 	eventually(t, "the enrollment to be withdrawn by the worker's own consumer", func() bool {
 		var status string
 		db.Raw(`SELECT status::text FROM enrollments WHERE id = ?`, enrollmentID).Scan(&status)
 		return status == "withdrawn"
 	})
-	var published, markers int64
-	db.Raw(`SELECT count(*) FROM outbox WHERE aggregate_id = ? AND published_at IS NOT NULL`, courseID).Scan(&published)
+	var markers int64
 	db.Raw(`SELECT count(*) FROM processed_events WHERE consumer_name = 'enrollment-course-archival'`).Scan(&markers)
-	if published != 1 || markers != 1 {
-		t.Errorf("published outbox rows = %d, course.processed_events markers = %d; want 1 and 1", published, markers)
+	if markers != 1 {
+		t.Errorf("course.processed_events markers = %d, want 1", markers)
 	}
 	code, body := get("http://" + internal + "/metrics")
-	if code != 200 || !strings.Contains(body, "outbox_backlog") {
-		t.Errorf("internal /metrics = %d without the outbox gauges", code)
+	if code != 200 || !strings.Contains(body, "workflow_started_total") {
+		t.Errorf("internal /metrics = %d without the workflow counters", code)
+	}
+	if strings.Contains(body, "outbox_backlog") {
+		t.Error("internal /metrics still exports the outbox gauges")
 	}
 
 	cancel()

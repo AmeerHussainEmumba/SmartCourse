@@ -18,7 +18,7 @@ import (
 // non-critical except the Temporal worker (see runTemporal): a failure is
 // logged, shown in /health/ready as degraded and leaves the others running.
 // Readiness: Postgres and Redis are fatal (the runtime adds them), Kafka is
-// non-fatal because the outbox buffers an outage (RFC §6.2), and so is Temporal.
+// non-fatal because workflows keep retrying publishes through an outage (ADR-0037), and so is Temporal.
 //
 // Start-up fails (and nothing runs) when the topics cannot be provisioned or a
 // schema subject is missing from the registry: a misconfigured worker stops at
@@ -57,29 +57,26 @@ func wire(p *runtime.Process) error {
 	p.OnShutdown("kafka-producer", func(context.Context) error { pub.Close(); return nil })
 	p.Ready("kafka", kafka.HealthCheck(k.Brokers), runtime.NonFatal())
 
-	// (a) the relay: publish-only over course.outbox.
-	rl := buildRelay(deps.DB, cfg, pub, sink, obs.TracingEnabled())
-	p.Go("relay", func(ctx context.Context) error {
-		logger.Info("outbox relay starting (publish-only)")
-		rl.Run(ctx) // blocks until ctx is cancelled, draining in-flight work first
-		return nil
-	})
+	// Temporal client of the consumers and the jobs: lazily dialled, so a Temporal
+	// outage fails the handler or the tick that needs it, never the process.
+	tc, err := libtemporal.Connect(cfg)
+	if err != nil {
+		return fmt.Errorf("build temporal client for the consumers and jobs: %w", err)
+	}
+	p.OnShutdown("temporal-jobs-client", func(context.Context) error { tc.Close(); return nil })
+	runner := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue}
 
 	// (b) the consumers: one set for every handler this service owns.
-	consumers, err := buildConsumers(k, deps.DB, sink, logger, obs)
+	consumers, err := buildConsumers(k, deps.DB, sink, runner, logger, obs)
 	if err != nil {
 		return fmt.Errorf("kafka consumers: %w", err)
 	}
 	p.Go("consumers", func(ctx context.Context) error { return runConsumers(ctx, logger, consumers, obs.Metrics) })
 
 	// (c) the jobs. The stale-publish reconciliation asks Temporal about
-	// workflows, so the jobs get their own lazy client: a Temporal outage
-	// fails that job's tick, never the process.
-	tc, err := libtemporal.Connect(cfg)
-	if err != nil {
-		return fmt.Errorf("build temporal client for the reconciliation job: %w", err)
-	}
-	p.OnShutdown("temporal-jobs-client", func(context.Context) error { tc.Close(); return nil })
+	// workflows and starts the release workflow, so the jobs share the lazy
+	// client built above: a Temporal outage fails that job's tick, never the
+	// process.
 	js, err := buildJobs(deps.DB, cfg, newCourseService(deps, cfg, tc))
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)

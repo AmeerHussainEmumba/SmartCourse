@@ -17,11 +17,13 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
@@ -30,7 +32,7 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 // One consumer set carries the three handler families, and every group reads its
 // source topics plus its own retry topic (replay is republish to retry.<name>).
 func TestBuildConsumers_OneSetWithAllThreeGroupsAndTheirRetryTopics(t *testing.T) {
-	c, err := buildConsumers(config.KafkaConfig{Brokers: []string{"127.0.0.1:1"}}, &gorm.DB{}, nil, quiet(), &infra.Observability{})
+	c, err := buildConsumers(config.KafkaConfig{Brokers: []string{"127.0.0.1:1"}}, &gorm.DB{}, nil, nil, quiet(), &infra.Observability{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,14 +61,23 @@ func TestBuildConsumers_OneSetWithAllThreeGroupsAndTheirRetryTopics(t *testing.T
 func TestRegisterActivities_UsesTheContractNames(t *testing.T) {
 	rec := &recorder{}
 	registerActivities(rec, activities.NewActivities(nil))
-	if !reflect.DeepEqual(rec.names, publishflow.ActivityNames()) {
-		t.Fatalf("registered %v, want the contract's %v", rec.names, publishflow.ActivityNames())
+	if want := courseActivityNames(); !reflect.DeepEqual(rec.names, want) {
+		t.Fatalf("registered %v, want the contracts' %v", rec.names, want)
 	}
 	for i, fn := range rec.fns {
 		if reflect.TypeOf(fn).Kind() != reflect.Func {
 			t.Errorf("%s: registered a %T, want a function", rec.names[i], fn)
 		}
 	}
+}
+
+// courseActivityNames is every activity course-worker registers: the publish
+// graph, the stale-publish release, then the request flows of courseflow.
+func courseActivityNames() []string {
+	return append(publishflow.ActivityNames(),
+		publishflow.ActivityReleaseStalePublish,
+		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteLesson,
+		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate)
 }
 
 type recorder struct {
@@ -105,7 +116,7 @@ func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
 		spec[j.Name] = j.Spec
 	}
 	for _, name := range []string{
-		TypeReconcileStalePublishes, TypeEnrollmentCounts, TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeOutboxPrune, jobs.TypeProcessedPrune,
+		TypeReconcileStalePublishes, TypeEnrollmentCounts, TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeFlowResultsPrune, jobs.TypeProcessedPrune,
 	} {
 		if _, ok := spec[name]; !ok {
 			t.Errorf("job %s is not scheduled (have %v)", name, spec)
@@ -199,12 +210,19 @@ func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOpt
 // task queue, so a missing registration would strand a task on it.
 func TestRegisterPublishFlow_WorkflowAndAllActivitiesOnOneWorker(t *testing.T) {
 	rec := &flowRecorder{}
-	registerPublishFlow(rec, activities.NewActivities(nil))
-	if !reflect.DeepEqual(rec.workflows, []string{publishflow.WorkflowName}) {
-		t.Fatalf("workflows = %v, want [%s]", rec.workflows, publishflow.WorkflowName)
+	registerPublishFlow(rec, activities.NewActivities(nil), &eventflow.Activities{})
+	wantWorkflows := []string{
+		publishflow.WorkflowName, publishflow.ReleaseStaleWorkflowName,
+		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteLessonWorkflowName,
+		courseflow.ArchiveCourseWorkflowName, courseflow.IssueCertificateWorkflowName,
+		eventflow.PublishEventWorkflowName,
 	}
-	if !reflect.DeepEqual(rec.names, publishflow.ActivityNames()) {
-		t.Fatalf("activities = %v, want %v", rec.names, publishflow.ActivityNames())
+	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
+	}
+	wantActivities := append(courseActivityNames(), eventflow.ActivityPublishEvent)
+	if !reflect.DeepEqual(rec.names, wantActivities) {
+		t.Fatalf("activities = %v, want %v", rec.names, wantActivities)
 	}
 }
 

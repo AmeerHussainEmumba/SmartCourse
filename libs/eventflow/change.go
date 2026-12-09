@@ -14,6 +14,18 @@ import (
 type Outcome struct {
 	Result json.RawMessage
 	Event  *EventInput
+	// Events are further events the same transaction produced (a lesson that
+	// completes a course produces two); each is published like Event.
+	Events []EventInput
+}
+
+// all lists every event of the outcome, Event first.
+func (o Outcome) all() []EventInput {
+	var evs []EventInput
+	if o.Event != nil {
+		evs = append(evs, *o.Event)
+	}
+	return append(evs, o.Events...)
 }
 
 // NewOutcome marshals result into an Outcome. result may be nil.
@@ -54,8 +66,8 @@ func Change(ctx workflow.Context, activityName string, in any) (json.RawMessage,
 	if err := workflow.ExecuteActivity(actx, activityName, in).Get(ctx, &out); err != nil {
 		return nil, err
 	}
-	if out.Event != nil {
-		if err := HandOff(ctx, *out.Event); err != nil {
+	for _, ev := range out.all() {
+		if err := HandOff(ctx, ev); err != nil {
 			return nil, err
 		}
 	}
@@ -70,8 +82,8 @@ func ChangeAsync(ctx workflow.Context, activityName string, in any) (json.RawMes
 	if err := workflow.ExecuteActivity(actx, activityName, in).Get(ctx, &out); err != nil {
 		return nil, err
 	}
-	if out.Event != nil {
-		if err := Publish(ctx, *out.Event); err != nil {
+	for _, ev := range out.all() {
+		if err := Publish(ctx, ev); err != nil {
 			return nil, err
 		}
 	}

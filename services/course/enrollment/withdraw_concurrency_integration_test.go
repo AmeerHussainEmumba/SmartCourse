@@ -18,30 +18,33 @@ package enrollment_test
 
 import (
 	"context"
+	"github.com/google/uuid"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 func TestBugrepro_ConcurrentDoubleWithdraw_DriftsEnrollmentCount(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 	courseID := seedCourse(t, env, nil)
 
 	a, b, c := newStudentID(), newStudentID(), newStudentID()
-	ea, err := svc.Enroll(ctx, a, courseID)
+	ea, err := svc.Enroll(ctx, uuid.NewString(), a, courseID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Enroll(ctx, b, courseID); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), b, courseID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Enroll(ctx, c, courseID); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), c, courseID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -74,7 +77,7 @@ func TestBugrepro_ConcurrentDoubleWithdraw_DriftsEnrollmentCount(t *testing.T) {
 
 	held := scalar(t, env, `SELECT count(*) FROM enrollments WHERE course_id = ? AND status IN ('active','completed')`, courseID)
 	count := scalar(t, env, `SELECT enrollment_count FROM courses WHERE id = ?`, courseID)
-	events := scalar(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'enrollment.student_withdrawn' AND aggregate_id = ?`, courseID)
+	events := eventCount(runner, "enrollment.student_withdrawn", courseID)
 	if count != held {
 		t.Errorf("enrollment_count=%d but %d seats are held: a duplicate withdraw decremented the counter twice", count, held)
 	}

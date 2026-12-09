@@ -11,9 +11,11 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
+	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
 )
 
@@ -24,7 +26,17 @@ const shutdownGrace = 15 * time.Second
 // Its failure is critical (an API that is not serving must not look alive). The
 // token-version re-seeder is NOT here: it runs in identity-worker.
 func wire(p *runtime.Process) error {
-	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs)
+	// A lazy Temporal client: building it never fails because Temporal is down. A
+	// request that needs a workflow answers 503 until it is reachable. The tracing
+	// interceptor makes StartWorkflow a span the workflow run continues in
+	// identity-worker; added only when tracing is on.
+	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
+	tc, err := libtemporal.Connect(p.Config)
+	if err != nil {
+		return fmt.Errorf("build temporal client: %w", err)
+	}
+	p.OnShutdown("temporal-client", func(context.Context) error { tc.Close(); return nil })
+	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue})
 	if err != nil {
 		return err
 	}
@@ -61,7 +73,7 @@ func serve(ctx context.Context, logger *slog.Logger, srv *http.Server) error {
 // newRouter builds the public router: the identity routes and the public
 // health routes, with tracing and request metrics recorded by obs. It does not
 // mount /metrics: that is served by the internal listener (libs/runtime).
-func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability) (*gin.Engine, error) {
+func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Runner) (*gin.Engine, error) {
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
@@ -74,7 +86,7 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, deps.HealthCheckers())
-	registerRoutes(r, deps, cfg)
+	registerRoutes(r, deps, cfg, runner)
 	return r, nil
 }
 
@@ -82,10 +94,11 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 // self-contained: no other module reads identity's tables directly; everyone
 // else gets the caller's identity from the JWT claims (auth.FromContext), never
 // a lookup into `users`. See ADR-0023.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) {
 	api := r.Group("/api/v1")
 
 	identityRepo := identity.NewRepository(deps.DB)
-	identitySvc := identity.NewService(identityRepo, deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+	identitySvc := identity.NewService(identityRepo, deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
+		WithRunner(runner)
 	identity.RegisterRoutes(api, identitySvc, cfg.JWT, deps.RDB)
 }

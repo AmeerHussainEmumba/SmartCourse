@@ -8,8 +8,10 @@
 //	IDENTITY_ADMIN_NAME      optional, default "Administrator"
 //
 // It goes through the identity service layer, so the password is hashed with
-// the real Argon2 settings (ARGON2_*) and the same outbox events are written as
-// for a registration followed by a role change. Idempotent: an account with
+// the real Argon2 settings (ARGON2_*) and the same events are published as for
+// a registration followed by a role change: it starts BootstrapAdminWorkflow on
+// Temporal, so identity-worker must be running to carry it out (the command
+// waits for it, up to two minutes). Idempotent: an account with
 // that email that already exists is left untouched and the command exits 0.
 // The password and its hash are never printed or logged.
 //
@@ -25,7 +27,9 @@ import (
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
+	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
 )
 
@@ -48,6 +52,8 @@ func main() {
 // neither reads nor writes Kafka or the object store.
 var requirements = config.Requirements{Postgres: true, Redis: true, Argon: true}
 
+// The Temporal settings are optional and defaulted (TEMPORAL_HOST_PORT, TEMPORAL_IDENTITY_TASK_QUEUE).
+
 // loadConfig is the CLI's configuration loader.
 func loadConfig() (*config.Config, error) { return config.LoadWith(requirements) }
 
@@ -60,8 +66,14 @@ func connect(_ context.Context) (bootstrapper, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("connect to dependencies: %w", err)
 	}
-	svc := identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+	tc, err := libtemporal.Connect(cfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("build temporal client: %w", err)
+	}
+	svc := identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
+		WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
 	closeAll := func() {
+		tc.Close()
 		if sqlDB, err := deps.DB.DB(); err == nil {
 			_ = sqlDB.Close()
 		}

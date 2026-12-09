@@ -53,10 +53,10 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0003](#adr-0003--course-content-in-postgresql-with-jsonb) | Course content in PostgreSQL with JSONB | Accepted | §5.5 |
 | [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §3.4, §5.1, §5.4, §19.9 |
 | [0005](#adr-0005--uuidv7-for-primary-keys) | UUIDv7 for primary keys | Accepted | §5.2 |
-| [0006](#adr-0006--transactional-outbox-for-event-publication) | Transactional outbox for event publication | Accepted — claim mechanism amended by ADR-0027 | §6.2 |
+| [0006](#adr-0006--transactional-outbox-for-event-publication) | Transactional outbox for event publication | Superseded by ADR-0037 (was: claim mechanism amended by ADR-0027) | §6.2 |
 | [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted | §6.5 |
 | [0008](#adr-0008--protobuf-with-schema-registry-backward-compatibility) | Protobuf with Schema Registry, BACKWARD compatibility | Accepted | §6.8 |
-| [0009](#adr-0009--temporal-for-publishing-only) | Temporal for publishing only | Accepted | §7.3 |
+| [0009](#adr-0009--temporal-for-publishing-only) | Temporal for publishing only | Superseded in scope by ADR-0037 (Temporal now runs every write flow) | §7.3 |
 | [0010](#adr-0010--immutable-course-versions-with-blue-green-promotion) | Immutable course versions with blue-green promotion | Accepted | §7.2 |
 | [0011](#adr-0011--lesson_key-stable-across-versions) | `lesson_key` stable across versions | Accepted | §5.3.3 |
 | [0012](#adr-0012--row-level-locking-for-enrollment-limits) | Row-level locking for enrollment limits | Accepted | §8.1 |
@@ -74,7 +74,7 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0024](#adr-0024--schema-per-service-within-one-shared-database) | Schema-per-service within one shared database | Accepted — deferred `go.mod` item resolved by ADR-0026; superseded in part by ADR-0033 (`platform` schema removed) | §5.3 |
 | [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028 | §5.6, §7.4 |
 | [0026](#adr-0026--one-go-module-per-service-and-per-shared-library) | One Go module per service and per shared library | Accepted — superseded in part by ADR-0033 (the worker's coupling) | §4.1, §4.2, §4.4 |
-| [0027](#adr-0027--the-relay-holds-each-rows-claim-through-handling) | The relay holds each row's claim through handling | Accepted | §6.3 |
+| [0027](#adr-0027--the-relay-holds-each-rows-claim-through-handling) | The relay holds each row's claim through handling | Superseded by ADR-0037 (no relay) | §6.3 |
 | [0028](#adr-0028--publish-claims-the-version-before-starting-the-workflow) | Publish claims the version before starting the workflow | Accepted | §7.5 |
 | [0029](#adr-0029--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam: in-process and Kafka | Superseded in substance by ADR-0033 (in-process transport removed; Kafka transport implemented) | §6.2, §6.3 |
 | [0030](#adr-0030--event-contracts-protobuf-generated-code-and-client-library-selection) | Event contracts: Protobuf, generated code, and client library selection | Accepted (project owner, 2026-11-26) | §6.4, §6.8 |
@@ -84,6 +84,7 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
 | [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Superseded by ADR-0036 | §7.4, §7.6 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
+| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Proposed (in progress) | §6, §7 |
 
 ---
 
@@ -1725,6 +1726,57 @@ ADR-0035 moved `PublishCourseWorkflow` into its own service, `services/publishin
 ### Reversal trigger
 
 If the publish workflow needs to scale or deploy separately from the relay and consumers, run a second `course-worker` replica set dedicated to the `temporal` component, or re-split the workflow into its own service. No numeric trigger has been recorded.
+
+---
+
+## ADR-0037 — Events are published by Temporal workflows; the outbox and relay are removed
+
+**Status:** Proposed (implementation in progress, 2026-12-09; becomes Accepted when the migration and its tests are done) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036
+
+### Context
+
+Every service wrote its events to its own `outbox` table in the transaction that changed its state, and a relay in the service's worker published the rows to Kafka (ADR-0006, ADR-0027, ADR-0033). That solves the dual write between a database commit and a Kafka send. A supervisor review (2026-12) asked why events go through a table and a relay when a Temporal workflow can end with a step that publishes the event: Temporal's retries guarantee the step runs, and the project already runs Temporal. The project owner decided to move the write paths to Temporal.
+
+The catch is the step before the workflow. A handler that commits to Postgres and then starts a workflow is again two systems: a crash between them leaves a committed change that no workflow will ever publish. The publish flow already has that gap (it claims the version, then starts the workflow) and carries a 15-minute lease and a reconcile job (ADR-0028) to repair it.
+
+### Options
+
+- **A. Keep the outbox and relay (the state before this record).** One transaction covers change and event; no Temporal in the write path. Costs a table, a polling relay, claim semantics and pruning per service.
+- **B. Database first, then start a workflow, with a `pending` row and a reconcile job.** The sketch in the review. Still two systems; every flow needs its own reconcile job. An outbox in other clothes.
+- **C. Workflow first (chosen).** The handler starts the workflow by a deterministic id and nothing is committed before that; the database change is the workflow's first activity and the event is published by its last. If the start fails, the request fails and nothing happened; if it succeeds, Temporal owns the rest.
+- **D. Hybrid: workflows for flows that already are workflows, the outbox for the rest.** Smallest change, but two ways to publish an event for ever, and the outbox stays.
+
+### Decision
+
+Option C for every event the services produce (`identity.user_registered`, `user_role_changed`, `user_profile_updated`; `course.course_published`, `course_archived`, `publish_failed`; `enrollment.student_enrolled`, `student_withdrawn`; `progress.lesson_completed`, `course_completed`, `certificate_issued`).
+
+- **Shape of a flow** (`libs/eventflow`). A request-driven flow is: (1) a database activity that runs the existing service transaction and returns its result and the event it produced; (2) `HandOff`, which starts a detached `PublishEventWorkflow` for that event and lets the parent finish. The request answers when the database step has finished and never waits for Kafka. A flow nobody waits on (publish, the certificate issuer) publishes inside its own workflow.
+- **The database step is idempotent.** Temporal runs activities at least once. The step runs inside `eventflow.Run`, which stores the step's result in the service's `flow_results` table in the same transaction and returns it to a retry, so a lost acknowledgement never changes the data twice or loses the event. The table is pruned by age (7 days, longer than Temporal's retention).
+- **Event identity and order.** An event's id is a UUIDv5 of the workflow id and the event type, so retries, replays and redeliveries name one event and consumers' `processed_events` absorbs a duplicate. The ordering number a mirror's `last_event_id` guard compares is the schema's `event_seq`, taken in the writing transaction (it replaces the outbox row id and continues its sequence).
+- **Retries.** The publish activity has no attempt limit, a 1 s first delay doubling to a 30 s ceiling (the relay's own), and a 15 s limit per attempt; a Kafka outage delays events and loses none. A permanent failure (an event that cannot be encoded) is parked in MongoDB `failed_events` for audit-api to replay, as the relay did; with no MongoDB it fails without retry and is counted. Request-driven database steps retry unlimited with a 10 s ceiling, except a rejection of the request (an `AppError` below 500), which ends the workflow at once and is returned to the handler with its original status and code. Temporal records no history event per failed attempt, so retries do not grow a workflow's history.
+- **Not rolled back.** An infrastructure failure after the database step committed is retried, never compensated: Kafka being down must not undo a student's enrollment. Rollback in reverse order is for flows with several writes where a later one can legitimately fail; none of these flows has that shape.
+- **Where each flow starts.** Handlers start workflows through `eventflow.Runner` with a request-scoped id (the `Idempotency-Key`, or a fresh uuid), so a retried request attaches to the run in flight while a new request is a new run; business uniqueness stays with the database's constraints, never the workflow id. The certificate issuer, a Kafka consumer, starts its workflow with an id derived from the incoming event id, so a redelivery is harmless. The stale-publish reconciler starts a release workflow per stale claim instead of committing first.
+- **Capacity and visibility.** Each worker caps concurrent activities (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 32, below the Postgres pool). `event_publish_total{event_type,outcome}` counts every attempt; alerts `EventPublishRetrying` (retries for 10 minutes) and `EventPublishFailed` replace the outbox backlog and age alerts.
+- **One queue per service.** `TEMPORAL_COURSE_TASK_QUEUE` (`course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`). `identity-api` and `identity-worker` now use Temporal, so Temporal moves into the `core` compose profile.
+- **Removed.** The `outbox` tables, the relay component and outbox pruning in both workers, `libs/outbox`, the relay engine of `libs/relay`, the outbox gauges and alerts, and `TEMPORAL_*` queue settings of ADR-0036.
+- **Kept.** Kafka as the only integration between services, Protobuf and the Schema Registry (ADR-0008, ADR-0030), partition by aggregate id (ADR-0007), consumers with `processed_events` in one transaction and offset after commit, in-process consumer retry and MongoDB parking, Asynq for scheduled jobs.
+
+### Consequences
+
+**Positive.** One mechanism for reliability (Temporal) in place of two; no relay, no claim semantics, no outbox pruning; the publish flow's gap now has the same shape as every other flow; a stuck event is visible in the Temporal UI with its history.
+
+**Negative.**
+- **Temporal is in every write path.** Before, only publishing needed it; now registration, enrollment, progress and role changes fail with 503 while Temporal is unreachable. The dependency moved from Kafka (which the outbox buffered) to Temporal (which now buffers Kafka). Temporal shares our Postgres server here, so a database incident hits both.
+- **The backlog moves into Temporal's database.** During a long Kafka outage under load, every unpublished event is a pending activity there. No sizing has been measured: a load test with a burst of retries while Kafka is down is required before production sizing.
+- **Order across workflows is not guaranteed.** The relay published one service's rows in id order; separate workflows for one aggregate can publish out of order. Consumers that depend on order must guard by the event's sequence number; the mirror handlers do (`last_event_id`), and aggregates are recomputed from mirrors. This was not re-audited for every consumer; the end-to-end ordering scenarios are the check.
+- **Sensitive data enters workflow history.** The identity flows carry an email address and an argon2id hash in their input, which Temporal stores for its retention period in its own database. No payload codec encrypts them yet (a follow-up); retention and access to Temporal must be treated like the identity database.
+- **Unlimited retries hide an outage unless something watches them.** The alerts above are part of the decision, not an extra.
+- **More moving parts per request.** Starting a workflow adds a round trip to every write; the idempotency table adds a row per change.
+- **Tests change shape.** Assertions on outbox rows become assertions on returned events and on workflow behaviour (Temporal's test environment), plus end-to-end runs for ordering and outage behaviour.
+
+### Reversal trigger
+
+If Temporal capacity or availability becomes the limiting factor for the write path (the load test, or an incident where a Temporal outage costs more than a Kafka outage did), return the hottest flows to the outbox pattern (option D): the event types and the consumer side are unchanged.
 
 ---
 

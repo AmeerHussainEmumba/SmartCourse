@@ -21,7 +21,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It serves the HTTP API: it verifies JWTs and presigns object-store URLs; it hashes no password and reaches Kafka only through the outbox (course-worker relays it).
+// the variables of any other group. It serves the HTTP API: it verifies JWTs and presigns object-store URLs; it hashes no password and reaches Kafka only through workflows (course-worker runs them).
 var requirements = config.Requirements{Postgres: true, Redis: true, MinIO: true, JWT: true}
 
 // loadConfig is the runtime's configuration loader for this binary.
@@ -29,5 +29,5 @@ func loadConfig() (*config.Config, error) { return config.LoadWith(requirements)
 
 // options is the runtime configuration of this binary.
 func options() []runtime.Option {
-	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig), runtime.WithOutbox()}
+	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig)}
 }

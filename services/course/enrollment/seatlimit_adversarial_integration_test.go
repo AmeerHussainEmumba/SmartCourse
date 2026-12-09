@@ -18,11 +18,11 @@ import (
 	"gorm.io/gorm"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay/relaytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 func newStudentID() uuid.UUID { return uuid.Must(uuid.NewV7()) }
@@ -38,9 +38,9 @@ func scalar(t *testing.T, env *testenv.Env, q string, args ...any) int64 {
 
 // assertSeatInvariants is the invariant set every test below ends with:
 // the counter equals the rows that hold a seat (active or completed), never
-// exceeds the limit, no student holds two seats, and the outbox ledger
-// (enrolled - withdrawn) agrees.
-func assertSeatInvariants(t *testing.T, env *testenv.Env, courseID uuid.UUID, limit int) {
+// exceeds the limit, no student holds two seats, and the event ledger
+// the flows produced (enrolled - withdrawn) agrees.
+func assertSeatInvariants(t *testing.T, env *testenv.Env, runner *eventflowtest.Inline, courseID uuid.UUID, limit int) {
 	t.Helper()
 	count := scalar(t, env, `SELECT enrollment_count FROM courses WHERE id = ?`, courseID)
 	held := scalar(t, env, `SELECT count(*) FROM enrollments WHERE course_id = ? AND status IN ('active','completed')`, courseID)
@@ -53,18 +53,28 @@ func assertSeatInvariants(t *testing.T, env *testenv.Env, courseID uuid.UUID, li
 	if dup := scalar(t, env, `SELECT count(*) FROM (SELECT student_id FROM enrollments WHERE course_id = ? AND status IN ('active','completed') GROUP BY student_id HAVING count(*) > 1) d`, courseID); dup != 0 {
 		t.Errorf("%d students hold more than one seat", dup)
 	}
-	enrolled := scalar(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'enrollment.student_enrolled' AND aggregate_id = ?`, courseID)
-	withdrawn := scalar(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'enrollment.student_withdrawn' AND aggregate_id = ?`, courseID)
+	enrolled, withdrawn := eventCount(runner, "enrollment.student_enrolled", courseID), eventCount(runner, "enrollment.student_withdrawn", courseID)
 	rows := scalar(t, env, `SELECT count(*) FROM enrollments WHERE course_id = ?`, courseID)
 	if enrolled != rows {
 		t.Errorf("%d enrollment rows but %d student_enrolled events", rows, enrolled)
 	}
 	if enrolled-withdrawn != held {
-		t.Errorf("outbox ledger enrolled(%d)-withdrawn(%d)=%d, seats held=%d", enrolled, withdrawn, enrolled-withdrawn, held)
+		t.Errorf("event ledger enrolled(%d)-withdrawn(%d)=%d, seats held=%d", enrolled, withdrawn, enrolled-withdrawn, held)
 	}
 	if orphan := scalar(t, env, `SELECT count(*) FROM enrollments e WHERE e.course_id = ? AND NOT EXISTS (SELECT 1 FROM lesson_progress lp WHERE lp.enrollment_id = e.id)`, courseID); orphan != 0 {
 		t.Errorf("%d enrollments have no lesson_progress rows", orphan)
 	}
+}
+
+// eventCount is how many events of eventType for aggregateID the flows produced.
+func eventCount(runner *eventflowtest.Inline, eventType string, aggregateID uuid.UUID) int64 {
+	var n int64
+	for _, e := range runner.Events() {
+		if e.EventType == eventType && e.AggregateID == aggregateID {
+			n++
+		}
+	}
+	return n
 }
 
 func errCode(err error) string {
@@ -80,7 +90,8 @@ func errCode(err error) string {
 func TestAdv_SeatLimit_150Contenders_25Seats(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	const seats, contenders = 25, 150
 	limit := seats
 	courseID := seedCourse(t, env, &limit)
@@ -94,7 +105,7 @@ func TestAdv_SeatLimit_150Contenders_25Seats(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := svc.Enroll(context.Background(), newStudentID(), courseID)
+			_, err := svc.Enroll(context.Background(), uuid.NewString(), newStudentID(), courseID)
 			mu.Lock()
 			codes[errCode(err)]++
 			mu.Unlock()
@@ -106,13 +117,14 @@ func TestAdv_SeatLimit_150Contenders_25Seats(t *testing.T) {
 	if codes["ok"] != seats || codes["course_full"] != contenders-seats || len(codes) != 2 {
 		t.Fatalf("outcome distribution wrong: %v", codes)
 	}
-	assertSeatInvariants(t, env, courseID, seats)
+	assertSeatInvariants(t, env, runner, courseID, seats)
 }
 
 func TestAdv_Churn_EnrollWithdrawReenroll_SameStudentsRacing(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	const seats, students, rounds = 5, 14, 8
 	limit := seats
 	courseID := seedCourse(t, env, &limit)
@@ -146,7 +158,7 @@ func TestAdv_Churn_EnrollWithdrawReenroll_SameStudentsRacing(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for r := 0; r < rounds; r++ {
-					e, err := svc.Enroll(context.Background(), sid, courseID)
+					e, err := svc.Enroll(context.Background(), uuid.NewString(), sid, courseID)
 					note("enroll", err)
 					if err == nil && (r+g)%2 == 0 {
 						note("withdraw", svc.Withdraw(context.Background(), sid, e.ID))
@@ -161,13 +173,14 @@ func TestAdv_Churn_EnrollWithdrawReenroll_SameStudentsRacing(t *testing.T) {
 	if bad.Load() != 0 {
 		t.Fatalf("unexpected (non-domain) outcomes: %v", badMsgs)
 	}
-	assertSeatInvariants(t, env, courseID, seats)
+	assertSeatInvariants(t, env, runner, courseID, seats)
 }
 
 func TestAdv_ArchivedUnpublishedAndMissingCoursesRejectEnrollment(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 
 	archived := seedCourse(t, env, nil)
@@ -196,7 +209,7 @@ func TestAdv_ArchivedUnpublishedAndMissingCoursesRejectEnrollment(t *testing.T) 
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				_, err := svc.Enroll(ctx, newStudentID(), c.id)
+				_, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), c.id)
 				got[i] = errCode(err)
 			}(i)
 		}
@@ -210,19 +223,20 @@ func TestAdv_ArchivedUnpublishedAndMissingCoursesRejectEnrollment(t *testing.T) 
 	if n := scalar(t, env, `SELECT count(*) FROM enrollments`); n != 0 {
 		t.Fatalf("%d enrollments were created against unenrollable courses", n)
 	}
-	if n := scalar(t, env, `SELECT count(*) FROM outbox`); n != 0 {
-		t.Fatalf("%d outbox events leaked from rejected enrollments", n)
+	if n := len(runner.Events()); n != 0 {
+		t.Fatalf("%d events leaked from rejected enrollments", n)
 	}
 }
 
 // A course is archived while 60 students race to enroll. Afterwards (once the
-// real relay has processed course_archived) nobody may hold a seat, the
+// archival consumer has processed course_archived) nobody may hold a seat, the
 // counter must be zero, and no enrollment may exist that was created after
 // the archive committed.
-func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterRelay(t *testing.T) {
+func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterTheArchiveConsumer(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	courseID := seedCourse(t, env, nil)
 
 	const contenders = 60
@@ -236,7 +250,7 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterRelay(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := svc.Enroll(context.Background(), newStudentID(), courseID)
+			_, err := svc.Enroll(context.Background(), uuid.NewString(), newStudentID(), courseID)
 			mu.Lock()
 			codes[errCode(err)]++
 			mu.Unlock()
@@ -246,16 +260,9 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterRelay(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-start
-		// Exactly what course.Service.ArchiveCourse does: archived_at + event, one transaction.
-		err := env.DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Exec(`UPDATE courses SET archived_at = now() WHERE id = ?`, courseID).Error; err != nil {
-				return err
-			}
-			return outbox.Write(context.Background(), tx, outbox.Event{
-				AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
-				SchemaVersion: 1, Payload: map[string]any{"course_id": courseID},
-			})
-		})
+		// What course.Service.DoArchiveCourse does to the row; the consumer below
+		// reacts to the event it produces.
+		err := env.DB.Exec(`UPDATE courses SET archived_at = now() WHERE id = ?`, courseID).Error
 		if err != nil {
 			t.Errorf("archive: %v", err)
 		}
@@ -269,21 +276,17 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterRelay(t *testing.T) {
 	}
 	env.DB.Raw(`SELECT archived_at FROM courses WHERE id = ?`, courseID).Row().Scan(&archivedAt)
 
-	rl := relay.New(env.DB, relaytest.DeliverTo(env.DB, enrollment.Handlers()...), relay.WithPollInterval(10*time.Millisecond))
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { rl.Run(ctx); close(done) }()
-	deadline := time.Now().Add(20 * time.Second)
-	for scalar(t, env, `SELECT count(*) FROM outbox WHERE published_at IS NULL`) != 0 {
-		if time.Now().After(deadline) {
-			cancel()
-			<-done
-			t.Fatal("relay never drained the outbox")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The archival consumer reacts to course.course_archived, as it does when the
+	// event arrives from Kafka.
+	archived := relay.DecodedEvent{
+		EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
+		SchemaVersion: 1, Payload: []byte(`{"course_id":"` + courseID.String() + `"}`),
 	}
-	cancel()
-	<-done
+	if err := env.DB.Transaction(func(tx *gorm.DB) error {
+		return enrollment.Handlers()[0].Handle(context.Background(), tx, archived)
+	}); err != nil {
+		t.Fatalf("archival handler: %v", err)
+	}
 
 	if n := scalar(t, env, `SELECT count(*) FROM enrollments WHERE course_id = ? AND status = 'active'`, courseID); n != 0 {
 		t.Fatalf("%d active enrollments remain on an archived course after the archive handler ran", n)
@@ -302,7 +305,8 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterRelay(t *testing.T) {
 func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 	prereq := seedCourse(t, env, nil)
 	target := seedCourse(t, env, nil)
@@ -317,7 +321,7 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.Enroll(ctx, newStudentID(), target); errCode(err) == "prerequisite_not_met" {
+			if _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), target); errCode(err) == "prerequisite_not_met" {
 				unmet.Add(1)
 			}
 		}()
@@ -329,10 +333,10 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 
 	// 2) Active (not completed) or withdrawn prerequisite enrollment does not count.
 	active, withdrawn := newStudentID(), newStudentID()
-	if _, err := svc.Enroll(ctx, active, prereq); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), active, prereq); err != nil {
 		t.Fatal(err)
 	}
-	e, err := svc.Enroll(ctx, withdrawn, prereq)
+	e, err := svc.Enroll(ctx, uuid.NewString(), withdrawn, prereq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,14 +344,14 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sid := range []uuid.UUID{active, withdrawn} {
-		if _, err := svc.Enroll(ctx, sid, target); errCode(err) != "prerequisite_not_met" {
+		if _, err := svc.Enroll(ctx, uuid.NewString(), sid, target); errCode(err) != "prerequisite_not_met" {
 			t.Fatalf("student with non-completed prerequisite got %q", errCode(err))
 		}
 	}
 
 	// 3) A student who completed it can enroll exactly once under 8 racing attempts.
 	done := newStudentID()
-	if _, err := svc.Enroll(ctx, done, prereq); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), done, prereq); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.DB.Exec(`UPDATE enrollments SET status = 'completed', completed_at = now() WHERE student_id = ? AND course_id = ?`, done, prereq).Error; err != nil {
@@ -358,7 +362,7 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			switch errCode(func() error { _, err := svc.Enroll(ctx, done, target); return err }()) {
+			switch errCode(func() error { _, err := svc.Enroll(ctx, uuid.NewString(), done, target); return err }()) {
 			case "ok":
 				ok.Add(1)
 			case "already_enrolled":
@@ -370,10 +374,10 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 	if ok.Load() != 1 || already.Load() != 7 {
 		t.Fatalf("expected 1 ok + 7 already_enrolled, got ok=%d already=%d", ok.Load(), already.Load())
 	}
-	assertSeatInvariants(t, env, target, 0)
+	assertSeatInvariants(t, env, runner, target, 0)
 
 	// 4) A completed enrollment still blocks re-enrollment (partial index covers 'completed').
-	if _, err := svc.Enroll(ctx, done, prereq); errCode(err) != "already_enrolled" {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), done, prereq); errCode(err) != "already_enrolled" {
 		t.Fatalf("re-enrolling after completion should be already_enrolled, got %q", errCode(err))
 	}
 }
@@ -381,7 +385,8 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 	limit := 10
 	courseID := seedCourse(t, env, &limit)
@@ -390,7 +395,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	enr := make([]uuid.UUID, 6)
 	for i := range ids {
 		ids[i] = newStudentID()
-		e, err := svc.Enroll(ctx, ids[i], courseID)
+		e, err := svc.Enroll(ctx, uuid.NewString(), ids[i], courseID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,7 +411,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.Enroll(ctx, newStudentID(), courseID); errCode(err) == "course_full" {
+			if _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), courseID); errCode(err) == "course_full" {
 				full.Add(1)
 			}
 		}()
@@ -415,7 +420,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	if full.Load() != 20 {
 		t.Fatalf("expected all 20 refused, got %d", full.Load())
 	}
-	assertSeatInvariants(t, env, courseID, 0)
+	assertSeatInvariants(t, env, runner, courseID, 0)
 
 	// Withdraw 4 -> count 2; exactly one new seat opens (limit 3).
 	for i := 0; i < 4; i++ {
@@ -428,7 +433,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			switch errCode(func() error { _, err := svc.Enroll(ctx, newStudentID(), courseID); return err }()) {
+			switch errCode(func() error { _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), courseID); return err }()) {
 			case "ok":
 				ok.Add(1)
 			case "course_full":
@@ -440,19 +445,20 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	if ok.Load() != 1 || fullAgain.Load() != 9 {
 		t.Fatalf("expected exactly 1 seat to reopen, got ok=%d full=%d", ok.Load(), fullAgain.Load())
 	}
-	assertSeatInvariants(t, env, courseID, 3)
+	assertSeatInvariants(t, env, runner, courseID, 3)
 }
 
 func TestAdv_WithdrawSequentialEdgeCases_NoCountDrift(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 	courseID := seedCourse(t, env, nil)
 
 	a, b := newStudentID(), newStudentID()
-	ea, _ := svc.Enroll(ctx, a, courseID)
-	eb, _ := svc.Enroll(ctx, b, courseID)
+	ea, _ := svc.Enroll(ctx, uuid.NewString(), a, courseID)
+	eb, _ := svc.Enroll(ctx, uuid.NewString(), b, courseID)
 
 	if err := svc.Withdraw(ctx, a, ea.ID); err != nil {
 		t.Fatal(err)
@@ -473,5 +479,5 @@ func TestAdv_WithdrawSequentialEdgeCases_NoCountDrift(t *testing.T) {
 	if err := svc.Withdraw(ctx, b, eb.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertSeatInvariants(t, env, courseID, 0)
+	assertSeatInvariants(t, env, runner, courseID, 0)
 }

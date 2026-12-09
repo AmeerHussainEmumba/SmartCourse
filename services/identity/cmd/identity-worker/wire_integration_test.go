@@ -4,9 +4,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -15,21 +15,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
+	"go.temporal.io/sdk/testsuite"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // recordingPublisher stands in for the Kafka producer: it records what the
-// relay publishes and acks it.
+// publish step sends and acks it.
 type recordingPublisher struct {
 	mu   sync.Mutex
 	evts []relay.DecodedEvent
@@ -85,8 +86,8 @@ func eventually(t *testing.T, what string, ok func() bool) {
 
 // startWorker runs the worker's real wiring (runtime.Run + wireWith) against real
 // Postgres (as svc_identity) and Redis; only the Kafka producer is replaced.
-// Kafka itself is unreachable (127.0.0.1:1), which must degrade readiness and
-// nothing else. It returns the internal listener's base URL.
+// Kafka and Temporal are unreachable (127.0.0.1:1), which must degrade readiness
+// and nothing else. It returns the internal listener's base URL.
 func startWorker(t *testing.T, env *testenv.Env, newPublisher publisherFactory) string {
 	t.Helper()
 	intAddr := freeAddr(t)
@@ -102,7 +103,7 @@ func startWorker(t *testing.T, env *testenv.Env, newPublisher publisherFactory) 
 	t.Setenv("ARGON2_PARALLELISM", "1")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:1")
 	t.Setenv("SCHEMA_REGISTRY_URL", "http://127.0.0.1:1")
-	t.Setenv("OUTBOX_RETENTION", "1h")
+	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1") // unreachable: must degrade readiness and nothing else
 	t.Setenv("METRICS_HTTP_ADDR", intAddr)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 
@@ -127,36 +128,23 @@ func startWorker(t *testing.T, env *testenv.Env, newPublisher publisherFactory) 
 	return base
 }
 
-func writeEvent(t *testing.T, db *gorm.DB, eventType string) uuid.UUID {
-	t.Helper()
-	id := uuid.New()
-	err := db.Transaction(func(tx *gorm.DB) error {
-		return outbox.Write(context.Background(), tx, outbox.Event{AggregateType: "user", AggregateID: id, EventType: eventType, SchemaVersion: 1,
-			Payload: map[string]any{"user_id": id, "role": "student", "full_name": "W"}})
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
-// All three components run in one process: the relay publishes identity.outbox
-// through its (publish-only) relay, the re-seeder repairs a flushed Redis key,
-// and an enqueued PruneOutbox task deletes an old published row. Kafka being
-// unreachable shows up as degraded, never unready.
-func TestIdentityWorker_RunsRelayReseederAndJobs(t *testing.T) {
+// The worker's components run in one process: the re-seeder repairs a flushed
+// Redis key and an enqueued flow_results prune deletes an old row and keeps a
+// recent one, while Kafka and Temporal being unreachable show up as degraded,
+// never unready.
+func TestIdentityWorker_RunsReseederJobsAndAnUnreachableTemporalDoesNotStopThem(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 	pub := &recordingPublisher{}
 
-	// Fixtures: a user whose token version Redis does not have, and an old published outbox row.
+	// Fixtures: a user whose token version Redis does not have, and an old and a
+	// recent flow_results row.
 	uid := uuid.New()
 	if err := db.Exec(`INSERT INTO users (id, email, password_hash, full_name, role, status, token_version)
 		VALUES (?, 'tv@example.com', 'x', 'TV', 'instructor', 'active', 4)`, uid).Error; err != nil {
 		t.Fatal(err)
 	}
-	oldID := writeEvent(t, db, "identity.user_registered")
-	if err := db.Exec(`UPDATE outbox SET published_at = now() - interval '2 days' WHERE aggregate_id = ?`, oldID).Error; err != nil {
+	if err := db.Exec(`INSERT INTO flow_results (key, result, created_at) VALUES ('old', '{}', now() - interval '8 days'), ('recent', '{}', now())`).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -169,81 +157,32 @@ func TestIdentityWorker_RunsRelayReseederAndJobs(t *testing.T) {
 		return err == nil && v == 4
 	})
 
-	// Relay: a new row reaches the publisher and is marked published (in identity.outbox).
-	newID := writeEvent(t, db, "identity.user_role_changed")
-	eventually(t, "the relay to publish the new row", func() bool {
-		var n int
-		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ? AND published_at IS NOT NULL`, newID).Row().Scan(&n)
-		return n == 1
-	})
-	if got := pub.types(); len(got) == 0 || got[len(got)-1] != "identity.user_role_changed" {
-		t.Errorf("published event types = %v", got)
-	}
-
-	// Jobs: the Asynq servers are up and run PruneOutbox when its task is enqueued.
+	// Jobs: the Asynq servers are up and run the flow_results prune when its task is enqueued.
 	c := asynqx.NewClient(asynqx.RedisClient(env.RDB.Options().Addr, "", 0), asynqx.WithNamespace("identity"))
 	defer c.Close()
-	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: jobs.TypeOutboxPrune, ID: "wiring-prune", Queue: asynqx.QueueLow}); err != nil {
+	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: jobs.TypeFlowResultsPrune, ID: "wiring-prune", Queue: asynqx.QueueLow}); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "PruneOutbox to delete the old published row", func() bool {
+	eventually(t, "the prune to delete the old flow_results row", func() bool {
 		var n int
-		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ?`, oldID).Row().Scan(&n)
+		env.Owner.Raw(`SELECT count(*) FROM identity.flow_results WHERE key = 'old'`).Row().Scan(&n)
 		return n == 0
 	})
 	var kept int
-	env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ?`, newID).Row().Scan(&kept)
+	env.Owner.Raw(`SELECT count(*) FROM identity.flow_results WHERE key = 'recent'`).Row().Scan(&kept)
 	if kept != 1 {
-		t.Error("PruneOutbox deleted a recent row")
+		t.Error("the prune deleted a recent row")
 	}
 
-	// Readiness: Postgres and Redis ok (fatal), Kafka unreachable but non-fatal.
+	// Readiness: Postgres and Redis ok (fatal), Kafka and Temporal unreachable but non-fatal.
 	code, body := get(base + "/health/ready")
 	if code != 200 || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, `"kafka":"failed"`) ||
-		!strings.Contains(body, `"postgres":"ok"`) || !strings.Contains(body, `"redis":"ok"`) {
+		!strings.Contains(body, `"temporal":"failed"`) || !strings.Contains(body, `"postgres":"ok"`) || !strings.Contains(body, `"redis":"ok"`) {
 		t.Errorf("ready = %d %s", code, body)
 	}
-	if code, m := get(base + "/metrics"); code != 200 || !strings.Contains(m, "outbox_backlog") {
-		t.Errorf("internal /metrics = %d, lacks outbox_backlog", code)
+	if code, m := get(base + "/metrics"); code != 200 || !strings.Contains(m, "workflow_started_total") {
+		t.Errorf("internal /metrics = %d, lacks workflow_started_total", code)
 	}
-}
-
-// A component failing is logged and shown degraded and never stops the others:
-// the relay component panics (a publisher that explodes at build time) while the
-// re-seeder and the jobs keep working.
-func TestIdentityWorker_AFailingRelayDoesNotStopTheReseederOrJobs(t *testing.T) {
-	env := testenv.Setup(t)
-	db := env.ServiceDB(t, "identity")
-	uid := uuid.New()
-	if err := db.Exec(`INSERT INTO users (id, email, password_hash, full_name, role, status, token_version)
-		VALUES (?, 'tv2@example.com', 'x', 'TV', 'instructor', 'active', 2)`, uid).Error; err != nil {
-		t.Fatal(err)
-	}
-	oldID := writeEvent(t, db, "identity.user_registered")
-	if err := db.Exec(`UPDATE outbox SET published_at = now() - interval '2 days' WHERE aggregate_id = ?`, oldID).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	base := startWorker(t, env, func(context.Context) (relay.Publisher, func(), error) { panic(errors.New("boom")) })
-
-	eventually(t, "the relay to be reported failed", func() bool {
-		code, body := get(base + "/health/ready")
-		return code == 200 && strings.Contains(body, "component:relay") && strings.Contains(body, "failed")
-	})
-	eventually(t, "the re-seeder to keep working", func() bool {
-		v, err := env.RDB.Get(context.Background(), auth.TokenVersionRedisKey(uid.String())).Int()
-		return err == nil && v == 2
-	})
-	c := asynqx.NewClient(asynqx.RedisClient(env.RDB.Options().Addr, "", 0), asynqx.WithNamespace("identity"))
-	defer c.Close()
-	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: jobs.TypeOutboxPrune, ID: "wiring-prune-2", Queue: asynqx.QueueLow}); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the jobs component to keep working", func() bool {
-		var n int
-		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ?`, oldID).Row().Scan(&n)
-		return n == 0
-	})
 }
 
 // poisonPublisher refuses one event type the way the Kafka codec refuses an
@@ -260,61 +199,62 @@ func (p *poisonPublisher) Publish(ctx context.Context, e relay.DecodedEvent) err
 	return p.recordingPublisher.Publish(ctx, e)
 }
 
-// ADR-0031, closing the identity-relay gap: with MONGO_URI set, a poison
-// identity.outbox row (unencodable, attempts exhausted) is parked in MongoDB
-// failed_events, where audit-api lists and replays it, and only then marked
-// published. A healthy row beside it is published normally.
-func TestIdentityWorker_PoisonOutboxRowIsParkedInFailedEvents(t *testing.T) {
-	env := testenv.Setup(t)
+// ADR-0031, now for the workflow publish step: with MONGO_URI set, a poison
+// identity event (unencodable) is parked in MongoDB failed_events by the worker's
+// real park sink, where audit-api lists and replays it, and the activity then
+// succeeds so the workflow does not loop. A healthy event beside it is published
+// normally.
+func TestIdentityWorker_PoisonEventIsParkedInFailedEvents(t *testing.T) {
 	mongoEnv := testenv.SetupMongo(t)
-	db := env.ServiceDB(t, "identity")
-	t.Setenv("MONGO_URI", mongoEnv.URI)
-	t.Setenv("MONGO_DATABASE", "identity_worker_test")
+	ctx := context.Background()
 
-	poisonID := writeEvent(t, db, "identity.poison_event")
-	goodID := writeEvent(t, db, "identity.user_registered")
-	var outboxID int64
-	if err := env.Owner.Raw(`SELECT id FROM identity.outbox WHERE aggregate_id = ?`, poisonID).Row().Scan(&outboxID); err != nil {
-		t.Fatal(err)
-	}
-	var eventID uuid.UUID
-	if err := env.Owner.Raw(`SELECT event_id FROM identity.outbox WHERE aggregate_id = ?`, poisonID).Row().Scan(&eventID); err != nil {
-		t.Fatal(err)
-	}
+	mc := &mongoConn{cfg: config.MongoConfig{URI: mongoEnv.URI, Database: "identity_worker_test",
+		ConnectTimeout: 5 * time.Second, ServerSelectionTimeout: 5 * time.Second, OpTimeout: 5 * time.Second}}
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() { _ = mc.run(runCtx, slog.Default()) }()
+	eventually(t, "the mongo connection", func() bool { return mc.Ping(ctx) == nil })
 
 	pub := &poisonPublisher{poison: "identity.poison_event"}
-	startWorker(t, env, func(context.Context) (relay.Publisher, func(), error) { return pub, func() {}, nil })
+	acts := &eventflow.Activities{Pub: pub, Sink: newParkSink(mc, nil)}
+	var suite testsuite.WorkflowTestSuite
+	aenv := suite.NewTestActivityEnvironment()
+	aenv.RegisterActivity(acts.PublishEvent)
 
-	// The relay gives up (published_at set) only after the park succeeded.
-	eventually(t, "the poison row to be given up on", func() bool {
-		var n int
-		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ? AND published_at IS NOT NULL AND attempts >= 5`, poisonID).Row().Scan(&n)
-		return n == 1
-	})
-	eventually(t, "the good row to be published", func() bool {
-		var n int
-		env.Owner.Raw(`SELECT count(*) FROM identity.outbox WHERE aggregate_id = ? AND published_at IS NOT NULL`, goodID).Row().Scan(&n)
-		return n == 1
-	})
+	poison := eventflow.EventInput{
+		EventID: uuid.New(), EventType: "identity.poison_event", AggregateType: "user", AggregateID: uuid.New(),
+		SchemaVersion: 1, Payload: []byte(`{"full_name":"W"}`), OccurredAt: time.Now().UTC(), Seq: 41,
+	}
+	good := poison
+	good.EventID, good.EventType, good.Seq = uuid.New(), "identity.user_registered", 42
 
-	ctx := context.Background()
+	if _, err := aenv.ExecuteActivity(acts.PublishEvent, poison); err != nil {
+		t.Fatalf("the poison event must be parked and the activity succeed: %v", err)
+	}
+	if _, err := aenv.ExecuteActivity(acts.PublishEvent, good); err != nil {
+		t.Fatal(err)
+	}
+	if got := pub.types(); len(got) != 1 || got[0] != "identity.user_registered" {
+		t.Errorf("published types = %v, want only the healthy event", got)
+	}
+
 	store, err := mongostore.Open(ctx, mongostore.Config{URI: mongoEnv.URI, Database: "identity_worker_test",
 		ConnectTimeout: 5 * time.Second, ServerSelectionTimeout: 5 * time.Second, OpTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer store.Close(ctx)
-	fe, err := store.GetFailedEvent(ctx, eventID.String(), relay.RelayConsumer)
+	fe, err := store.GetFailedEvent(ctx, poison.EventID.String(), relay.RelayConsumer)
 	if err != nil {
-		t.Fatalf("the poison row was not parked in failed_events: %v", err)
+		t.Fatalf("the poison event was not parked in failed_events: %v", err)
 	}
-	if fe.Consumer != relay.RelayConsumer || fe.EventType != "identity.poison_event" || fe.OutboxID != outboxID ||
-		fe.Attempts < 5 || fe.Status != mongostore.StatusParked || !strings.Contains(fe.Errors[len(fe.Errors)-1].Message, "cannot be encoded") ||
+	if fe.Consumer != relay.RelayConsumer || fe.EventType != "identity.poison_event" || fe.OutboxID != 41 ||
+		fe.Status != mongostore.StatusParked || !strings.Contains(fe.Errors[len(fe.Errors)-1].Message, "cannot be encoded") ||
 		!strings.Contains(string(fe.Payload), "full_name") {
 		t.Errorf("parked record = %+v (payload %s)", fe, fe.Payload)
 	}
-	// The healthy row was not parked.
-	if _, err := store.GetFailedEvent(ctx, goodID.String(), relay.RelayConsumer); err == nil {
-		t.Error("a published row was parked")
+	// The healthy event was not parked.
+	if _, err := store.GetFailedEvent(ctx, good.EventID.String(), relay.RelayConsumer); err == nil {
+		t.Error("a published event was parked")
 	}
 }

@@ -18,9 +18,11 @@ import (
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
@@ -65,6 +67,10 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
 		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
 		{courseflow.ActivityEnroll, a.Enroll},
+		{courseflow.ActivityWithdraw, a.Withdraw},
+		{courseflow.ActivityCompleteLesson, a.CompleteLesson},
+		{courseflow.ActivityArchiveCourse, a.ArchiveCourse},
+		{courseflow.ActivityIssueCertificate, a.IssueCertificate},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}
@@ -131,7 +137,10 @@ func runTemporal(ctx context.Context, logger *slog.Logger, deps *infra.Dependenc
 			return fmt.Errorf("build temporal client: %w", err)
 		}
 		w := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
-		registerPublishFlow(w, activities.NewActivities(newCourseService(deps, cfg, tc)).WithEnrollment(enrollment.NewService(enrollment.NewRepository(deps.DB))), ev)
+		registerPublishFlow(w, activities.NewActivities(newCourseService(deps, cfg, tc)).
+			WithEnrollment(enrollment.NewService(enrollment.NewRepository(deps.DB))).
+			WithProgress(progress.NewService(progress.NewRepository(deps.DB))).
+			WithCertificates(certificate.NewService(certificate.NewRepository(deps.DB))), ev)
 
 		if err := w.Start(); err != nil {
 			tc.Close()

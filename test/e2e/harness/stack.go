@@ -1,17 +1,24 @@
 package harness
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.temporal.io/api/workflowservice/v1"
+	temporalclient "go.temporal.io/sdk/client"
+	"google.golang.org/protobuf/encoding/protojson"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -65,10 +72,14 @@ type Stack struct {
 	// against the shared Temporal never see each other's tasks.
 	courseQueue   string
 	identityQueue string
-	adminEmail    string
-	procs         map[string]*Proc
-	httpPorts     map[string]int
-	metricPorts   map[string]int
+	// tc is the stack's own Temporal client, built on first use.
+	tcOnce      sync.Once
+	tc          temporalclient.Client
+	tcErr       error
+	adminEmail  string
+	procs       map[string]*Proc
+	httpPorts   map[string]int
+	metricPorts map[string]int
 }
 
 // Start brings up a full stack for one scenario and returns when every
@@ -355,43 +366,90 @@ func (s *Stack) MustCount(t testing.TB, query string, args ...any) int64 {
 	return n
 }
 
-// OutboxRow is a row of identity.outbox or course.outbox.
-type OutboxRow struct {
-	Schema      string // "identity" or "course": whose outbox holds it
-	ID          int64
+// EventRow is one event as it reached Kafka: what the system has published so
+// far, read from the topics rather than from any service's tables.
+type EventRow struct {
+	Topic       string
+	Schema      string // "identity" or "course": the service that produced it
+	Seq         int64  // the event_seq the producer took (the ordering header)
 	EventID     string
 	EventType   string
 	AggregateID string
-	Published   bool
+	OccurredAt  time.Time
 }
 
-// OutboxRows lists every event of the system, from both outboxes, oldest
-// first by occurrence. ID is the row's id in its own outbox.
-func (s *Stack) OutboxRows() ([]OutboxRow, error) {
-	var rows []OutboxRow
-	err := s.Env.DB.Raw(`SELECT * FROM (
-		SELECT 'identity' AS schema, id, event_id::text AS event_id, event_type, aggregate_id::text AS aggregate_id, published_at IS NOT NULL AS published, occurred_at FROM identity.outbox
-		UNION ALL
-		SELECT 'course', id, event_id::text, event_type, aggregate_id::text, published_at IS NOT NULL, occurred_at FROM course.outbox
-	) o ORDER BY occurred_at, schema, id`).Scan(&rows).Error
-	return rows, err
+// eventTopics are the four event topics of the system.
+var eventTopics = []string{"identity.events", "course.events", "enrollment.events", "progress.events"}
+
+// EventRows lists every event published so far, oldest first by occurrence. It
+// reads the topics from the start with its own client, so it never disturbs the
+// services under test.
+func (s *Stack) EventRows() ([]EventRow, error) {
+	recs, err := s.ReadTopics(eventTopics...)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]EventRow, 0, len(recs))
+	for _, r := range recs {
+		env, _, err := r.Envelope()
+		if err != nil {
+			return nil, err
+		}
+		schema := "course"
+		if r.Topic == "identity.events" {
+			schema = "identity"
+		}
+		var seq int64
+		fmt.Sscan(r.Headers["outbox_id"], &seq)
+		rows = append(rows, EventRow{
+			Topic: r.Topic, Schema: schema, Seq: seq, EventID: env.GetEventId(), EventType: env.GetEventType(),
+			AggregateID: env.GetAggregateId(), OccurredAt: env.GetOccurredAt().AsTime(),
+		})
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].OccurredAt.Before(rows[j].OccurredAt) })
+	return rows, nil
 }
 
-// OutboxUnpublished counts outbox rows (both services) not yet published.
-func (s *Stack) OutboxUnpublished() (int64, error) {
-	return s.Count(`SELECT (SELECT count(*) FROM identity.outbox WHERE published_at IS NULL) + (SELECT count(*) FROM course.outbox WHERE published_at IS NULL)`)
-}
-
-// WaitOutboxDrained waits until every outbox row is published.
-func (s *Stack) WaitOutboxDrained(t testing.TB, timeout time.Duration) {
+// PublishesPending counts publish workflows still running on this stack's task
+// queues: events a service has committed that Kafka has not acknowledged yet. It
+// replaces the outbox backlog as the "is anything still in flight" signal.
+func (s *Stack) PublishesPending(t testing.TB) (int64, error) {
 	t.Helper()
-	Eventually(t, timeout, "the outboxes to drain", func() error {
-		n, err := s.OutboxUnpublished()
+	tc := s.temporalClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	resp, err := tc.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{
+		Query: fmt.Sprintf("WorkflowType = 'PublishEventWorkflow' AND ExecutionStatus = 'Running' AND TaskQueue IN ('%s', '%s')", s.courseQueue, s.identityQueue),
+	})
+	if err != nil {
+		return 0, err
+	}
+	return resp.GetCount(), nil
+}
+
+// temporalClient is a client on the stack's Temporal, built once.
+func (s *Stack) temporalClient(t testing.TB) temporalclient.Client {
+	t.Helper()
+	s.tcOnce.Do(func() {
+		s.tc, s.tcErr = temporalclient.Dial(temporalclient.Options{HostPort: s.TemporalAddr})
+	})
+	if s.tcErr != nil {
+		t.Fatalf("temporal client: %v", s.tcErr)
+	}
+	return s.tc
+}
+
+// WaitEventsSent waits until no publish workflow is running: every event the
+// services committed has been acknowledged by Kafka.
+func (s *Stack) WaitEventsSent(t testing.TB, timeout time.Duration) {
+	t.Helper()
+	Eventually(t, timeout, "every event to be published to Kafka", func() error {
+		n, err := s.PublishesPending(t)
 		if err != nil {
 			return err
 		}
 		if n != 0 {
-			return Errf("%d outbox rows unpublished", n)
+			return Errf("%d publish workflows still running", n)
 		}
 		return nil
 	})
@@ -413,26 +471,49 @@ func (s *Stack) ProcessedCount(consumer, eventID string) (int64, error) {
 	return s.Count(`SELECT count(*) FROM `+testenv.Qualify(schema, "processed_events")+` WHERE consumer_name = ? AND event_id = ?`, consumer, eventID)
 }
 
-// EventIDFor returns the outbox event id of the (single) event of eventType
-// whose payload contains the JSON key/value, for example
-// EventIDFor("enrollment.student_enrolled", "enrollment_id", id).
+// EventIDFor returns the event id of the (single) event of eventType whose
+// payload has the JSON key/value (proto field names), for example
+// EventIDFor("enrollment.student_enrolled", "enrollment_id", id). It reads the
+// topics, so it only finds events that have been published.
 func (s *Stack) EventIDFor(eventType, key, value string) (string, error) {
-	var id string
-	err := s.Env.DB.Raw(`SELECT event_id FROM (
-		SELECT id, event_id::text AS event_id, event_type, payload FROM identity.outbox
-		UNION ALL SELECT id, event_id::text, event_type, payload FROM course.outbox
-	) o WHERE event_type = ? AND convert_from(payload, 'UTF8')::jsonb ->> ? = ? ORDER BY id LIMIT 1`,
-		eventType, key, value).Row().Scan(&id)
-	return id, err
+	recs, err := s.ReadTopics(eventTopics...)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range recs {
+		env, _, err := r.Envelope()
+		if err != nil {
+			return "", err
+		}
+		if env.GetEventType() != eventType {
+			continue
+		}
+		msg, err := events.OpenPayload(env)
+		if err != nil {
+			return "", err
+		}
+		raw, err := protojson.MarshalOptions{UseProtoNames: true}.Marshal(msg)
+		if err != nil {
+			return "", err
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return "", err
+		}
+		if fmt.Sprint(m[key]) == value {
+			return env.GetEventId(), nil
+		}
+	}
+	return "", fmt.Errorf("no published %s event with %s=%s", eventType, key, value)
 }
 
-// WaitSettled waits until the outboxes are drained and every consumer group
-// has no lag: every event written so far has been published and handled. Take
+// WaitSettled waits until every event the services committed has been published
+// and every consumer group has no lag: every event so far has been handled. Take
 // baselines (analytics counters, mail counts) after it, and assert after it,
 // so a "no change" check cannot pass just because an event is still in flight.
 func (s *Stack) WaitSettled(t testing.TB, timeout time.Duration) {
 	t.Helper()
-	s.WaitOutboxDrained(t, timeout)
+	s.WaitEventsSent(t, timeout)
 	Eventually(t, timeout, "every consumer group to catch up", func() error {
 		for _, g := range ConsumerGroups {
 			lag, err := s.ConsumerLag(g)

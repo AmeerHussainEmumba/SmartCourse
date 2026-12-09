@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // repository.go SearchCourses filters only on archived_at; it never checks
@@ -43,7 +44,7 @@ func TestBugrepro_SearchIndexesUnpublishedCourse_BeforePromote(t *testing.T) {
 		t.Fatal(err)
 	}
 	// the workflow now fails (e.g. WarmCache exhausts its retries) -> MarkPublishFailed
-	if err := svc.MarkPublishFailed(ctx, draft, "warm cache failed", "WarmCache"); err != nil {
+	if err := flowtest.MarkFailed(svc, ctx, draft, "warm cache failed", "WarmCache"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -147,7 +148,7 @@ func TestBugrepro_ConcurrentPromoteAndPublish_EmitsDuplicateCoursePublishedEvent
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = svc.PromoteAndPublish(ctx, courseID, draft, nil, "Double Promote")
+			_ = flowtest.Promote(svc, ctx, courseID, draft, nil, "Double Promote")
 		}()
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -161,7 +162,7 @@ func TestBugrepro_ConcurrentPromoteAndPublish_EmitsDuplicateCoursePublishedEvent
 	hold.Commit()
 	wg.Wait()
 
-	if n := count(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID); n != 1 {
+	if n := len(flowtest.Produced(svc, "course.course_published", courseID)); n != 1 {
 		t.Errorf("%d course.course_published events for ONE promotion", n)
 	}
 }
@@ -180,7 +181,7 @@ func TestBugrepro_PublishAcceptedForArchivedCourse(t *testing.T) {
 		started++
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q").WithRunner(flowtest.Runner(env.DB))
 	courseID, _ := newCourse(t, svc, instr, "publish-archived", "Publish Archived")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if err := svc.ArchiveCourse(ctx, courseID, instr); err != nil {

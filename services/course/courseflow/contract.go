@@ -22,6 +22,18 @@ import (
 const (
 	EnrollWorkflowName = "EnrollWorkflow"
 	ActivityEnroll     = "Enroll"
+
+	WithdrawWorkflowName = "WithdrawWorkflow"
+	ActivityWithdraw     = "Withdraw"
+
+	CompleteLessonWorkflowName = "CompleteLessonWorkflow"
+	ActivityCompleteLesson     = "CompleteLesson"
+
+	ArchiveCourseWorkflowName = "ArchiveCourseWorkflow"
+	ActivityArchiveCourse     = "ArchiveCourse"
+
+	IssueCertificateWorkflowName = "IssueCertificateWorkflow"
+	ActivityIssueCertificate     = "IssueCertificate"
 )
 
 // EnrollInput is what EnrollWorkflow needs: the student and the course.
@@ -40,6 +52,58 @@ type EnrollInput struct {
 // the client sent none.
 func EnrollWorkflowID(studentID, courseID uuid.UUID, requestKey string) string {
 	return "enroll-" + studentID.String() + "-" + courseID.String() + "-" + shortHash(requestKey)
+}
+
+// WithdrawInput is what WithdrawWorkflow needs: who asks and which enrollment.
+type WithdrawInput struct {
+	StudentID    uuid.UUID
+	EnrollmentID uuid.UUID
+}
+
+// WithdrawWorkflowID names one withdraw request (a fresh requestKey per call:
+// withdrawing is idempotent in the database, so a repeat is harmless).
+func WithdrawWorkflowID(enrollmentID uuid.UUID, requestKey string) string {
+	return "withdraw-" + enrollmentID.String() + "-" + shortHash(requestKey)
+}
+
+// CompleteLessonInput is what CompleteLessonWorkflow needs.
+type CompleteLessonInput struct {
+	StudentID    uuid.UUID
+	EnrollmentID uuid.UUID
+	LessonKey    uuid.UUID
+}
+
+// CompleteLessonWorkflowID names one completion request; completing a lesson is
+// idempotent in the database (a repeat changes no row and has no event).
+func CompleteLessonWorkflowID(enrollmentID, lessonKey uuid.UUID, requestKey string) string {
+	return "complete-lesson-" + enrollmentID.String() + "-" + lessonKey.String() + "-" + shortHash(requestKey)
+}
+
+// ArchiveInput is what ArchiveCourseWorkflow needs: the course and the
+// instructor asking (the step checks ownership).
+type ArchiveInput struct {
+	CourseID     uuid.UUID
+	InstructorID uuid.UUID
+}
+
+// ArchiveWorkflowID names one archive request.
+func ArchiveWorkflowID(courseID uuid.UUID, requestKey string) string {
+	return "archive-" + courseID.String() + "-" + shortHash(requestKey)
+}
+
+// IssueCertificateInput is what IssueCertificateWorkflow needs: the completed
+// enrollment and its student, as progress.course_completed carried them.
+type IssueCertificateInput struct {
+	EnrollmentID uuid.UUID
+	StudentID    uuid.UUID
+}
+
+// IssueCertificateWorkflowID is derived from the id of the course_completed event
+// that triggers it, so a redelivered event starts nothing new: the certificate
+// issuer's Kafka consumer starts it, and starting an id already running attaches
+// to it.
+func IssueCertificateWorkflowID(completedEventID uuid.UUID) string {
+	return "certificate-" + completedEventID.String()
 }
 
 func shortHash(s string) string {

@@ -28,6 +28,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 )
 
@@ -84,9 +85,9 @@ func newWorld(t *testing.T) *world {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	w := &world{t: t, env: env}
-	w.svc = course.NewService(course.NewRepository(env.DB), env.RDB, fakeTemporal{}, "q").WithAssetStore(stubAssetStore{})
-	w.esvc = enrollment.NewService(enrollment.NewRepository(env.DB))
-	w.psvc = progress.NewService(progress.NewRepository(env.DB))
+	w.svc = course.NewService(course.NewRepository(env.DB), env.RDB, fakeTemporal{}, "q").WithAssetStore(stubAssetStore{}).WithRunner(flowtest.Runner(env.DB))
+	w.esvc = enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
+	w.psvc = progress.NewService(progress.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
@@ -215,12 +216,12 @@ func (w *world) publish(courseID uuid.UUID, owner int) {
 	must(err)
 	must(w.svc.IndexSearch(ctx, o))
 	must(w.svc.WarmCache(ctx, o))
-	must(w.svc.PromoteAndPublish(ctx, courseID, draft, old, o.Title))
+	must(flowtest.Promote(w.svc, ctx, courseID, draft, old, o.Title))
 }
 
 func (w *world) enroll(student int, courseID uuid.UUID) uuid.UUID {
 	w.t.Helper()
-	e, err := w.esvc.Enroll(context.Background(), w.actors[student].id, courseID)
+	e, err := w.esvc.Enroll(context.Background(), uuid.NewString(), w.actors[student].id, courseID)
 	if err != nil {
 		w.t.Fatalf("Enroll: %v", err)
 	}

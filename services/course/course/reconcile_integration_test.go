@@ -16,8 +16,11 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // Tests for ReconcileStalePublishes (ADR-0028's lease, reconciled against
@@ -25,17 +28,61 @@ import (
 // to publish_failed; a running one is left alone; and the release can never
 // overwrite a legitimate result.
 
-// reconcileFake answers ExecuteWorkflow (always starts) and
-// DescribeWorkflowExecution from a per-workflow-ID script.
+// reconcileFake answers ExecuteWorkflow and DescribeWorkflowExecution from a
+// per-workflow-ID script. ExecuteWorkflow of the release workflow runs its database
+// step in process (svc.ReleaseStalePublish, as the activity does) and returns its
+// result; every other workflow just starts. The event the release produces is kept
+// in events.
 type reconcileFake struct {
 	temporalclient.Client
 	mu        sync.Mutex
 	describes []string
 	describe  func(workflowID string) (enumspb.WorkflowExecutionStatus, error)
+	svc       *course.Service
+	events    []eventflow.EventInput
+	starts    []string // workflow ids of the release workflows started
 }
 
-func (f *reconcileFake) ExecuteWorkflow(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
-	return &fakeWorkflowRun{id: o.ID}, nil
+// newReconcileSvc is a course service on fake, which it also gives the service the
+// release workflow's step runs on.
+func newReconcileSvc(env *testenv.Env, fake *reconcileFake) *course.Service {
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	fake.svc = svc
+	return svc
+}
+
+func (f *reconcileFake) ExecuteWorkflow(ctx context.Context, o temporalclient.StartWorkflowOptions, wf any, args ...any) (temporalclient.WorkflowRun, error) {
+	if name, _ := wf.(string); name != publishflow.ReleaseStaleWorkflowName {
+		return &fakeWorkflowRun{id: o.ID}, nil
+	}
+	in := args[0].(publishflow.ReleaseStaleInput)
+	f.mu.Lock()
+	f.starts = append(f.starts, o.ID)
+	f.mu.Unlock()
+	ev, err := f.svc.ReleaseStalePublish(ctx, eventflow.NewFlow(),
+		course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
+	if err != nil {
+		return nil, err
+	}
+	if ev != nil {
+		f.mu.Lock()
+		f.events = append(f.events, *ev)
+		f.mu.Unlock()
+	}
+	return &releaseRun{id: o.ID, res: publishflow.ReleaseStaleResult{Released: ev != nil}}, nil
+}
+
+// releaseRun is the finished run of a release workflow.
+type releaseRun struct {
+	fakeWorkflowRun
+	id  string
+	res publishflow.ReleaseStaleResult
+}
+
+func (r *releaseRun) GetID() string { return r.id }
+func (r *releaseRun) Get(_ context.Context, out any) error {
+	*(out.(*publishflow.ReleaseStaleResult)) = r.res
+	return nil
 }
 
 func (f *reconcileFake) DescribeWorkflowExecution(_ context.Context, workflowID, _ string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
@@ -100,7 +147,7 @@ func TestReconcile_StateMatrix(t *testing.T) {
 			env.DB = env.ServiceDB(t, "course")
 			instr := seedInstructor(t, env)
 			fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) { return tc.status, tc.err }}
-			svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+			svc := newReconcileSvc(env, fake)
 			_, vid := publishingVersion(t, env, svc, instr, "rec-"+tc.name[:3])
 
 			res, err := svc.ReconcileStalePublishes(context.Background())
@@ -134,7 +181,7 @@ func TestReconcile_FreshClaimNotTouched(t *testing.T) {
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	courseID, vid := newCourse(t, svc, instr, "rec-fresh", "Fresh")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if _, err := svc.Publish(context.Background(), courseID, instr); err != nil {
@@ -161,7 +208,7 @@ func TestReconcile_OnlyPublishingVersions(t *testing.T) {
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	_, draftID := newCourse(t, svc, instr, "rec-draft", "Draft")
 	_, readyID := newCourse(t, svc, instr, "rec-ready", "Ready")
 	if err := env.DB.Exec(`UPDATE course_versions SET state = 'ready' WHERE id = ?`, readyID).Error; err != nil {
@@ -189,7 +236,7 @@ func TestReconcile_ReleasesAndRepublishSucceedsWithoutLeaseWait(t *testing.T) {
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	courseID, vid := publishingVersion(t, env, svc, instr, "rec-republish")
 	// Make the claim only 2 minutes old: well inside the 15-minute lease.
 	if err := env.DB.Exec(`UPDATE course_versions SET publish_started_at = now() - interval '2 minutes' WHERE id = ?`, vid).Error; err != nil {
@@ -224,7 +271,7 @@ func TestReconcile_LegacyRowWithoutTimestampOrWorkflowID(t *testing.T) {
 		t.Fatal("must not describe an empty workflow ID")
 		return 0, nil
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	_, vid := newCourse(t, svc, instr, "rec-legacy", "Legacy")
 	if err := env.DB.Exec(`UPDATE course_versions SET state='publishing', workflow_id=NULL, publish_started_at=NULL WHERE id = ?`, vid).Error; err != nil {
 		t.Fatal(err)
@@ -250,12 +297,12 @@ func TestReconcile_CompletionBetweenReadAndRelease_NotOverwritten(t *testing.T) 
 	var courseID, vid uuid.UUID
 	fake := &reconcileFake{}
 	fake.describe = func(string) (enumspb.WorkflowExecutionStatus, error) {
-		if err := svc.PromoteAndPublish(context.Background(), courseID, vid, nil, "Race"); err != nil {
+		if err := flowtest.Promote(svc, context.Background(), courseID, vid, nil, "Race"); err != nil {
 			t.Errorf("promote: %v", err)
 		}
 		return enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil
 	}
-	svc = course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc = newReconcileSvc(env, fake)
 	courseID, vid = publishingVersion(t, env, svc, instr, "rec-race1")
 
 	res, err := svc.ReconcileStalePublishes(context.Background())
@@ -282,7 +329,7 @@ func TestReconcile_ConcurrentWithCompletion(t *testing.T) {
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil
 	}}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	for i := 0; i < 15; i++ {
 		courseID, vid := publishingVersion(t, env, svc, instr, fmt.Sprintf("rec-conc-%d", i))
 		var wg sync.WaitGroup
@@ -292,7 +339,7 @@ func TestReconcile_ConcurrentWithCompletion(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			promoteErr = svc.PromoteAndPublish(context.Background(), courseID, vid, nil, "T")
+			promoteErr = flowtest.Promote(svc, context.Background(), courseID, vid, nil, "T")
 		}()
 		go func() {
 			defer wg.Done()

@@ -32,9 +32,9 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx
 
 // UpsertInstructorMirror records (or updates) one user's display name,
 // fed by identity.user_registered and identity.user_profile_updated
-// (handlers.go). eventID (the outbox row's own id,
-// relay.DecodedEvent.OutboxID) guards against the relay's worker pool
-// processing those two events out of order for the same user — same
+// (handlers.go). eventID (the event's ordering number from the writer's event_seq,
+// relay.DecodedEvent.OutboxID) guards against those two events
+// being processed out of order for the same user — same
 // mechanism and same reason as analytics.UpsertUserRoleMirror.
 func UpsertInstructorMirror(ctx context.Context, tx *gorm.DB, userID uuid.UUID, fullName string, eventID int64) error {
 	return tx.WithContext(ctx).Exec(`
@@ -121,7 +121,7 @@ func (r *Repository) SetDraftVersion(ctx context.Context, courseID, versionID uu
 // draft_version_id. It does NOT open its own transaction (unlike this
 // file's other multi-step operations): it's called via r.WithTx from
 // Service.PromoteAndPublish, in the same transaction as the
-// course.course_published outbox write, so promotion and the event that
+// course.course_published event's description (its ordering number and payload), so promotion and the event that
 // announces it either both happen or neither does (M1 ran these as two
 // separate transactions — a gap closed when this became a Temporal
 // activity, which must be atomic to retry safely; see ADR-0025).

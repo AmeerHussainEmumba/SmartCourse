@@ -22,13 +22,16 @@ package course_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // seedInstructor seeds course.instructor_mirror (what ListCatalogue joins
@@ -49,7 +52,18 @@ func seedInstructor(t *testing.T, env *testenv.Env) uuid.UUID {
 // runPublishPipeline). A nil client would panic if Publish were called on
 // it; it's never called.
 func newTestService(env *testenv.Env) *course.Service {
-	return course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
+	r := flowtest.Runner(env.DB)
+	testRunners.Store(env.DB, r)
+	return course.NewService(course.NewRepository(env.DB), env.RDB, nil, "").WithRunner(r)
+}
+
+// testRunners holds the in-process flow runner of each service newTestService
+// built, so a test can read back the events its flows produced.
+var testRunners sync.Map
+
+func runnerOf(env *testenv.Env) *eventflowtest.Inline {
+	r, _ := testRunners.Load(env.DB)
+	return r.(*eventflowtest.Inline)
 }
 
 // runPublishPipeline drives the course currently drafted under courseID
@@ -94,7 +108,7 @@ func runPublishPipeline(t *testing.T, svc *course.Service, courseID, instructorI
 		t.Fatalf("WarmCache: %v", err)
 	}
 	title := outline.Title
-	if err := svc.PromoteAndPublish(ctx, courseID, draftID, oldID, title); err != nil {
+	if err := flowtest.Promote(svc, ctx, courseID, draftID, oldID, title); err != nil {
 		t.Fatalf("PromoteAndPublish: %v", err)
 	}
 
@@ -414,15 +428,18 @@ func TestArchiveCourse_HidesFromCatalogueAndDetail_RejectsNonOwner(t *testing.T)
 		t.Fatalf("ArchiveCourse: %v", err)
 	}
 
-	// course.course_archived must land in the outbox in the same
-	// transaction as archived_at — this is the only channel
-	// enrollment.Handlers' handleCourseArchived has to react and withdraw
-	// active students (RFC §4.4: no direct cross-module call exists).
-	var archivedEventCount int64
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.course_archived' AND aggregate_id = ?`, courseID).
-		Row().Scan(&archivedEventCount)
+	// course.course_archived must be produced by the same transaction as
+	// archived_at — this is the only channel enrollment.Handlers'
+	// handleCourseArchived has to react and withdraw active students (RFC §4.4: no
+	// direct cross-module call exists). The rejected non-owner produced none.
+	var archivedEventCount int
+	for _, e := range runnerOf(env).Events() {
+		if e.EventType == "course.course_archived" && e.AggregateID == courseID {
+			archivedEventCount++
+		}
+	}
 	if archivedEventCount != 1 {
-		t.Fatalf("expected exactly 1 course.course_archived outbox event, got %d", archivedEventCount)
+		t.Fatalf("expected exactly 1 course.course_archived event, got %d", archivedEventCount)
 	}
 
 	catalogue, err := svc.ListCatalogue(ctx, 20, "", "", "", "")
