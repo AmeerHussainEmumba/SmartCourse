@@ -6,6 +6,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
@@ -96,7 +97,7 @@ func wire(p *runtime.Process) error {
 	ts := &temporalState{}
 	p.Ready("temporal", ts.check, runtime.NonFatal())
 	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, logger, deps, cfg, ts)
+		return runTemporal(ctx, logger, deps, cfg, ts, &eventflow.Activities{Pub: pub, Sink: sink, Metrics: obs.Metrics, Logger: logger})
 	}, runtime.Critical())
 	return nil
 }

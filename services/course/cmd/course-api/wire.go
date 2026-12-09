@@ -14,6 +14,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
@@ -116,6 +117,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
+	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue}
 	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.CourseTaskQueue)
 	// Object storage backs POST /assets/upload-url. If it cannot be built
 	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
@@ -126,7 +128,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	}
 	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 
-	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB))
+	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner)
 	enrollment.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
 
 	progressSvc := progress.NewService(progress.NewRepository(deps.DB))

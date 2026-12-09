@@ -4,6 +4,7 @@ package enrollment
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -12,7 +13,9 @@ import (
 	"gorm.io/gorm"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
 var (
@@ -25,43 +28,77 @@ var (
 )
 
 type Service struct {
-	repo *Repository
+	repo   *Repository
+	runner eventflow.Runner
 }
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
-// Enroll is RFC §8.1's transaction, verbatim. Step 4 — locking the course
-// row before reading enrollment_count — is the correctness linchpin
-// (ADR-0012): without it, two students racing for the last seat both read
-// count=49 against a limit of 50, both pass the check, and the limit is
-// silently violated. TestEnroll_SeatLimit_NeverExceededUnderConcurrency in
-// service_integration_test.go is the test that would catch a regression
-// here — a regression that no sequential/functional test can catch.
-func (s *Service) Enroll(ctx context.Context, studentID, courseID uuid.UUID) (*Enrollment, error) {
-	var result *Enrollment
+// WithRunner sets how Enroll starts its workflow (eventflow.TemporalRunner in the
+// binaries). Returns s for chaining.
+func (s *Service) WithRunner(r eventflow.Runner) *Service {
+	s.runner = r
+	return s
+}
 
-	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+// Enroll enrolls studentID in courseID by running EnrollWorkflow and waiting for
+// its database step: the answer is the enrollment, or the same rejection the
+// transaction always returned ("course full", "already enrolled", ...). The
+// event is published by the workflow afterwards, so a Kafka outage never slows or
+// fails a request. requestKey (the Idempotency-Key, or a fresh uuid) makes a
+// retried request attach to the run in flight; see courseflow.EnrollWorkflowID.
+func (s *Service) Enroll(ctx context.Context, requestKey string, studentID, courseID uuid.UUID) (*Enrollment, error) {
+	raw, err := s.runner.Run(ctx, courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(studentID, courseID, requestKey),
+		courseflow.EnrollInput{StudentID: studentID, CourseID: courseID})
+	if err != nil {
+		return nil, err
+	}
+	var e Enrollment
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return nil, apperrors.ErrInternal.Wrap(err)
+	}
+	return &e, nil
+}
+
+// enrolled is what the enrollment step stores and returns.
+type enrolled struct {
+	Enrollment *Enrollment
+	Event      *eventflow.EventInput
+}
+
+// DoEnroll is the database step of EnrollWorkflow: RFC §8.1's transaction,
+// verbatim, in one eventflow.Run so Temporal retrying the activity gets its own
+// committed result back. Step 4 — locking the course row before reading
+// enrollment_count — is the correctness linchpin (ADR-0012): without it, two
+// students racing for the last seat both read count=49 against a limit of 50,
+// both pass the check, and the limit is silently violated.
+// TestEnroll_SeatLimit_NeverExceededUnderConcurrency is the test that would
+// catch a regression here — a regression that no sequential/functional test can
+// catch. It returns the enrollment and student_enrolled for the workflow to
+// publish.
+func (s *Service) DoEnroll(ctx context.Context, f eventflow.Flow, studentID, courseID uuid.UUID) (*Enrollment, *eventflow.EventInput, error) {
+	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (enrolled, error) {
 		course, err := lockCourseForEnrollment(ctx, tx, courseID)
 		if errors.Is(err, ErrCourseNotFound) {
-			return errCourseNotFound
+			return enrolled{}, errCourseNotFound
 		}
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 
 		if course.PublishedVersionID == nil || course.ArchivedAt != nil {
-			return errCourseNotPublished
+			return enrolled{}, errCourseNotPublished
 		}
 		if course.EnrollmentLimit != nil && course.EnrollmentCount >= *course.EnrollmentLimit {
-			return errCourseFull
+			return enrolled{}, errCourseFull
 		}
 
 		ok, err := prerequisitesSatisfied(ctx, tx, studentID, courseID)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 		if !ok {
-			return errPrerequisiteNotMet
+			return enrolled{}, errPrerequisiteNotMet
 		}
 
 		// EnrolledAt is set explicitly rather than left to the column's
@@ -76,40 +113,35 @@ func (s *Service) Enroll(ctx context.Context, studentID, courseID uuid.UUID) (*E
 		}
 		if err := s.repo.CreateEnrollment(ctx, tx, e); err != nil {
 			if isUniqueViolation(err) {
-				return errAlreadyEnrolled
+				return enrolled{}, errAlreadyEnrolled
 			}
-			return apperrors.ErrInternal.Wrap(err)
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 
 		if err := initializeProgress(ctx, tx, e.ID, *course.PublishedVersionID); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 
 		if err := incrementEnrollmentCount(ctx, tx, courseID, 1); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 
-		if err := outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "course", // keyed by course_id (ADR-0007): all enrollment activity for one course stays ordered on one partition
-			AggregateID:   courseID,
-			EventType:     "enrollment.student_enrolled",
-			SchemaVersion: 1,
-			// enrolled_at lets analytics.enrollment_mirror carry its own
-			// enrolled_at without querying course.enrollments for it
-			// (ADR-0024 — analytics never reads another service's
-			// tables).
-			Payload: map[string]any{"enrollment_id": e.ID, "student_id": studentID, "course_id": courseID, "enrolled_at": e.EnrolledAt},
-		}); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+		// Keyed by course_id (ADR-0007): all enrollment activity for one course
+		// stays ordered on one partition. enrolled_at lets
+		// analytics.enrollment_mirror carry its own enrolled_at without querying
+		// course.enrollments for it (ADR-0024 — analytics never reads another
+		// service's tables).
+		ev, err := f.Event(ctx, tx, "enrollment.student_enrolled", "course", courseID,
+			map[string]any{"enrollment_id": e.ID, "student_id": studentID, "course_id": courseID, "enrolled_at": e.EnrolledAt}, nil)
+		if err != nil {
+			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
-
-		result = e
-		return nil
+		return enrolled{Enrollment: e, Event: &ev}, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return result, nil
+	return out.Enrollment, out.Event, nil
 }
 
 // Withdraw locks the course row FIRST, exactly like Enroll — RFC §8.5's

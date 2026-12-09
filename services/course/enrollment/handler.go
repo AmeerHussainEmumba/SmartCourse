@@ -39,12 +39,21 @@ func (h *Handler) enroll(c *gin.Context) {
 		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
 		return
 	}
-	e, err := h.svc.Enroll(c.Request.Context(), id.UserID, courseID)
+	e, err := h.svc.Enroll(c.Request.Context(), requestKey(c), id.UserID, courseID)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
 	c.JSON(http.StatusCreated, toEnrollmentResponse(e))
+}
+
+// requestKey identifies this request for the enrollment workflow: the client's
+// Idempotency-Key, so a retry attaches to the run in flight, or a fresh uuid.
+func requestKey(c *gin.Context) string {
+	if k := c.GetHeader("Idempotency-Key"); k != "" {
+		return k
+	}
+	return uuid.NewString()
 }
 
 func (h *Handler) withdraw(c *gin.Context) {

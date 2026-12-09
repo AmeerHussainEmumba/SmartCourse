@@ -7,7 +7,10 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
@@ -21,10 +24,18 @@ import (
 // not know this package exists, since the dependency can only run one way
 // — see publishflow.WorkflowName's doc comment).
 type Activities struct {
-	svc *course.Service
+	svc        *course.Service
+	enrollment *enrollment.Service
 }
 
 func NewActivities(svc *course.Service) *Activities { return &Activities{svc: svc} }
+
+// WithEnrollment adds the enrollment service the enrollment flows use. Returns a
+// for chaining.
+func (a *Activities) WithEnrollment(s *enrollment.Service) *Activities {
+	a.enrollment = s
+	return a
+}
 
 // failure is how every publish activity reports an error (S-08). The full
 // error goes to the server log; what Temporal carries to failPublish, and
@@ -71,13 +82,33 @@ func (a *Activities) WarmCache(ctx context.Context, outline publishflow.PublishO
 	return failure(ctx, "WarmCache", a.svc.WarmCache(ctx, &outline))
 }
 
-func (a *Activities) PromoteAndPublish(ctx context.Context, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) error {
-	return failure(ctx, "PromoteAndPublish", a.svc.PromoteAndPublish(ctx, courseID, versionID, oldVersionID, title))
+// PromoteAndPublish and MarkPublishFailed return the event to publish (nil when
+// the call made no change): the database step and the event's description are
+// one transaction (eventflow.Run), and the workflow publishes it next.
+func (a *Activities) PromoteAndPublish(ctx context.Context, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) (*eventflow.EventInput, error) {
+	ev, err := a.svc.PromoteAndPublish(ctx, eventflow.FlowOf(ctx), courseID, versionID, oldVersionID, title)
+	return ev, failure(ctx, "PromoteAndPublish", err)
 }
 
 // MarkPublishFailed takes the failed activity's name as its last argument for
 // course.publish_failed. Workflows already running when this was added were
 // scheduled with two arguments; see the README's deployment note.
-func (a *Activities) MarkPublishFailed(ctx context.Context, versionID uuid.UUID, reason, failedActivity string) error {
-	return a.svc.MarkPublishFailed(ctx, versionID, reason, failedActivity)
+func (a *Activities) MarkPublishFailed(ctx context.Context, versionID uuid.UUID, reason, failedActivity string) (*eventflow.EventInput, error) {
+	return a.svc.MarkPublishFailed(ctx, eventflow.FlowOf(ctx), versionID, reason, failedActivity)
+}
+
+// ReleaseStalePublish is the database step of the release workflow the
+// stale-publish reconciler starts.
+func (a *Activities) ReleaseStalePublish(ctx context.Context, in publishflow.ReleaseStaleInput) (*eventflow.EventInput, error) {
+	return a.svc.ReleaseStalePublish(ctx, eventflow.FlowOf(ctx), course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
+}
+
+// Enroll is the database step of courseflow.EnrollWorkflow. A rejection ("course
+// full", "already enrolled") ends the workflow without retry (eventflow.Fail).
+func (a *Activities) Enroll(ctx context.Context, in courseflow.EnrollInput) (eventflow.Outcome, error) {
+	e, ev, err := a.enrollment.DoEnroll(ctx, eventflow.FlowOf(ctx), in.StudentID, in.CourseID)
+	if err != nil {
+		return eventflow.Outcome{}, eventflow.Fail(err)
+	}
+	return eventflow.NewOutcome(e, ev)
 }
