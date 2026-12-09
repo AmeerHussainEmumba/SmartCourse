@@ -26,7 +26,7 @@ func TestLoadWith_NoRequirements_NeedsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWith(none) with no required vars: %v", err)
 	}
-	if cfg.Temporal.HostPort != "localhost:7233" || cfg.Temporal.TaskQueue != "course-publish" {
+	if cfg.Temporal.HostPort != "localhost:7233" || cfg.Temporal.CourseTaskQueue != "course-flows" {
 		t.Errorf("temporal config = %+v", cfg.Temporal)
 	}
 	if cfg.Telemetry.MetricsAddr != ":9100" {

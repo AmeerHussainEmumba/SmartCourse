@@ -68,7 +68,7 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 // an asset (fail closed), so a MinIO misconfiguration is logged loudly here but
 // never takes the relay down.
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.TaskQueue)
+	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.CourseTaskQueue)
 	if store, err := assets.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; publishes whose lessons reference assets will fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -100,7 +100,7 @@ func (s *temporalState) check(ctx context.Context) error {
 
 // runTemporal runs the Temporal worker until ctx is cancelled: the publish
 // workflow (publishflow) and every activity it calls, both on
-// cfg.Temporal.TaskQueue. It builds a fresh client
+// cfg.Temporal.CourseTaskQueue. It builds a fresh client
 // and worker on every attempt and retries with capped exponential backoff
 // rather than giving up after one failure: Start can fail not only on local
 // misconfiguration but on Temporal being reachable yet its namespace not
@@ -122,7 +122,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, deps *infra.Dependenc
 		if err != nil {
 			return fmt.Errorf("build temporal client: %w", err)
 		}
-		w := temporalworker.New(tc, cfg.Temporal.TaskQueue, temporalworker.Options{})
+		w := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerPublishFlow(w, activities.NewActivities(newCourseService(deps, cfg, tc)))
 
 		if err := w.Start(); err != nil {
@@ -139,7 +139,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, deps *infra.Dependenc
 			continue
 		}
 		ts.set(tc)
-		logger.Info("temporal worker started", slog.String("task_queue", cfg.Temporal.TaskQueue))
+		logger.Info("temporal worker started", slog.String("task_queue", cfg.Temporal.CourseTaskQueue))
 		<-ctx.Done()
 		w.Stop()
 		ts.set(nil)

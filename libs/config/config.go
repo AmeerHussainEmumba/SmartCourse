@@ -99,11 +99,21 @@ type MinIOConfig struct {
 type TemporalConfig struct {
 	HostPort  string
 	Namespace string
-	// TaskQueue is TEMPORAL_TASK_QUEUE (default "course-publish"): the one queue
-	// the publish workflow is started on and that course-worker polls for the
-	// workflow and its activities. The default equals
+	// CourseTaskQueue is TEMPORAL_COURSE_TASK_QUEUE (default "course-flows"): the
+	// one queue of the course service's workflows (publish, enrollment, progress,
+	// archive, certificates). course-api starts them on it and course-worker polls
+	// it for the workflows and their activities. The default equals
 	// services/course/publishflow.TaskQueue.
-	TaskQueue string
+	CourseTaskQueue string
+	// IdentityTaskQueue is TEMPORAL_IDENTITY_TASK_QUEUE (default "identity-flows"):
+	// the same for the identity service's workflows (registration, role change,
+	// profile update), started by identity-api and run by identity-worker.
+	IdentityTaskQueue string
+	// MaxConcurrentActivities is TEMPORAL_MAX_CONCURRENT_ACTIVITIES (default 32):
+	// how many activities one worker process runs at once. It bounds the load a
+	// burst of retries (Kafka coming back after an outage) puts on Postgres and
+	// Kafka, and should stay below POSTGRES_MAX_OPEN_CONNS.
+	MaxConcurrentActivities int
 }
 
 type JWTConfig struct {
@@ -313,9 +323,11 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublicEndpoint:  os.Getenv("MINIO_PUBLIC_ENDPOINT"),
 		},
 		Temporal: TemporalConfig{
-			HostPort:  envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
-			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
-			TaskQueue: envOr("TEMPORAL_TASK_QUEUE", "course-publish"),
+			HostPort:                envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
+			Namespace:               envOr("TEMPORAL_NAMESPACE", "default"),
+			CourseTaskQueue:         envOr("TEMPORAL_COURSE_TASK_QUEUE", "course-flows"),
+			IdentityTaskQueue:       envOr("TEMPORAL_IDENTITY_TASK_QUEUE", "identity-flows"),
+			MaxConcurrentActivities: optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 32),
 		},
 		JWT: JWTConfig{
 			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
@@ -391,6 +403,10 @@ func LoadWith(need Requirements) (*Config, error) {
 		if reason := weakSigningKey(cfg.JWT.SigningKey); reason != "" {
 			errs = append(errs, "JWT_SIGNING_KEY is not acceptable outside APP_ENV=development: "+reason)
 		}
+	}
+
+	if cfg.Temporal.MaxConcurrentActivities < 1 {
+		errs = append(errs, "TEMPORAL_MAX_CONCURRENT_ACTIVITIES must be at least 1")
 	}
 
 	if len(errs) > 0 {

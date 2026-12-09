@@ -161,7 +161,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,
 		},
 		// An unreachable Temporal: the activities worker keeps retrying, the rest runs.
-		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", TaskQueue: "course-publish"},
+		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows"},
 		Telemetry: config.TelemetryConfig{MetricsAddr: internal, MetricsEnabled: true, SampleRatio: 1},
 	}
 	if mongoURI != "" {

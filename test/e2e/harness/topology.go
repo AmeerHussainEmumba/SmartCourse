@@ -147,7 +147,7 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = append(env, "SMTP_HOST="+host, "SMTP_PORT="+port)
 	}
 	if sp.temporal {
-		env = append(env, "TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_TASK_QUEUE="+s.taskQueue)
+		env = append(env, "TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue)
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

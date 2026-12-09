@@ -116,7 +116,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.TaskQueue)
+	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.CourseTaskQueue)
 	// Object storage backs POST /assets/upload-url. If it cannot be built
 	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
 	if store, err := assets.New(cfg.MinIO); err != nil {

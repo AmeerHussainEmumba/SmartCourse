@@ -8,6 +8,7 @@ use (
 	./libs/db
 	./libs/eventbus
 	./libs/errors
+	./libs/eventflow
 	./libs/events
 	./libs/httpx
 	./libs/idempotency

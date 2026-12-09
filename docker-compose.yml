@@ -71,7 +71,9 @@ x-env-mongo: &env-mongo
 x-env-temporal: &env-temporal
   TEMPORAL_HOST_PORT: temporal:7233
   TEMPORAL_NAMESPACE: default
-  TEMPORAL_TASK_QUEUE: course-publish
+  TEMPORAL_COURSE_TASK_QUEUE: course-flows
+  TEMPORAL_IDENTITY_TASK_QUEUE: identity-flows
+  TEMPORAL_MAX_CONCURRENT_ACTIVITIES: "32"
 
 # Readiness probe: the internal listener's /health/ready answers 200 when the
 # binary's fatal dependencies are up (200 "degraded" when only an optional one,
@@ -396,7 +398,7 @@ services:
 
   # course-worker: the course relay, consumers (instructor mirror, enrollment
   # archival, certificate issuer), jobs, and the Temporal worker that runs the
-  # publish workflow and its activities on TEMPORAL_TASK_QUEUE (publishing itself
+  # publish workflow and its activities on TEMPORAL_COURSE_TASK_QUEUE (publishing itself
   # needs the `workflow` profile).
   course-worker:
     build:

@@ -1,0 +1,54 @@
+package eventflow
+
+import (
+	"time"
+
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/workflow"
+)
+
+// PublishRetry is the retry policy of the publish activity: no attempt limit,
+// because a broker outage has no known end and the event must survive it, with a
+// delay that starts at one second, doubles and stops growing at 30 seconds
+// (the relay's own ceiling), so the backlog drains within about 30 seconds of
+// Kafka coming back. Temporal records no history event per failed attempt, so
+// a long outage does not grow the workflow's history.
+var PublishRetry = &temporal.RetryPolicy{
+	InitialInterval:        time.Second,
+	BackoffCoefficient:     2,
+	MaximumInterval:        30 * time.Second,
+	MaximumAttempts:        0,
+	NonRetryableErrorTypes: []string{FailureType},
+}
+
+// publishOptions are the activity options of one publish attempt: a produce
+// timeout that fails a hung connection fast so the next attempt can start.
+func publishOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{StartToCloseTimeout: 15 * time.Second, RetryPolicy: PublishRetry}
+}
+
+// PublishEventWorkflow publishes one event and nothing else. It is what HandOff
+// starts; a workflow that is already asynchronous can call Publish directly.
+func PublishEventWorkflow(ctx workflow.Context, in EventInput) error {
+	return Publish(ctx, in)
+}
+
+// Publish runs the publish activity with the unlimited retry policy.
+func Publish(ctx workflow.Context, in EventInput) error {
+	return workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, publishOptions()), ActivityPublishEvent, in).Get(ctx, nil)
+}
+
+// HandOff gives in to a detached PublishEventWorkflow and returns once Temporal
+// has started it. The child outlives the calling workflow (parent close policy
+// abandon), so the caller can finish, and a request that is waiting on it can
+// answer, while the publish is still retrying. The child's id is the event id,
+// so the same event is never handed off twice.
+func HandOff(ctx workflow.Context, in EventInput) error {
+	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID:        "event-" + in.EventID.String(),
+		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+	})
+	f := workflow.ExecuteChildWorkflow(cctx, PublishEventWorkflowName, in)
+	return f.GetChildWorkflowExecution().Get(ctx, nil)
+}

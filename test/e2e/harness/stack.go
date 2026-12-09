@@ -63,11 +63,12 @@ type Stack struct {
 	jwtKey     string
 	// The Temporal queue is per stack, so scenarios running one after another
 	// against the shared Temporal never see each other's tasks.
-	taskQueue   string
-	adminEmail  string
-	procs       map[string]*Proc
-	httpPorts   map[string]int
-	metricPorts map[string]int
+	courseQueue   string
+	identityQueue string
+	adminEmail    string
+	procs         map[string]*Proc
+	httpPorts     map[string]int
+	metricPorts   map[string]int
 }
 
 // Start brings up a full stack for one scenario and returns when every
@@ -106,7 +107,7 @@ func Start(t *testing.T, opts Options) *Stack {
 	s.redisAddr = s.Env.RDB.Options().Addr
 	s.jwtKey = "e2e-signing-key-" + strings.ReplaceAll(uuid.NewString(), "-", "") // 48 bytes
 	suffix := uuid.NewString()[:8]
-	s.taskQueue = "e2e-publish-" + suffix
+	s.courseQueue, s.identityQueue = "e2e-course-"+suffix, "e2e-identity-"+suffix
 
 	for _, name := range Binaries {
 		s.metricPorts[name] = mustPort(t)

@@ -16,9 +16,9 @@ import "github.com/google/uuid"
 const WorkflowName = "PublishCourseWorkflow"
 
 // TaskQueue is the one task queue of the publish flow: the workflow and every
-// activity run on it, served by course-worker. TEMPORAL_TASK_QUEUE (libs/config)
+// activity run on it, served by course-worker. TEMPORAL_COURSE_TASK_QUEUE (libs/config)
 // overrides it per deployment.
-const TaskQueue = "course-publish"
+const TaskQueue = "course-flows"
 
 // The activity names, as registered by the activity worker and as the workflow
 // calls them. They equal the method names of the activity implementation, so a

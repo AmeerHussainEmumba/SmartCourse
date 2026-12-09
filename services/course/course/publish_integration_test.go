@@ -71,7 +71,7 @@ func TestPublish_CallsExecuteWorkflowAndPersistsState(t *testing.T) {
 			return &fakeWorkflowRun{id: options.ID}, nil
 		},
 	}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-publish")
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-flows")
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, course.CreateCourseRequest{Title: "Publish Me", Slug: "publish-me"})
 	if err != nil {
@@ -100,8 +100,8 @@ func TestPublish_CallsExecuteWorkflowAndPersistsState(t *testing.T) {
 	if gotOptions.ID != wantID {
 		t.Fatalf("expected workflow ID %q, got %q", wantID, gotOptions.ID)
 	}
-	if gotOptions.TaskQueue != "course-publish" {
-		t.Fatalf("expected task queue 'course-publish', got %q", gotOptions.TaskQueue)
+	if gotOptions.TaskQueue != "course-flows" {
+		t.Fatalf("expected task queue 'course-flows', got %q", gotOptions.TaskQueue)
 	}
 	if gotWorkflow != publishflow.WorkflowName {
 		t.Fatalf("expected workflow name %q, got %v", publishflow.WorkflowName, gotWorkflow)
@@ -141,7 +141,7 @@ func TestPublish_NoDraft_ReturnsErrorWithoutCallingTemporal(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-publish")
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-flows")
 
 	// Build a course with a draft, publish it via the real pipeline (a
 	// second, nil-Temporal service sharing the same DB — this file isn't
@@ -181,7 +181,7 @@ func TestPublish_ExecuteWorkflowFails_ReturnsUnavailableWithoutPersisting(t *tes
 			return nil, fmt.Errorf("temporal unreachable")
 		},
 	}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-publish")
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "course-flows")
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, course.CreateCourseRequest{Title: "Unreachable", Slug: "unreachable"})
 	if err != nil {
