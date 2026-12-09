@@ -69,7 +69,7 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 // failed-events and replay, Phase 6 for most popular and failed-events metrics).
 //
 // Steps:
-//  1. Stack as E01 (ten binaries) with one parked failed event (as in E04) and one published
+//  1. Stack as E01 (nine binaries) with one parked failed event (as in E04) and one published
 //     course with an enrolled student who completed it (so a certificate exists).
 //  2. Tokens for: no token, a student enrolled in the course, a student not
 //     enrolled, an instructor who owns the course, an instructor who does not

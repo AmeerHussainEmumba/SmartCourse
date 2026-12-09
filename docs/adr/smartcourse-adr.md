@@ -82,7 +82,8 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0032](#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) | Observability in Week 3: trace context through the event envelope | Accepted (project owner, 2026-11-26) | §12 |
 | [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted | §4.1, §4.2, §4.4, §5.3.5, §6 |
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
-| [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Accepted | §7.4, §7.6 |
+| [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Superseded by ADR-0036 | §7.4, §7.6 |
+| [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
 
 ---
 
@@ -1602,7 +1603,7 @@ The Week 2 review accepted the module split and fixes and asked for two things t
 1. **No service imports another service's code.** Services share `libs/*` only (the kernel and the contracts). The module-graph guard enforces it.
 2. **Each service owns its outbox, its consumer-idempotency table (`processed_events`) and its HTTP idempotency table (`idempotency_keys`) in its own schema.** Outbox tables exist only where events are produced (`identity.outbox`, `course.outbox`); `processed_events` only where events are consumed (`course`, `analytics`, `notification`). The `platform` schema is removed; a one-off `cutover` migration moves existing rows to the owning service with ids and ordering intact.
 3. **Kafka is the only integration transport.** The in-process delivery mode is removed. Each service's relay only publishes: it claims its own outbox rows, produces after the broker ack, and marks them published. Consumers run in the owning service's worker, one consumer group per consumer name, with the effect and the `processed_events` marker in one transaction and the offset committed afterwards.
-4. **Each service has a separate API binary and worker binary** (DR-009's principle, now per service): `identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, plus `notification-worker`, `publishing-worker` and `audit-api`/`audit-worker`.
+4. **Each service has a separate API binary and worker binary** (DR-009's principle, now per service): `identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, plus `notification-worker` and `audit-api`/`audit-worker`. (As recorded on 2026-11-25 this list also had `publishing-worker`; ADR-0036 folded it into `course-worker`.)
 5. **Independence is enforced by the database.** Each service connects with its own Postgres role with rights on its own schema only; a table-driven test proves that every role is refused on every other schema (for example `svc_identity` cannot read `course`). One database remains, with per-service schemas and roles; the design survives a later database split because every guarantee below is per schema.
 
 ### The rule that keeps dual writes out
@@ -1661,7 +1662,9 @@ None stated when this record was written. ADR-0033's reversal trigger applies to
 
 ## ADR-0035 — The publishing service: workflows and activities on separate task queues
 
-**Status:** Accepted (project owner, 2026-11-25) · **Date:** 2026-11-25 · **RFC:** §7 · **Related:** ADR-0009, ADR-0025, ADR-0033
+**Status:** Superseded by ADR-0036 (2026-12-09); accepted by the project owner on 2026-11-25 · **Date:** 2026-11-25 · **RFC:** §7 · **Related:** ADR-0009, ADR-0025, ADR-0033, ADR-0036
+
+> **Superseded by ADR-0036 (2026-12-09):** `services/publishing`, `publishing-worker`, `libs/contracts/publishing` and the second task queue are removed; the workflow runs in `course-worker` on one queue. This record stays as the history of the split.
 
 ### Context
 
@@ -1683,6 +1686,45 @@ The publish workflow's activities touch course data, the object store, the searc
 ### Reversal trigger (note 2026-11-30)
 
 None stated when this record was written. ADR-0033's reversal trigger (merge API and worker per service if operating ten long-running binaries proves too costly) covers the extra process; no trigger specific to the workflow/activity queue split or the contract in `libs/contracts/publishing` has been recorded.
+
+---
+
+## ADR-0036 — Publish workflow runs in course-worker; one task queue
+
+**Status:** Accepted (implemented 2026-12-09) · **Date:** 2026-12-09 · **RFC:** §7 · **Related:** ADR-0009, ADR-0025, ADR-0033, ADR-0035 (superseded by this record)
+
+### Context
+
+ADR-0035 moved `PublishCourseWorkflow` into its own service, `services/publishing` (`publishing-worker`), whose only job was that one workflow, and put the activities in `course-worker` on a second task queue. The price was one more Go module, one more image and compose service, a second queue with an `ActivityQueue` field in the workflow input, and a shared contract module (`libs/contracts/publishing`) so the two sides could agree on names. A supervisor review (2026-12) found that Temporal was under-used and that the extra worker was not needed: it did nothing except poll for one workflow.
+
+### Options
+
+- **A. Workflow in `course-worker`, one queue (chosen).** `course-worker` already ran the Temporal worker for the activities; it now registers the workflow as well.
+- **B. Workflow in `course-api`.** Rejected: a Temporal poller would share a process with public HTTP serving, so scaling API replicas would scale pollers, restarting the API would interrupt in-flight activities and readiness would couple to Temporal.
+- **C. Keep the separate orchestrator service (the state under ADR-0035).** Rejected for the cost above.
+
+### Decision
+
+- The workflow, its registration and its contract (workflow name, task queue, activity names, `FailureType`, the DTOs) live in the package `services/course/publishflow`. `libs/contracts/publishing`, `services/publishing`, `publishing-worker` and `Dockerfile.publishing-worker` are removed.
+- `course-worker` runs one Temporal worker (component `temporal`) that serves the workflow and every activity on the single queue `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-api` starts the workflow by name on that queue. `TEMPORAL_ACTIVITY_QUEUE` and `PublishWorkflowInput.ActivityQueue` are removed; the activities take the workflow's own queue.
+- `course-worker` now reports a non-fatal `temporal` readiness check (a Temporal outage shows as degraded, it does not stop the relay, consumers or jobs) and exports the `workflow_*` counters on its own metrics listener.
+- The workflow still calls every activity by name, and the activities still call the course service layer in process; no internal HTTP layer is introduced.
+- Publish behaviour is unchanged: the claim, the activity graph, no compensation (RFC §7.4), the failure vocabulary and the idempotent `PromoteAndPublish`.
+- The binaries are nine long-running processes (ten with the `identity-admin` CLI); host port 9115 is retired. The compose `workflow` profile is Temporal and Temporal UI only.
+
+### Consequences
+
+**Positive.** One module, image, compose service and queue fewer; no contract module; the queue split and its input field are gone.
+
+**Negative.**
+- The property "the process that runs the workflow has no database and imports no service code" held at deployment level under ADR-0035 and no longer does: the worker that runs the workflow also holds the database. It now rests on the package boundary only: `publishflow` imports `go.temporal.io/sdk`, `google/uuid` and the standard library and nothing from the course service. A test in the package (`services/course/publishflow/imports_test.go`) fails if it imports any other package of this repository or a database, Redis, Kafka, MongoDB or Asynq client; it replaces the old `services/publishing/independence_test.go`, which went with the module.
+- Orchestration and business logic no longer deploy or fail independently. A deploy of `course-worker` restarts the workflow runner with the relay, consumers and jobs.
+- The `ActivityQueue` field is removed from the workflow input. Temporal ignores an unknown JSON field when decoding, and a test decodes an old-shaped input; but a workflow already running against the old two-queue layout would schedule its activities on a queue nobody polls. This is acceptable only because the system is pre-production with no running workflows to preserve. The project owner confirmed on 2026-12-09 that there are none; revisit this if an environment with live publishes ever takes the change.
+- The default queue name changed (`publish-workflows` and `course-activities` to `course-publish`), so any deployment that set `TEMPORAL_TASK_QUEUE` explicitly must be checked.
+
+### Reversal trigger
+
+If the publish workflow needs to scale or deploy separately from the relay and consumers, run a second `course-worker` replica set dedicated to the `temporal` component, or re-split the workflow into its own service. No numeric trigger has been recorded.
 
 ---
 

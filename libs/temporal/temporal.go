@@ -1,8 +1,8 @@
 // Package temporal builds the Temporal client. It is its own package, apart
 // from libs/infra, so that identity-api and analytics-api —
 // which never touch Temporal (ADR-0009: Temporal backs publishing and
-// nothing else) — don't link the Temporal SDK. Only course-api, course-worker
-// and publishing-worker (under services/) import it.
+// nothing else) — don't link the Temporal SDK. Only course-api and
+// course-worker (under services/course) import it.
 package temporal
 
 import (

@@ -5,7 +5,7 @@ The course service: courses and their publish lifecycle, enrollment, progress an
 | Binary | What it is |
 |---|---|
 | `cmd/course-api` | The public HTTP API: `/courses`, `/enrollments`, `/progress`, `/certificates`, `POST /assets/upload-url`. Starts the publish workflow; never runs it. |
-| `cmd/course-worker` | The background half: the publish-only relay over `course.outbox`, the Kafka consumers, the scheduled jobs, the Temporal activities worker. |
+| `cmd/course-worker` | The background half: the publish-only relay over `course.outbox`, the Kafka consumers, the scheduled jobs, the Temporal worker (the publish workflow and its activities). |
 
 Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/health/ready` on the INTERNAL listener (`METRICS_HTTP_ADDR`, default `:9100`). `course-api` additionally serves its public health routes on the API port, and never `/metrics`.
 
@@ -28,7 +28,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 
 ## Temporal
 
-`course-api` starts `PublishCourseWorkflow` by name on `TEMPORAL_TASK_QUEUE` (the workflow queue, default `publish-workflows`) and passes `TEMPORAL_ACTIVITY_QUEUE` (default `course-activities`) in the workflow input. `course-worker` runs the activities on the activity queue, registered under the names in `libs/contracts/publishing`. The workflow runs in `services/publishing` (`activities/README.md`).
+`course-api` starts `PublishCourseWorkflow` by name on `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-worker` runs one Temporal worker on that queue: the workflow (`publishflow/README.md`) and the activities (`activities/README.md`), registered under the names in `publishflow/contract.go` (ADR-0036; before it the workflow ran in a separate `publishing-worker` on its own queue).
 
 ## Jobs (course-worker, Asynq on the low queue)
 

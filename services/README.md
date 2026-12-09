@@ -1,19 +1,18 @@
 # services/
 
-One Go module per service. Each service has its own `go.mod`, its own domain packages, and one to three `cmd/<binary>/` entry points (ADR-0022, ADR-0023; the module split is in `docs/plans/module-split.md`, the independence split in `docs/plans/microservices-split.md` and ADR-0033 to ADR-0035). Shared code lives in [`libs/`](../libs/README.md), also one module per package. **A service imports only `libs/*`, never another service.**
+One Go module per service. Each service has its own `go.mod`, its own domain packages, and one to three `cmd/<binary>/` entry points (ADR-0022, ADR-0023; the module split is in `docs/plans/module-split.md`, the independence split in `docs/plans/microservices-split.md` and ADR-0033 to ADR-0036). Shared code lives in [`libs/`](../libs/README.md), also one module per package. **A service imports only `libs/*`, never another service.**
 
-There are six services and eleven binaries (ten long-running processes and one CLI):
+There are five services and ten binaries (nine long-running processes and one CLI):
 
 | Module | Binaries (`cmd/`) | Owns | What it runs |
 |---|---|---|---|
 | [`services/identity`](identity/README.md) | `identity-api`, `identity-worker`, `identity-admin` (CLI) | Postgres schema `identity` (incl. `identity.outbox`) | HTTP for registration, login, tokens and roles; the identity outbox relay, the token-version re-seeder and outbox pruning; the CLI that creates the first admin. |
-| [`services/course`](course/README.md) | `course-api`, `course-worker` | schema `course` (incl. `course.outbox`, `course.processed_events`, `course.idempotency_keys`) | HTTP for courses, enrollment, progress and certificates, kept in **one** module and process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012). The worker runs the course relay, the Kafka consumers (instructor mirror, enrollment archival, certificate issuer), the scheduled jobs and the Temporal **activities**. |
+| [`services/course`](course/README.md) | `course-api`, `course-worker` | schema `course` (incl. `course.outbox`, `course.processed_events`, `course.idempotency_keys`) | HTTP for courses, enrollment, progress and certificates, kept in **one** module and process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012). The worker runs the course relay, the Kafka consumers (instructor mirror, enrollment archival, certificate issuer), the scheduled jobs and the Temporal worker that runs the publish **workflow and its activities** (ADR-0036). |
 | [`services/analytics`](analytics/README.md) | `analytics-api`, `analytics-worker` | schema `analytics` (incl. `analytics.processed_events`) | Read-only HTTP; the worker consumes events into mirrors and aggregates and runs the reconciler. Emits no events. |
 | [`services/notification`](notification/README.md) | `notification-worker` | schema `notification` (incl. `notification.processed_events`) | No HTTP API. Consumes events, writes delivery rows, sweeps and sends mail through Asynq and SMTP (Mailpit locally). Emits no events. |
-| [`services/publishing`](publishing/README.md) | `publishing-worker` | nothing (no database) | The Temporal worker that runs `PublishCourseWorkflow` by orchestration only; the activities run in `course-worker` (ADR-0035). |
 | [`services/audit`](audit/README.md) | `audit-api`, `audit-worker` | MongoDB (`events`, `audit_log`, `failed_events`); no Postgres | The archiver consumes every topic; the API lists failed events and replays them by republishing to `retry.<consumer>` (ADR-0034). |
 
-Counting convention used across the docs: "eleven binaries" is the `services/*/cmd/<binary>` directories. "Ten long-running binaries", "ten processes" and the "ten-process" harness or topology (compose, Prometheus targets, `test/e2e`) mean the same set without `identity-admin`, the run-once CLI that creates the first admin (`make seed`, the E2E harness) and has no listener or metrics endpoint. The `schema-init` compose helper (`Dockerfile.schema-init`, which runs `libs/events/cmd/register-schemas`) and `tools/seed` are not counted.
+Counting convention used across the docs: "ten binaries" is the `services/*/cmd/<binary>` directories. "Nine long-running binaries", "nine processes" and the "nine-process" harness or topology (compose, Prometheus targets, `test/e2e`) mean the same set without `identity-admin`, the run-once CLI that creates the first admin (`make seed`, the E2E harness) and has no listener or metrics endpoint. The `schema-init` compose helper (`Dockerfile.schema-init`, which runs `libs/events/cmd/register-schemas`) and `tools/seed` are not counted.
 
 [`tools/seed`](../tools/seed/README.md) is a separate module and a plain HTTP client of the public APIs (`make seed`). [`test/e2e`](../test/README.md) is a separate module that builds and runs the binaries as processes and talks to them over HTTP, Kafka, Postgres, MongoDB and Redis; it requires no service module either.
 
@@ -32,10 +31,10 @@ Each domain package follows the same internal shape: `handler.go` (HTTP), `servi
 | [`course/enrollment`](course/enrollment/README.md) | Enrollments, seat limits, prerequisites | Consumes `course.course_archived` (withdraws active enrollments). |
 | [`course/progress`](course/progress/README.md) | Lesson progress, course completion | Produces `progress.*` events. |
 | [`course/certificate`](course/certificate/README.md) | Certificates issued once per completed enrollment; owner-only list and get; public verification by code | Consumes `progress.course_completed` (DR-025). |
-| [`course/activities`](course/activities/README.md) | The Temporal activities of the publish workflow | Thin wrappers over `course.Service`; registered by `course-worker` under the names in `libs/contracts/publishing`. |
+| [`course/activities`](course/activities/README.md) | The Temporal activities of the publish workflow | Thin wrappers over `course.Service`; registered by `course-worker` under the names in `course/publishflow`. |
 | [`analytics/analytics`](analytics/analytics/README.md) | Mirrors, aggregates and the nine FR-5 metrics | The Failed Events metric reads the audit store's MongoDB collection read-only through `libs/mongostore` (ADR-0034's documented exception). |
 | [`notification/notification`](notification/notification/README.md) | Recipient mirror, delivery records, mail provider | No real mail provider, by decision. |
-| `publishing/publish` | `PublishCourseWorkflow` and its registration | Orchestration only (see its service README). |
+| [`course/publishflow`](course/publishflow/README.md) | `PublishCourseWorkflow`, its registration, and the contract (names, queue, DTOs) shared by `course-api` and `course-worker` | Orchestration only: no database, no service imports (ADR-0036). |
 | `audit/{archive,deadletter,replay,admin,store}` | Archiver, park sink, replay, admin HTTP, lazy MongoDB | See the audit service README. |
 
 `search` is not a standalone service: `course_search_index`'s write (`course.Service.IndexSearch`, a publish activity) and read (`GET /courses/search`) live inside `services/course/course` (ADR-0025; `docs/rfc/smartcourse-rfc.md` section 21.0 lists what is deferred). A standalone search service would consume `course.*` events with its own schema and replace `IndexSearch`, not duplicate it (ADR-0025's reversal trigger).
@@ -45,15 +44,15 @@ Each domain package follows the same internal shape: `handler.go` (HTTP), `servi
 Four layers, strongest first:
 
 1. **Between services: Go modules.** A service's `go.mod` may list only `libs/*`. `scripts/check-module-graph.sh` (`make check-module-graph`, run in CI) fails if any service, `tools/seed` or `test/e2e` requires a service module, or a library requires a service or tool.
-2. **What each binary links: `scripts/check-link-graph.sh`** (`make check-link-graph`). One rule per binary: forbidden package prefixes (for example `course-api` must not link Kafka, Asynq, MongoDB or `libs/jobs`; `publishing-worker` must not link a database driver, Kafka, Asynq or MongoDB) and a package budget.
+2. **What each binary links: `scripts/check-link-graph.sh`** (`make check-link-graph`). One rule per binary: forbidden package prefixes (for example `course-api` must not link Kafka, Asynq, MongoDB or `libs/jobs`) and a package budget.
 3. **The database: per-service Postgres roles.** A role has rights on its own schema only, so a query that crosses a schema fails with `permission denied`. `libs/testenv` proves it for every role pair (`TestRolesCannotTouchOtherServiceSchemas`).
 4. **Inside `services/course`: `.golangci.yml` `depguard`.** `course`, `enrollment`, `progress`, `certificate` and `activities` share one module because ADR-0012 needs them in one process, so Go cannot separate them. No package there imports another's repository, domain, or GORM models (RFC §4.4).
 
 Where one package needs data another owns *within the same transaction and the same schema* (enrollment locking the `courses` row, both in the `course` schema, ADR-0024), it issues that SQL directly rather than calling the other package's Go API; see `course/enrollment/README.md`. Where a service needs another service's data, it keeps a small event-fed mirror table (`instructor_mirror`, analytics' `*_mirror`, notification's `recipients`), never a cross-schema query and never a call into the other service's code.
 
-## The publish workflow is split on purpose
+## The publish workflow runs in course-worker
 
-`PublishCourseWorkflow` lives in `services/publishing` and has no database. Its activities live in `services/course/activities` and run in `course-worker`. The workflow calls every activity by name on the `course-activities` queue; `course-api` starts the workflow by name on `publish-workflows`. The names, queues and DTOs are the wire-format contract in `libs/contracts/publishing` (ADR-0035). Neither side imports the other.
+`PublishCourseWorkflow` lives in `services/course/publishflow` and is registered, with every activity from `services/course/activities`, on one Temporal worker in `course-worker` (component `temporal`, ADR-0036; it replaced the separate `publishing-worker` of ADR-0035). They share one task queue, `TEMPORAL_TASK_QUEUE` (default `course-publish`); `course-api` starts the workflow on it by name. The workflow still calls every activity by name and imports no database or service code; the names, queue and DTOs are the wire-format contract in `publishflow/contract.go`.
 
 ## Adding a new service or binary
 

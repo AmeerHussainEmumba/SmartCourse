@@ -6,6 +6,8 @@
 
 **Status:** every row is closed or has a stated reason it is not (see the Status note above); a row is `pending` only if its Evidence column records no run, and none is (last update 2026-11-29) · **Date:** 2026-11-18 · **Source:** `docs/plans/week-3.md` section 7 (and section 5 for E01 to E14) · **Companions:** `scripts/verify-deliverables.sh`, `test/e2e/`
 
+> **Note (2026-12-09):** rows that name `publishing-worker` (for example EG-W2-2 and E12) describe the state on the date they were run. ADR-0036 folded the publishing worker into `course-worker` afterwards; see `docs/adr`.
+
 > **Superseded in part by the microservices split (ADR-0033..0035, `docs/plans/microservices-split.md`), 2026-11-26.** The matrix was written on 2026-11-18 against the four-binary topology and has been updated since for the E rows. Where a row still says `worker`, `services/worker`, `EVENT_TRANSPORT` or the in-process transport, read it as: the shared worker is now `course-worker`, `analytics-worker`, `notification-worker`, `identity-worker`, `publishing-worker` and `audit-worker` (plus `audit-api`); there is no in-process transport; `/metrics` is on each binary's internal listener (host 9101 to 9104 for the APIs, 9111 to 9116 for the workers), not on the public API port. Rows edited for this are marked *(updated 2026-11-26)*; the `Evidence` column is not edited and is dated. `scripts/verify-deliverables.sh` has no `AUDIT_URL` and its `check_TS_JAEGER` text still lists `worker`; that script is outside this document and was not changed here.
 
 ## How to read this

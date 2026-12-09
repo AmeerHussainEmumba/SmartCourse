@@ -12,9 +12,9 @@ import (
 )
 
 // The scenarios in the *_e2e_test.go files run the full stack of
-// test/e2e/harness: real containers and the ten real service binaries, on
+// test/e2e/harness: real containers and the nine real service binaries, on
 // Kafka only. They carry the `e2e` build tag (not `integration`): they start a
-// dozen containers and ten processes and have their own CI job (make
+// dozen containers and nine processes and have their own CI job (make
 // test-e2e). Their specs are the doc comments of the original skipped tests,
 // kept here with the implementation. E02 and E08 to E14 (Wave C3b) are in the
 // other *_e2e_test.go files of this directory.
@@ -31,7 +31,7 @@ func topicOf(eventType string) string {
 // Phases 2 to 7).
 //
 // Steps:
-//  1. Start the ten binaries (identity, course, analytics, notification,
+//  1. Start the nine binaries (identity, course, analytics, notification,
 //     publishing, audit; each API and worker its own process, its own
 //     Postgres role) against fresh containers; Mailpit is the SMTP sink. The
 //     first admin is created by the identity-admin CLI.

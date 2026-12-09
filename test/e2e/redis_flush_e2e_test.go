@@ -18,7 +18,7 @@ import (
 // TestE2E_InstructorAfterRedisRestart_LoginReseedsAndCourseAPIWorks is the
 // F-38 test: after a Redis restart, an instructor whose token_version is above
 // 1 must not be locked out of course-api. It runs on the container harness
-// (the ten binaries, each as its own process), so it exercises the path no
+// (the nine binaries, each as its own process), so it exercises the path no
 // single service's tests can: identity-api seeds the token version at login
 // and refresh, identity-worker's re-seeder rewrites it after a flush, and
 // course-api reads it. Real logins, a real admin role change and a real refresh

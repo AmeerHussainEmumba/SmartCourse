@@ -40,10 +40,9 @@ MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity pl
 #
 # Profiles are cumulative:
 #   dev-core           Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry,
-#                      MongoDB, Swagger UI and nine of the ten binaries (every
-#                      service except publishing-worker, so course PUBLISHING
-#                      does not work on `core`).
-#   dev-workflow       core + Temporal, Temporal UI and publishing-worker.
+#                      MongoDB, Swagger UI and all nine binaries (course PUBLISHING
+#                      does not work on `core`: no Temporal for course-worker).
+#   dev-workflow       core + Temporal and Temporal UI.
 #   dev-observability  workflow + Prometheus, Grafana, Jaeger, Kafka UI,
 #                     pgAdmin, Redis Commander, Mongo Express.
 #   dev-full           everything.
@@ -86,7 +85,7 @@ register-schemas:
 
 # Optional first-run convenience on a FRESH stack: starts the infrastructure,
 # applies the migrations and the per-service roles, registers the schemas, starts
-# every service of STACK_PROFILE (default workflow: all ten binaries), then
+# every service of STACK_PROFILE (default workflow: all nine long-running binaries), then
 # creates the first admin when IDENTITY_ADMIN_EMAIL and IDENTITY_ADMIN_PASSWORD
 # are set (env or .env). It runs against the compose project's published ports
 # with the dev DSN unless .env overrides POSTGRES_DSN. Safe to repeat: migrations,
@@ -146,7 +145,7 @@ migrate-create:
 	@if [ -z "$(service)" ]; then echo "usage: make migrate-create service=<$(MIGRATION_SERVICES)> name=<name>"; exit 1; fi
 	$(MIGRATE) create -ext sql -dir migrations/$(service) -seq $(name)
 
-## --- Running the binaries (ADR-0022 + ADR-0023: eleven binaries, six services) -----------
+## --- Running the binaries (ADR-0022 + ADR-0023: ten binaries, five services) -----------
 #
 # Two ways to run the app:
 #   - Natively (fastest iteration): `make dev-core` for infra only, then
@@ -200,7 +199,7 @@ check-dev-defaults:
 check-http-hardening:
 	scripts/check-http-hardening.sh
 
-# Builds each of the eleven binaries and starts it once per required variable
+# Builds each of the ten binaries and starts it once per required variable
 # with that variable unset: it must exit non-zero, name the variable, and start
 # no server. No Docker or running service needed.
 check-required-env:
@@ -277,7 +276,7 @@ seed:
 BINARIES := identity/identity-api identity/identity-worker identity/identity-admin \
             course/course-api course/course-worker \
             analytics/analytics-api analytics/analytics-worker \
-            notification/notification-worker publishing/publishing-worker \
+            notification/notification-worker \
             audit/audit-api audit/audit-worker
 
 # `make build` builds every binary into bin/; `make build-course-api` builds one.

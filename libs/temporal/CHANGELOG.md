@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Docs follow the fold of `publishing-worker` into `course-worker`: importers are course-api and course-worker, and the workflow and its activities share one queue (`TEMPORAL_TASK_QUEUE`; the separate activity queue is gone). No code change.
 - README importers corrected for the split: course-api, course-worker and publishing-worker (the shared `services/worker` no longer exists). No code change.
 - Queue semantics documented (README): `cfg.Temporal.TaskQueue` is the workflow queue and `cfg.Temporal.ActivityQueue` the activity queue (`libs/contracts/publishing`). No code change.
 

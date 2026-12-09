@@ -2,7 +2,7 @@
 
 The Kafka side of the event transport, shared by every service (ADR-0029, `docs/plans/microservices-split.md` §4). It was `services/worker/transport`; it now lives here so any service can publish its own outbox and consume the events it needs. `libs/relay` stays free of any Kafka client; this module is the only place the two meet. It builds on `libs/kafka` (producer, consumer-group runner, topics), `libs/events` (Envelope, schema registry client) and `libs/relay` (`Publisher`, `Handler`, `Deliver`, `DeadLetterSink`, `Source`).
 
-**Used by** (non-test imports): `identity-worker` (publisher only), `course-worker` (publisher and transactional consumers), `analytics-worker` and `notification-worker` (transactional consumers over their own `processed_events`; neither produces events), `audit-worker` (stream consumer for the archiver) and `audit-api` (`PublishRetry`, to replay a parked event by republishing to `retry.<consumer>`). `publishing-worker` and the three other APIs do not use it. There is no in-process mode: Kafka is the only transport.
+**Used by** (non-test imports): `identity-worker` (publisher only), `course-worker` (publisher and transactional consumers), `analytics-worker` and `notification-worker` (transactional consumers over their own `processed_events`; neither produces events), `audit-worker` (stream consumer for the archiver) and `audit-api` (`PublishRetry`, to replay a parked event by republishing to `retry.<consumer>`). The three other APIs do not use it. There is no in-process mode: Kafka is the only transport.
 
 ## What a service wires
 

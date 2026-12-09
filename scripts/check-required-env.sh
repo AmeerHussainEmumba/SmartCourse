@@ -16,8 +16,8 @@
 # running service is needed; a binary that gets past validation would try to
 # connect, miss the time limit and be reported as FAIL.
 #
-# A binary that requires no variable (publishing-worker: Requirements{}) has
-# nothing to unset and is reported as such.
+# A binary that requires no variable (Requirements{}) has nothing to unset and
+# is reported as such.
 #
 # Usage: scripts/check-required-env.sh        (exit 1 if any FAIL)
 #        TIMEOUT_S=10 scripts/check-required-env.sh   (default 5)
@@ -41,7 +41,7 @@ ok()   { echo "ok   [$1] $2"; }
 binaries="identity-api:services/identity identity-worker:services/identity identity-admin:services/identity
 course-api:services/course course-worker:services/course
 analytics-api:services/analytics analytics-worker:services/analytics
-notification-worker:services/notification publishing-worker:services/publishing
+notification-worker:services/notification
 audit-api:services/audit audit-worker:services/audit"
 
 # Variables each libs/config group requires (libs/config/config.go, Requirements).

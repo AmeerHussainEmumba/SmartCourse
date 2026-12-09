@@ -1,4 +1,4 @@
-// Package e2e holds the end-to-end tests of SmartCourse: the ten service
+// Package e2e holds the end-to-end tests of SmartCourse: the nine service
 // binaries run side by side as processes on real containers (see harness and
 // test/README.md). The tests are in *_test.go files behind the `e2e` build tag
 // (they need Docker); this file exists so the package is not empty without

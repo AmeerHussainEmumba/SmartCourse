@@ -46,7 +46,7 @@ func bootConfig(t *testing.T, env *testenv.Env, publicAddr, internalAddr string)
 		JWT: config.JWTConfig{
 			SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute,
 		},
-		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", TaskQueue: "publish-workflows", ActivityQueue: "course-activities"},
+		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", TaskQueue: "course-publish"},
 		Telemetry: config.TelemetryConfig{MetricsAddr: internalAddr, MetricsEnabled: true, SampleRatio: 1},
 	}
 }

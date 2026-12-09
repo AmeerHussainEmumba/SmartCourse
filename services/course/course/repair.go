@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // Repair of the derived data (ADR-0025's reconciliation gap, closed by ADR-0025's
@@ -275,7 +275,7 @@ func (s *Service) repairCourse(ctx context.Context, id uuid.UUID, w courseWork, 
 
 // cacheStale reports whether the entry WarmCache would write for o is missing
 // or differs from what is in Redis, and why.
-func (s *Service) cacheStale(ctx context.Context, o *publishing.PublishOutline) (bool, string, error) {
+func (s *Service) cacheStale(ctx context.Context, o *publishflow.PublishOutline) (bool, string, error) {
 	key, want := cacheKeyForVersion(o.CourseID, o.VersionNumber), o.DetailJSON
 	got, err := s.rdb.Get(ctx, key).Bytes()
 	if errors.Is(err, redis.Nil) {

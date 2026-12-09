@@ -32,9 +32,9 @@ check "  and runs lint, govulncheck and integration for it" '.modules[0] | .lint
 check "  and builds only its image" '.images == ["notification-worker"]' "$j"
 check "  and is not a full run" '.full == false and .docs_only == false and .migrations == false' "$j"
 check "  and E2E runs a regexp with E07 (SMTP) but not E12 (publish)" '.e2e.run | startswith("^(") and contains("TestE2E_E07_SMTPProviderDown") and (contains("E12_PublishUnderFault") | not)' "$j"
-j=$(sel services/publishing/publish/workflow.go)
-check "publishing change: E12 yes, E07 no" '.e2e.run | contains("TestE2E_E12_PublishUnderFault") and (contains("E07_") | not)' "$j"
-check "  and only publishing is selected" '[.modules[].dir] == ["services/publishing"]' "$j"
+j=$(sel services/course/publishflow/workflow.go)
+check "publish workflow change (a course file): E12 runs" '.e2e.run | contains("TestE2E_E12_PublishUnderFault")' "$j"
+check "  and only course is selected" '[.modules[].dir] == ["services/course"]' "$j"
 j=$(sel services/audit/archive/a.go services/audit/store/b.go)
 check "two files of one service select one module" '(.modules | length) == 1 and .modules[0].dir == "services/audit"' "$j"
 j=$(sel services/identity/identity/h.go services/audit/archive/a.go)
@@ -55,12 +55,10 @@ for m in $want; do
 done
 check "  a module that does not require libs/relay is left out (not a full run)" '[.modules[].dir] | length < '"$all_modules"'' "$j"
 check "  E2E runs everything" '.e2e.run == "all"' "$j"
-j=$(sel libs/contracts/publishing/c.go)
-check "nested module libs/contracts/publishing resolves to itself, not libs/contracts" '[.modules[].dir] | index("libs/contracts/publishing") != null' "$j"
 j=$(sel libs/events/cmd/register-schemas/main.go)
 check "libs/events change rebuilds the schema-init image" '.images | index("schema-init") != null' "$j"
 j=$(sel libs/errors/e.go)
-check "a foundation lib selects (nearly) every module and every service image" '(.modules | length) > 10 and (.images | length) >= 10' "$j"
+check "a foundation lib selects (nearly) every module and every service image" '(.modules | length) > 10 and (.images | length) >= 9' "$j"
 
 echo "== docs only"
 j=$(sel docs/guides/ci.md README.md services/course/README.md test/README.md)
@@ -77,7 +75,7 @@ done
 j=$(sel docs/a.md go.work)
 check "docs plus go.work is still full" '.full == true' "$j"
 j=$(scripts/ci-select.sh --full)
-check "--full is a full run with every image" '.full == true and (.modules | length) == '"$all_modules"' and (.images | length) == 11' "$j"
+check "--full is a full run with every image" '.full == true and (.modules | length) == '"$all_modules"' and (.images | length) == 10' "$j"
 
 echo "== tools and e2e"
 j=$(sel tools/seed/main.go)

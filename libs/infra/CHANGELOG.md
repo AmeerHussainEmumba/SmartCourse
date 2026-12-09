@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc: README no longer lists `publishing-worker` among the binaries that skip the module (it was folded into `course-worker`, ADR-0036). No code change.
 - README and comments updated for the split: consumers listed per binary; the outbox-gauge option now refers to the service's own outbox table (identity, course), not `platform.outbox`. No behaviour change.
 
 - **Breaking.** `Observability.RegisterMetricsRoute` is removed: every binary serves `/metrics` on the internal listener (`libs/runtime`), never on the public router. `MetricsHandler()` stays.

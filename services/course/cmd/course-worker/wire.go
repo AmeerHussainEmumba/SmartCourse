@@ -14,10 +14,10 @@ import (
 )
 
 // wire registers course-worker's components (see main.go). Every component is
-// non-critical except the activities worker (see runActivities): a failure is
+// non-critical except the Temporal worker (see runTemporal): a failure is
 // logged, shown in /health/ready as degraded and leaves the others running.
 // Readiness: Postgres and Redis are fatal (the runtime adds them), Kafka is
-// non-fatal because the outbox buffers an outage (RFC §6.2).
+// non-fatal because the outbox buffers an outage (RFC §6.2), and so is Temporal.
 //
 // Start-up fails (and nothing runs) when the topics cannot be provisioned or a
 // schema subject is missing from the registry: a misconfigured worker stops at
@@ -26,10 +26,9 @@ func wire(p *runtime.Process) error {
 	cfg, logger, deps, obs := p.Config, p.Logger, infra.Of(p.Deps), p.Obs
 	k := cfg.Kafka
 
-	// Temporal clients (the jobs' and the activities') get the tracing
-	// interceptor only when built after this call. Tracing only: the
-	// workflow_* counters belong to the process that runs the workflow worker.
-	libtemporal.Observe(libtemporal.Observability{Tracing: obs.TracingEnabled()})
+	// Temporal clients (the jobs' and the worker's) get the tracing and
+	// workflow_* metrics interceptors only when built after this call.
+	libtemporal.Observe(libtemporal.Observability{Tracing: obs.TracingEnabled(), Metrics: obs.Metrics})
 
 	// Dead letters: parked in MongoDB only when it is configured. Without a
 	// store a sink would keep every poison event unpublished forever; with none
@@ -92,9 +91,12 @@ func wire(p *runtime.Process) error {
 		return runJobs(ctx, logger, cfg, servers, scheduler, len(js), obs.Metrics)
 	})
 
-	// (d) the Temporal activities worker.
-	p.Go("activities", func(ctx context.Context) error {
-		return runActivities(ctx, logger, deps, cfg)
+	// (d) the Temporal worker: the publish workflow and its activities.
+	// Temporal is non-fatal for readiness: the other components keep running.
+	ts := &temporalState{}
+	p.Ready("temporal", ts.check, runtime.NonFatal())
+	p.Go("temporal", func(ctx context.Context) error {
+		return runTemporal(ctx, logger, deps, cfg, ts)
 	}, runtime.Critical())
 	return nil
 }

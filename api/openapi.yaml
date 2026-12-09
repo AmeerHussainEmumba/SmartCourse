@@ -480,8 +480,8 @@ paths:
     post:
       summary: >
         Start publishing the draft (instructor, owner only). Async as of M2
-        (ADR-0025): starts PublishCourseWorkflow (services/publishing, run by
-        publishing-worker; its activities run in course-worker) and
+        (ADR-0025): starts PublishCourseWorkflow (services/course/publishflow; the
+        workflow and its activities run in course-worker) and
         returns immediately. The draft is claimed (state publishing) before
         the workflow starts, so a duplicate call while a publish is running
         gets 409 publish_in_progress instead of attaching to it (ADR-0028).

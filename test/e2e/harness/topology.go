@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The ten service binaries (docs/plans/microservices-split.md section 2).
+// The nine service binaries (docs/plans/microservices-split.md section 2).
 // identity-admin is a CLI, not a process of the stack: Start runs it once.
 const (
 	IdentityAPI        = "identity-api"
@@ -15,15 +15,14 @@ const (
 	AnalyticsAPI       = "analytics-api"
 	AnalyticsWorker    = "analytics-worker"
 	NotificationWorker = "notification-worker"
-	PublishingWorker   = "publishing-worker"
 	AuditAPI           = "audit-api"
 	AuditWorker        = "audit-worker"
 )
 
-// Binaries lists the ten binaries in start order.
+// Binaries lists the nine binaries in start order.
 var Binaries = []string{
 	IdentityAPI, IdentityWorker, CourseAPI, CourseWorker, AnalyticsAPI, AnalyticsWorker,
-	NotificationWorker, PublishingWorker, AuditAPI, AuditWorker,
+	NotificationWorker, AuditAPI, AuditWorker,
 }
 
 // spec says what one binary reads. The environment a process gets is built
@@ -45,17 +44,13 @@ type spec struct {
 	registry bool
 	mongo    bool
 	smtp     bool
-	// temporal adds the Temporal host, namespace and workflow queue;
-	// activityQueue adds the activity queue (course-api starts the workflow and
-	// names it, course-worker serves it; the publishing worker takes it from the
-	// workflow input).
-	temporal      bool
-	activityQueue bool
+	// temporal adds the Temporal host, namespace and task queue (course-api
+	// starts the workflow on it, course-worker runs the workflow and its
+	// activities from it).
+	temporal bool
 	// groups is how many Kafka consumer groups the process starts: its
 	// readiness waits for that many "kafka consumer started" log lines.
 	groups int
-	// strictReady: /health/ready must say "ready", not "degraded".
-	strictReady bool
 	// pgConns is POSTGRES_MAX_OPEN_CONNS (relay workers hold two connections
 	// each; every consumer group runs up to four handlers).
 	pgConns int
@@ -64,12 +59,11 @@ type spec struct {
 var specs = map[string]spec{
 	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, pgConns: 8},
 	IdentityWorker:     {schema: "identity", redis: true, kafka: true, registry: true, pgConns: 12},
-	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, activityQueue: true, pgConns: 8},
-	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, activityQueue: true, groups: 3, pgConns: 30},
+	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, pgConns: 8},
+	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
 	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
 	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, groups: 1, pgConns: 20},
-	PublishingWorker:   {temporal: true, strictReady: true},
 	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true},
 	AuditWorker:        {kafka: true, mongo: true, groups: 1},
 }
@@ -153,10 +147,7 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = append(env, "SMTP_HOST="+host, "SMTP_PORT="+port)
 	}
 	if sp.temporal {
-		env = append(env, "TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_TASK_QUEUE="+s.workflowQ)
-	}
-	if sp.activityQueue {
-		env = append(env, "TEMPORAL_ACTIVITY_QUEUE="+s.activityQ)
+		env = append(env, "TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_TASK_QUEUE="+s.taskQueue)
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

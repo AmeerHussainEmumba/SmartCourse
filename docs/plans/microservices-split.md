@@ -1,6 +1,6 @@
 # Microservices split: design and work plan
 
-> **Status (2026-11-30):** implemented. The eleven binaries, per-service tables and roles, compose profiles and the E2E harness are in the tree, and E01 to E14 passed in the full runs of 2026-11-26 and 2026-11-29 (`docs/plans/week-3-acceptance-matrix.md`, `docs/plans/week-3-final-assessment.md`). The status row below ("Wave D ... in progress as of 2026-11-26") is kept as written and is historical.
+> **Status (2026-11-30):** implemented. *(Note 2026-12-09: ADR-0036 later removed `services/publishing` and `publishing-worker`, so the topology below is now five services and ten binaries; §5 and §2 keep the plan as written.)* The eleven binaries, per-service tables and roles, compose profiles and the E2E harness are in the tree, and E01 to E14 passed in the full runs of 2026-11-26 and 2026-11-29 (`docs/plans/week-3-acceptance-matrix.md`, `docs/plans/week-3-final-assessment.md`). The status row below ("Wave D ... in progress as of 2026-11-26") is kept as written and is historical.
 
 | Field | Value |
 |---|---|
@@ -80,6 +80,8 @@ Migration order in `make migrate-up` and `libs/testenv`: `platform identity cour
 - `analytics-api` reads the failed-event counts from the same Mongo collection through `libs/mongostore`: a documented read-only exception to independence (ADR-0034). *(2026-11-26)*
 
 ## 5. Temporal
+
+> **Superseded in part by ADR-0036 (2026-12-09):** the publishing worker was folded into course-worker; see docs/adr.
 
 - `services/publishing` (`publishing-worker`) holds only the deterministic orchestration: `PublishCourseWorkflow`, its retry policies and the activity graph, calling every activity by name on the `course-activities` task queue. It has no database and imports no service code.
 - `course-worker` registers the activities on `course-activities` and runs the business logic through the course service (it owns the data, the object store, the search index and the cache).

@@ -13,8 +13,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 )
 
-// A binary with no database (libs/runtime without WithDependencies, the publishing
-// worker) still gets telemetry: Observe on a nil or empty Dependencies must not
+// A binary with no database (libs/runtime without WithDependencies, the audit
+// binaries) still gets telemetry: Observe on a nil or empty Dependencies must not
 // touch a database, exports the Go runtime and RED series, and no outbox or db_*
 // series even when asked for the outbox gauges.
 func TestObserve_WithoutADatabase(t *testing.T) {
@@ -22,7 +22,7 @@ func TestObserve_WithoutADatabase(t *testing.T) {
 	for name, d := range map[string]*infra.Dependencies{"nil": nil, "empty": {}} {
 		t.Run(name, func(t *testing.T) {
 			exp := tracetest.NewInMemoryExporter()
-			obs := d.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "publishing-worker", Outbox: true, SpanExporter: exp})
+			obs := d.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "audit-worker", Outbox: true, SpanExporter: exp})
 			defer obs.Shutdown(context.Background())
 			if !obs.TracingEnabled() || obs.Metrics == nil {
 				t.Fatalf("tracing=%v metrics=%v, want both on", obs.TracingEnabled(), obs.Metrics != nil)

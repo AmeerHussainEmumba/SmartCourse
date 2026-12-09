@@ -6,7 +6,7 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 
 | Path | What it is |
 |---|---|
-| `prometheus/prometheus.yml` | One scrape job per binary (ten) at `<service-name>:9100/metrics`, the internal listener (`METRICS_HTTP_ADDR`) of every container, plus Prometheus itself and rule loading. Each target carries the labels `service` (identity, course, analytics, notification, publishing, audit) and `binary` (identity-api, ...); the job name equals the binary. For host-run binaries use `host.docker.internal:<port>`. |
+| `prometheus/prometheus.yml` | One scrape job per binary (nine) at `<service-name>:9100/metrics`, the internal listener (`METRICS_HTTP_ADDR`) of every container, plus Prometheus itself and rule loading. Each target carries the labels `service` (identity, course, analytics, notification, audit) and `binary` (identity-api, ...); the job name equals the binary. For host-run binaries use `host.docker.internal:<port>`. |
 | `prometheus/rules/smartcourse.yml` | Alert rules (10): dead-letter **rate** (not existence, RFC §6.9), outbox oldest-unpublished age, outbox backlog growth, consumer lag, Asynq retry growth, workflow failures, 5xx ratio, DB pool saturation, scrape target down, and a dead-letter record held (`DeadLetterRecordHeld`, ADR-0031 amendment). They group by `service` / `binary`, never by a hard-coded job list. **Every threshold is a placeholder** and each rule says why. No Alertmanager is wired; see `/alerts` in Prometheus. |
 | `grafana/provisioning/datasources/` | Prometheus (uid `prometheus`, default) and Jaeger (uid `jaeger`). |
 | `grafana/provisioning/dashboards/` | File provider that loads every JSON in `grafana/dashboards/` into the "SmartCourse" folder. |
@@ -24,24 +24,23 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 | course-worker | course | `course-worker:9100` | 9112 |
 | analytics-worker | analytics | `analytics-worker:9100` | 9113 |
 | notification-worker | notification | `notification-worker:9100` | 9114 |
-| publishing-worker | publishing | `publishing-worker:9100` | 9115 |
 | audit-worker | audit | `audit-worker:9100` | 9116 |
 
-`publishing-worker` only runs under the `workflow` profile (which `observability` includes). If you start only `core` services by name, its target is DOWN and `ScrapeTargetDown` fires for it by design: the target is configured.
+All nine binaries run under `core`. The `workflow_*` series come from `course-worker` (host port 9112); they stay at zero until a publish runs, and a publish needs the `workflow` profile (Temporal), which `observability` includes. There is no `publishing` service label or port 9115 any more (ADR-0036).
 
 ## Which series have data
 
-Observed on 2026-11-25 against the live ten-process stack after one registration / publish / enrollment flow (details in `docs/guides/local-stack.md`): every dashboard expression returned a successful result.
+Observed on 2026-11-25 against the live ten-process stack (before `publishing-worker` was folded into `course-worker`, ADR-0036) after one registration / publish / enrollment flow (details in `docs/guides/local-stack.md`): every dashboard expression returned a successful result.
 
 | Series | Fed by | Seen |
 |---|---|---|
 | `http_requests_total`, `http_request_duration_seconds` | the four APIs | yes: series for identity, course, analytics and audit (route templates; unmatched requests are `unmatched`) |
-| `db_connections_in_use`, `db_connections_max` | every binary with Postgres (not publishing, audit) | yes: 7 binaries |
+| `db_connections_in_use`, `db_connections_max` | every binary with Postgres (not audit) | yes: 7 binaries |
 | `outbox_backlog`, `outbox_oldest_unpublished_seconds` | identity and course (each service owns its outbox; api and worker both report it, so the queries use `max by (service)`) | yes: `service="identity"` and `service="course"` |
 | `kafka_consumer_lag{group,topic}` | the workers that own a consumer group (group id = consumer name) | yes: 16 series across analytics, course and others |
 | `event_processed_total{consumer,outcome}` | the workers' consumers | yes: analytics-aggregator, audit-archiver, course-instructor-mirror, notification-dispatcher |
 | `asynq_queue_depth`, `asynq_retry_count` | the workers that run Asynq | yes: course and identity queues seen (queue labels critical, default, low) |
-| `workflow_started/completed/failed_total` | the Temporal workers | yes: `service="publishing"` after one publish |
+| `workflow_started/completed/failed_total` | the Temporal worker in `course-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="course"` (not re-observed) |
 | `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | the consumers, while the dead-letter sink (MongoDB) refuses a record | zero until the sink fails; alert `DeadLetterRecordHeld` |
 | `dead_letter_total{consumer}` | the consumers' dead-letter sinks, and the workers' parking of an Asynq job that used its retries (`consumer="job:<task type>"`) | no series until an event is parked (none was) |
 
@@ -59,7 +58,7 @@ Logs are JSON lines (slog). The correlation keys are `trace_id`, `span_id`, `eve
 
 Verified on 2026-11-25 (disposable compose project `sc-split`, images built from the working tree, removed with `down -v` afterwards): `promtool check config` passed from the pinned `prom/prometheus:v3.16.0` image (config plus the 9 rules that existed then; there are now 10, with `DeadLetterRecordHeld`); Prometheus listed all ten application targets UP with their `service` and `binary` labels (plus itself); all 9 rules loaded with health ok (none firing); 18 of the dashboard's 19 expressions returned `success` against Prometheus (the 19th, the p95-by-route panel, was edited afterwards to add `service` to its `sum by`; that edit was not re-run); Grafana provisioned the SmartCourse folder; Jaeger received traces from identity-api, course-worker and analytics-worker (it was started after the flow, so only later requests were traced).
 
-Not verified: panels rendered in a browser; any alert firing (none was triggered); Alertmanager (not wired); a trace across the relay, a Kafka consumer and the delivery job on the split topology; tail sampling; behaviour under load; the `ScrapeTargetDown` case for an absent `publishing-worker`.
+Not verified: panels rendered in a browser; any alert firing (none was triggered); Alertmanager (not wired); a trace across the relay, a Kafka consumer and the delivery job on the split topology; tail sampling; behaviour under load; the `ScrapeTargetDown` case for an absent target; anything on the nine-binary topology after `publishing-worker` was folded into `course-worker` (ADR-0036): the dashboard and rules were edited, not re-run.
 
 ## Starting
 

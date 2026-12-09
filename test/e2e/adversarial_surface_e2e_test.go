@@ -20,7 +20,7 @@ import (
 
 // TestE2E_Adversarial_Surface is the security tester's whole-stack pass over
 // the Week 3 surface (metrics endpoints, header and trace-context handling,
-// error bodies, admin exposure), on the ten binaries. One stack, several
+// error bodies, admin exposure), on the nine binaries. One stack, several
 // attacks. In the four-binary build the first subtest (S-11) reproduced a
 // finding of docs/plans/week-3-findings-security.md; the split binaries serve
 // /metrics only on their internal listener, so it is now a guard like the others.

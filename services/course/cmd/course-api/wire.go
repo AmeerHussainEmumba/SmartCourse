@@ -37,7 +37,7 @@ const shutdownGrace = 15 * time.Second
 func wire(p *runtime.Process) error {
 	cfg := p.Config
 	// The tracing interceptor makes StartWorkflow a span whose context the
-	// workflow run continues in the publishing worker; added only when tracing is on.
+	// workflow run continues in course-worker; added only when tracing is on.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
 	tc, err := libtemporal.Connect(cfg)
 	if err != nil {
@@ -116,8 +116,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.TaskQueue).
-		WithActivityQueue(cfg.Temporal.ActivityQueue)
+	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.TaskQueue)
 	// Object storage backs POST /assets/upload-url. If it cannot be built
 	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
 	if store, err := assets.New(cfg.MinIO); err != nil {

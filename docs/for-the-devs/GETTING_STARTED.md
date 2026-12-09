@@ -26,7 +26,7 @@ make migrate-up         # creates the database tables and the per-service databa
 make seed               # creates an admin and sample data; safe to run again
 ```
 
-`make dev-workflow` starts the infrastructure (Postgres, Redis, Kafka, MongoDB, MinIO, Mailpit, Temporal), all ten of the project's long-running programs and a Swagger UI. `make seed` creates the first admin, then fills the system with instructors, courses (draft, published and archived), students and progress through the real HTTP API.
+`make dev-workflow` starts the infrastructure (Postgres, Redis, Kafka, MongoDB, MinIO, Mailpit, Temporal), all nine of the project's long-running programs and a Swagger UI. `make seed` creates the first admin, then fills the system with instructors, courses (draft, published and archived), students and progress through the real HTTP API.
 
 Check that it is up. Each command should answer HTTP 200:
 
@@ -102,15 +102,14 @@ The full rules are in `docs/guides/ci.md`.
 
 ## 4. How the system is laid out
 
-**Six services, each its own Go module under `services/`.** A service imports only code from `libs/`, never another service, and the services talk to each other only through Kafka events.
+**Five services, each its own Go module under `services/`.** A service imports only code from `libs/`, never another service, and the services talk to each other only through Kafka events.
 
 | Service | Programs | What it does |
 |---|---|---|
 | `identity` | `identity-api` (8090), `identity-worker`, `identity-admin` | Registration, login, tokens, roles. `identity-admin` is a command-line tool that creates the first admin, because the HTTP API cannot |
-| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing, enrolment, progress, certificates, search |
+| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing (`course-worker` runs the Temporal publish workflow and its steps), enrolment, progress, certificates, search |
 | `analytics` | `analytics-api` (8092), `analytics-worker` | Read-only statistics built from events |
 | `notification` | `notification-worker` | Sends mail when events arrive; it has no API |
-| `publishing` | `publishing-worker` | Runs the Temporal workflow that publishes a course |
 | `audit` | `audit-api` (8093), `audit-worker` | Archives every event; lists and replays events that failed processing (admin only) |
 
 An `-api` program answers HTTP requests. A `-worker` program does the background work: it publishes events, consumes them, and runs scheduled jobs.
@@ -171,7 +170,7 @@ make run-course-api
 | A port is already in use | Find the program with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, stop it, or change the port in `docker-compose.yml` and `env.example` together |
 | `make seed` waits a long time | The register endpoint allows 5 requests a minute per address and the seed waits and retries. The first run can take a few minutes |
 | A program exits at start-up naming a variable | A required setting is missing; check `.env` against `env.example` |
-| Publishing a course does nothing | You started `make dev-core`, which has no Temporal or `publishing-worker`; use `make dev-workflow` |
+| Publishing a course does nothing | You started `make dev-core`, which has no Temporal, so `course-worker` cannot run the publish workflow; use `make dev-workflow` |
 | An integration test fails with `context deadline exceeded` or `mapped port` | Docker was slow to start a container; run that test alone |
 
 ## 8. What to read next

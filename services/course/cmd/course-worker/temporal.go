@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"go.temporal.io/sdk/activity"
@@ -11,12 +13,12 @@ import (
 	temporalworker "go.temporal.io/sdk/worker"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // activityRegistry is the part of a Temporal worker that registers activities.
@@ -24,24 +26,37 @@ type activityRegistry interface {
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
 }
 
+// flowRegistry is what registerPublishFlow needs of a Temporal worker.
+type flowRegistry interface {
+	publishflow.Registry
+	activityRegistry
+}
+
+// registerPublishFlow puts the publish workflow and all of its activities on one
+// worker: they share a task queue, so one worker must answer to both.
+func registerPublishFlow(r flowRegistry, a *activities.Activities) {
+	publishflow.Register(r)
+	registerActivities(r, a)
+}
+
 // registerActivities registers every publish activity under the NAME the
-// contract gives it (libs/contracts/publishing), not under the Go method name:
-// the publishing worker calls them by those strings, so a renamed method must
+// contract gives it (publishflow/contract.go), not under the Go method name:
+// the workflow calls them by those strings, so a renamed method must
 // not silently change what answers to them. The table lists the contract's
-// names in the order of publishing.ActivityNames; a test keeps the two in step.
+// names in the order of publishflow.ActivityNames; a test keeps the two in step.
 func registerActivities(r activityRegistry, a *activities.Activities) {
 	for _, e := range []struct {
 		name string
 		fn   any
 	}{
-		{publishing.ActivityValidateMetadata, a.ValidateMetadata},
-		{publishing.ActivityVerifyAssets, a.VerifyAssets},
-		{publishing.ActivityComputeMetadata, a.ComputeMetadata},
-		{publishing.ActivityBuildOutline, a.BuildOutline},
-		{publishing.ActivityIndexSearch, a.IndexSearch},
-		{publishing.ActivityWarmCache, a.WarmCache},
-		{publishing.ActivityPromoteAndPublish, a.PromoteAndPublish},
-		{publishing.ActivityMarkPublishFailed, a.MarkPublishFailed},
+		{publishflow.ActivityValidateMetadata, a.ValidateMetadata},
+		{publishflow.ActivityVerifyAssets, a.VerifyAssets},
+		{publishflow.ActivityComputeMetadata, a.ComputeMetadata},
+		{publishflow.ActivityBuildOutline, a.BuildOutline},
+		{publishflow.ActivityIndexSearch, a.IndexSearch},
+		{publishflow.ActivityWarmCache, a.WarmCache},
+		{publishflow.ActivityPromoteAndPublish, a.PromoteAndPublish},
+		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}
@@ -53,8 +68,7 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 // an asset (fail closed), so a MinIO misconfiguration is logged loudly here but
 // never takes the relay down.
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.TaskQueue).
-		WithActivityQueue(cfg.Temporal.ActivityQueue)
+	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.TaskQueue)
 	if store, err := assets.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; publishes whose lessons reference assets will fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -63,8 +77,30 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalc
 	return svc
 }
 
-// runActivities runs the Temporal worker on the activity queue
-// (cfg.Temporal.ActivityQueue) until ctx is cancelled. It builds a fresh client
+// temporalState is the connected client, once the worker has started on it. It
+// backs the non-fatal "temporal" readiness check: the process is up and serving
+// when Temporal is down, it only cannot run workflows yet.
+type temporalState struct {
+	mu sync.RWMutex
+	c  temporalclient.Client
+}
+
+func (s *temporalState) set(c temporalclient.Client) { s.mu.Lock(); s.c = c; s.mu.Unlock() }
+
+func (s *temporalState) check(ctx context.Context) error {
+	s.mu.RLock()
+	c := s.c
+	s.mu.RUnlock()
+	if c == nil {
+		return errors.New("temporal worker not started")
+	}
+	_, err := c.CheckHealth(ctx, &temporalclient.CheckHealthRequest{})
+	return err
+}
+
+// runTemporal runs the Temporal worker until ctx is cancelled: the publish
+// workflow (publishflow) and every activity it calls, both on
+// cfg.Temporal.TaskQueue. It builds a fresh client
 // and worker on every attempt and retries with capped exponential backoff
 // rather than giving up after one failure: Start can fail not only on local
 // misconfiguration but on Temporal being reachable yet its namespace not
@@ -78,7 +114,7 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalc
 // registered as a critical component for that reason: a permanent
 // misconfiguration must not leave publishing silently dead behind a healthy
 // readiness probe.
-func runActivities(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config) error {
+func runTemporal(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, ts *temporalState) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -86,12 +122,12 @@ func runActivities(ctx context.Context, logger *slog.Logger, deps *infra.Depende
 		if err != nil {
 			return fmt.Errorf("build temporal client: %w", err)
 		}
-		w := temporalworker.New(tc, cfg.Temporal.ActivityQueue, temporalworker.Options{})
-		registerActivities(w, activities.NewActivities(newCourseService(deps, cfg, tc)))
+		w := temporalworker.New(tc, cfg.Temporal.TaskQueue, temporalworker.Options{})
+		registerPublishFlow(w, activities.NewActivities(newCourseService(deps, cfg, tc)))
 
 		if err := w.Start(); err != nil {
 			tc.Close()
-			logger.Error("activities worker failed to start, will retry", slog.Any("error", err), slog.Duration("retry_in", backoff))
+			logger.Error("temporal worker failed to start, will retry", slog.Any("error", err), slog.Duration("retry_in", backoff))
 			select {
 			case <-ctx.Done():
 				return nil
@@ -102,9 +138,11 @@ func runActivities(ctx context.Context, logger *slog.Logger, deps *infra.Depende
 			}
 			continue
 		}
-		logger.Info("activities worker started", slog.String("activity_queue", cfg.Temporal.ActivityQueue))
+		ts.set(tc)
+		logger.Info("temporal worker started", slog.String("task_queue", cfg.Temporal.TaskQueue))
 		<-ctx.Done()
 		w.Stop()
+		ts.set(nil)
 		tc.Close()
 		return nil
 	}

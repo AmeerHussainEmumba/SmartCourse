@@ -19,4 +19,4 @@ No dedicated test file — `Connect` is exercised indirectly by every test that 
 
 `/metrics` is served by the internal listener of `libs/runtime` (`Observability.MetricsHandler()`); there is no public mounting (`RegisterMetricsRoute` was removed).
 
-**Used by** every binary that has a database: `identity-api`, `identity-worker`, `identity-admin`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`. `publishing-worker` and the audit binaries do not import it.
+**Used by** every binary that has a database: `identity-api`, `identity-worker`, `identity-admin`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`. The audit binaries do not import it.

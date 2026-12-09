@@ -17,10 +17,10 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // isUniqueViolation duplicates identity's helper of the same name —
@@ -71,11 +71,7 @@ type Service struct {
 	rdb       *redis.Client
 	temporal  temporalclient.Client
 	taskQueue string
-	// activityQueue is the queue the workflow schedules its activities on,
-	// passed in publishing.PublishWorkflowInput.ActivityQueue; empty means the
-	// contract default.
-	activityQueue string
-	assets        AssetStore // nil until WithAssetStore; see assets.go
+	assets    AssetStore // nil until WithAssetStore; see assets.go
 }
 
 // temporal and taskQueue are nil/empty-safe for callers that never publish
@@ -83,14 +79,6 @@ type Service struct {
 // Service.Publish dereferences temporal, and only when actually called.
 func NewService(repo *Repository, rdb *redis.Client, temporal temporalclient.Client, taskQueue string) *Service {
 	return &Service{repo: repo, rdb: rdb, temporal: temporal, taskQueue: taskQueue}
-}
-
-// WithActivityQueue sets the task queue the publish workflow schedules its
-// activities on (cfg.Temporal.ActivityQueue); taskQueue (NewService) is the
-// queue the workflow itself starts on. Returns s for chaining.
-func (s *Service) WithActivityQueue(queue string) *Service {
-	s.activityQueue = queue
-	return s
 }
 
 // --- course & draft lifecycle ------------------------------------------------
@@ -539,7 +527,7 @@ func (s *Service) DeleteLesson(ctx context.Context, courseID, instructorID, less
 // --- publish -----------------------------------------------------------------
 //
 // M2 implements RFC §7.4's full activity graph as a Temporal workflow
-// (services/publishing's PublishCourseWorkflow, ADR-0009/0025):
+// (services/course/publishflow's PublishCourseWorkflow, ADR-0009/0025):
 //
 //	ValidateMetadata -> {VerifyAssets, ComputeMetadata} -> BuildOutline -> {IndexSearch, WarmCache} -> PromoteVersion
 //
@@ -610,8 +598,8 @@ func (s *Service) Publish(ctx context.Context, courseID, instructorID uuid.UUID)
 	_, err = s.temporal.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{
 		ID:        workflowID,
 		TaskQueue: s.taskQueue,
-	}, publishing.WorkflowName, publishing.PublishWorkflowInput{
-		CourseID: courseID, VersionID: draft.ID, OldVersionID: c.PublishedVersionID, Title: draft.Title, ActivityQueue: s.activityQueue,
+	}, publishflow.WorkflowName, publishflow.PublishWorkflowInput{
+		CourseID: courseID, VersionID: draft.ID, OldVersionID: c.PublishedVersionID, Title: draft.Title,
 	})
 	if err != nil {
 		// The workflow did not start, so nothing will ever move this version
@@ -743,7 +731,7 @@ func (s *Service) ComputeMetadata(ctx context.Context, versionID uuid.UUID) erro
 // IndexSearch and WarmCache need in one pass (one set of DB reads, not two)
 // and pre-marshals the course detail payload WarmCache writes to Redis
 // verbatim, so a cache hit never re-serializes anything.
-func (s *Service) BuildOutline(ctx context.Context, courseID, versionID uuid.UUID) (*publishing.PublishOutline, error) {
+func (s *Service) BuildOutline(ctx context.Context, courseID, versionID uuid.UUID) (*publishflow.PublishOutline, error) {
 	c, err := s.repo.GetCourseByID(ctx, courseID)
 	if err != nil {
 		return nil, apperrors.ErrInternal.Wrap(err)
@@ -783,7 +771,7 @@ func (s *Service) BuildOutline(ctx context.Context, courseID, versionID uuid.UUI
 	if err != nil {
 		return nil, apperrors.ErrInternal.Wrap(err)
 	}
-	return &publishing.PublishOutline{
+	return &publishflow.PublishOutline{
 		CourseID: c.ID, VersionID: v.ID, VersionNumber: v.VersionNumber, Slug: c.Slug,
 		Title: v.Title, Description: v.Description, InstructorName: instructorName,
 		Category: v.Category, Level: v.Level, Tags: []string(v.Tags),
@@ -794,7 +782,7 @@ func (s *Service) BuildOutline(ctx context.Context, courseID, versionID uuid.UUI
 // IndexSearch is the IndexSearch activity (RFC §7.4, pulled forward from
 // M3 per ADR-0025 rather than left as a no-op stand-in — GET
 // /courses/search is live, not just this write side of it).
-func (s *Service) IndexSearch(ctx context.Context, o *publishing.PublishOutline) error {
+func (s *Service) IndexSearch(ctx context.Context, o *publishflow.PublishOutline) error {
 	if err := s.repo.UpsertSearchIndex(ctx, o); err != nil {
 		return apperrors.ErrInternal.Wrap(err)
 	}
@@ -805,7 +793,7 @@ func (s *Service) IndexSearch(ctx context.Context, o *publishing.PublishOutline)
 // IndexSearch) — writes the version-scoped Redis key GetPublishedDetail
 // reads through. See cacheTTL's comment for why there's no explicit
 // invalidation step: each version gets its own key.
-func (s *Service) WarmCache(ctx context.Context, o *publishing.PublishOutline) error {
+func (s *Service) WarmCache(ctx context.Context, o *publishflow.PublishOutline) error {
 	key := cacheKeyForVersion(o.CourseID, o.VersionNumber)
 	if err := s.rdb.Set(ctx, key, o.DetailJSON, cacheTTL).Err(); err != nil {
 		return apperrors.ErrInternal.Wrap(err)

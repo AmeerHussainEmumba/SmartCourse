@@ -1,6 +1,6 @@
 # The local stack
 
-How `docker-compose.yml` runs the ten-binary topology (the ten long-running binaries; `identity-admin` is a one-shot CLI) (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
+How `docker-compose.yml` runs the nine-binary topology (the nine long-running binaries; `identity-admin` is a one-shot CLI) (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
 
 ## Profiles
 
@@ -9,11 +9,11 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 | Profile / target | Contains |
 |---|---|
 | `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, swagger-ui, and nine binaries: identity-api, identity-worker, course-api, course-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
-| `workflow` / `make dev-workflow` | `core` + temporal, temporal-ui, publishing-worker |
+| `workflow` / `make dev-workflow` | `core` + temporal, temporal-ui |
 | `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger, kafka-ui, pgadmin, redis-commander, mongo-express (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running; Kafka UI is a read-only browser for topics, events and consumer lag on port 8094; pgAdmin, Redis Commander and Mongo Express are local browsers for Postgres, Redis and MongoDB on 8095 to 8097; nothing depends on any of them) |
 | `full` / `make dev-full` | everything |
 
-**Course publishing needs `workflow`.** `publishing-worker` is not in `core`: on plain `core`, `POST /courses/{id}/publish` starts a Temporal workflow that nothing executes (and without Temporal the call answers 503). `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
+**Course publishing needs `workflow`.** The publish workflow runs in `course-worker` (ADR-0036), which is in `core` but has no Temporal there: on plain `core`, `POST /courses/{id}/publish` answers 503 because the workflow cannot be started, and `course-worker` reports `degraded` on its `temporal` readiness check. `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
 
 `make dev-core UP_FLAGS=--build` rebuilds the images (plain `up -d` only builds the ones that do not exist yet).
 
@@ -47,7 +47,7 @@ The `identity-admin` binary ships in the identity-api image; `--entrypoint ident
 | 8095 | pgAdmin (Postgres; local superuser, session opened read-only) | | |
 | 8096 | Redis Commander (read-only) | | |
 | 8097 | Mongo Express (read-only) | | |
-| 5433 / 6380 | Postgres / Redis | 9115 | publishing-worker internal listener |
+| 5433 / 6380 | Postgres / Redis | | |
 | 9002 / 9003 | MinIO S3 / console | 9116 | audit-worker internal listener |
 | 29092 | Kafka (host listener) | 7233 | Temporal |
 | 27017 | MongoDB | 9090 / 3001 / 16686 | Prometheus / Grafana / Jaeger UI |
@@ -64,7 +64,7 @@ Each binary with Postgres connects with its own role and `POSTGRES_SEARCH_PATH=<
 | course-api, course-worker | `svc_course` | `course,public` |
 | analytics-api, analytics-worker | `svc_analytics` | `analytics,public` |
 | notification-worker | `svc_notification` | `notification,public` |
-| publishing-worker, audit-api, audit-worker | none (no Postgres) | |
+| audit-api, audit-worker | none (no Postgres) | |
 
 The dev passwords default to the values in `env.example` (`svc_<x>_dev`); the compose file reads `SVC_<X>_PASSWORD` from `.env` or the shell if you change them, for the postgres init and the DSNs alike (change all or none). Temporal's own databases use the owner login `smartcourse`.
 

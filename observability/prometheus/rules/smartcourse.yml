@@ -5,19 +5,18 @@
 # owners before any real deployment.
 # No Alertmanager is wired: alerts are visible at http://localhost:9090/alerts.
 #
-# Series come from ten binaries (prometheus/prometheus.yml). Every target has
-# labels `service` (identity, course, analytics, notification, publishing,
-# audit) and `binary`; rules group by those, never by a hard-coded job list.
+# Series come from nine binaries (prometheus/prometheus.yml). Every target has
+# labels `service` (identity, course, analytics, notification, audit) and `binary`; rules group by those, never by a hard-coded job list.
 #
 #   http_*                                       the four APIs (identity, course, analytics, audit)
-#   db_connections_*                             every binary with Postgres (not publishing, audit)
+#   db_connections_*                             every binary with Postgres (not audit)
 #   outbox_*                                     identity and course (api and worker both
 #                                                report their own service's outbox)
 #   kafka_consumer_lag, event_processed_total,   the workers' consumers (per consumer group)
 #   dead_letter_total
 #   asynq_*                                      the workers that run Asynq pools
-#   workflow_*                                   the Temporal workers (publishing-worker,
-#                                                course-worker: activities)
+#   workflow_*                                   the Temporal worker (course-worker:
+#                                                the publish workflow and its activities)
 #
 # Each service owns its own outbox now (identity.outbox, course.outbox), so the
 # outbox rules group by `service`; within one service the api and the worker
@@ -123,11 +122,9 @@ groups:
 
   - name: smartcourse-scrape-health
     rules:
-      # Not a tuned number. Any of the ten binaries' internal listeners that
-      # cannot be scraped. The `binary` label selects the ten application
-      # targets (Prometheus's own job has none). publishing-worker only runs
-      # under the `workflow` profile; where it is not started this rule fires
-      # for it, because the target is configured.
+      # Not a tuned number. Any of the nine binaries' internal listeners that
+      # cannot be scraped. The `binary` label selects the nine application
+      # targets (Prometheus's own job has none).
       - alert: ScrapeTargetDown
         expr: up{binary!=""} == 0
         for: 2m

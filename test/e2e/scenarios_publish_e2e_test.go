@@ -18,11 +18,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// Operational scenarios on the ten-binary harness. A publish is run by two
-// binaries: course-api claims it and starts the workflow, publishing-worker
-// runs the workflow, course-worker serves its activities and runs the
-// stale-publish reconciler. "The worker" of the old spec is both of the last
-// two.
+// Operational scenarios on the nine-binary harness. A publish is run by two
+// binaries: course-api claims it and starts the workflow, course-worker runs
+// the workflow and its activities and the stale-publish reconciler. "The
+// worker" of the old spec is course-worker.
 
 // liveCourse is what the public GET /courses/{slug} serves.
 type liveCourse struct {
@@ -84,7 +83,7 @@ func parseLive(code int, raw []byte, err error) (liveCourse, error) {
 //     given modules but no lessons, so the ValidateMetadata activity (no retry)
 //     fails. POST /courses/{id}/publish (202); wait for publish-status.
 //  4. Fault B, a killed worker: the draft is repaired through the API (a
-//     lesson is added), the publishing and course workers are kill -9'd, publish is requested (202,
+//     lesson is added), the course worker is kill -9'd, publish is requested (202,
 //     the workflow starts on Temporal with nobody to run it), an immediate
 //     second publish is refused (409 publish_in_progress), and the workflow is
 //     terminated in Temporal as a dead process leaves it. A new worker starts.
@@ -402,16 +401,14 @@ func mustGet(t *testing.T, url, token string) []byte {
 	return raw
 }
 
-// killPublishWorkers is the death of "the worker" of a publish: the workflow
-// runner and the activity server, with kill -9.
+// killPublishWorkers is the death of "the worker" of a publish: course-worker,
+// which runs the workflow and its activities, with kill -9.
 func killPublishWorkers(s *harness.Stack) {
-	s.Kill(harness.PublishingWorker)
 	s.Kill(harness.CourseWorker)
 }
 
-// startPublishWorkers starts both again (the reconciler runs in course-worker).
+// startPublishWorkers starts it again (the reconciler runs in course-worker too).
 func startPublishWorkers(t *testing.T, s *harness.Stack) {
 	t.Helper()
 	s.Start(t, harness.CourseWorker)
-	s.Start(t, harness.PublishingWorker)
 }

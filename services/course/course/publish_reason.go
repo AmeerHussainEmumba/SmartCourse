@@ -3,8 +3,8 @@ package course
 import (
 	"errors"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // PublishFailureType is the Temporal ApplicationError type that marks a
@@ -12,7 +12,7 @@ import (
 // bounded, fixed-vocabulary string that may be stored, emitted in
 // course.publish_failed and emailed to the instructor. failPublish trusts no
 // other message (S-08).
-const PublishFailureType = publishing.FailureType
+const PublishFailureType = publishflow.FailureType
 
 // publishReason is the fixed vocabulary of publish failures. A raw error text
 // (a storage SDK message with a host, port and bucket path, a driver error, a
