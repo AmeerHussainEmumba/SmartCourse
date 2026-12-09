@@ -200,15 +200,68 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	if httpSpan.ParentID != upstreamParent {
 		bad = append(bad, fmt.Sprintf("the HTTP span's parent is %q, want the traceparent's %s", httpSpan.ParentID, upstreamParent))
 	}
-	// DIAGNOSTIC: the spans between the HTTP span and the produce span.
-	for _, sp := range spans {
-		bad = append(bad, fmt.Sprintf("SPAN %s/%s[%s] id=%s parent=%s", sp.Service, sp.Operation, sp.Kind(), sp.SpanID, sp.ParentID))
-	}
-	produce, ok := find(func(sp harness.Span) bool {
-		return sp.Kind() == "producer" && sp.Tag("messaging.system") == "kafka" && sp.Tag("smartcourse.event.id") == eventID
+	// The request starts the workflow, which the worker runs (the trace context
+	// travels in the Temporal headers): HTTP -> StartWorkflow (course-api) ->
+	// RunWorkflow -> StartActivity -> RunActivity (course-worker) -> the
+	// transaction's database spans.
+	start, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "StartWorkflow:EnrollWorkflow" && sp.ParentID == httpSpan.SpanID
 	})
 	if !ok {
-		return append(bad, "no Kafka produce span for the event")
+		return append(bad, "no StartWorkflow:EnrollWorkflow span under the HTTP span")
+	}
+	if start.Service != harness.CourseAPI {
+		bad = append(bad, "StartWorkflow is exported by "+start.Service+", want course-api")
+	}
+	runWF, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "RunWorkflow:EnrollWorkflow" && sp.ParentID == start.SpanID
+	})
+	if !ok {
+		return append(bad, "no RunWorkflow:EnrollWorkflow span under StartWorkflow")
+	}
+	if runWF.Service != harness.CourseWorker {
+		bad = append(bad, "RunWorkflow is exported by "+runWF.Service+", want course-worker")
+	}
+	enrollAct, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "RunActivity:Enroll" && descends(sp, runWF.SpanID)
+	})
+	if !ok {
+		return append(bad, "no RunActivity:Enroll span under the workflow")
+	}
+	if _, ok := find(func(sp harness.Span) bool {
+		return strings.HasPrefix(sp.Operation, "INSERT enrollments") && sp.ParentID == enrollAct.SpanID
+	}); !ok {
+		bad = append(bad, "no INSERT enrollments span under the Enroll activity")
+	}
+
+	// The event is published by a detached child workflow: workflow -> child ->
+	// PublishEvent activity -> the Kafka produce span.
+	child, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "StartChildWorkflow:PublishEventWorkflow" && sp.ParentID == runWF.SpanID
+	})
+	if !ok {
+		return append(bad, "no StartChildWorkflow:PublishEventWorkflow span under the workflow")
+	}
+	runChild, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "RunWorkflow:PublishEventWorkflow" && sp.ParentID == child.SpanID
+	})
+	if !ok {
+		return append(bad, "no RunWorkflow:PublishEventWorkflow span under the child start")
+	}
+	pubAct, ok := find(func(sp harness.Span) bool {
+		return sp.Operation == "RunActivity:PublishEvent" && descends(sp, runChild.SpanID)
+	})
+	if !ok {
+		return append(bad, "no RunActivity:PublishEvent span under the publish workflow")
+	}
+	produce, ok := find(func(sp harness.Span) bool {
+		return sp.Kind() == "producer" && sp.Tag("messaging.system") == "kafka" && sp.ParentID == pubAct.SpanID
+	})
+	if !ok {
+		return append(bad, "no Kafka produce span under the PublishEvent activity")
+	}
+	if produce.Service != harness.CourseWorker {
+		bad = append(bad, "the produce span is exported by "+produce.Service+", want course-worker")
 	}
 
 	var notifyConsume harness.Span

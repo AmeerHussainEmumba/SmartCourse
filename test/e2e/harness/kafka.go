@@ -27,7 +27,7 @@ type KRecord struct {
 	Headers   map[string]string
 }
 
-// EventID is the event_id header the relay sets on every record.
+// EventID is the event_id header the publish step sets on every record.
 func (r KRecord) EventID() string { return r.Headers["event_id"] }
 
 // EventType is the event_type header.
@@ -149,8 +149,8 @@ func (s *Stack) ConsumerLag(group string) (int64, error) {
 	return l.Lag.Total(), nil
 }
 
-// EventProducer writes records to the event topics the way the relay does, but
-// without the relay: a test-only producer that bypasses the outbox. It lets a
+// EventProducer writes records to the event topics the way the publish step does, but
+// without a workflow: a test-only producer that bypasses the services. It lets a
 // scenario re-deliver a record (E3) or inject one the services would never
 // produce (E4). It frames values with the real registry ids.
 type EventProducer struct {

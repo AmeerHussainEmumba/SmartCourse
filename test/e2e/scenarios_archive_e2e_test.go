@@ -58,7 +58,7 @@ func asMap(v any) map[string]any {
 //
 // Assertions:
 //   - The MongoDB events collection has exactly one document per event id for
-//     every outbox event (all eight types are present), each with its schema id
+//     every published event (all eleven types are present), each with its schema id
 //     (equal to the id in the Kafka record's frame, so it stays interpretable,
 //     RFC 6.8), the aggregate id, the schema subject, and the actor id when the
 //     event had one. The topic, key, partition and offset of the record are

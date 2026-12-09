@@ -309,7 +309,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 //     (processed_events has one row per consumer; Mailpit has one mail).
 //  2. Read the current analytics counters and the mail count.
 //  3. Re-produce the exact same Kafka record (same event id, same key, same
-//     bytes) to enrollment.events twice more, bypassing the relay (a test-only
+//     bytes) to enrollment.events twice more, bypassing the workflows (a test-only
 //     producer), simulating at-least-once redelivery.
 //  4. Wait until every consumer group's lag is 0.
 //
