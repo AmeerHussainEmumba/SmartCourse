@@ -1,4 +1,4 @@
-package relay
+package eventing
 
 import (
 	"context"

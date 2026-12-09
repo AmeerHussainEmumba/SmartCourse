@@ -3,7 +3,7 @@
 // The Kafka transport end to end (ADR-0029), against real Postgres and a real
 // broker (the apache/kafka image docker-compose pins): outbox row -> relay ->
 // encoded Envelope on a topic -> consumer group -> the registered handler in a
-// relay.Deliver transaction -> offset commit. Each test builds its own broker,
+// eventing.Deliver transaction -> offset commit. Each test builds its own broker,
 // because the topics are fixed by RFC §6.5 and a second test's group would
 // otherwise read the first test's records.
 //
@@ -24,9 +24,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 func seqs(n int) []int {
@@ -104,10 +104,10 @@ func TestTransport_DuplicateDeliveryProducesOneEffect(t *testing.T) {
 	stopRelay2()
 
 	// And once more, straight onto the topic, with the same bytes.
-	var row relay.DecodedEvent
+	var row eventing.DecodedEvent
 	var raw []byte
-	if err := s.env.DB.Raw(`SELECT id AS outbox_id, event_id, aggregate_type, aggregate_id, event_type, payload, occurred_at FROM outbox`).Row().Scan(
-		&row.OutboxID, &row.EventID, &row.AggregateType, &row.AggregateID, &row.EventType, &raw, &row.OccurredAt); err != nil {
+	if err := s.env.DB.Raw(`SELECT id AS event_seq, event_id, aggregate_type, aggregate_id, event_type, payload, occurred_at FROM outbox`).Row().Scan(
+		&row.Seq, &row.EventID, &row.AggregateType, &row.AggregateID, &row.EventType, &raw, &row.OccurredAt); err != nil {
 		t.Fatal(err)
 	}
 	row.Payload = raw
@@ -155,7 +155,7 @@ func TestTransport_ConsumerKilledMidHandleResumesWithoutLoss(t *testing.T) {
 
 	inHandler := make(chan struct{})
 	var once sync.Once
-	blocking := effectHandler("kill-consumer", func(ctx context.Context, evt relay.DecodedEvent) error {
+	blocking := effectHandler("kill-consumer", func(ctx context.Context, evt eventing.DecodedEvent) error {
 		if strings.Contains(string(evt.Payload), `"full_name":"5"`) || strings.Contains(string(evt.Payload), `"full_name": "5"`) {
 			once.Do(func() { close(inHandler) })
 			<-ctx.Done() // stuck mid-handle, after the effect insert, until the runner gives up on it
@@ -206,7 +206,7 @@ func TestTransport_BrokerStoppedThenStarted_BacklogDrains(t *testing.T) {
 	}
 	write(0, 8)
 	parked := &sink{}
-	rl, _ := s.startRelay(s.publisher(3*time.Second), 3, relay.WithDeadLetterSink(parked), relay.WithMaxAttempts(3))
+	rl, _ := s.startRelay(s.publisher(3*time.Second), 3, eventing.WithDeadLetterSink(parked), eventing.WithMaxAttempts(3))
 	s.startRunner(runnerCfg{Sink: parked}, effectHandler("outage-consumer", nil))
 	s.eventually(90*time.Second, "some events delivered before the outage", func() bool {
 		return s.count(`SELECT count(*) FROM public.test_effects`) >= 8
@@ -268,7 +268,7 @@ func TestTransport_PoisonMessagesDoNotStallThePartition(t *testing.T) {
 		s.write(agg, 3)
 		s.startRelay(s.publisher(10*time.Second), 1)
 
-		h := effectHandler("poison-consumer", func(_ context.Context, evt relay.DecodedEvent) error {
+		h := effectHandler("poison-consumer", func(_ context.Context, evt eventing.DecodedEvent) error {
 			if strings.Contains(string(evt.Payload), `"2"`) {
 				return errors.New("handler always fails on 2")
 			}
@@ -316,7 +316,7 @@ func TestTransport_PoisonMessagesDoNotStallThePartition(t *testing.T) {
 		s.write(agg, 1)
 		s.write(agg, 2)
 		s.startRelay(s.publisher(10*time.Second), 1)
-		h := effectHandler("refused-consumer", func(_ context.Context, evt relay.DecodedEvent) error {
+		h := effectHandler("refused-consumer", func(_ context.Context, evt eventing.DecodedEvent) error {
 			if strings.Contains(string(evt.Payload), `"1"`) {
 				return errors.New("poison")
 			}
@@ -353,7 +353,7 @@ func TestTransport_PoisonMessagesDoNotStallThePartition(t *testing.T) {
 		for n := 0; n < 5; n++ {
 			s.write(goodAgg, n)
 		}
-		rl, _ := s.startRelay(s.publisher(10*time.Second), 2, relay.WithDeadLetterSink(parked), relay.WithMaxAttempts(3))
+		rl, _ := s.startRelay(s.publisher(10*time.Second), 2, eventing.WithDeadLetterSink(parked), eventing.WithMaxAttempts(3))
 		s.startRunner(runnerCfg{}, effectHandler("relay-poison-consumer", nil))
 
 		s.eventually(90*time.Second, "everything but the bad row delivered", func() bool {
@@ -363,7 +363,7 @@ func TestTransport_PoisonMessagesDoNotStallThePartition(t *testing.T) {
 			return s.count(`SELECT count(*) FROM outbox WHERE published_at IS NULL`) == 0 && len(parked.parked()) == 1
 		})
 		d := parked.parked()[0]
-		if d.Consumer != relay.RelayConsumer || d.Event.EventType != "course.course_created" || d.Attempts != 3 ||
+		if d.Consumer != eventing.PublishConsumer || d.Event.EventType != "course.course_created" || d.Attempts != 3 ||
 			!errors.Is(d.Err, eventbus.ErrUnencodable) {
 			t.Fatalf("dead letter = %+v", d)
 		}

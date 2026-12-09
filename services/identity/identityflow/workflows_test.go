@@ -17,17 +17,17 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
-// recPub is a relay.Publisher that records what the publish step sends.
+// recPub is a eventing.Publisher that records what the publish step sends.
 type recPub struct {
 	mu   sync.Mutex
-	evts []relay.DecodedEvent
+	evts []eventing.DecodedEvent
 }
 
-func (p *recPub) Publish(_ context.Context, e relay.DecodedEvent) error {
+func (p *recPub) Publish(_ context.Context, e eventing.DecodedEvent) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.evts = append(p.evts, e)

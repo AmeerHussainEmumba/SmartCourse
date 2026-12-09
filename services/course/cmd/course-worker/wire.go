@@ -7,9 +7,9 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 )
@@ -34,7 +34,7 @@ func wire(p *runtime.Process) error {
 	// Dead letters: parked in MongoDB only when it is configured. Without a
 	// store a sink would keep every poison event unpublished forever; with none
 	// the transport logs the event in full and drops it (the documented gap).
-	var sink relay.DeadLetterSink
+	var sink eventing.DeadLetterSink
 	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}

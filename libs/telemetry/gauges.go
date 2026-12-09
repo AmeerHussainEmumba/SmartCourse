@@ -9,7 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// GaugeCollector refreshes gauge-style metrics from a query (an outbox count,
+// GaugeCollector refreshes gauge-style metrics from a query (a consumer lag,
 // a broker admin call, an Asynq inspector). Collect is called serially by a
 // Poller; it returns an error to leave the previous values in place.
 type GaugeCollector interface {
@@ -66,30 +66,6 @@ func StartPoller(ctx context.Context, interval time.Duration, collectors ...Gaug
 		cancel()
 		<-done
 	}
-}
-
-// OutboxStats is the result of the outbox backlog query.
-type OutboxStats struct {
-	// Backlog is the number of unpublished rows.
-	Backlog int64
-	// OldestUnpublished is the age of the oldest unpublished row; zero when
-	// Backlog is zero.
-	OldestUnpublished time.Duration
-}
-
-// OutboxGauges feeds outbox_backlog and outbox_oldest_unpublished_seconds from
-// query, typically one SELECT count(*), now() - min(created_at) over the
-// unpublished rows.
-func OutboxGauges(m *Metrics, query func(ctx context.Context) (OutboxStats, error)) GaugeCollector {
-	return GaugeCollectorFunc(func(ctx context.Context) error {
-		s, err := query(ctx)
-		if err != nil {
-			return err
-		}
-		m.OutboxBacklog.Set(float64(s.Backlog))
-		m.OutboxOldestUnpublish.Set(s.OldestUnpublished.Seconds())
-		return nil
-	})
 }
 
 // ConsumerLag is one consumer group's lag on one topic.

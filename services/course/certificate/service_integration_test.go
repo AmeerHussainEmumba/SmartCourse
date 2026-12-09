@@ -23,7 +23,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
@@ -93,7 +93,7 @@ func countCertificates(t *testing.T, db *gorm.DB, where string, args ...any) int
 	return n
 }
 
-func completedEvent(t *testing.T, enrollmentID, studentID uuid.UUID) relay.DecodedEvent {
+func completedEvent(t *testing.T, enrollmentID, studentID uuid.UUID) eventing.DecodedEvent {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
 		"enrollment_id": enrollmentID, "student_id": studentID, "completed_at": time.Now().UTC(),
@@ -101,7 +101,7 @@ func completedEvent(t *testing.T, enrollmentID, studentID uuid.UUID) relay.Decod
 	if err != nil {
 		t.Fatalf("marshal payload: %v", err)
 	}
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "enrollment", AggregateID: enrollmentID,
 		EventType: "progress.course_completed", SchemaVersion: 1, Payload: payload,
 	}
@@ -121,7 +121,7 @@ func runnerFor(db *gorm.DB) *eventflowtest.Inline {
 // taken from the event id, and the workflow's database step issues the
 // certificate. The database guarantee (UNIQUE enrollment_id) is exercised on its
 // own: no processed_events marker is involved.
-func deliver(t *testing.T, db *gorm.DB, evt relay.DecodedEvent) error {
+func deliver(t *testing.T, db *gorm.DB, evt eventing.DecodedEvent) error {
 	t.Helper()
 	hs := certificate.Handlers(runnerFor(db))
 	if len(hs) != 1 || !hs[0].EventTypes["progress.course_completed"] {
@@ -309,7 +309,7 @@ func TestHandler_MalformedPayload_ReturnsError(t *testing.T) {
 		"bad uuid":       `{"enrollment_id":"nope","student_id":"nope"}`,
 		"only the enrol": `{"enrollment_id":"` + uuid.NewString() + `"}`,
 	} {
-		evt := relay.DecodedEvent{EventID: uuid.New(), EventType: "progress.course_completed", Payload: json.RawMessage(payload)}
+		evt := eventing.DecodedEvent{EventID: uuid.New(), EventType: "progress.course_completed", Payload: json.RawMessage(payload)}
 		if err := deliver(t, env.DB, evt); err == nil {
 			t.Errorf("%s: expected an error so the relay records the bad event", name)
 		}

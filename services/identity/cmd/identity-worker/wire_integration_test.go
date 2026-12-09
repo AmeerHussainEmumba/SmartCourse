@@ -22,9 +22,9 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -33,10 +33,10 @@ import (
 // publish step sends and acks it.
 type recordingPublisher struct {
 	mu   sync.Mutex
-	evts []relay.DecodedEvent
+	evts []eventing.DecodedEvent
 }
 
-func (p *recordingPublisher) Publish(_ context.Context, e relay.DecodedEvent) error {
+func (p *recordingPublisher) Publish(_ context.Context, e eventing.DecodedEvent) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.evts = append(p.evts, e)
@@ -148,7 +148,7 @@ func TestIdentityWorker_RunsReseederJobsAndAnUnreachableTemporalDoesNotStopThem(
 		t.Fatal(err)
 	}
 
-	base := startWorker(t, env, func(context.Context) (relay.Publisher, func(), error) { return pub, func() {}, nil })
+	base := startWorker(t, env, func(context.Context) (eventing.Publisher, func(), error) { return pub, func() {}, nil })
 
 	// Re-seeder.
 	key := auth.TokenVersionRedisKey(uid.String())
@@ -192,7 +192,7 @@ type poisonPublisher struct {
 	poison string
 }
 
-func (p *poisonPublisher) Publish(ctx context.Context, e relay.DecodedEvent) error {
+func (p *poisonPublisher) Publish(ctx context.Context, e eventing.DecodedEvent) error {
 	if e.EventType == p.poison {
 		return fmt.Errorf("%w: unknown event type %q", eventbus.ErrUnencodable, e.EventType)
 	}
@@ -244,17 +244,17 @@ func TestIdentityWorker_PoisonEventIsParkedInFailedEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close(ctx)
-	fe, err := store.GetFailedEvent(ctx, poison.EventID.String(), relay.RelayConsumer)
+	fe, err := store.GetFailedEvent(ctx, poison.EventID.String(), eventing.PublishConsumer)
 	if err != nil {
 		t.Fatalf("the poison event was not parked in failed_events: %v", err)
 	}
-	if fe.Consumer != relay.RelayConsumer || fe.EventType != "identity.poison_event" || fe.OutboxID != 41 ||
+	if fe.Consumer != eventing.PublishConsumer || fe.EventType != "identity.poison_event" || fe.Seq != 41 ||
 		fe.Status != mongostore.StatusParked || !strings.Contains(fe.Errors[len(fe.Errors)-1].Message, "cannot be encoded") ||
 		!strings.Contains(string(fe.Payload), "full_name") {
 		t.Errorf("parked record = %+v (payload %s)", fe, fe.Payload)
 	}
 	// The healthy event was not parked.
-	if _, err := store.GetFailedEvent(ctx, good.EventID.String(), relay.RelayConsumer); err == nil {
+	if _, err := store.GetFailedEvent(ctx, good.EventID.String(), eventing.PublishConsumer); err == nil {
 		t.Error("a published event was parked")
 	}
 }

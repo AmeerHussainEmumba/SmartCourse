@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
 )
@@ -38,7 +38,7 @@ func TestSchemaIsolation_AnalyticsHandlersAndReadsOnOwnSchemaOnly(t *testing.T) 
 				continue
 			}
 			if err := conn.Transaction(func(tx *gorm.DB) error {
-				return h.Handle(ctx, tx, relay.DecodedEvent{OutboxID: id, EventID: uuid.New(), EventType: typ, Payload: raw})
+				return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: id, EventID: uuid.New(), EventType: typ, Payload: raw})
 			}); err != nil {
 				t.Fatalf("%s on analytics-only path: %v", typ, err)
 			}

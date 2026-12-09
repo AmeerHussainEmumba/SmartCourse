@@ -7,7 +7,7 @@
 // scenario in both and asserts the same outcome, because everything but the
 // transaction is shared: the group per consumer name, the retry topic
 // subscription, bounded in-flight, parking through the sink with one history
-// entry per attempt, the relay.Source seam, tracing and metrics. The stream
+// entry per attempt, the eventing.Source seam, tracing and metrics. The stream
 // stack has no Postgres at all (newKafkaStack).
 //
 // Not covered: the real Schema Registry (a stand-in serves ids and versions),
@@ -31,9 +31,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -102,7 +102,7 @@ func (m *modeStack) garbage(agg uuid.UUID) {
 	}
 }
 
-func (m *modeStack) run(cfg runnerCfg, handlers ...relay.Handler) (*eventbus.Consumers, func()) {
+func (m *modeStack) run(cfg runnerCfg, handlers ...eventing.Handler) (*eventbus.Consumers, func()) {
 	cfg.Stream = m.stream
 	return m.startRunner(cfg, handlers...)
 }
@@ -113,7 +113,7 @@ type seen struct {
 	agg    uuid.UUID
 	seq    int
 	txNil  bool
-	src    relay.Source
+	src    eventing.Source
 	hasSrc bool
 	span   bool
 }
@@ -130,8 +130,8 @@ type recorder struct {
 
 func newRecorder() *recorder { return &recorder{attempts: map[int]int{}} }
 
-func (r *recorder) handler(consumer string, hold time.Duration, behave func(seq int) error) relay.Handler {
-	return relay.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func (r *recorder) handler(consumer string, hold time.Duration, behave func(seq int) error) eventing.Handler {
+	return eventing.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`
@@ -161,7 +161,7 @@ func (r *recorder) handler(consumer string, hold time.Duration, behave func(seq 
 				return err
 			}
 		}
-		src, hasSrc := relay.SourceFrom(ctx)
+		src, hasSrc := eventing.SourceFrom(ctx)
 		r.mu.Lock()
 		r.got = append(r.got, seen{id: evt.EventID, agg: p.UserID, seq: seq, txNil: tx == nil, src: src, hasSrc: hasSrc,
 			span: trace.SpanFromContext(ctx).SpanContext().IsValid()})
@@ -250,7 +250,7 @@ func TestModes_OrderSourceAndTransaction(t *testing.T) {
 				t.Fatalf("handler saw a nil transaction = %v, want %v for this mode", s.txNil, m.stream)
 			}
 			if !s.hasSrc || s.src.Topic != topics.Identity || s.src.Key != s.agg.String() || s.src.Partition < 0 || s.src.Offset < 0 {
-				t.Fatalf("handler's relay.Source = %+v (present %v), want the identity record's coordinates", s.src, s.hasSrc)
+				t.Fatalf("handler's eventing.Source = %+v (present %v), want the identity record's coordinates", s.src, s.hasSrc)
 			}
 			if want := uint32(m.schemas.EnvelopeIDs[topics.Identity]); s.src.SchemaID == 0 || s.src.SchemaID != want {
 				t.Fatalf("schema id = %d, want the envelope's registry id %d", s.src.SchemaID, want)
@@ -337,7 +337,7 @@ func TestModes_ExhaustedRecordsAreParkedAndTheRestFlows(t *testing.T) {
 			t.Fatalf("parked = %+v; want the undecodable, the failing and the panicking record", parked.parked())
 		}
 		if len(parked.sources) != 3 {
-			t.Fatalf("the sink saw %d relay.Source values, want one per parked record", len(parked.sources))
+			t.Fatalf("the sink saw %d eventing.Source values, want one per parked record", len(parked.sources))
 		}
 		for _, src := range parked.sources {
 			if src.Topic != topics.Identity || src.Offset < 0 {

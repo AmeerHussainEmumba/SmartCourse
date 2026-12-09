@@ -7,7 +7,6 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
 	gorm.io/gorm v1.31.2
 )
@@ -17,11 +16,11 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -158,13 +157,12 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../eventbus
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../eventflow
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../eventing
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../events
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../idempotency
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../kafka
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../logging
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox => ../outbox
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay => ../relay
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../telemetry
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../testenv
 )

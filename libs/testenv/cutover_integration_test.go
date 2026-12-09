@@ -156,7 +156,7 @@ func TestCutoverMovesPlatformRowsToTheOwningService(t *testing.T) {
 		seeded = append(seeded, ev)
 	}
 	// Burn some ids so the old table has a gap: ids must be preserved, not renumbered.
-	if err := g.Exec(`SELECT setval('platform.outbox_id_seq', 100)`).Error; err != nil {
+	if err := g.Exec(`SELECT setval('platform.event_seq_seq', 100)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, typ := range []string{"identity.user_registered", "course.course_updated"} {

@@ -9,10 +9,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 func recordOf(msg kafka.Message) kafka.Record {
@@ -71,7 +71,7 @@ func TestEncodeForRetry_DecodesBackToTheSameEvent(t *testing.T) {
 				h[hd.Key] = string(hd.Value)
 			}
 			if h[eventbus.HeaderEventID] != stored.EventID.String() || h[eventbus.HeaderEventType] != eventType ||
-				h[eventbus.HeaderOutboxID] != strconv.FormatInt(stored.OutboxID, 10) {
+				h[eventbus.HeaderEventSeq] != strconv.FormatInt(stored.Seq, 10) {
 				t.Errorf("headers = %v", h)
 			}
 		})
@@ -108,7 +108,7 @@ func TestEncodeForRetry_RefusesWhatCannotBeFramed(t *testing.T) {
 			return eventbus.EncodeForRetry("c", schemaID, e)
 		},
 		"undecodable stub": func() (kafka.Message, error) {
-			e := relay.DecodedEvent{EventID: uuid.New(), Payload: []byte(`{"undecodable_record":{}}`)}
+			e := eventing.DecodedEvent{EventID: uuid.New(), Payload: []byte(`{"undecodable_record":{}}`)}
 			return eventbus.EncodeForRetry("c", schemaID, e)
 		},
 	}

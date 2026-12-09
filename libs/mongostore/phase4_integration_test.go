@@ -71,12 +71,12 @@ func TestParkFailedEvent_KeepsReplayMetadataFromFirstParking(t *testing.T) {
 
 	in := mongostore.ParkInput{
 		EventID: "e1", Consumer: "c1", EventType: "identity.user_registered", Payload: []byte(`{"a":1}`),
-		OutboxID: 42, SchemaID: 7, SchemaVersion: 3, OccurredAt: occurred, TraceID: "tr", SpanID: "sp", ActorID: "act", Err: "boom",
+		Seq: 42, SchemaID: 7, SchemaVersion: 3, OccurredAt: occurred, TraceID: "tr", SpanID: "sp", ActorID: "act", Err: "boom",
 	}
 	if _, err := s.ParkFailedEvent(ctx, in); err != nil {
 		t.Fatal(err)
 	}
-	in.OutboxID, in.SchemaID = 99, 99 // a later parking must not overwrite the first
+	in.Seq, in.SchemaID = 99, 99 // a later parking must not overwrite the first
 	if _, err := s.ParkFailedEvent(ctx, in); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestParkFailedEvent_KeepsReplayMetadataFromFirstParking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.OutboxID != 42 || got.SchemaID != 7 || got.SchemaVersion != 3 || !got.OccurredAt.Equal(occurred) ||
+	if got.Seq != 42 || got.SchemaID != 7 || got.SchemaVersion != 3 || !got.OccurredAt.Equal(occurred) ||
 		got.TraceID != "tr" || got.SpanID != "sp" || got.ActorID != "act" {
 		t.Errorf("replay metadata = %+v", got)
 	}

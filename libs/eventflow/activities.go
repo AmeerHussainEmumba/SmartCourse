@@ -10,7 +10,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -22,8 +22,8 @@ const FailureType = "EventPublishFailure"
 // (optional) is where an unpublishable event is parked for audit-api to list and
 // replay; Metrics (optional) counts every attempt.
 type Activities struct {
-	Pub     relay.Publisher
-	Sink    relay.DeadLetterSink
+	Pub     eventing.Publisher
+	Sink    eventing.DeadLetterSink
 	Metrics *telemetry.Metrics
 	Logger  *slog.Logger
 }
@@ -39,8 +39,8 @@ type Activities struct {
 // park it the activity fails without retry, which shows in the Temporal UI and
 // in event_publish_total{outcome="failed"}.
 func (a *Activities) PublishEvent(ctx context.Context, in EventInput) error {
-	evt := relay.DecodedEvent{
-		OutboxID: in.Seq, EventID: in.EventID, AggregateType: in.AggregateType, AggregateID: in.AggregateID,
+	evt := eventing.DecodedEvent{
+		Seq: in.Seq, EventID: in.EventID, AggregateType: in.AggregateType, AggregateID: in.AggregateID,
 		EventType: in.EventType, SchemaVersion: in.SchemaVersion, Payload: in.Payload,
 		OccurredAt: in.OccurredAt, ActorID: in.ActorID,
 	}
@@ -55,14 +55,14 @@ func (a *Activities) PublishEvent(ctx context.Context, in EventInput) error {
 	case err == nil:
 		a.count(in.EventType, telemetry.PublishSent)
 		return nil
-	case relay.IsTransient(err):
+	case eventing.IsTransient(err):
 		a.count(in.EventType, telemetry.PublishRetry)
 		a.log().Warn("event publish will be retried", slog.String("event_type", in.EventType), slog.String("event_id", in.EventID.String()), slog.Int("attempt", attempt), slog.Any("error", err))
 		return err
 	}
 
 	if a.Sink != nil {
-		if perr := a.Sink.Park(ctx, relay.DeadLetter{Event: evt, Consumer: relay.RelayConsumer, Err: err, Attempts: attempt}); perr != nil {
+		if perr := a.Sink.Park(ctx, eventing.DeadLetter{Event: evt, Consumer: eventing.PublishConsumer, Err: err, Attempts: attempt}); perr != nil {
 			// Not parked yet: retry, so the event is never dropped unparked.
 			a.count(in.EventType, telemetry.PublishRetry)
 			return fmt.Errorf("park unpublishable event: %w (publish error: %v)", perr, err)

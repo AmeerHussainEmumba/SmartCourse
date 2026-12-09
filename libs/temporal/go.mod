@@ -8,6 +8,9 @@ require (
 )
 
 require (
+	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect
 	github.com/bytedance/sonic v1.15.0 // indirect
@@ -30,6 +33,8 @@ require (
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.2 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
+	github.com/jinzhu/inflection v1.0.0 // indirect
+	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/klauspost/cpuid/v2 v2.3.0 // indirect
 	github.com/kylelemons/godebug v1.1.0 // indirect
@@ -72,10 +77,12 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/grpc v1.83.2 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
+	gorm.io/gorm v1.31.2 // indirect
 )
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/prometheus/client_golang v1.24.1
 	go.opentelemetry.io/otel v1.47.0
@@ -86,3 +93,19 @@ require (
 replace github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../config
 
 replace github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../telemetry
+
+replace (
+	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx => ../asynqx
+	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../db
+	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../errors
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../eventbus
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../eventing
+	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../events
+	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../httpx
+	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../idempotency
+	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../kafka
+	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../logging
+	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../testenv
+)
+
+replace github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../eventflow

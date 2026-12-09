@@ -45,15 +45,15 @@ j=$(sel migrations/course/000010_x.up.sql)
 check "a service's migration counts as that service and runs the migrations job" '[.modules[].dir] == ["services/course"] and .migrations == true and .full == false' "$j"
 
 echo "== libs change"
-j=$(sel libs/relay/relay.go)
-check "libs/relay is selected" '[.modules[].dir] | index("libs/relay") != null' "$j"
-want=$(grep -l 'SmartCourse/libs/relay v' */*/go.mod test/e2e/go.mod 2>/dev/null | sed 's#/go.mod$##' | sort)
+j=$(sel libs/eventing/relay.go)
+check "libs/eventing is selected" '[.modules[].dir] | index("libs/eventing") != null' "$j"
+want=$(grep -l 'SmartCourse/libs/eventing v' */*/go.mod test/e2e/go.mod 2>/dev/null | sed 's#/go.mod$##' | sort)
 got=$(jq -r '.modules[] | select(.reason == "dependent") | .dir' <<<"$j" | sort)
 for m in $want; do
-  [ "$m" = libs/relay ] && continue
-  if grep -qxF "$m" <<<"$got"; then ok "  dependent $m (its go.mod requires libs/relay) is selected"; else bad "  dependent $m is missing"; fi
+  [ "$m" = libs/eventing ] && continue
+  if grep -qxF "$m" <<<"$got"; then ok "  dependent $m (its go.mod requires libs/eventing) is selected"; else bad "  dependent $m is missing"; fi
 done
-check "  a module that does not require libs/relay is left out (not a full run)" '[.modules[].dir] | length < '"$all_modules"'' "$j"
+check "  a module that does not require libs/eventing is left out (not a full run)" '[.modules[].dir] | length < '"$all_modules"'' "$j"
 check "  E2E runs everything" '.e2e.run == "all"' "$j"
 j=$(sel libs/events/cmd/register-schemas/main.go)
 check "libs/events change rebuilds the schema-init image" '.images | index("schema-init") != null' "$j"

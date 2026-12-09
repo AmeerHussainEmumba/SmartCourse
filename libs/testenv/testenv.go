@@ -44,7 +44,7 @@ import (
 type Env struct {
 	DB *gorm.DB
 	// Owner is the same owner connection DB starts as. A test that replaces DB
-	// with a ServiceDB connection (see the helpers in libs/relay's tests) keeps
+	// with a ServiceDB connection (see the helpers in libs/eventing's tests) keeps
 	// the owner here for DDL fixtures and cross-schema assertions.
 	Owner *gorm.DB
 	RDB   *redis.Client

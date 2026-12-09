@@ -13,7 +13,7 @@ func TestLoad_Temporal_QueuesAndActivityCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Temporal.CourseTaskQueue != "course-flows" || cfg.Temporal.IdentityTaskQueue != "identity-flows" || cfg.Temporal.MaxConcurrentActivities != 32 {
+	if cfg.Temporal.CourseTaskQueue != "course-flows" || cfg.Temporal.IdentityTaskQueue != "identity-flows" || cfg.Temporal.MaxConcurrentActivities != 16 {
 		t.Fatalf("defaults = %+v", cfg.Temporal)
 	}
 

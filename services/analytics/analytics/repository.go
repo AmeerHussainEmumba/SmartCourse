@@ -1,6 +1,6 @@
 // Package analytics owns the aggregate/counter tables (RFC §4.3, §9) and,
 // for now, is the first real consumer registered with
-// libs/relay — see README.md for why this module exists this
+// libs/eventing — see README.md for why this module exists this
 // early relative to the original M3 plan.
 //
 // Schema-per-service (ADR-0024): this module's tables live in the
@@ -32,7 +32,7 @@ import (
 // event redelivered after a crash, can never leave the count wrong — the
 // next recompute just reflects whatever's in the mirror.
 //
-// eventID (the outbox row's own id, relay.DecodedEvent.OutboxID) guards
+// eventID (the outbox row's own id, relay.DecodedEvent.Seq) guards
 // against the relay's worker pool processing a user's registered and
 // role_changed events out of order: the update is only applied if eventID
 // is newer than the last one actually applied to this row, so a

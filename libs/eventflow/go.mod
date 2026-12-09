@@ -4,7 +4,7 @@ go 1.26.11
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
 	github.com/google/uuid v1.6.0
@@ -142,13 +142,12 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../eventbus
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../eventing
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../events
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../idempotency
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../kafka
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../logging
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox => ../outbox
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay => ../relay
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../telemetry
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../testenv
 )

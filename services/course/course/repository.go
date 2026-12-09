@@ -33,7 +33,7 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx
 // UpsertInstructorMirror records (or updates) one user's display name,
 // fed by identity.user_registered and identity.user_profile_updated
 // (handlers.go). eventID (the event's ordering number from the writer's event_seq,
-// relay.DecodedEvent.OutboxID) guards against those two events
+// relay.DecodedEvent.Seq) guards against those two events
 // being processed out of order for the same user — same
 // mechanism and same reason as analytics.UpsertUserRoleMirror.
 func UpsertInstructorMirror(ctx context.Context, tx *gorm.DB, userID uuid.UUID, fullName string, eventID int64) error {

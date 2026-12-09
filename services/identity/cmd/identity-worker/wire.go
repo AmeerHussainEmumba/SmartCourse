@@ -14,10 +14,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -44,7 +44,7 @@ const (
 // publisherFactory builds the events' publisher (topics, schemas, producer) and
 // the function that releases it. Tests replace it; production uses
 // kafkaPublisher.
-type publisherFactory func(ctx context.Context) (relay.Publisher, func(), error)
+type publisherFactory func(ctx context.Context) (eventing.Publisher, func(), error)
 
 // wire registers the worker's components and readiness checks.
 func wire(p *runtime.Process) error {
@@ -63,7 +63,7 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 	// Dead letters: parked in MongoDB only when it is configured (ADR-0031). Without
 	// a store a sink would keep a poison event unpublished forever; with none the
 	// publish step fails it without retry (the documented gap).
-	var sink relay.DeadLetterSink
+	var sink eventing.DeadLetterSink
 	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}
@@ -106,7 +106,7 @@ func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service 
 // kafkaPublisher is the production publisherFactory: it provisions the topics,
 // reads the schema ids from the registry and builds the producer.
 func kafkaPublisher(p *runtime.Process) publisherFactory {
-	return func(ctx context.Context) (relay.Publisher, func(), error) {
+	return func(ctx context.Context) (eventing.Publisher, func(), error) {
 		k := p.Config.Kafka
 		schemas, err := eventbus.Prepare(ctx, k.Brokers, k.SchemaRegistryURL)
 		if err != nil {
@@ -120,23 +120,23 @@ func kafkaPublisher(p *runtime.Process) publisherFactory {
 	}
 }
 
-// lazyPublisher is a relay.Publisher that builds the real one on first use. A
+// lazyPublisher is a eventing.Publisher that builds the real one on first use. A
 // failure to build it (Kafka or the schema registry unreachable) is transient, so
 // the publish step retries; the identity workflows themselves never wait for it.
 type lazyPublisher struct {
 	newPublisher publisherFactory
 	mu           sync.Mutex
-	pub          relay.Publisher
+	pub          eventing.Publisher
 	closePub     func()
 }
 
-func (l *lazyPublisher) Publish(ctx context.Context, evt relay.DecodedEvent) error {
+func (l *lazyPublisher) Publish(ctx context.Context, evt eventing.DecodedEvent) error {
 	l.mu.Lock()
 	if l.pub == nil {
 		pub, closePub, err := l.newPublisher(ctx)
 		if err != nil {
 			l.mu.Unlock()
-			return relay.Transient(fmt.Errorf("kafka publisher not ready: %w", err))
+			return eventing.Transient(fmt.Errorf("kafka publisher not ready: %w", err))
 		}
 		l.pub, l.closePub = pub, closePub
 	}
@@ -162,7 +162,7 @@ const flowResultsRetention = 7 * 24 * time.Hour
 // only (identity has no consumers, so no processed_events, and no idempotency
 // table).
 func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
-	spec, err := config.CronSpec(cfg.Jobs.OutboxPruneInterval)
+	spec, err := config.CronSpec(cfg.Jobs.PruneInterval)
 	if err != nil {
 		return nil, fmt.Errorf("flow_results job interval: %w", err)
 	}

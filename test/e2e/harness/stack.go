@@ -400,7 +400,7 @@ func (s *Stack) EventRows() ([]EventRow, error) {
 			schema = "identity"
 		}
 		var seq int64
-		fmt.Sscan(r.Headers["outbox_id"], &seq)
+		fmt.Sscan(r.Headers["event_seq"], &seq)
 		rows = append(rows, EventRow{
 			Topic: r.Topic, Schema: schema, Seq: seq, EventID: env.GetEventId(), EventType: env.GetEventType(),
 			AggregateID: env.GetAggregateId(), OccurredAt: env.GetOccurredAt().AsTime(),

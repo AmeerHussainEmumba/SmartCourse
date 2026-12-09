@@ -6,11 +6,11 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
@@ -23,7 +23,6 @@ require (
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
@@ -32,7 +31,6 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router v0.0.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
@@ -67,7 +65,6 @@ require (
 	github.com/goccy/go-json v0.10.5 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang-migrate/migrate/v4 v4.20.1 // indirect
 	github.com/golang/mock v1.6.0 // indirect
 	github.com/grpc-ecosystem/go-grpc-middleware/v2 v2.3.2 // indirect
@@ -171,6 +168,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../../libs/eventbus
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../../libs/eventing
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../../libs/events
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../../libs/httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../../libs/idempotency
@@ -179,8 +177,6 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../../libs/kafka
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../../libs/logging
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore => ../../libs/mongostore
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox => ../../libs/outbox
-	github.com/AmeerHussainEmumba/SmartCourse/libs/relay => ../../libs/relay
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime => ../../libs/runtime
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../../libs/telemetry

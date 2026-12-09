@@ -13,9 +13,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/audit/replay"
 )
 
@@ -114,10 +114,10 @@ type fakeProducer struct {
 type sentRecord struct {
 	consumer string
 	schemaID uint32
-	evt      relay.DecodedEvent
+	evt      eventing.DecodedEvent
 }
 
-func (p *fakeProducer) PublishRetry(_ context.Context, c string, schemaID uint32, evt relay.DecodedEvent) error {
+func (p *fakeProducer) PublishRetry(_ context.Context, c string, schemaID uint32, evt eventing.DecodedEvent) error {
 	time.Sleep(p.delay)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -142,8 +142,8 @@ func validRecord(eventID uuid.UUID) mongostore.FailedEvent {
 	return mongostore.FailedEvent{
 		EventID: eventID.String(), Consumer: consumer, EventType: "identity.user_profile_updated",
 		Topic: topics.Identity, AggregateType: "user", AggregateID: agg.String(),
-		Payload:  []byte(fmt.Sprintf(`{"user_id":%q,"full_name":"Ada"}`, agg)),
-		OutboxID: 42, SchemaID: 7, SchemaVersion: 1, OccurredAt: time.Now().UTC(), TraceID: "trace-1", SpanID: "span-1",
+		Payload: []byte(fmt.Sprintf(`{"user_id":%q,"full_name":"Ada"}`, agg)),
+		Seq:     42, SchemaID: 7, SchemaVersion: 1, OccurredAt: time.Now().UTC(), TraceID: "trace-1", SpanID: "span-1",
 	}
 }
 
@@ -170,7 +170,7 @@ func TestReplay_ProducesBeforeMarking(t *testing.T) {
 		t.Fatalf("result = %+v", res)
 	}
 	got := p.sent[0]
-	if got.consumer != consumer || got.schemaID != 7 || got.evt.OutboxID != 42 || got.evt.TraceID != "trace-1" || got.evt.EventID != id {
+	if got.consumer != consumer || got.schemaID != 7 || got.evt.Seq != 42 || got.evt.TraceID != "trace-1" || got.evt.EventID != id {
 		t.Fatalf("produced %+v", got)
 	}
 	// And the record really encodes to the retry topic.

@@ -183,7 +183,7 @@ func (p *EventProducer) Redeliver(t testing.TB, rec KRecord) {
 
 // Produce writes a new event (a fresh event id) of eventType whose payload is
 // the protobuf JSON payloadJSON, keyed by aggregateID, with outboxID in the
-// outbox_id header (the mirror handlers' ordering guard compares it with what
+// event_seq header (the mirror handlers' ordering guard compares it with what
 // they stored, so pass a value above any real outbox id to make it "newest").
 // It returns the event id.
 func (p *EventProducer) Produce(t testing.TB, eventType string, aggregateID uuid.UUID, payloadJSON string, outboxID int64) string {
@@ -228,7 +228,7 @@ func (p *EventProducer) Produce(t testing.TB, eventType string, aggregateID uuid
 		Headers: []kgo.RecordHeader{
 			{Key: "event_id", Value: []byte(eventID)},
 			{Key: "event_type", Value: []byte(eventType)},
-			{Key: "outbox_id", Value: []byte(fmt.Sprint(outboxID))},
+			{Key: "event_seq", Value: []byte(fmt.Sprint(outboxID))},
 		},
 	})
 	return eventID

@@ -27,10 +27,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -88,22 +88,22 @@ func newStack(t *testing.T) *stack {
 	return &stack{t: t, env: env, brokers: kb.Brokers, regURL: reg.URL, schemas: schemas, pub: pub, kcfg: k}
 }
 
-func (s *stack) event(eventType string, payload map[string]any) relay.DecodedEvent {
+func (s *stack) event(eventType string, payload map[string]any) eventing.DecodedEvent {
 	raw, _ := json.Marshal(payload)
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "x", AggregateID: uuid.New(), EventType: eventType,
 		SchemaVersion: int(s.schemas.PayloadVersions[eventType]), Payload: raw, OccurredAt: time.Now().UTC(),
 	}
 }
 
-func (s *stack) publish(e relay.DecodedEvent) {
+func (s *stack) publish(e eventing.DecodedEvent) {
 	s.t.Helper()
 	if err := s.pub.Publish(context.Background(), e); err != nil {
 		s.t.Fatalf("publish %s: %v", e.EventType, err)
 	}
 }
 
-func (s *stack) publishRetry(e relay.DecodedEvent) {
+func (s *stack) publishRetry(e eventing.DecodedEvent) {
 	s.t.Helper()
 	id := s.schemas.EnvelopeIDs[topics.Identity]
 	if err := s.pub.PublishRetry(context.Background(), consumerGroup, id, e); err != nil {
@@ -160,7 +160,7 @@ func (s *stack) start(smtp config.SMTPConfig, mongo config.MongoConfig) *worker 
 			CriticalConcurrency: 4, DefaultConcurrency: 1, LowConcurrency: 1, MaxRetry: 3,
 			BackoffBase: time.Second, BackoffMax: 2 * time.Second, ShutdownTimeout: 5 * time.Second,
 		},
-		Jobs: config.JobsConfig{OutboxPruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour},
+		Jobs: config.JobsConfig{PruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour},
 		SMTP: smtp, Mongo: mongo,
 	}
 	w := &worker{t: t, addr: addr, logs: &syncBuf{}, done: make(chan struct{})}
@@ -218,11 +218,11 @@ func smtpAt(f *fakeSMTP) config.SMTPConfig {
 }
 
 // poisonEvent encodes fine but its handler always fails: no student_id.
-func poisonEvent(s *stack) relay.DecodedEvent {
+func poisonEvent(s *stack) eventing.DecodedEvent {
 	return s.event("progress.certificate_issued", map[string]any{"certificate_id": uuid.New(), "enrollment_id": uuid.New(), "course_id": uuid.New()})
 }
 
-func register(s *stack, email string) relay.DecodedEvent {
+func register(s *stack, email string) eventing.DecodedEvent {
 	return s.event("identity.user_registered", map[string]any{"user_id": uuid.New(), "email": email, "role": "student", "full_name": "Ada"})
 }
 

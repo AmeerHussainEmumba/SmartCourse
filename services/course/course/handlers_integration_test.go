@@ -19,7 +19,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
@@ -33,8 +33,8 @@ func handle(t *testing.T, db *gorm.DB, eventType string, aggregateID uuid.UUID, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	evt := relay.DecodedEvent{
-		OutboxID: outboxID, EventID: uuid.New(), AggregateType: "user", AggregateID: aggregateID,
+	evt := eventing.DecodedEvent{
+		Seq: outboxID, EventID: uuid.New(), AggregateType: "user", AggregateID: aggregateID,
 		EventType: eventType, SchemaVersion: 1, Payload: raw,
 	}
 	for _, h := range course.Handlers() {

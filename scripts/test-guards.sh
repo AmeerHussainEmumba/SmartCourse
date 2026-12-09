@@ -119,9 +119,9 @@ package main
 import _ "$mod/services/course/course"
 EOF
 add_dep "$d/services/identity" services/course ../course
-# course also needs libs/relay and libs/temporal; without their replaces the standalone build already
+# course also needs libs/eventing and libs/temporal; without their replaces the standalone build already
 # fails (a second guard layer), so give identity the full closure to test the link-graph rule itself
-add_dep "$d/services/identity" libs/relay ../../libs/relay
+add_dep "$d/services/identity" libs/eventing ../../libs/eventing
 add_dep "$d/services/identity" libs/temporal ../../libs/temporal
 if tidy_offline "$d/services/identity"; then
   expect_fail "link graph rejects identity-api -> services/course" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh

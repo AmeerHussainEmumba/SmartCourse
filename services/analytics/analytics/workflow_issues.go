@@ -22,7 +22,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 // PublishWorkflow is the workflow name course.publish_failed counts under in
@@ -43,7 +43,7 @@ type PublishFailure struct {
 	FailedAt       time.Time
 }
 
-func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CourseID       uuid.UUID `json:"course_id"`
 		VersionID      uuid.UUID `json:"version_id"`
@@ -56,7 +56,7 @@ func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt relay.DecodedEven
 		return fmt.Errorf("decode course.publish_failed payload: %w", err)
 	}
 	if payload.CourseID == uuid.Nil || payload.VersionID == uuid.Nil {
-		return fmt.Errorf("course.publish_failed payload (outbox %d) is missing course_id or version_id", evt.OutboxID)
+		return fmt.Errorf("course.publish_failed payload (outbox %d) is missing course_id or version_id", evt.Seq)
 	}
 	failedAt := payload.FailedAt
 	if failedAt.IsZero() {

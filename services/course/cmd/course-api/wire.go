@@ -117,7 +117,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue}
+	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor}
 	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.CourseTaskQueue)
 	// Object storage backs POST /assets/upload-url. If it cannot be built
 	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
@@ -140,4 +140,11 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	limiter := ratelimit.New(deps.RDB)
 	certificate.RegisterRoutes(api, certificateSvc, cfg.JWT,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
+}
+
+// requestActor is the authenticated user of the request, which the flows' events
+// carry as actor_id (eventflow.ActorPropagator).
+func requestActor(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := auth.FromContext(ctx)
+	return id.UserID, ok
 }

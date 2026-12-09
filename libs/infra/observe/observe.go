@@ -9,10 +9,8 @@ package observe
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,39 +20,23 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// outboxPollInterval is how often the outbox gauges query Postgres. The gauges
-// are refreshed by this poller, never by a scrape, so the database sees one
-// small query per interval however often (or however many times) Prometheus
-// scrapes.
-const outboxPollInterval = 15 * time.Second
-
 // Options tells New what this binary exposes.
 type Options struct {
 	// Service is the default service.name ("course-api"); OTEL_SERVICE_NAME
 	// overrides it.
 	Service string
-	// Outbox adds outbox_backlog and outbox_oldest_unpublished_seconds, a
-	// query over the service's own outbox table (unqualified, resolved by
-	// the connection's search_path). Set it only for binaries of a service that
-	// owns an outbox (identity and course); analytics has none.
-	Outbox bool
 	// Workflows keeps workflow_started/completed/failed_total, which only the
 	// binary running the Temporal workflow worker feeds (course-worker). Without it the
 	// three counters are left out of /metrics instead of reading a permanent
 	// zero that looks like "no workflows ran".
 	Workflows bool
-	// OutboxPollInterval overrides how often the outbox gauges query Postgres
-	// (default 15s). Tests shorten it; production keeps the default so the
-	// database cost does not depend on the scrape rate.
-	OutboxPollInterval time.Duration
 	// SpanExporter replaces the OTLP/HTTP exporter built from
 	// OTEL_EXPORTER_OTLP_ENDPOINT. It exists for tests (an in-memory
 	// exporter); tracing is still gated by the config (an endpoint, or any
 	// non-empty one, must be set and OTEL_SDK_DISABLED must not be true).
 	SpanExporter sdktrace.SpanExporter
 	// SQLDB is the binary's database, or nil when it has none. It adds the
-	// db_connections_* series and feeds the outbox gauges; without it neither is
-	// exported, even with Outbox set.
+	// db_connections_* series; without it none is exported.
 	SQLDB *sql.DB
 	// OnTracing runs once, only when tracing was set up: the place for the
 	// binary to install its own client hooks (GORM, go-redis), so that disabled
@@ -88,7 +70,7 @@ type Observability struct {
 //     registered.
 //   - Metrics (METRICS_ENABLED, default true): a registry with the Go runtime
 //     and process collectors, the RED metrics, db_connections_in_use/max
-//     (Options.SQLDB) and, with Options.Outbox, the outbox gauges.
+//     (Options.SQLDB).
 //
 // ctx bounds the background poller; call Shutdown before exit to flush spans.
 func New(ctx context.Context, cfg *config.Config, o Options) *Observability {
@@ -141,58 +123,22 @@ func (o *Observability) initMetrics(ctx context.Context, opts Options) error {
 	if err != nil {
 		return err
 	}
-	// A binary with no database exports no db_* series and no outbox gauges.
+	// A binary with no database exports no db_* series.
 	sqlDB := opts.SQLDB
 	if sqlDB != nil {
 		if err := telemetry.RegisterDBStats(reg, sqlDB); err != nil {
 			return err
 		}
-	} else {
-		opts.Outbox = false
 	}
 	o.reg, o.Metrics = reg, m
-	// A metric this binary never feeds must be absent, not a constant 0: an
-	// analytics-api outbox_backlog of 0 would read as "nothing is waiting".
-	// The collectors stay usable (they just are not exported).
-	if !opts.Outbox {
-		reg.Unregister(m.OutboxBacklog)
-		reg.Unregister(m.OutboxOldestUnpublish)
-	}
+	// A metric this binary never feeds must be absent, not a constant 0. The
+	// collectors stay usable (they just are not exported).
 	if !opts.Workflows {
 		reg.Unregister(m.WorkflowStartedTotal)
 		reg.Unregister(m.WorkflowCompletedTotal)
 		reg.Unregister(m.WorkflowFailedTotal)
 	}
-	if opts.Outbox {
-		interval := opts.OutboxPollInterval
-		if interval <= 0 {
-			interval = outboxPollInterval
-		}
-		o.stopPoll = telemetry.StartPoller(ctx, interval,
-			telemetry.OutboxGauges(m, func(ctx context.Context) (telemetry.OutboxStats, error) {
-				return QueryOutboxStats(ctx, sqlDB)
-			}))
-	}
 	return nil
-}
-
-// QueryOutboxStats counts the unpublished outbox rows and the age of the
-// oldest. It is one aggregate over the partial index of unpublished rows
-// (idx_outbox_unpublished); an empty outbox gives zeros.
-func QueryOutboxStats(ctx context.Context, sqlDB *sql.DB) (telemetry.OutboxStats, error) {
-	var backlog int64
-	var oldest sql.NullFloat64
-	err := sqlDB.QueryRowContext(ctx,
-		`SELECT count(*), EXTRACT(EPOCH FROM now() - min(occurred_at)) FROM outbox WHERE published_at IS NULL`,
-	).Scan(&backlog, &oldest)
-	if err != nil {
-		return telemetry.OutboxStats{}, fmt.Errorf("query outbox backlog: %w", err)
-	}
-	s := telemetry.OutboxStats{Backlog: backlog}
-	if oldest.Valid && oldest.Float64 > 0 {
-		s.OldestUnpublished = time.Duration(oldest.Float64 * float64(time.Second))
-	}
-	return s, nil
 }
 
 // TracingEnabled reports whether spans are being recorded and exported.
@@ -242,7 +188,7 @@ func (o *Observability) Gatherer() prometheus.Gatherer {
 	return o.reg
 }
 
-// Shutdown stops the outbox poller and flushes buffered spans. ctx should
+// Shutdown flushes buffered spans. ctx should
 // carry a deadline; an unreachable collector therefore costs at most that
 // long at exit. Safe on a nil or inert value and idempotent.
 func (o *Observability) Shutdown(ctx context.Context) {

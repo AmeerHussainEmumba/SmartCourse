@@ -44,7 +44,7 @@ type FailedEvent struct {
 	// Replay metadata, written once with the payload: what a replayer needs to
 	// rebuild the event the consumer saw. Zero on documents parked before these
 	// fields existed.
-	OutboxID      int64        `bson:"outbox_id,omitempty"`
+	Seq           int64        `bson:"event_seq,omitempty"`
 	SchemaID      int32        `bson:"schema_id,omitempty"`
 	SchemaVersion int32        `bson:"schema_version,omitempty"`
 	OccurredAt    time.Time    `bson:"occurred_at,omitempty"`
@@ -81,10 +81,10 @@ type ParkInput struct {
 	AggregateType string
 	AggregateID   string
 	Payload       []byte
-	// OutboxID, SchemaID, SchemaVersion, OccurredAt, TraceID, SpanID and ActorID
+	// Seq, SchemaID, SchemaVersion, OccurredAt, TraceID, SpanID and ActorID
 	// are kept from the first parking, like Payload, so the event can be rebuilt
-	// for replay (handlers order mirror updates by OutboxID).
-	OutboxID      int64
+	// for replay (handlers order mirror updates by Seq).
+	Seq           int64
 	SchemaID      int32
 	SchemaVersion int32
 	OccurredAt    time.Time
@@ -126,7 +126,7 @@ func (s *Store) ParkFailedEvent(ctx context.Context, in ParkInput) (*FailedEvent
 			{Key: "aggregate_type", Value: in.AggregateType},
 			{Key: "aggregate_id", Value: in.AggregateID},
 			{Key: "payload", Value: in.Payload},
-			{Key: "outbox_id", Value: in.OutboxID},
+			{Key: "event_seq", Value: in.Seq},
 			{Key: "schema_id", Value: in.SchemaID},
 			{Key: "schema_version", Value: in.SchemaVersion},
 			{Key: "occurred_at", Value: in.OccurredAt},

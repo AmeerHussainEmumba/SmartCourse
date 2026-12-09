@@ -6,7 +6,7 @@
 // twice or from two replicas at once, so Asynq's at-least-once delivery costs
 // nothing.
 //
-// Housekeeping every service worker needs (pruning its own outbox, its own
+// Housekeeping every service worker needs (pruning its own flow results, its own
 // idempotency keys and its own processed_events) lives here. Reconciliations
 // that belong to one service (stale publishes, enrollment counters, analytics)
 // are built by that service from Job and Runner.
@@ -25,14 +25,12 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 )
 
 // Task types, also the scheduler entry names: the same string on every replica.
 // Services add their own beside these.
 const (
 	TypeIdempotencyPrune = "maintenance:idempotency-prune"
-	TypeOutboxPrune      = "maintenance:outbox-prune"
 	TypeFlowResultsPrune = "maintenance:flow-results-prune"
 	TypeProcessedPrune   = "maintenance:processed-events-prune"
 )
@@ -140,21 +138,6 @@ func PruneIdempotencyKeys(db *gorm.DB, spec string) Job {
 		}
 		return err
 	}}
-}
-
-// PruneOutbox deletes the service's published outbox rows older than
-// retention. Unpublished rows are never touched (outbox.Prune).
-func PruneOutbox(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
-	if retention <= 0 {
-		return Job{}, errors.New("jobs: outbox retention must be positive")
-	}
-	return Job{Name: TypeOutboxPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := outbox.Prune(ctx, db, retention)
-		if err == nil && n > 0 {
-			slog.Info("published outbox rows pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
-		}
-		return err
-	}}, nil
 }
 
 // PruneFlowResults deletes the service's flow_results rows older than retention.

@@ -7,9 +7,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // FuzzDecode: whatever bytes and headers a record carries (the broker is a
@@ -20,7 +20,7 @@ func FuzzDecode(f *testing.F) {
 	agg := uuid.New()
 	for _, et := range events.Types() {
 		raw, _ := json.Marshal(map[string]any{})
-		msg, err := codec.Encode(relay.DecodedEvent{EventID: uuid.New(), AggregateID: agg, EventType: et.EventType, Payload: raw})
+		msg, err := codec.Encode(eventing.DecodedEvent{EventID: uuid.New(), AggregateID: agg, EventType: et.EventType, Payload: raw})
 		if err == nil {
 			f.Add(msg.Value, "1")
 		}
@@ -28,7 +28,7 @@ func FuzzDecode(f *testing.F) {
 	f.Add([]byte{0, 0, 0, 0, 1, 0}, "x")
 	f.Add([]byte{}, "")
 	f.Fuzz(func(t *testing.T, value []byte, outbox string) {
-		rec := kafka.Record{Topic: "enrollment.events", Value: value, Headers: []kafka.Header{{Key: eventbus.HeaderOutboxID, Value: []byte(outbox)}}}
+		rec := kafka.Record{Topic: "enrollment.events", Value: value, Headers: []kafka.Header{{Key: eventbus.HeaderEventSeq, Value: []byte(outbox)}}}
 		evt, err := eventbus.Decode(rec)
 		if err != nil {
 			return
@@ -60,7 +60,7 @@ func FuzzEncode(f *testing.F) {
 	f.Add("progress.lesson_completed", []byte(`{"completed_at":"0000-00-00T00:00:00Z"}`))
 	f.Add("identity.user_registered", []byte(`[]`))
 	f.Fuzz(func(t *testing.T, eventType string, payload []byte) {
-		row := relay.DecodedEvent{EventID: uuid.New(), AggregateID: uuid.New(), EventType: eventType, Payload: payload}
+		row := eventing.DecodedEvent{EventID: uuid.New(), AggregateID: uuid.New(), EventType: eventType, Payload: payload}
 		msg, err := codec.Encode(row)
 		if err != nil {
 			return

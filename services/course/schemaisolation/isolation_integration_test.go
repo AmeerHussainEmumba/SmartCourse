@@ -9,7 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
@@ -52,7 +52,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		}
 		raw, _ := json.Marshal(map[string]any{"user_id": instructor, "full_name": "Iso Instructor", "role": "instructor"})
 		if err := conn.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(ctx, tx, relay.DecodedEvent{OutboxID: 1, EventID: uuid.New(), EventType: "identity.user_registered", Payload: raw})
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: "identity.user_registered", Payload: raw})
 		}); err != nil {
 			t.Fatalf("course handler on restricted path: %v", err)
 		}
@@ -172,7 +172,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 	}
 	for _, h := range enrollment.Handlers() {
 		if err := conn.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(ctx, tx, relay.DecodedEvent{OutboxID: 99, EventID: uuid.New(), EventType: "course.course_archived", Payload: archivedEvt})
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 99, EventID: uuid.New(), EventType: "course.course_archived", Payload: archivedEvt})
 		}); err != nil {
 			t.Fatalf("enrollment archive handler: %v", err)
 		}

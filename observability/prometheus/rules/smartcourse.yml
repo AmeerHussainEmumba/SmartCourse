@@ -47,7 +47,7 @@ groups:
           summary: "{{ $labels.consumer }} ({{ $labels.service }}) is holding a record the dead-letter store refused"
           description: "A partition has been stalled for over 5m because the dead-letter sink (MongoDB) refuses writes. No event is lost; the backlog drains when the sink recovers. Check MongoDB."
 
-      # PLACEHOLDER 300s: the relay polls every 200 ms (libs/relay default), so a real
+      # PLACEHOLDER 300s: the relay polls every 200 ms (libs/eventing default), so a real
       # healthy age is well under a second plus publish time; 5 minutes is a guess at "clearly stuck". A row
       # the relay gave up on (last_error set) stays unpublished and keeps this
       # firing until it is dealt with, by design.

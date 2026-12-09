@@ -14,15 +14,15 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
 // logLines runs one record through Consumers.handle with a stub deliver and
 // returns what was logged, one entry per line.
-func logLines(t *testing.T, h relay.Handler, deliver deliverFunc) (lines []string, eventID string, err error) {
+func logLines(t *testing.T, h eventing.Handler, deliver deliverFunc) (lines []string, eventID string, err error) {
 	t.Helper()
 	tp, terr := telemetry.SetupWithExporter(telemetry.Config{Enabled: true, ServiceName: "test", SampleRatio: 1}, tracetest.NewInMemoryExporter())
 	if terr != nil {
@@ -33,8 +33,8 @@ func logLines(t *testing.T, h relay.Handler, deliver deliverFunc) (lines []strin
 	if serr != nil {
 		t.Fatal(serr)
 	}
-	evt := relay.DecodedEvent{
-		OutboxID: 42, EventID: uuid.New(), AggregateType: "course", AggregateID: uuid.New(), EventType: "course.course_archived",
+	evt := eventing.DecodedEvent{
+		Seq: 42, EventID: uuid.New(), AggregateType: "course", AggregateID: uuid.New(), EventType: "course.course_archived",
 		SchemaVersion: 1, Payload: []byte(`{"course_id":"` + uuid.NewString() + `"}`),
 	}
 	msg, eerr := NewCodec(schemas).Encode(evt)
@@ -42,7 +42,7 @@ func logLines(t *testing.T, h relay.Handler, deliver deliverFunc) (lines []strin
 		t.Fatal(eerr)
 	}
 	var buf bytes.Buffer
-	c, cerr := newConsumers(config.KafkaConfig{Brokers: []string{"localhost:9092"}}, []relay.Handler{h}, deliver,
+	c, cerr := newConsumers(config.KafkaConfig{Brokers: []string{"localhost:9092"}}, []eventing.Handler{h}, deliver,
 		[]ConsumerOption{WithTracing(true), WithLogger(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))})
 	if cerr != nil {
 		t.Fatal(cerr)
@@ -66,8 +66,8 @@ func onceEach(t *testing.T, line string, keys ...string) {
 }
 
 func TestHandle_LogsOneLinePerHandledEvent(t *testing.T) {
-	h := relay.NewHandler("audit-test", []string{"course.course_archived"}, nil)
-	ok := func(context.Context, relay.Handler, relay.DecodedEvent) (bool, error) { return false, nil }
+	h := eventing.NewHandler("audit-test", []string{"course.course_archived"}, nil)
+	ok := func(context.Context, eventing.Handler, eventing.DecodedEvent) (bool, error) { return false, nil }
 
 	lines, eventID, err := logLines(t, h, ok)
 	if err != nil {
@@ -78,7 +78,7 @@ func TestHandle_LogsOneLinePerHandledEvent(t *testing.T) {
 	}
 	l := lines[0]
 	for _, want := range []string{`"level":"INFO"`, `"msg":"event handled"`, `"consumer":"audit-test"`, `"event_type":"course.course_archived"`,
-		`"event_id":"` + eventID + `"`, `"outbox_id":42`, `"duration_ms":`} {
+		`"event_id":"` + eventID + `"`, `"event_seq":42`, `"duration_ms":`} {
 		if !strings.Contains(l, want) {
 			t.Errorf("line lacks %s: %s", want, l)
 		}
@@ -86,7 +86,7 @@ func TestHandle_LogsOneLinePerHandledEvent(t *testing.T) {
 	onceEach(t, l, "trace_id", "span_id", "event_id", "consumer")
 
 	// A duplicate is skipped at DEBUG, not INFO.
-	dup := func(context.Context, relay.Handler, relay.DecodedEvent) (bool, error) { return true, nil }
+	dup := func(context.Context, eventing.Handler, eventing.DecodedEvent) (bool, error) { return true, nil }
 	lines, _, err = logLines(t, h, dup)
 	if err != nil || len(lines) != 1 || !strings.Contains(lines[0], `"level":"DEBUG"`) || strings.Contains(lines[0], "event handled") {
 		t.Fatalf("a duplicate must log one DEBUG line and no 'event handled': %v %v", lines, err)
@@ -94,7 +94,7 @@ func TestHandle_LogsOneLinePerHandledEvent(t *testing.T) {
 	onceEach(t, lines[0], "trace_id", "event_id")
 
 	// A failed handler logs no success line.
-	bad := func(context.Context, relay.Handler, relay.DecodedEvent) (bool, error) {
+	bad := func(context.Context, eventing.Handler, eventing.DecodedEvent) (bool, error) {
 		return false, errors.New("boom")
 	}
 	lines, _, err = logLines(t, h, bad)
@@ -106,7 +106,7 @@ func TestHandle_LogsOneLinePerHandledEvent(t *testing.T) {
 // A stream-mode handler that panics is logged with event_id once (the context
 // logger carries it) next to the trace ids.
 func TestHandle_PanicLineCarriesEventIDOnce(t *testing.T) {
-	h := relay.NewHandler("audit-test", []string{"course.course_archived"}, func(context.Context, *gorm.DB, relay.DecodedEvent) error { panic("x") })
+	h := eventing.NewHandler("audit-test", []string{"course.course_archived"}, func(context.Context, *gorm.DB, eventing.DecodedEvent) error { panic("x") })
 	lines, _, err := logLines(t, h, deliverStream)
 	if err == nil || len(lines) != 1 || !strings.Contains(lines[0], "event handler panicked") {
 		t.Fatalf("want one panic line and an error: %v %v", lines, err)

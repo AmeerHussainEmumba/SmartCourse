@@ -16,7 +16,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
@@ -45,10 +45,10 @@ var cases = []flowCase{
 // recorder is the publisher behind the real PublishEvent activity.
 type recorder struct {
 	mu   sync.Mutex
-	seen []relay.DecodedEvent
+	seen []eventing.DecodedEvent
 }
 
-func (r *recorder) Publish(_ context.Context, e relay.DecodedEvent) error {
+func (r *recorder) Publish(_ context.Context, e eventing.DecodedEvent) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.seen = append(r.seen, e)

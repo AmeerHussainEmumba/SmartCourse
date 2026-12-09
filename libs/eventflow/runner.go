@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -30,6 +31,9 @@ const StartTimeout = 5 * time.Second
 type TemporalRunner struct {
 	Client client.Client
 	Queue  string
+	// Actor (optional) names the authenticated user behind the request in ctx. The
+	// flow's events carry it as actor_id (see ActorPropagator).
+	Actor func(ctx context.Context) (uuid.UUID, bool)
 }
 
 // Run implements Runner.
@@ -37,6 +41,11 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 	// Starting is bounded on its own: with Temporal unreachable the client would
 	// otherwise retry for as long as the request lives. The wait for the result
 	// is bounded by the caller's context only.
+	if r.Actor != nil {
+		if id, ok := r.Actor(ctx); ok {
+			ctx = WithActor(ctx, id)
+		}
+	}
 	sctx, cancel := context.WithTimeout(ctx, StartTimeout)
 	defer cancel()
 	run, err := r.Client.ExecuteWorkflow(sctx, client.StartWorkflowOptions{

@@ -26,9 +26,9 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -96,8 +96,8 @@ func publishArchived(t *testing.T, brokers []string, registryURL string, courseI
 	}
 	defer pub.Close()
 	payload, _ := json.Marshal(map[string]any{"course_id": courseID})
-	err = pub.Publish(ctx, relay.DecodedEvent{
-		OutboxID: 1, EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
+	err = pub.Publish(ctx, eventing.DecodedEvent{
+		Seq: 1, EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
 		SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
 	})
 	if err != nil {
@@ -118,7 +118,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 		},
 		Jobs: config.JobsConfig{
 			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
-			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour,
+			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,
@@ -239,7 +239,7 @@ func TestParkSink_ParksIntoMongoDB(t *testing.T) {
 	evt := sampleEvent()
 	sink := newParkSink(mc, nil)
 	for range 2 {
-		if err := sink.Park(ctx, relay.DeadLetter{Event: evt, Consumer: "certificate-issuer", Err: errors.New("x"), Attempts: 5}); err != nil {
+		if err := sink.Park(ctx, eventing.DeadLetter{Event: evt, Consumer: "certificate-issuer", Err: errors.New("x"), Attempts: 5}); err != nil {
 			t.Fatalf("park: %v", err)
 		}
 	}

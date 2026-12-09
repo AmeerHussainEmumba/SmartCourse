@@ -1,4 +1,4 @@
-package relay
+package eventing
 
 import (
 	"context"
@@ -10,16 +10,16 @@ import (
 	"gorm.io/gorm"
 )
 
-// RelayConsumer is the DeadLetter.Consumer of an event the relay itself gave up
-// publishing (publish mode), as opposed to a named handler's consumer.
-const RelayConsumer = "relay"
+// PublishConsumer is the DeadLetter.Consumer of an event the publish step gave up
+// publishing (the value "relay" is kept: parked records already carry it), as opposed to a named handler's consumer.
+const PublishConsumer = "relay"
 
 // DeadLetter is an event something gave up on: the relay after its publish
 // retry budget, or a Kafka consumer after its own.
 type DeadLetter struct {
 	Event DecodedEvent
 	// Consumer is the handler's ConsumerName (the consumer group in Kafka
-	// mode), or RelayConsumer when publishing itself failed.
+	// mode), or PublishConsumer when publishing itself failed.
 	Consumer string
 	// Err is the last error.
 	Err error
@@ -77,25 +77,6 @@ func IsTransient(err error) bool {
 	return errors.As(err, &t)
 }
 
-// ModePublish is the delivery mode an Observer is told about: the relay hands
-// the row to the Publisher. It is the only mode; the parameter stays so the
-// span attribute (smartcourse.relay.mode) keeps its name.
-const ModePublish = "publish"
-
-// Observer is the observability seam of the relay: it is called once per
-// delivery attempt of an outbox row, after the row is claimed and before the
-// Publisher runs, and returns the context they run under plus a
-// finish function called with the attempt's outcome (nil on success). The
-// worker implements it with libs/telemetry (a span continuing the trace stored
-// on the row, which the Publisher then injects into the Kafka record); this
-// package imports no tracing library, so identity-api and analytics-api, which
-// link the relay, do not pay for it.
-//
-// The returned context must derive from ctx. An observer that returns a nil
-// context or finish function is treated as having none; a panic in either is
-// logged and ignored.
-type Observer func(ctx context.Context, evt DecodedEvent, mode string) (context.Context, func(err error))
-
 // Handles reports whether h is registered for eventType.
 func (h Handler) Handles(eventType string) bool { return h.EventTypes[eventType] }
 
@@ -117,7 +98,7 @@ func DeliverEvent(ctx context.Context, db *gorm.DB, h Handler, evt DecodedEvent)
 	defer func() {
 		if p := recover(); p != nil {
 			eventLog(ctx, evt).Error("relay handler panicked",
-				slog.String("consumer", h.ConsumerName), slog.Int64("outbox_id", evt.OutboxID),
+				slog.String("consumer", h.ConsumerName), slog.Int64("event_seq", evt.Seq),
 				slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
 			duplicate, err = false, fmt.Errorf("handler panic: %v", p)
 		}
@@ -142,21 +123,4 @@ func DeliverEvent(ctx context.Context, db *gorm.DB, h Handler, evt DecodedEvent)
 		duplicate = false
 	}
 	return duplicate, err
-}
-
-// consumerFailure is one consumer's (or the publisher's) failed attempt on a row.
-type consumerFailure struct {
-	consumer string
-	err      error
-}
-
-// park hands d to the sink, recovering a panic into an error so a bad sink can
-// neither crash a relay worker nor let an unparked event be dropped.
-func park(ctx context.Context, s DeadLetterSink, d DeadLetter) (err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("dead-letter sink panicked: %v", p)
-		}
-	}()
-	return s.Park(ctx, d)
 }

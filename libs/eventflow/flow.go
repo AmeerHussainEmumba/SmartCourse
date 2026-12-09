@@ -39,8 +39,14 @@ func NewFlow() Flow {
 }
 
 // Event describes an event for the change tx is making, with the id this flow
-// gives it. See NewEvent.
+// gives it. See NewEvent. A nil actor falls back to the user who started the
+// flow (ActorFrom), so the event keeps its actor_id.
 func (f Flow) Event(ctx context.Context, tx *gorm.DB, eventType, aggregateType string, aggregateID uuid.UUID, payload any, actor *uuid.UUID) (EventInput, error) {
+	if actor == nil {
+		if id, ok := ActorFrom(ctx); ok {
+			actor = &id
+		}
+	}
 	e, err := NewEvent(ctx, tx, eventType, aggregateType, aggregateID, payload, actor)
 	if err != nil {
 		return EventInput{}, err

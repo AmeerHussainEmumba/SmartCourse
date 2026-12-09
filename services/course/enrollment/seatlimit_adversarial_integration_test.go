@@ -19,7 +19,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
@@ -278,7 +278,7 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterTheArchiveConsumer(t *testi
 
 	// The archival consumer reacts to course.course_archived, as it does when the
 	// event arrives from Kafka.
-	archived := relay.DecodedEvent{
+	archived := eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
 		SchemaVersion: 1, Payload: []byte(`{"course_id":"` + courseID.String() + `"}`),
 	}

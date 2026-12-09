@@ -372,7 +372,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	lastOutboxID := map[string]int64{} // per partition key: outbox ids must rise with the offset
 	for _, r := range recs {           // recs are sorted by partition, then offset
 		var id int64
-		_, _ = fmt.Sscan(r.Headers["outbox_id"], &id)
+		_, _ = fmt.Sscan(r.Headers["event_seq"], &id)
 		k := r.Topic + "/" + r.Key
 		if id <= lastOutboxID[k] {
 			t.Errorf("order broken for %s: outbox id %d after %d", k, id, lastOutboxID[k])

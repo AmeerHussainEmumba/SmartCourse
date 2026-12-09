@@ -1,6 +1,6 @@
 // Relay handler registrations for the notification-dispatcher (RFC §6.5).
 // Same shape as services/analytics/analytics/handlers.go: each function has
-// the libs/relay.HandlerFunc signature and runs in the transaction the
+// the libs/eventing.HandlerFunc signature and runs in the transaction the
 // processed_events marker commits in (RFC §6.6).
 //
 // A handler here only WRITES ROWS: mirrors and a delivery record. It does
@@ -34,26 +34,26 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 const consumerName = "notification-dispatcher"
 
-// Handlers returns every relay.Handler this module registers. The worker
+// Handlers returns every eventing.Handler this module registers. The worker
 // registers them with its relay at startup (services/notification/cmd/notification-worker).
-func Handlers() []relay.Handler {
-	return []relay.Handler{
-		relay.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
-		relay.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
-		relay.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
-		relay.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
-		relay.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
-		relay.NewHandler(consumerName, []string{"progress.certificate_issued"}, handleCertificateIssued),
-		relay.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
+func Handlers() []eventing.Handler {
+	return []eventing.Handler{
+		eventing.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
+		eventing.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
+		eventing.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
+		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
+		eventing.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
+		eventing.NewHandler(consumerName, []string{"progress.certificate_issued"}, handleCertificateIssued),
+		eventing.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
 	}
 }
 
-func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		UserID   uuid.UUID `json:"user_id"`
 		Email    string    `json:"email"`
@@ -66,7 +66,7 @@ func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt relay.DecodedEve
 	if payload.Email != "" {
 		email = &payload.Email
 	}
-	if err := UpsertRecipient(ctx, tx, payload.UserID, email, payload.FullName, evt.OutboxID); err != nil {
+	if err := UpsertRecipient(ctx, tx, payload.UserID, email, payload.FullName, evt.Seq); err != nil {
 		return err
 	}
 	// Deliveries parked while this user was unknown become sendable now.
@@ -77,7 +77,7 @@ func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt relay.DecodedEve
 	return err
 }
 
-func handleUserProfileUpdated(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleUserProfileUpdated(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		UserID   uuid.UUID `json:"user_id"`
 		FullName string    `json:"full_name"`
@@ -85,10 +85,10 @@ func handleUserProfileUpdated(ctx context.Context, tx *gorm.DB, evt relay.Decode
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 		return fmt.Errorf("decode identity.user_profile_updated payload: %w", err)
 	}
-	return UpsertRecipient(ctx, tx, payload.UserID, nil, payload.FullName, evt.OutboxID)
+	return UpsertRecipient(ctx, tx, payload.UserID, nil, payload.FullName, evt.Seq)
 }
 
-func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		EnrollmentID uuid.UUID `json:"enrollment_id"`
 		StudentID    uuid.UUID `json:"student_id"`
@@ -108,7 +108,7 @@ func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 // handleCourseCompleted: the event carries enrollment_id and student_id but
 // no course, so the course is resolved when the mail is rendered, from this
 // module's own enrollment mirror (ADR-0024).
-func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		EnrollmentID uuid.UUID `json:"enrollment_id"`
 		StudentID    uuid.UUID `json:"student_id"`
@@ -125,7 +125,7 @@ func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 // §4.6: CertificateIssued -> delivery job). The event carries the course
 // title, so the mail needs no mirror lookup. The verification code is in
 // neither the event nor the mail.
-func handleCertificateIssued(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCertificateIssued(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CertificateID uuid.UUID `json:"certificate_id"`
 		StudentID     uuid.UUID `json:"student_id"`
@@ -136,7 +136,7 @@ func handleCertificateIssued(ctx context.Context, tx *gorm.DB, evt relay.Decoded
 		return fmt.Errorf("decode progress.certificate_issued payload: %w", err)
 	}
 	if payload.StudentID == uuid.Nil {
-		return fmt.Errorf("progress.certificate_issued payload (outbox %d) has no student_id", evt.OutboxID)
+		return fmt.Errorf("progress.certificate_issued payload (outbox %d) has no student_id", evt.Seq)
 	}
 	_, err := InsertDelivery(ctx, tx, evt.EventID, KindCertificateIssued, payload.StudentID,
 		map[string]string{"course_id": payload.CourseID.String(), "title": payload.CourseTitle})
@@ -146,7 +146,7 @@ func handleCertificateIssued(ctx context.Context, tx *gorm.DB, evt relay.Decoded
 // handlePublishFailed mails the instructor that a publish failed (RFC §4.6:
 // CoursePublishFailed -> instructor job; §7.4: "notify the instructor"). The
 // reason is bounded at the source and clipped again when rendered.
-func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CourseID       uuid.UUID `json:"course_id"`
 		Title          string    `json:"title"`
@@ -168,7 +168,7 @@ func handlePublishFailed(ctx context.Context, tx *gorm.DB, evt relay.DecodedEven
 	return err
 }
 
-func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CourseID     uuid.UUID `json:"course_id"`
 		Title        string    `json:"title"`
@@ -177,7 +177,7 @@ func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 		return fmt.Errorf("decode course.course_published payload: %w", err)
 	}
-	if err := UpsertCourseTitle(ctx, tx, payload.CourseID, payload.Title, evt.OutboxID); err != nil {
+	if err := UpsertCourseTitle(ctx, tx, payload.CourseID, payload.Title, evt.Seq); err != nil {
 		return err
 	}
 	// instructor_id was added in Week 3 (ADR-0030); an older event without

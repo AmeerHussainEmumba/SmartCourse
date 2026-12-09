@@ -24,9 +24,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // Consumer is the consumer name: the processed_events marker, the failed_events
@@ -45,7 +45,7 @@ type Store interface {
 // SchemaResolver returns the Schema Registry id of the payload schema an event
 // of eventType was written against at schemaVersion, or 0 when unknown. It is a
 // fallback: over Kafka the runner puts the frame's schema id in the context
-// (relay.SourceFrom) and that wins. A record that carries no frame schema id has none, so
+// (eventing.SourceFrom) and that wins. A record that carries no frame schema id has none, so
 // without a resolver the stored id is 0 and the header schema_id_source says
 // "none".
 type SchemaResolver func(eventType string, schemaVersion int) int32
@@ -65,7 +65,7 @@ type archiver struct {
 // Handlers returns the audit-archiver's relay handlers: one that consumes
 // every event type in the catalogue (libs/events). A nil store yields a
 // handler that fails every event with ErrNoStore instead of panicking.
-func Handlers(store Store, opts ...Option) []relay.Handler {
+func Handlers(store Store, opts ...Option) []eventing.Handler {
 	a := &archiver{store: store, schemaID: func(string, int) int32 { return 0 }, now: func() time.Time { return time.Now().UTC() }}
 	for _, o := range opts {
 		o(a)
@@ -75,14 +75,14 @@ func Handlers(store Store, opts ...Option) []relay.Handler {
 	for _, t := range types {
 		names = append(names, t.EventType)
 	}
-	return []relay.Handler{relay.NewHandler(Consumer, names, a.handle)}
+	return []eventing.Handler{eventing.NewHandler(Consumer, names, a.handle)}
 }
 
 // handle archives one event. The Postgres transaction is not used: MongoDB is
 // not part of it, and both writes are idempotent by event_id, so a crash
 // between them, or between them and the processed_events marker, is repaired
 // by the redelivery.
-func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt relay.DecodedEvent) (err error) {
+func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt eventing.DecodedEvent) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("archive: panic archiving %s: %v", evt.EventType, p)
@@ -108,12 +108,12 @@ func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt relay.DecodedEven
 // the registry subject so the schema is resolvable by name even where the
 // numeric id is unknown (RFC §6.8).
 //
-// Over Kafka the context carries the record's relay.Source: its frame's schema
+// Over Kafka the context carries the record's eventing.Source: its frame's schema
 // id is stored as schema_id (header schema_id_source "registry_frame") and its
-// topic, key, partition and offset as top-level fields. A delivery without a relay.Source
+// topic, key, partition and offset as top-level fields. A delivery without a eventing.Source
 // has none of that: schema_id is the resolver's answer or 0, the header says
 // "resolver" or "none", and no Kafka field is stored.
-func (a *archiver) eventDoc(ctx context.Context, evt relay.DecodedEvent) mongostore.Event {
+func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mongostore.Event {
 	h := map[string]string{"payload_encoding": "json"}
 	if t, ok := events.Lookup(evt.EventType); ok {
 		h["schema_subject"] = t.Subject()
@@ -124,8 +124,8 @@ func (a *archiver) eventDoc(ctx context.Context, evt relay.DecodedEvent) mongost
 	if evt.ActorID != nil {
 		h["actor_id"] = evt.ActorID.String()
 	}
-	if evt.OutboxID != 0 {
-		h["outbox_id"] = fmt.Sprint(evt.OutboxID)
+	if evt.Seq != 0 {
+		h["event_seq"] = fmt.Sprint(evt.Seq)
 	}
 	doc := mongostore.Event{
 		ID:            evt.EventID.String(),
@@ -139,7 +139,7 @@ func (a *archiver) eventDoc(ctx context.Context, evt relay.DecodedEvent) mongost
 		Headers:       h,
 		ArchivedAt:    a.now(),
 	}
-	src, fromBroker := relay.SourceFrom(ctx)
+	src, fromBroker := eventing.SourceFrom(ctx)
 	if fromBroker && src.SchemaID != 0 {
 		doc.SchemaID = int32(src.SchemaID)
 		h["schema_id_source"] = "registry_frame"
@@ -190,7 +190,7 @@ func AuditTypes() []string {
 // auditEntry derives the audit record for evt, or reports false for an event
 // type that is archived only. It records the actor (RFC §5.4: that is what
 // makes it an audit trail and not an event log); "system" when the event had none.
-func auditEntry(evt relay.DecodedEvent) (mongostore.AuditEntry, bool) {
+func auditEntry(evt eventing.DecodedEvent) (mongostore.AuditEntry, bool) {
 	spec, ok := auditSpec[evt.EventType]
 	if !ok {
 		return mongostore.AuditEntry{}, false

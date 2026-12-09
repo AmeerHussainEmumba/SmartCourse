@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/google/uuid"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
@@ -36,7 +38,7 @@ func wire(p *runtime.Process) error {
 		return fmt.Errorf("build temporal client: %w", err)
 	}
 	p.OnShutdown("temporal-client", func(context.Context) error { tc.Close(); return nil })
-	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue})
+	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor})
 	if err != nil {
 		return err
 	}
@@ -101,4 +103,11 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	identitySvc := identity.NewService(identityRepo, deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
 		WithRunner(runner)
 	identity.RegisterRoutes(api, identitySvc, cfg.JWT, deps.RDB)
+}
+
+// requestActor is the authenticated user of the request, which the flows' events
+// carry as actor_id (eventflow.ActorPropagator).
+func requestActor(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := auth.FromContext(ctx)
+	return id.UserID, ok
 }

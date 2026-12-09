@@ -94,7 +94,7 @@ func jobsConfig() *config.Config {
 	return &config.Config{
 		Jobs: config.JobsConfig{
 			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
-			IdempotencyPruneInterval: time.Hour, OutboxPruneInterval: time.Hour, OutboxRetention: 168 * time.Hour,
+			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 168 * time.Hour,
 			ProcessedEventsRetention: 14 * 24 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{

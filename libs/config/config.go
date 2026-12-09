@@ -24,7 +24,6 @@ type Config struct {
 	Redis    RedisConfig
 	MinIO    MinIOConfig
 	Temporal TemporalConfig
-	Relay    RelayConfig
 	SMTP     SMTPConfig
 	Asynq    AsynqConfig
 	Jobs     JobsConfig
@@ -109,7 +108,7 @@ type TemporalConfig struct {
 	// the same for the identity service's workflows (registration, role change,
 	// profile update), started by identity-api and run by identity-worker.
 	IdentityTaskQueue string
-	// MaxConcurrentActivities is TEMPORAL_MAX_CONCURRENT_ACTIVITIES (default 32):
+	// MaxConcurrentActivities is TEMPORAL_MAX_CONCURRENT_ACTIVITIES (default 16):
 	// how many activities one worker process runs at once. It bounds the load a
 	// burst of retries (Kafka coming back after an outage) puts on Postgres and
 	// Kafka, and should stay below POSTGRES_MAX_OPEN_CONNS.
@@ -181,7 +180,7 @@ func Load() (*Config, error) { return LoadWith(AllRequirements()) }
 // in Load; Kafka and Mongo only add the "required" rule when requested.
 type Requirements struct {
 	// Postgres requires POSTGRES_DSN and POSTGRES_SEARCH_PATH and checks the
-	// pool sizes (including the relay pool rule).
+	// pool sizes.
 	Postgres bool
 	// Redis requires REDIS_ADDR.
 	Redis bool
@@ -201,17 +200,13 @@ type Requirements struct {
 	KafkaBrokers bool
 	// Mongo requires MONGO_URI. Its shape and the timeouts are validated whenever set.
 	Mongo bool
-	// Relay says the binary runs an outbox relay, so POSTGRES_MAX_OPEN_CONNS must
-	// be at least 2 x RELAY_WORKERS (ADR-0027). A binary with no relay (an API,
-	// the identity-admin CLI) is not held to it: a small pool there is fine.
-	Relay bool
 }
 
 // AllRequirements is what Load asks for: Postgres, Redis, MinIO, JWT and Argon.
 // Kafka and Mongo stay optional there, as before (a binary that needs them asks
 // through LoadWith).
 func AllRequirements() Requirements {
-	return Requirements{Postgres: true, Redis: true, MinIO: true, JWT: true, Argon: true, Relay: true}
+	return Requirements{Postgres: true, Redis: true, MinIO: true, JWT: true, Argon: true}
 }
 
 // LoadWith is Load for a binary that needs only some groups, e.g. the
@@ -327,7 +322,7 @@ func LoadWith(need Requirements) (*Config, error) {
 			Namespace:               envOr("TEMPORAL_NAMESPACE", "default"),
 			CourseTaskQueue:         envOr("TEMPORAL_COURSE_TASK_QUEUE", "course-flows"),
 			IdentityTaskQueue:       envOr("TEMPORAL_IDENTITY_TASK_QUEUE", "identity-flows"),
-			MaxConcurrentActivities: optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 32),
+			MaxConcurrentActivities: optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
 		},
 		JWT: JWTConfig{
 			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
@@ -352,12 +347,6 @@ func LoadWith(need Requirements) (*Config, error) {
 		HTTPWriteTimeout:   optDuration("HTTP_WRITE_TIMEOUT", 30*time.Second),
 		HTTPIdleTimeout:    optDuration("HTTP_IDLE_TIMEOUT", 120*time.Second),
 		EnableHSTS:         optBool("HSTS_ENABLED", false),
-	}
-
-	cfg.Relay.Workers = optInt("RELAY_WORKERS", defaultRelayWorkers)
-	inRange("RELAY_WORKERS", cfg.Relay.Workers, 1, maxRelayWorkers)
-	if msg := relayPoolError(cfg.Postgres.MaxOpenConns, cfg.Relay.Workers); need.Postgres && need.Relay && msg != "" {
-		errs = append(errs, msg)
 	}
 
 	var smtpErrs []string

@@ -111,7 +111,7 @@ const flowResultsRetention = 7 * 24 * time.Hour
 //   - enrollment-count reconciliation (JOBS_ENROLLMENT_COUNT_INTERVAL);
 //   - search-index and cache repair (JOBS_REPAIR_DERIVED_INTERVAL, 15 m);
 //   - idempotency-key pruning (JOBS_IDEMPOTENCY_PRUNE_INTERVAL);
-//   - processed_events pruning (JOBS_OUTBOX_PRUNE_INTERVAL, the shared prune
+//   - processed_events pruning (JOBS_PRUNE_INTERVAL, the shared prune
 //     interval), with processedRetention;
 //   - flow_results pruning, on the same interval, with flowResultsRetention.
 //
@@ -121,7 +121,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 	specs := map[string]string{}
 	for name, interval := range map[string]time.Duration{
 		"publishes": j.ReconcilePublishesInterval, "enrollments": j.EnrollmentCountInterval, "repair": j.RepairDerivedInterval,
-		"idempotency": j.IdempotencyPruneInterval, "outbox": j.OutboxPruneInterval,
+		"idempotency": j.IdempotencyPruneInterval, "outbox": j.PruneInterval,
 	} {
 		s, err := config.CronSpec(interval)
 		if err != nil {

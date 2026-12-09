@@ -18,10 +18,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -40,7 +40,7 @@ type stack struct {
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 // newStack is newKafkaStack plus Postgres (outbox, processed_events, an effects
-// table), for the transactional consumers and the relay.
+// table), for the transactional consumers and the eventing.
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	env := testenv.Setup(t)
@@ -89,11 +89,11 @@ func (s *stack) publisher(produceTimeout time.Duration) *eventbus.Publisher {
 }
 
 // startRelay runs a relay in publish mode and returns it with its stop func.
-func (s *stack) startRelay(pub relay.Publisher, workers int, opts ...relay.Option) (*relay.Relay, func()) {
+func (s *stack) startRelay(pub eventing.Publisher, workers int, opts ...eventing.Option) (*eventing.Relay, func()) {
 	s.t.Helper()
-	base := []relay.Option{relay.WithWorkerCount(workers), relay.WithPollInterval(10 * time.Millisecond),
-		relay.WithPublishBackoff(100 * time.Millisecond)}
-	rl := relay.New(s.env.DB, pub, append(base, opts...)...)
+	base := []eventing.Option{eventing.WithWorkerCount(workers), eventing.WithPollInterval(10 * time.Millisecond),
+		eventing.WithPublishBackoff(100 * time.Millisecond)}
+	rl := eventing.New(s.env.DB, pub, append(base, opts...)...)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { rl.Run(ctx); close(done) }()
@@ -108,7 +108,7 @@ func (s *stack) startRelay(pub relay.Publisher, workers int, opts ...relay.Optio
 type runnerCfg struct {
 	MaxInFlight     int
 	ShutdownTimeout time.Duration
-	Sink            relay.DeadLetterSink
+	Sink            eventing.DeadLetterSink
 	// Stream runs eventbus.NewStreamConsumers (no database) instead of NewConsumers.
 	Stream  bool
 	Tracing bool
@@ -117,7 +117,7 @@ type runnerCfg struct {
 
 // startRunner runs consumer groups for handlers and returns a stop func that
 // waits for them to drain.
-func (s *stack) startRunner(cfg runnerCfg, handlers ...relay.Handler) (*eventbus.Consumers, func()) {
+func (s *stack) startRunner(cfg runnerCfg, handlers ...eventing.Handler) (*eventbus.Consumers, func()) {
 	s.t.Helper()
 	k := config.KafkaConfig{
 		Brokers: s.kafka.Brokers, ConsumerMaxInFlight: cfg.MaxInFlight, ConsumerMaxAttempts: 3,
@@ -171,11 +171,11 @@ func (s *stack) writeType(agg uuid.UUID, eventType string, payload map[string]an
 	}
 }
 
-// effectHandler records one row per event, in the handler's own (relay.Deliver)
+// effectHandler records one row per event, in the handler's own (eventing.Deliver)
 // transaction, keyed (consumer, event_id): a second effect for one event is a
 // primary-key violation, so "one effect" is enforced by the schema.
-func effectHandler(consumer string, before func(ctx context.Context, evt relay.DecodedEvent) error) relay.Handler {
-	return relay.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func effectHandler(consumer string, before func(ctx context.Context, evt eventing.DecodedEvent) error) eventing.Handler {
+	return eventing.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`
@@ -231,17 +231,17 @@ func (s *stack) effectsFor(consumer string, agg uuid.UUID) []int {
 // sink is a DeadLetterSink that records what it is given and can be told to refuse.
 type sink struct {
 	mu      sync.Mutex
-	got     []relay.DeadLetter
-	sources []relay.Source // the relay.Source in each Park call's context
+	got     []eventing.DeadLetter
+	sources []eventing.Source // the eventing.Source in each Park call's context
 	refuse  bool
 	calls   int
 }
 
-func (k *sink) Park(ctx context.Context, d relay.DeadLetter) error {
+func (k *sink) Park(ctx context.Context, d eventing.DeadLetter) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.calls++
-	if src, ok := relay.SourceFrom(ctx); ok {
+	if src, ok := eventing.SourceFrom(ctx); ok {
 		k.sources = append(k.sources, src)
 	}
 	if k.refuse {
@@ -251,10 +251,10 @@ func (k *sink) Park(ctx context.Context, d relay.DeadLetter) error {
 	return nil
 }
 
-func (k *sink) parked() []relay.DeadLetter {
+func (k *sink) parked() []eventing.DeadLetter {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return append([]relay.DeadLetter(nil), k.got...)
+	return append([]eventing.DeadLetter(nil), k.got...)
 }
 
 func (k *sink) setRefuse(v bool) {

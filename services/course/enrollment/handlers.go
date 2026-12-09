@@ -1,6 +1,6 @@
 // Relay handler registrations (RFC §6.5's consumer table). Same shape as
 // services/analytics/analytics/handlers.go: each function has the
-// libs/relay.HandlerFunc signature, receiving the transaction
+// libs/eventing.HandlerFunc signature, receiving the transaction
 // the idempotency marker will commit in, so the effect and "I've processed
 // this" become atomic together (RFC §6.6).
 package enrollment
@@ -15,14 +15,14 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 const consumerName = "enrollment-course-archival"
 
-func Handlers() []relay.Handler {
-	return []relay.Handler{
-		relay.NewHandler(consumerName, []string{"course.course_archived"}, handleCourseArchived),
+func Handlers() []eventing.Handler {
+	return []eventing.Handler{
+		eventing.NewHandler(consumerName, []string{"course.course_archived"}, handleCourseArchived),
 	}
 }
 
@@ -48,7 +48,7 @@ func Handlers() []relay.Handler {
 // ADR-0017's scheduled reconciliation is the documented mechanism for
 // closing any gap until something else touches that course or the
 // platform snapshot — not a gap this handler needs to also close.
-func handleCourseArchived(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCourseArchived(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CourseID uuid.UUID `json:"course_id"`
 	}

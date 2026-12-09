@@ -52,7 +52,7 @@ rules=(
 )
 # The last column of a rule is an optional extra regex for third-party packages.
 # audit-api and audit-worker dropped (650 -> 624, 651 -> 600) but still link
-# go-redis and gorm through libs/eventbus and libs/relay, so they do not forbid
+# go-redis and gorm through libs/eventbus and libs/eventing, so they do not forbid
 # them.
 slack=${LINK_BUDGET_SLACK:-0}
 

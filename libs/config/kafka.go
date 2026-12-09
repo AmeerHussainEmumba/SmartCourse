@@ -34,9 +34,9 @@ type KafkaConfig struct {
 	ConsumerBackoffMax  time.Duration
 	// ConsumerShutdownTimeout bounds the drain of in-flight handlers.
 	ConsumerShutdownTimeout time.Duration
-	// ProduceTimeout is KAFKA_PRODUCE_TIMEOUT (default 20s, at most 25s): how long the relay rides out a
-	// broker outage inside one publish before the row is retried (its attempt
-	// count then rises, see libs/relay).
+	// ProduceTimeout is KAFKA_PRODUCE_TIMEOUT (default 20s, at most 25s): how long
+	// one publish attempt rides out a broker outage before Temporal retries the
+	// publish step (libs/eventflow), whose per-attempt limit is 30 s.
 	ProduceTimeout time.Duration
 }
 
@@ -88,8 +88,8 @@ func loadKafka(
 		bad("KAFKA_CONSUMER_SHUTDOWN_TIMEOUT must be greater than zero")
 	}
 	if k.ProduceTimeout <= 0 || k.ProduceTimeout > maxKafkaProduceTimeout {
-		// The relay gives one row 30 s in all (claim, publish, recording the
-		// result); a longer publish could not record its own failure.
+		// One publish attempt gets 30 s in all (libs/eventflow); a longer produce
+		// would be cut off by Temporal before Kafka gave up.
 		bad("KAFKA_PRODUCE_TIMEOUT must be greater than zero and at most %v", maxKafkaProduceTimeout)
 	}
 

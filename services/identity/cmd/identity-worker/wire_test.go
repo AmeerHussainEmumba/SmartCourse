@@ -19,8 +19,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
@@ -32,7 +32,7 @@ func testConfig(redisAddr string) *config.Config {
 			CriticalConcurrency: 10, DefaultConcurrency: 5, LowConcurrency: 3,
 			MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 5 * time.Second,
 		},
-		Jobs: config.JobsConfig{OutboxPruneInterval: time.Hour},
+		Jobs: config.JobsConfig{PruneInterval: time.Hour},
 	}
 }
 
@@ -69,12 +69,12 @@ func TestBuildJobs_IsPruneFlowResultsOnly(t *testing.T) {
 
 func TestBuildJobs_UsesConfiguredIntervalAndRefusesUnusableOnes(t *testing.T) {
 	cfg := testConfig("x")
-	cfg.Jobs.OutboxPruneInterval = 6 * time.Hour
+	cfg.Jobs.PruneInterval = 6 * time.Hour
 	js, err := buildJobs(nil, cfg)
 	if err != nil || js[0].Spec != "0 */6 * * *" {
 		t.Fatalf("jobs = %v, %v", js, err)
 	}
-	cfg.Jobs.OutboxPruneInterval = 7 * time.Minute
+	cfg.Jobs.PruneInterval = 7 * time.Minute
 	if _, err := buildJobs(nil, cfg); err == nil {
 		t.Error("a 7 minute interval has no common cron tick and must be refused")
 	}
@@ -203,7 +203,7 @@ func TestTemporalState_Check(t *testing.T) {
 
 type okPublisher struct{ n int }
 
-func (p *okPublisher) Publish(context.Context, relay.DecodedEvent) error { p.n++; return nil }
+func (p *okPublisher) Publish(context.Context, eventing.DecodedEvent) error { p.n++; return nil }
 
 // The publisher is built on first use, and a failure to build it is transient (the
 // publish step retries it) so a Kafka outage at start never stops the workflows.
@@ -211,20 +211,20 @@ func TestLazyPublisher_BuildsOnFirstUseAndAFailedBuildIsTransient(t *testing.T) 
 	built, fail := 0, true
 	real := &okPublisher{}
 	closed := 0
-	l := &lazyPublisher{newPublisher: func(context.Context) (relay.Publisher, func(), error) {
+	l := &lazyPublisher{newPublisher: func(context.Context) (eventing.Publisher, func(), error) {
 		built++
 		if fail {
 			return nil, nil, errors.New("registry down")
 		}
 		return real, func() { closed++ }, nil
 	}}
-	err := l.Publish(context.Background(), relay.DecodedEvent{})
-	if err == nil || !relay.IsTransient(err) {
+	err := l.Publish(context.Background(), eventing.DecodedEvent{})
+	if err == nil || !eventing.IsTransient(err) {
 		t.Fatalf("a failed build must be transient, got %v", err)
 	}
 	fail = false
 	for range 3 {
-		if err := l.Publish(context.Background(), relay.DecodedEvent{}); err != nil {
+		if err := l.Publish(context.Background(), eventing.DecodedEvent{}); err != nil {
 			t.Fatal(err)
 		}
 	}

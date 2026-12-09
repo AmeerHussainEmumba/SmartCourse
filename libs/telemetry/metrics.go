@@ -17,8 +17,6 @@ import (
 const (
 	MetricHTTPRequestsTotal      = "http_requests_total"
 	MetricHTTPRequestDuration    = "http_request_duration_seconds"
-	MetricOutboxBacklog          = "outbox_backlog"
-	MetricOutboxOldestUnpublish  = "outbox_oldest_unpublished_seconds"
 	MetricKafkaConsumerLag       = "kafka_consumer_lag"
 	MetricAsynqQueueDepth        = "asynq_queue_depth"
 	MetricAsynqRetryCount        = "asynq_retry_count"
@@ -70,8 +68,6 @@ type Metrics struct {
 	HTTPRequests *prometheus.CounterVec   // route, method, status
 	HTTPDuration *prometheus.HistogramVec // route, method
 
-	OutboxBacklog          prometheus.Gauge
-	OutboxOldestUnpublish  prometheus.Gauge
 	KafkaConsumerLag       *prometheus.GaugeVec   // group, topic
 	AsynqQueueDepth        *prometheus.GaugeVec   // queue
 	AsynqRetryCount        *prometheus.GaugeVec   // queue
@@ -118,16 +114,6 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		Help:    "HTTP request duration in seconds by route template and method.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"route", "method"}))
-	add(err)
-	m.OutboxBacklog, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: MetricOutboxBacklog,
-		Help: "Outbox rows not yet published.",
-	}))
-	add(err)
-	m.OutboxOldestUnpublish, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: MetricOutboxOldestUnpublish,
-		Help: "Age in seconds of the oldest unpublished outbox row; 0 when the outbox is empty.",
-	}))
 	add(err)
 	m.KafkaConsumerLag, err = registerOrGet(reg, prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: MetricKafkaConsumerLag,

@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // DefaultParkTimeout bounds one Park call.
@@ -33,10 +33,10 @@ const maxErrorLen = 2000
 var ErrNoStore = errors.New("deadletter: no MongoDB store configured")
 
 // Parked is one give-up: the event a consumer could not process and why.
-// It carries the same information as libs/relay's DeadLetter, so the
+// It carries the same information as libs/eventing's DeadLetter, so the
 // transport's sink hook adapts to it field for field.
 type Parked struct {
-	Event relay.DecodedEvent
+	Event eventing.DecodedEvent
 	// SchemaID is the Schema Registry id of the payload, 0 when unknown.
 	SchemaID int32
 	// Topic is the Kafka topic the event came from, empty in-process.
@@ -114,7 +114,7 @@ func (s *Sink) Park(ctx context.Context, p Parked) (err error) {
 		AggregateType: e.AggregateType,
 		AggregateID:   e.AggregateID.String(),
 		Payload:       []byte(e.Payload),
-		OutboxID:      e.OutboxID,
+		Seq:           e.Seq,
 		SchemaID:      p.SchemaID,
 		SchemaVersion: int32(e.SchemaVersion),
 		OccurredAt:    e.OccurredAt.UTC(),

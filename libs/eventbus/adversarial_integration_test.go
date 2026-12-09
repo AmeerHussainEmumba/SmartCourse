@@ -15,15 +15,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 type collectSink struct {
 	mu     sync.Mutex
-	parked []relay.DeadLetter
+	parked []eventing.DeadLetter
 }
 
-func (c *collectSink) Park(_ context.Context, d relay.DeadLetter) error {
+func (c *collectSink) Park(_ context.Context, d eventing.DeadLetter) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.parked = append(c.parked, d)
@@ -47,7 +47,7 @@ func TestAdversarial_OversizeRecord_IsParkedAndDoesNotBlockItsAggregate(t *testi
 	s.writeType(agg, effectType, map[string]any{"user_id": agg, "full_name": strings.Repeat("x", 3<<20)})
 	s.write(agg, 1) // a small, healthy event of the same aggregate behind it
 	sink := &collectSink{}
-	rl, _ := s.startRelay(s.publisher(5*time.Second), 2, relay.WithMaxAttempts(3), relay.WithDeadLetterSink(sink))
+	rl, _ := s.startRelay(s.publisher(5*time.Second), 2, eventing.WithMaxAttempts(3), eventing.WithDeadLetterSink(sink))
 
 	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) && s.count(`SELECT count(*) FROM outbox WHERE published_at IS NULL`) > 0 {

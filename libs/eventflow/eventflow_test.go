@@ -16,7 +16,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 func input() eventflow.EventInput {
@@ -28,14 +28,14 @@ func input() eventflow.EventInput {
 	}
 }
 
-// fakePub is a relay.Publisher whose answers a test scripts.
+// fakePub is a eventing.Publisher whose answers a test scripts.
 type fakePub struct {
 	mu    sync.Mutex
 	errs  []error // consumed one per call; empty means success
-	calls []relay.DecodedEvent
+	calls []eventing.DecodedEvent
 }
 
-func (f *fakePub) Publish(_ context.Context, e relay.DecodedEvent) error {
+func (f *fakePub) Publish(_ context.Context, e eventing.DecodedEvent) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, e)
@@ -50,11 +50,11 @@ func (f *fakePub) Publish(_ context.Context, e relay.DecodedEvent) error {
 func (f *fakePub) n() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.calls) }
 
 type fakeSink struct {
-	parked []relay.DeadLetter
+	parked []eventing.DeadLetter
 	err    error
 }
 
-func (s *fakeSink) Park(_ context.Context, d relay.DeadLetter) error {
+func (s *fakeSink) Park(_ context.Context, d eventing.DeadLetter) error {
 	if s.err != nil {
 		return s.err
 	}
@@ -72,7 +72,7 @@ func TestEventID_IsDeterministicAndDistinct(t *testing.T) {
 	require.Equal(t, uuid.Version(5), a.Version())
 }
 
-func run(t *testing.T, pub *fakePub, sink relay.DeadLetterSink, wf any, arg any) (*testsuite.TestWorkflowEnvironment, error) {
+func run(t *testing.T, pub *fakePub, sink eventing.DeadLetterSink, wf any, arg any) (*testsuite.TestWorkflowEnvironment, error) {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
@@ -90,7 +90,7 @@ func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	got := pub.calls[0]
-	require.Equal(t, int64(42), got.OutboxID)
+	require.Equal(t, int64(42), got.Seq)
 	require.Equal(t, input().EventID, got.EventID)
 	require.Equal(t, "enrollment.student_enrolled", got.EventType)
 }
@@ -98,7 +98,7 @@ func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 // A broker outage is retried with no attempt limit: five failures in a row still
 // end with the event published, and every attempt carries the same event id.
 func TestPublish_TransientErrorsAreRetriedUntilTheBrokerAnswers(t *testing.T) {
-	boom := relay.Transient(errors.New("broker down"))
+	boom := eventing.Transient(errors.New("broker down"))
 	pub := &fakePub{errs: []error{boom, boom, boom, boom, boom}}
 	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
 	require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestPublish_PermanentErrorIsParkedNotRetried(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	require.Len(t, sink.parked, 1)
-	require.Equal(t, relay.RelayConsumer, sink.parked[0].Consumer)
+	require.Equal(t, eventing.PublishConsumer, sink.parked[0].Consumer)
 	require.Equal(t, input().EventID, sink.parked[0].Event.EventID)
 }
 
@@ -135,7 +135,7 @@ type flakySink struct {
 	calls *atomic.Int32
 }
 
-func (s *flakySink) Park(context.Context, relay.DeadLetter) error {
+func (s *flakySink) Park(context.Context, eventing.DeadLetter) error {
 	if s.calls.Add(1) <= s.fail {
 		return errors.New("mongo down")
 	}

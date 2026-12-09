@@ -10,8 +10,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
@@ -27,8 +27,8 @@ const lagGaugeInterval = 15 * time.Second
 // enrollment archival (course.course_archived) and the certificate issuer
 // (progress.course_completed). One consumer set runs them all; each consumer
 // name is its own group, and every group also reads retry.<consumer-name>.
-func consumerHandlers(starter eventflow.Starter) []relay.Handler {
-	var all []relay.Handler
+func consumerHandlers(starter eventflow.Starter) []eventing.Handler {
+	var all []eventing.Handler
 	all = append(all, course.Handlers()...)
 	all = append(all, enrollment.Handlers()...)
 	all = append(all, certificate.Handlers(starter)...)
@@ -39,7 +39,7 @@ func consumerHandlers(starter eventflow.Starter) []relay.Handler {
 // connection: each handler and its processed_events marker commit in one
 // transaction in the course schema. sink is optional (nil logs and drops an
 // event whose budget is spent). Nothing starts until Run.
-func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink relay.DeadLetterSink, starter eventflow.Starter, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
+func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, starter eventflow.Starter, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
 	opts := []eventbus.ConsumerOption{
 		eventbus.WithLogger(logger),
 		eventbus.WithTracing(obs.TracingEnabled()),

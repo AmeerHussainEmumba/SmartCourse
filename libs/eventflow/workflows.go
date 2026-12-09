@@ -25,7 +25,7 @@ var PublishRetry = &temporal.RetryPolicy{
 // publishOptions are the activity options of one publish attempt: a produce
 // timeout that fails a hung connection fast so the next attempt can start.
 func publishOptions() workflow.ActivityOptions {
-	return workflow.ActivityOptions{StartToCloseTimeout: 15 * time.Second, RetryPolicy: PublishRetry}
+	return workflow.ActivityOptions{StartToCloseTimeout: 30 * time.Second, RetryPolicy: PublishRetry}
 }
 
 // PublishEventWorkflow publishes one event and nothing else. It is what HandOff

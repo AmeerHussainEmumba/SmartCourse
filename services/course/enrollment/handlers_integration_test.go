@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
@@ -62,7 +62,7 @@ func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 	// through services/course/course) because this test file, like
 	// service_integration_test.go, doesn't import services/course/course —
 	// RFC §4.4's module boundary applies to test code too.
-	archived := relay.DecodedEvent{
+	archived := eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
 		SchemaVersion: 1, Payload: []byte(`{"course_id":"` + courseID.String() + `"}`),
 	}

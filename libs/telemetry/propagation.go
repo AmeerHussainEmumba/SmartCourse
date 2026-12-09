@@ -107,21 +107,6 @@ func StartProduce(ctx context.Context, topic, eventType, eventID string) (contex
 		))
 }
 
-// StartRelay continues the trace carried by traceparent (see TraceparentFromIDs)
-// and starts the span of the outbox relay delivering one row. mode is
-// "publish" (relay.ModePublish, the only mode now). The span is INTERNAL: the
-// produce span (StartProduce) is its child.
-func StartRelay(ctx context.Context, traceparent, mode, eventType, eventID string) (context.Context, trace.Span) {
-	ctx = ContinueFromEvent(ctx, traceparent)
-	return tracer().Start(ctx, "outbox relay "+mode,
-		trace.WithSpanKind(trace.SpanKindInternal),
-		trace.WithAttributes(
-			attribute.String("smartcourse.relay.mode", mode),
-			attribute.String("smartcourse.event.type", eventType),
-			attribute.String("smartcourse.event.id", eventID),
-		))
-}
-
 // StartConsume continues the trace carried by traceparent (see
 // ContinueFromEvent) and starts a CONSUMER span for processing one Kafka
 // message in a consumer group.

@@ -2,8 +2,8 @@
 
 // The retry topic (docs/plans/microservices-split.md §4.1) against real Kafka and
 // Postgres: a consumer group also reads retry.<its name>, and a record from
-// there goes through the same idempotent relay.Deliver path as any other. A
-// service builds its consumers from its own handlers (no *relay.Relay) and its
+// there goes through the same idempotent eventing.Deliver path as any other. A
+// service builds its consumers from its own handlers (no *eventing.Relay) and its
 // relay publishes with no handler registered.
 package eventbus_test
 
@@ -15,15 +15,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // storedEffectEvent is a parked-and-replayed event as the audit service would
 // hold it: decoded payload, registry versions from the schemas.
-func (s *stack) storedEffectEvent(agg uuid.UUID, seq int) (relay.DecodedEvent, uint32) {
+func (s *stack) storedEffectEvent(agg uuid.UUID, seq int) (eventing.DecodedEvent, uint32) {
 	s.t.Helper()
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: effectType,
 		SchemaVersion: int(s.schemas.PayloadVersions[effectType]),
 		Payload:       []byte(fmt.Sprintf(`{"user_id":%q,"full_name":"%d"}`, agg, seq)),

@@ -12,21 +12,21 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // Record headers the producer sets next to the framed envelope. event_id and
 // event_type duplicate envelope fields so a tool can route or dedupe without
-// decoding Protobuf; outbox_id has no envelope field and carries the outbox row
+// decoding Protobuf; event_seq has no envelope field and carries the outbox row
 // id the handlers use to guard against out-of-order upserts (analytics and
 // course mirrors compare it with their last_event_id).
 const (
 	HeaderEventID   = "event_id"
 	HeaderEventType = "event_type"
-	HeaderOutboxID  = "outbox_id"
+	HeaderEventSeq  = "event_seq"
 )
 
 // Schemas is what encoding needs from the registry, read once at start.
@@ -60,7 +60,7 @@ var ErrUnencodable = errors.New("eventbus: event cannot be encoded")
 // unknown event type, a field the schema does not have, a mistyped value or a
 // payload that sets none of the event's fields ({}, null ids) is an
 // ErrUnencodable error.
-func (c *Codec) Encode(evt relay.DecodedEvent) (kafka.Message, error) {
+func (c *Codec) Encode(evt eventing.DecodedEvent) (kafka.Message, error) {
 	if _, ok := events.Lookup(evt.EventType); !ok {
 		return kafka.Message{}, fmt.Errorf("%w: unknown event type %q", ErrUnencodable, evt.EventType)
 	}
@@ -87,14 +87,14 @@ func (c *Codec) Encode(evt relay.DecodedEvent) (kafka.Message, error) {
 // what it stored when it parked the event, which is the event as the consumer
 // decoded it (so evt.Payload is JSON with the proto field names, evt.SchemaVersion
 // the registry version of the payload subject) and the schema id of the frame
-// (relay.Source.SchemaID). Decode of the returned record gives evt back.
+// (eventing.Source.SchemaID). Decode of the returned record gives evt back.
 //
 // The record is for the named consumer only in the sense that it lands on that
 // consumer's retry topic: the consumer group runs it through the same idempotent
-// relay.Deliver path as any record, so a replay of an event it already processed
+// eventing.Deliver path as any record, so a replay of an event it already processed
 // is absorbed by processed_events. An event that cannot be framed is an
 // ErrUnencodable error and must stay parked.
-func EncodeForRetry(consumer string, schemaID uint32, evt relay.DecodedEvent) (kafka.Message, error) {
+func EncodeForRetry(consumer string, schemaID uint32, evt eventing.DecodedEvent) (kafka.Message, error) {
 	if consumer == "" {
 		return kafka.Message{}, fmt.Errorf("%w: no consumer to retry for", ErrUnencodable)
 	}
@@ -116,7 +116,7 @@ func EncodeForRetry(consumer string, schemaID uint32, evt relay.DecodedEvent) (k
 
 // encodeTo frames evt as an Envelope with the given schema id and payload
 // version and addresses it to topic, keyed by aggregate id.
-func encodeTo(topic string, schemaID uint32, version int32, evt relay.DecodedEvent) (kafka.Message, error) {
+func encodeTo(topic string, schemaID uint32, version int32, evt eventing.DecodedEvent) (kafka.Message, error) {
 	t, ok := events.Lookup(evt.EventType)
 	if !ok {
 		return kafka.Message{}, fmt.Errorf("%w: unknown event type %q", ErrUnencodable, evt.EventType)
@@ -168,12 +168,12 @@ func encodeTo(topic string, schemaID uint32, version int32, evt relay.DecodedEve
 		Headers: []kafka.Header{
 			{Key: HeaderEventID, Value: []byte(evt.EventID.String())},
 			{Key: HeaderEventType, Value: []byte(evt.EventType)},
-			{Key: HeaderOutboxID, Value: []byte(strconv.FormatInt(evt.OutboxID, 10))},
+			{Key: HeaderEventSeq, Value: []byte(strconv.FormatInt(evt.Seq, 10))},
 		},
 	}, nil
 }
 
-// Decode turns a consumed record back into the relay.DecodedEvent the handlers
+// Decode turns a consumed record back into the eventing.DecodedEvent the handlers
 // take, so the handlers get the event the writer recorded. The payload becomes JSON
 // with the proto field names (snake_case), the keys the outbox payloads use.
 //
@@ -181,25 +181,25 @@ func encodeTo(topic string, schemaID uint32, version int32, evt relay.DecodedEve
 // repository but worth knowing: SchemaVersion is the registry version of the
 // payload subject, not the outbox row's schema_version; Attempts is 0; fields
 // the producer left at their zero value are absent from the JSON; timestamps are
-// UTC. A record with no outbox_id header (written by something other than the
-// relay) decodes with OutboxID 0, which the mirror handlers' last_event_id guard
+// UTC. A record with no event_seq header (written by something other than the
+// relay) decodes with Seq 0, which the mirror handlers' last_event_id guard
 // treats as older than anything already applied.
-func Decode(rec kafka.Record) (relay.DecodedEvent, error) {
+func Decode(rec kafka.Record) (eventing.DecodedEvent, error) {
 	evt, _, err := decodeFramed(rec)
 	return evt, err
 }
 
-// SourceOf is the relay.Source of rec: its Kafka coordinates and key, and the
+// SourceOf is the eventing.Source of rec: its Kafka coordinates and key, and the
 // registry schema id of its frame (the envelope schema of the topic). The
 // runner attaches it to the context of every handler call so a handler can
 // record where the event came from (the audit archiver does).
-func SourceOf(rec kafka.Record, schemaID uint32) relay.Source {
-	return relay.Source{Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset, Key: string(rec.Key), SchemaID: schemaID}
+func SourceOf(rec kafka.Record, schemaID uint32) eventing.Source {
+	return eventing.Source{Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset, Key: string(rec.Key), SchemaID: schemaID}
 }
 
 // recordSource is SourceOf for a record whose frame may not decode: the schema
 // id is 0 then.
-func recordSource(rec kafka.Record) relay.Source {
+func recordSource(rec kafka.Record) eventing.Source {
 	var id uint32
 	if f, err := events.Decode(rec.Value); err == nil {
 		id = f.SchemaID
@@ -208,35 +208,35 @@ func recordSource(rec kafka.Record) relay.Source {
 }
 
 // decodeFramed is Decode that also returns the schema id from the frame header.
-func decodeFramed(rec kafka.Record) (relay.DecodedEvent, uint32, error) {
+func decodeFramed(rec kafka.Record) (eventing.DecodedEvent, uint32, error) {
 	var env events.Envelope
 	schemaID, err := events.DecodeInto(rec.Value, &env)
 	if err != nil {
-		return relay.DecodedEvent{}, 0, fmt.Errorf("eventbus: %s[%d]@%d: %w", rec.Topic, rec.Partition, rec.Offset, err)
+		return eventing.DecodedEvent{}, 0, fmt.Errorf("eventbus: %s[%d]@%d: %w", rec.Topic, rec.Partition, rec.Offset, err)
 	}
 	evt, err := decodeEnvelope(rec, &env)
 	return evt, schemaID, err
 }
 
-func decodeEnvelope(rec kafka.Record, env *events.Envelope) (relay.DecodedEvent, error) {
+func decodeEnvelope(rec kafka.Record, env *events.Envelope) (eventing.DecodedEvent, error) {
 	payload, err := events.OpenPayload(env)
 	if err != nil {
-		return relay.DecodedEvent{}, fmt.Errorf("eventbus: %s[%d]@%d: %w", rec.Topic, rec.Partition, rec.Offset, err)
+		return eventing.DecodedEvent{}, fmt.Errorf("eventbus: %s[%d]@%d: %w", rec.Topic, rec.Partition, rec.Offset, err)
 	}
 	js, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(payload)
 	if err != nil {
-		return relay.DecodedEvent{}, fmt.Errorf("eventbus: marshal payload to JSON: %w", err)
+		return eventing.DecodedEvent{}, fmt.Errorf("eventbus: marshal payload to JSON: %w", err)
 	}
 
 	eventID, err := uuid.Parse(env.GetEventId())
 	if err != nil {
-		return relay.DecodedEvent{}, fmt.Errorf("eventbus: envelope event_id %q: %w", env.GetEventId(), err)
+		return eventing.DecodedEvent{}, fmt.Errorf("eventbus: envelope event_id %q: %w", env.GetEventId(), err)
 	}
 	aggregateID, err := uuid.Parse(env.GetAggregateId())
 	if err != nil {
-		return relay.DecodedEvent{}, fmt.Errorf("eventbus: envelope aggregate_id %q: %w", env.GetAggregateId(), err)
+		return eventing.DecodedEvent{}, fmt.Errorf("eventbus: envelope aggregate_id %q: %w", env.GetAggregateId(), err)
 	}
-	evt := relay.DecodedEvent{
+	evt := eventing.DecodedEvent{
 		EventID:       eventID,
 		AggregateType: env.GetAggregateType(),
 		AggregateID:   aggregateID,
@@ -250,16 +250,16 @@ func decodeEnvelope(rec kafka.Record, env *events.Envelope) (relay.DecodedEvent,
 	if a := env.GetActorId(); a != "" {
 		id, err := uuid.Parse(a)
 		if err != nil {
-			return relay.DecodedEvent{}, fmt.Errorf("eventbus: envelope actor_id %q: %w", a, err)
+			return eventing.DecodedEvent{}, fmt.Errorf("eventbus: envelope actor_id %q: %w", a, err)
 		}
 		evt.ActorID = &id
 	}
-	if v, ok := rec.Header(HeaderOutboxID); ok {
+	if v, ok := rec.Header(HeaderEventSeq); ok {
 		n, err := strconv.ParseInt(string(v), 10, 64)
 		if err != nil {
-			return relay.DecodedEvent{}, fmt.Errorf("eventbus: header %s %q: %w", HeaderOutboxID, v, err)
+			return eventing.DecodedEvent{}, fmt.Errorf("eventbus: header %s %q: %w", HeaderEventSeq, v, err)
 		}
-		evt.OutboxID = n
+		evt.Seq = n
 	}
 	return evt, nil
 }

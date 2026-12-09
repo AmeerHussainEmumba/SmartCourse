@@ -11,8 +11,8 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -30,7 +30,7 @@ type parkStore interface {
 	ParkFailedEvent(ctx context.Context, in mongostore.ParkInput) (*mongostore.FailedEvent, error)
 }
 
-// deadLetters is the worker's relay.DeadLetterSink: an event a consumer gave up
+// deadLetters is the worker's eventing.DeadLetterSink: an event a consumer gave up
 // on is parked in MongoDB failed_events (RFC §6.9, ADR-0031) before the
 // consumer's offset advances ("park before drop"). It is only built when
 // MONGO_URI is configured; without it the consumers have no sink and log the
@@ -48,7 +48,7 @@ type deadLetters struct {
 	override parkStore
 }
 
-var _ relay.DeadLetterSink = (*deadLetters)(nil)
+var _ eventing.DeadLetterSink = (*deadLetters)(nil)
 
 func newDeadLetters(cfg config.MongoConfig, m *telemetry.Metrics) *deadLetters {
 	return &deadLetters{cfg: cfg, metrics: m}
@@ -110,10 +110,10 @@ func (d *deadLetters) Ping(ctx context.Context) error {
 	return s.Ping(ctx)
 }
 
-// Park implements relay.DeadLetterSink. The call is detached from ctx's
+// Park implements eventing.DeadLetterSink. The call is detached from ctx's
 // cancellation (a process shutting down should still record what it was
 // parking) but bounded by parkTimeout. A non-nil error means NOT parked.
-func (d *deadLetters) Park(ctx context.Context, dl relay.DeadLetter) (err error) {
+func (d *deadLetters) Park(ctx context.Context, dl eventing.DeadLetter) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("deadletter: panic parking event: %v", r)
@@ -134,7 +134,7 @@ func (d *deadLetters) Park(ctx context.Context, dl relay.DeadLetter) (err error)
 		AggregateType: e.AggregateType,
 		AggregateID:   e.AggregateID.String(),
 		Payload:       []byte(e.Payload),
-		OutboxID:      e.OutboxID,
+		Seq:           e.Seq,
 		SchemaVersion: int32(e.SchemaVersion),
 		OccurredAt:    e.OccurredAt.UTC(),
 		TraceID:       e.TraceID,
@@ -142,7 +142,7 @@ func (d *deadLetters) Park(ctx context.Context, dl relay.DeadLetter) (err error)
 		Attempts:      dl.Attempts,
 		Err:           errMessage(dl.Err),
 	}
-	if src, ok := relay.SourceFrom(ctx); ok {
+	if src, ok := eventing.SourceFrom(ctx); ok {
 		in.Topic, in.SchemaID = src.Topic, int32(src.SchemaID)
 	}
 	for _, h := range dl.History {

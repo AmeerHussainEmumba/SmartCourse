@@ -73,7 +73,7 @@ x-env-temporal: &env-temporal
   TEMPORAL_NAMESPACE: default
   TEMPORAL_COURSE_TASK_QUEUE: course-flows
   TEMPORAL_IDENTITY_TASK_QUEUE: identity-flows
-  TEMPORAL_MAX_CONCURRENT_ACTIVITIES: "32"
+  TEMPORAL_MAX_CONCURRENT_ACTIVITIES: "16"
 
 # Readiness probe: the internal listener's /health/ready answers 200 when the
 # binary's fatal dependencies are up (200 "degraded" when only an optional one,
@@ -354,7 +354,7 @@ services:
       <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-temporal]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
-      JOBS_OUTBOX_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
+      JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
     ports: ["127.0.0.1:9111:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
@@ -413,12 +413,12 @@ services:
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       RELAY_WORKERS: "4"
-      OUTBOX_RETENTION: 168h
+      FLOW_RESULTS_RETENTION: 168h
       PROCESSED_EVENTS_RETENTION: 336h
       JOBS_RECONCILE_PUBLISHES_INTERVAL: 1m
       JOBS_ENROLLMENT_COUNT_INTERVAL: 1h
       JOBS_IDEMPOTENCY_PRUNE_INTERVAL: 1h
-      JOBS_OUTBOX_PRUNE_INTERVAL: 1h
+      JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9112:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
@@ -494,7 +494,7 @@ services:
       SMTP_PORT: "1025"
       SMTP_FROM: no-reply@smartcourse.local
       PROCESSED_EVENTS_RETENTION: 336h
-      JOBS_OUTBOX_PRUNE_INTERVAL: 1h
+      JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9114:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
