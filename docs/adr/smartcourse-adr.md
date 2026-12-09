@@ -85,7 +85,7 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
 | [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Superseded by ADR-0036 | §7.4, §7.6 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
-| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Proposed (in progress) | §6, §7 |
+| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted | §6, §7 |
 
 ---
 
@@ -1746,7 +1746,7 @@ If the publish workflow needs to scale or deploy separately from the relay and c
 
 ## ADR-0037 — Events are published by Temporal workflows; the outbox and relay are removed
 
-**Status:** Proposed (implementation in progress, 2026-12-09; becomes Accepted when the migration and its tests are done) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036
+**Status:** Accepted (implemented 2026-12-10) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036
 
 ### Context
 
@@ -1787,6 +1787,8 @@ Option C for every event the services produce (`identity.user_registered`, `user
 - **Order across workflows is not guaranteed.** The relay published one service's rows in id order; separate workflows for one aggregate can publish out of order. Consumers that depend on order must guard by the event's sequence number; the mirror handlers do (`last_event_id`), and aggregates are recomputed from mirrors. This was not re-audited for every consumer; the end-to-end ordering scenarios are the check.
 - **Sensitive data enters workflow history.** The identity flows carry an email address and an argon2id hash in their input, which Temporal stores for its retention period in its own database. No payload codec encrypts them yet (a follow-up); retention and access to Temporal must be treated like the identity database.
 - **Unlimited retries hide an outage unless something watches them.** The alerts above are part of the decision, not an extra.
+- **A course-worker or identity-worker cannot start while Kafka is down.** Start-up provisions the topics and checks the Schema Registry, and fails when it cannot. Every course write now runs inside `course-worker` (and every identity write inside `identity-worker`), so restarting a worker during a Kafka outage blocks those writes until Kafka is back; the outbox used to absorb this. A start-up that tolerates it is a follow-up. A worker that is already running keeps working through an outage.
+- **Latency under burst is real.** In E09 (150 concurrent enroll requests against 25 seats) a request took p50 4.9 s and p95 8.3 s on one development machine, because the steps queue behind the activity cap (default 16) and the Postgres pool. The scenario passes and the seat limit holds; no tuning or production sizing has been done.
 - **More moving parts per request.** Starting a workflow adds a round trip to every write; the idempotency table adds a row per change.
 - **Tests change shape.** Assertions on outbox rows become assertions on returned events and on workflow behaviour (Temporal's test environment), plus end-to-end runs for ordering and outage behaviour.
 

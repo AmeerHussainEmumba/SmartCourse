@@ -7,7 +7,7 @@
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
-> **Update 2026-12-09 (ADR-0037, Proposed).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
+> **Update 2026-12-09 (ADR-0037).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
 
 ## Purpose
 
