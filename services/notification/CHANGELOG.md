@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc (ADR-0037): READMEs follow `libs/eventing`, the ordering header `event_seq` and `JOBS_OUTBOX_PRUNE_INTERVAL` becoming `JOBS_PRUNE_INTERVAL`. No behaviour change in this entry.
 - Changed (`notification-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
 
 - Asynq queues are namespaced per service: `notification-worker` prefixes its queues with `notification:` (`libs/asynqx` `Namespace`), so the workers can share one Redis database without taking each other's tasks (a worker used to archive another service's task as `handler not found`).

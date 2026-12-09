@@ -4,8 +4,8 @@ The course service: courses and their publish lifecycle, enrollment, progress an
 
 | Binary | What it is |
 |---|---|
-| `cmd/course-api` | The public HTTP API: `/courses`, `/enrollments`, `/progress`, `/certificates`, `POST /assets/upload-url`. Starts the publish workflow; never runs it. |
-| `cmd/course-worker` | The background half: the publish-only relay over `course.outbox`, the Kafka consumers, the scheduled jobs, the Temporal worker (the publish workflow and its activities). |
+| `cmd/course-api` | The public HTTP API: `/courses`, `/enrollments`, `/progress`, `/certificates`, `POST /assets/upload-url`. Starts the course workflows (publish, enroll, withdraw, lesson complete, archive) and waits for their database step; never runs them. |
+| `cmd/course-worker` | The background half: the Temporal worker (every course workflow and its activities, and the event publishing), the Kafka consumers, the scheduled jobs. |
 
 Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/health/ready` on the INTERNAL listener (`METRICS_HTTP_ADDR`, default `:9100`). `course-api` additionally serves its public health routes on the API port, and never `/metrics`.
 
@@ -13,13 +13,13 @@ The design is `docs/plans/microservices-split.md`; this README is the service's 
 
 ## Data and independence
 
-Both binaries connect as the Postgres role `svc_course` (`POSTGRES_DSN`, `POSTGRES_SEARCH_PATH=course,public`). The service owns `course.*`: its domain tables, `course.outbox`, `course.processed_events` and `course.idempotency_keys`. `libs/outbox`, `libs/relay`, `libs/idempotency` and `libs/eventbus` use unqualified table names, so that search path is what selects the course schema's own tables. The schema has no foreign key into another schema: the instructor's display name comes from `course.instructor_mirror`, fed by identity's events. The service imports no other service, only `libs/*` (`scripts/check-module-graph.sh`).
+Both binaries connect as the Postgres role `svc_course` (`POSTGRES_DSN`, `POSTGRES_SEARCH_PATH=course,public`). The service owns `course.*`: its domain tables, `course.flow_results`, `course.processed_events` and `course.idempotency_keys`, and the `course.event_seq` sequence. `libs/eventflow`, `libs/idempotency` and `libs/eventbus` use unqualified names, so that search path is what selects the course schema's own tables. The schema has no foreign key into another schema: the instructor's display name comes from `course.instructor_mirror`, fed by identity's events. The service imports no other service, only `libs/*` (`scripts/check-module-graph.sh`).
 
 ## Events
 
 | Direction | Event | Where |
 |---|---|---|
-| produces | `course.*` (`course_published`, `course_archived`, `publish_failed`, ...), `enrollment.*`, `progress.*` (`lesson_completed`, `course_completed`, `certificate_issued`) | written to `course.outbox` in the same transaction as the state change; published by the worker's relay |
+| produces | `course.*` (`course_published`, `course_archived`, `publish_failed`, ...), `enrollment.*`, `progress.*` (`lesson_completed`, `course_completed`, `certificate_issued`) | described in the workflow's database step (one transaction with the state change, which takes the `event_seq` ordering number) and published by the workflow's detached publish step (`libs/eventflow`, ADR-0037); no outbox |
 | consumes | `identity.user_registered`, `identity.user_profile_updated` | consumer `course-instructor-mirror`: keeps `instructor_mirror` current |
 | consumes | `course.course_archived` | consumer `enrollment-course-archival`: withdraws the active enrollments of an archived course |
 | consumes | `progress.course_completed` | consumer `certificate-issuer`: issues one certificate per completed enrollment |
@@ -28,7 +28,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 
 ## Temporal
 
-`course-api` starts `PublishCourseWorkflow` by name on `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-worker` runs one Temporal worker on that queue: the workflow (`publishflow/README.md`) and the activities (`activities/README.md`), registered under the names in `publishflow/contract.go` (ADR-0036; before it the workflow ran in a separate `publishing-worker` on its own queue).
+`course-api` starts each workflow by name on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) through `eventflow.TemporalRunner`, and `course-worker` runs one Temporal worker on that queue (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES` caps its activities): `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`publishflow/README.md`), the request-driven flows (`courseflow/README.md`: enroll, withdraw, complete lesson, archive, issue certificate) and the activities for all of them (`activities/README.md`). Every change that publishes an event is a workflow: step 1 is the existing service transaction inside `eventflow.Run` (its result is stored in `course.flow_results`, so a Temporal retry returns the committed result instead of changing the data twice), step 2 is a detached publish with no attempt limit. A rejection ("course full") is returned to the handler with its original status and code; with Temporal unreachable a write answers 503 within 5 s. Costs: Temporal is now in the write path of enrollment and progress, and a long Kafka outage under load accumulates pending publishes in Temporal's database (not measured). ADR-0036 and ADR-0037.
 
 ## Jobs (course-worker, Asynq on the low queue)
 
@@ -38,14 +38,14 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 | enrollment-count reconciliation | `JOBS_ENROLLMENT_COUNT_INTERVAL` (1 h) |
 | search-index and cache repair (ADR-0025 amendment): re-derives `course_search_index` rows and `course:detail:*` entries from Postgres; details in `course/README.md` | `JOBS_REPAIR_DERIVED_INTERVAL` (15 m) |
 | idempotency-key pruning | `JOBS_IDEMPOTENCY_PRUNE_INTERVAL` (1 h) |
-| outbox pruning (published rows only) | `JOBS_OUTBOX_PRUNE_INTERVAL` (1 h), `OUTBOX_RETENTION` (7 d) |
-| `processed_events` pruning | the outbox interval; `PROCESSED_EVENTS_RETENTION` (default 336h = 14 d) |
+| `flow_results` pruning (`jobs.PruneFlowResults`) | `JOBS_PRUNE_INTERVAL` (1 h, shared); a fixed 7-day retention in `jobs.go` (`FLOW_RESULTS_RETENTION` is validated but not read yet) |
+| `processed_events` pruning | `JOBS_PRUNE_INTERVAL`; `PROCESSED_EVENTS_RETENTION` (default 336h = 14 d) |
 
 `PROCESSED_EVENTS_RETENTION` comes from `libs/config` (`cfg.Jobs.ProcessedEventsRetention`; zero, negative or unparsable stops startup). Keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed, or a late duplicate is applied twice.
 
 ## Packages
 
-`course`, `enrollment`, `progress`, `certificate` (domain modules, each with a README), `activities` (the Temporal activities), `assets` (S3/MinIO store for upload URLs and `VerifyAssets`), `internal/miniotest` (MinIO test container), `securitytest` and `schemaisolation` (cross-cutting test suites).
+`course`, `enrollment`, `progress`, `certificate` (domain modules, each with a README), `publishflow` and `courseflow` (the Temporal workflows: publishing, and everything else), `activities` (the Temporal activities), `flowtest` (the flows in process, for integration tests), `assets` (S3/MinIO store for upload URLs and `VerifyAssets`), `internal/miniotest` (MinIO test container), `securitytest` and `schemaisolation` (cross-cutting test suites).
 
 ## Run
 

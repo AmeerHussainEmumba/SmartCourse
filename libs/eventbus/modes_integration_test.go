@@ -52,9 +52,8 @@ func forEachMode(t *testing.T, fn func(t *testing.T, m *modeStack)) {
 	}
 }
 
-// modeStack feeds events to the consumers the way each mode's service does: the
-// transaction mode through the outbox and a publish-only relay (Postgres), the
-// stream mode by producing to Kafka directly (nothing else exists).
+// modeStack feeds events to the consumers of each mode: the transaction mode
+// (Postgres) and the stream mode (none), both by publishing to Kafka directly.
 type modeStack struct {
 	*stack
 	stream bool
@@ -70,19 +69,12 @@ func newModeStack(t *testing.T, dm deliveryMode) *modeStack {
 		m.stack = newStack(t)
 	}
 	m.pub = m.publisher(10 * time.Second)
-	if !dm.stream {
-		m.startRelay(m.pub, 2)
-	}
 	return m
 }
 
 // publish puts one effectType event for agg with payload seq on the identity topic.
 func (m *modeStack) publish(agg uuid.UUID, seq int) {
 	m.t.Helper()
-	if !m.stream {
-		m.write(agg, seq)
-		return
-	}
 	evt, _ := m.storedEffectEvent(agg, seq)
 	if err := m.pub.Publish(context.Background(), evt); err != nil {
 		m.t.Fatalf("publish: %v", err)

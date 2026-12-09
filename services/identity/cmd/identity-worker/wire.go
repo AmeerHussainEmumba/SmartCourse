@@ -153,11 +153,6 @@ func (l *lazyPublisher) close() {
 	}
 }
 
-// flowResultsRetention is how long a flow_results row is kept: it must comfortably
-// exceed the Temporal namespace's workflow retention, because a row is only needed
-// while Temporal can still retry the activity that wrote it.
-const flowResultsRetention = 7 * 24 * time.Hour
-
 // buildJobs assembles identity's scheduled jobs from cfg: the flow_results prune
 // only (identity has no consumers, so no processed_events, and no idempotency
 // table).
@@ -166,7 +161,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 	if err != nil {
 		return nil, fmt.Errorf("flow_results job interval: %w", err)
 	}
-	pruneFlowResults, err := jobs.PruneFlowResults(db, flowResultsRetention, spec)
+	pruneFlowResults, err := jobs.PruneFlowResults(db, cfg.Jobs.FlowResultsRetention, spec)
 	if err != nil {
 		return nil, err
 	}

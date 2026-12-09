@@ -26,7 +26,7 @@ make migrate-up         # creates the database tables and the per-service databa
 make seed               # creates an admin and sample data; safe to run again
 ```
 
-`make dev-workflow` starts the infrastructure (Postgres, Redis, Kafka, MongoDB, MinIO, Mailpit, Temporal), all nine of the project's long-running programs and a Swagger UI. `make seed` creates the first admin, then fills the system with instructors, courses (draft, published and archived), students and progress through the real HTTP API.
+`make dev-workflow` starts the infrastructure (Postgres, Redis, Kafka, MongoDB, MinIO, Mailpit, Temporal), all nine of the project's long-running programs, the Temporal UI and a Swagger UI. `make seed` creates the first admin, then fills the system with instructors, courses (draft, published and archived), students and progress through the real HTTP API.
 
 Check that it is up. Each command should answer HTTP 200:
 
@@ -59,7 +59,7 @@ The local admin account is `admin@smartcourse.local` with the password `change-m
 |---|---|
 | http://localhost:8089 | Swagger UI for every endpoint. Click "Authorize" and paste an access token to call protected routes |
 | http://localhost:8025 | Mailpit, where the mail the system sends (welcome, enrolment, certificate) arrives |
-| http://localhost:8088 | Temporal UI, to watch a course publish run |
+| http://localhost:8088 | Temporal UI (`make dev-workflow` and above), to watch a course publish, an enrollment or a registration run, and to find an event that is still being retried |
 | http://localhost:9003 | MinIO console, the object store for lesson assets |
 
 `make dev-observability` adds Prometheus (http://localhost:9090), Grafana (http://localhost:3001), Jaeger (http://localhost:16686) and Kafka UI (http://localhost:8094), a read-only browser for the Kafka topics, the events on them and each consumer's lag. The same profile has pgAdmin (http://localhost:8095, Postgres; no login, the `smartcourse` server is preloaded), Redis Commander (http://localhost:8096, read-only) and Mongo Express (http://localhost:8097, read-only), so no desktop database client is needed. Postgres is on port 5433 and Redis on 6380 so they do not collide with copies already on your machine. The full port list and the other start-up profiles are in `docs/guides/local-stack.md`.
@@ -107,7 +107,7 @@ The full rules are in `docs/guides/ci.md`.
 | Service | Programs | What it does |
 |---|---|---|
 | `identity` | `identity-api` (8090), `identity-worker`, `identity-admin` | Registration, login, tokens, roles. `identity-admin` is a command-line tool that creates the first admin, because the HTTP API cannot |
-| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing (`course-worker` runs the Temporal publish workflow and its steps), enrolment, progress, certificates, search |
+| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing (`course-worker` runs the Temporal workflows for publishing, enrolment, progress, archiving and certificates), enrolment, progress, certificates, search |
 | `analytics` | `analytics-api` (8092), `analytics-worker` | Read-only statistics built from events |
 | `notification` | `notification-worker` | Sends mail when events arrive; it has no API |
 | `audit` | `audit-api` (8093), `audit-worker` | Archives every event; lists and replays events that failed processing (admin only) |
@@ -119,7 +119,7 @@ An `-api` program answers HTTP requests. A `-worker` program does the background
 | Folder | Contents |
 |---|---|
 | `services/<name>/` | One service. Each domain package has `handler.go` (HTTP), `service.go` (business logic and transactions), `repository.go` (the only file that touches the database), `dto.go` (request and response types) and `domain.go` (entities) |
-| `libs/` | Shared building blocks, one Go module each: `auth`, `db`, `config`, `eventbus`, `relay`, `kafka` and others. `libs/README.md` lists them |
+| `libs/` | Shared building blocks, one Go module each: `auth`, `db`, `config`, `eventbus`, `eventflow`, `eventing`, `kafka` and others. `libs/README.md` lists them |
 | `migrations/<service>/` | The database schema as numbered SQL files. The constraints in them are the business rules |
 | `api/openapi.yaml` | The description of the public HTTP API |
 | `test/e2e/` | The whole-system scenarios |
@@ -128,13 +128,13 @@ An `-api` program answers HTTP requests. A `-worker` program does the background
 
 **The database.** There is one Postgres database with one schema per service (`identity`, `course`, `analytics`, `notification`), and each schema has its own login role. A service can read and write only its own schema; a query across schemas fails with `permission denied`. When a service needs another service's data, it keeps a small copy fed by events.
 
-**How a change travels.** When a request changes something, the service commits the change to Postgres together with an event row in its own `outbox` table, in one transaction, and answers right away. The service's worker reads the outbox and publishes each event to Kafka. Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
+**How a change travels.** When a request changes something that other services care about, the API starts a Temporal workflow and waits only for its first step: the service's own database transaction, which makes the change and describes the event. It answers as soon as that step has committed. The workflow then hands the event to a separate publish step that sends it to Kafka and retries, without a limit, until Kafka accepts it, so a Kafka outage delays events and loses none. The service's worker runs the workflows (`libs/eventflow`, `services/course/courseflow`, `services/identity/identityflow`). Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
 
 ## 5. Four ideas that explain the code
 
 Code that ignores these can look fine in review and still be wrong.
 
-1. **The outbox.** Writing to the database and then publishing to Kafka are two separate steps, and a crash between them loses the event. Writing the event into the same transaction as the change closes that gap. See ADR-0006 in `docs/adr/smartcourse-adr.md`.
+1. **Change and event travel in one workflow.** Writing to the database and then publishing to Kafka are two separate steps, and a crash between them loses the event. The change is the first step of a Temporal workflow whose last step publishes the event: if the workflow cannot start, nothing was committed; if it starts, Temporal keeps retrying until both happened. The database step is safe to repeat (`eventflow.Run` stores its result), and consumers absorb a duplicate event. The costs: Temporal is in the write path (with it down, those writes answer 503), and a long Kafka outage under load piles up pending publishes in Temporal's database. See ADR-0037 (which replaced the outbox of ADR-0006) in `docs/adr/smartcourse-adr.md`.
 2. **Consumers must tolerate repeats.** An event can be delivered more than once. Each consumer records the event id it has handled, in the same transaction as its effect, so a second delivery does nothing.
 3. **Facts versus derived data.** What a user states about their own account ("I am enrolled", "I finished this lesson") is committed in a transaction and correct immediately. Counts, dashboards and search results are derived from it and may lag by a few seconds.
 4. **Locks belong in the database.** The service runs as several copies, so a Go `sync.Mutex` protects only one copy. Anything that must hold across copies, like the last seat in a course, uses a database row lock (`SELECT ... FOR UPDATE`) or Redis. `services/course/enrollment/service_integration_test.go` contains the concurrency test that proves the seat limit holds; it is the best single file for seeing how this project tests.
@@ -154,7 +154,7 @@ make run-course-api
 
 **Use a library from a module that does not use it yet.** Each module has its own `go.mod`. Add a `require` and a `replace` line for the library (and for anything that library depends on), then run `GOWORK=off go mod tidy` in the module. The `go.work` file only helps on your laptop; CI and Docker build with `GOWORK=off`, so a missing `replace` works locally and fails there.
 
-**Rules the build checks for you.** A service may not require another service; a program may not link code it does not need (for example, `identity-api` has no Temporal in it); inside the `course` service, a lint rule (`depguard` in `.golangci.yml`) keeps packages apart. If one of these fails, restructure the dependency; do not loosen the rule. The usual fix is a narrow interface in the package that needs the other.
+**Rules the build checks for you.** A service may not require another service; a program may not link code it does not need (for example, `analytics-api` has no Temporal in it); inside the `course` service, a lint rule (`depguard` in `.golangci.yml`) keeps packages apart. If one of these fails, restructure the dependency; do not loosen the rule. The usual fix is a narrow interface in the package that needs the other.
 
 **Working agreements.**
 
@@ -170,13 +170,13 @@ make run-course-api
 | A port is already in use | Find the program with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, stop it, or change the port in `docker-compose.yml` and `env.example` together |
 | `make seed` waits a long time | The register endpoint allows 5 requests a minute per address and the seed waits and retries. The first run can take a few minutes |
 | A program exits at start-up naming a variable | A required setting is missing; check `.env` against `env.example` |
-| Publishing a course does nothing | You started `make dev-core`, which has no Temporal, so `course-worker` cannot run the publish workflow; use `make dev-workflow` |
+| Registering, enrolling or publishing answers 503 or does nothing | Temporal is not reachable: every write that publishes an event is a Temporal workflow (it is in the `core` profile). Check `docker compose ps temporal` and that `course-worker` / `identity-worker` report `temporal` ready on their internal `/health/ready`; the Temporal UI (`make dev-workflow`) shows stuck workflows |
 | An integration test fails with `context deadline exceeded` or `mapped port` | Docker was slow to start a container; run that test alone |
 
 ## 8. What to read next
 
 1. `docs/rfc/smartcourse-rfc.md`, sections 3 and 4: the consistency model and the architecture overview that the rest derives from.
-2. `services/course/enrollment/`: one small package that shows a transaction, an outbox write and the synchronous-to-asynchronous boundary together.
+2. `services/course/enrollment/`: one small package that shows a transaction (`DoEnroll`) and, with `services/course/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
 3. `migrations/`: the schema is the domain model.
 4. `libs/README.md`: the conventions every module builds on.
 5. `docs/guides/testing.md`: before your first test.

@@ -195,8 +195,8 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //   - After the consumers drain, analytics shows 25 enrollments for the course
 //     (not 150, not 24), the archive has exactly 25 StudentEnrolled events for
 //     it, and Mailpit has exactly 25 enrollment mails, one to each winner.
-//   - Backpressure is visible: sampled every 20 ms during the burst, the outbox
-//     backlog, the notification delivery queue or the consumer lag rose above
+//   - Backpressure is visible: sampled every 100 ms during the burst, the pending
+//     publish workflows, the notification delivery queue or the consumer lag rose above
 //     0, and all of them are back at 0 afterwards (and the worker's lag and
 //     queue gauges read 0 once they refresh).
 //   - Retrying a winner's request with the same Idempotency-Key replays the
@@ -204,7 +204,8 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //     is refused again (4xx responses are not stored).
 //
 // Ported to the nine-binary harness: Kafka only (the in-process transport and
-// its subtest are gone); the outbox is course.outbox; the delivery-queue and
+// its subtest are gone); the backlog is the pending publish workflows in
+// Temporal (there is no outbox); the delivery-queue and
 // lag gauges are read from notification-worker and the consumer workers.
 func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	const (
@@ -243,9 +244,9 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 			select {
 			case <-stopSampling:
 				return
-			case <-time.After(20 * time.Millisecond):
+			case <-time.After(100 * time.Millisecond):
 			}
-			backlog, _ := s.OutboxUnpublished()
+			backlog, _ := s.PublishesPending(t)
 			queue, _ := s.Count(`SELECT count(*) FROM notification.deliveries WHERE status <> 'sent'`)
 			var lag int64
 			for _, g := range harness.ConsumerGroups {
@@ -350,18 +351,23 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 
 	// Downstream: the events were consumed once each.
 	var eventIDs []string
-	harness.Eventually(t, time.Minute, "25 StudentEnrolled events in the outbox", func() error {
+	harness.Eventually(t, time.Minute, "25 StudentEnrolled events on its topic", func() error {
 		eventIDs = nil
-		if err := s.DB().Raw(`SELECT event_id::text FROM course.outbox WHERE event_type = 'enrollment.student_enrolled'
-			AND convert_from(payload, 'UTF8')::jsonb ->> 'course_id' = ?`, course.ID.String()).Scan(&eventIDs).Error; err != nil {
+		rows, err := s.EventRows()
+		if err != nil {
 			return err
+		}
+		for _, r := range rows { // StudentEnrolled is keyed by its course id
+			if r.EventType == "enrollment.student_enrolled" && r.AggregateID == course.ID.String() {
+				eventIDs = append(eventIDs, r.EventID)
+			}
 		}
 		if len(eventIDs) != seats {
 			return harness.Errf("%d StudentEnrolled events for the course, want %d", len(eventIDs), seats)
 		}
 		return nil
 	})
-	s.WaitOutboxDrained(t, 2*time.Minute)
+	s.WaitEventsSent(t, 2*time.Minute)
 	harness.Eventually(t, 3*time.Minute, "analytics, the archive and Mailpit to show exactly 25", func() error {
 		if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != seats || cs.ActiveEnrollments != seats {
 			return harness.Errf("course stats %+v, want total %d active %d", cs, seats, seats)
@@ -413,13 +419,13 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	close(stopSampling)
 	sampling.Wait()
 	peak.Lock()
-	t.Logf("peak outbox backlog %d, peak notification queue (unsent deliveries) %d, peak consumer lag %d", peak.backlog, peak.queue, peak.lag)
+	t.Logf("peak pending publishes %d, peak notification queue (unsent deliveries) %d, peak consumer lag %d", peak.backlog, peak.queue, peak.lag)
 	if peak.backlog == 0 && peak.queue == 0 && peak.lag == 0 {
-		t.Errorf("no backpressure was visible during the burst: the outbox backlog, the delivery queue and the consumer lag never rose above 0 in 20 ms samples")
+		t.Errorf("no backpressure was visible during the burst: the pending publishes, the delivery queue and the consumer lag never rose above 0 in 100 ms samples")
 	}
 	peak.Unlock()
-	if backlog, _ := s.OutboxUnpublished(); backlog != 0 {
-		t.Errorf("outbox backlog %d after the drain, want 0", backlog)
+	if backlog, _ := s.PublishesPending(t); backlog != 0 {
+		t.Errorf("%d publish workflows still pending after the drain, want 0", backlog)
 	}
 	harness.Eventually(t, time.Minute, "the workers' lag and queue gauges to read 0", func() error {
 		var got float64

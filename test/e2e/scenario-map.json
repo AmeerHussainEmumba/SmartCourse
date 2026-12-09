@@ -62,7 +62,7 @@
       "services": ["identity", "course"],
       "note": "F-38: token version re-seed after a Redis restart"
     },
-    "TestE2E_DataIndependence_RolesAndOutboxes": {
+    "TestE2E_DataIndependence_RolesAndEventTables": {
       "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "per-service roles and outboxes through the real stack"
     },

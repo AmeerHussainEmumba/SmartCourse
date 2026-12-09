@@ -94,7 +94,7 @@ func parseLive(code int, raw []byte, err error) (liveCourse, error) {
 // Assertions:
 //   - After Fault A: publish-status is "publish_failed" with the activity's own
 //     message (not Temporal's wrapped text); GET /courses/{slug} still serves
-//     version 1 unchanged (same version id and outline); the outbox holds no
+//     version 1 unchanged (same version id and outline); the topics hold no
 //     course.published event for version 2.
 //   - After Fault B: the claim does not block a republish for 15 minutes:
 //     within the reconciliation interval plus the one-minute grace the stale
@@ -126,17 +126,34 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	if _, err := fetchLive(s.CourseURL, course.Slug); err != nil {
 		t.Fatal(err)
 	}
-	publishedEvents := func() int64 {
-		return s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type = 'course.course_published'
-			AND convert_from(payload, 'UTF8')::jsonb ->> 'course_id' = ?`, course.ID.String())
+	// The events of this course that reached a topic (published by the workflow's
+	// last step), counted from the topics.
+	eventsOfCourse := func(eventType string) (ids []string) {
+		rows, err := s.EventRows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.EventType == eventType && r.Payload["course_id"] == course.ID.String() {
+				ids = append(ids, r.EventID)
+			}
+		}
+		return ids
 	}
-	publishFailedEvents := func() int64 {
-		return s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type = 'course.publish_failed'
-			AND convert_from(payload, 'UTF8')::jsonb ->> 'course_id' = ?`, course.ID.String())
+	publishedEvents := func() int64 { return int64(len(eventsOfCourse("course.course_published"))) }
+	publishFailedEvents := func() int64 { return int64(len(eventsOfCourse("course.publish_failed"))) }
+	// The event is published by the workflow after the state change committed, so
+	// a count is polled until it reaches the wanted value and then held.
+	expectEvents := func(label string, count func() int64, want int64) {
+		t.Helper()
+		harness.Eventually(t, time.Minute, label, func() error {
+			if got := count(); got != want {
+				return harness.Errf("%d events, want %d", got, want)
+			}
+			return nil
+		})
 	}
-	if n := publishedEvents(); n != 1 {
-		t.Fatalf("course.course_published events after the first publish: %d, want 1", n)
-	}
+	expectEvents("course.course_published events after the first publish", publishedEvents, 1)
 
 	// Step 2: the API cannot make a version 2 draft.
 	if code, body, _ := harness.Do("PATCH", s.CourseURL+"/api/v1/courses/"+course.ID.String(), inst.Token, map[string]any{"title": "v2"}); code == http.StatusOK {
@@ -220,19 +237,19 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	if l, err := fetchLive(s.CourseURL, course.Slug); err != nil || l != v1 {
 		t.Errorf("after Fault A the live course is %v (err %v), want version 1 unchanged: %v", l, err, v1)
 	}
-	if n := publishedEvents(); n != 1 {
-		t.Errorf("course.course_published events after Fault A: %d, want 1 (none for version 2)", n)
-	}
+	expectEvents("course.course_published events after Fault A (none for version 2)", publishedEvents, 1)
 	// The failure is an event too (RFC 6.5 CoursePublishFailed), written with
 	// the state change, and it reaches the archive and the audit log.
 	var failedEventID string
 	harness.Eventually(t, time.Minute, "one course.publish_failed event for the course", func() error {
-		return s.DB().Raw(`SELECT event_id::text FROM course.outbox WHERE event_type = 'course.publish_failed'
-			AND convert_from(payload, 'UTF8')::jsonb ->> 'course_id' = ?`, course.ID.String()).Row().Scan(&failedEventID)
+		ids := eventsOfCourse("course.publish_failed")
+		if len(ids) != 1 {
+			return harness.Errf("%d publish_failed events on the topic, want 1", len(ids))
+		}
+		failedEventID = ids[0]
+		return nil
 	})
-	if n := publishFailedEvents(); n != 1 {
-		t.Errorf("course.publish_failed events after Fault A: %d, want 1", n)
-	}
+	expectEvents("course.publish_failed events after Fault A", publishFailedEvents, 1)
 	harness.Eventually(t, time.Minute, "the publish_failed event to be archived", func() error {
 		if n, err := s.Mongo.ArchivedEvents(failedEventID); err != nil || n != 1 {
 			return harness.Errf("archived %d times (err %v), want 1", n, err)
@@ -279,9 +296,7 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 		return nil
 	})
 	t.Logf("the stale claim was released %s after it was taken (the lease is 15 minutes)", time.Since(claimed).Round(time.Second))
-	if n := publishFailedEvents(); n != 2 {
-		t.Errorf("course.publish_failed events after the reconciler's release: %d, want 2 (Fault A and the release)", n)
-	}
+	expectEvents("course.publish_failed events after the reconciler's release (Fault A and the release)", publishFailedEvents, 2)
 	if n := s.MustCount(t, `SELECT count(*) FROM course.course_versions WHERE course_id = ? AND state = 'publishing'`, course.ID); n != 0 {
 		t.Errorf("%d versions are still publishing after the release", n)
 	}
@@ -300,9 +315,7 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 		}
 		return nil
 	})
-	if n := publishedEvents(); n != 2 {
-		t.Errorf("course.course_published events after version 2: %d, want 2", n)
-	}
+	expectEvents("course.course_published events after version 2", publishedEvents, 2)
 
 	harness.Eventually(t, 15*time.Second, "the 100 ms poller to observe version 2 a few times", func() error {
 		mu.Lock()

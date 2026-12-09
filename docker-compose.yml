@@ -2,12 +2,13 @@ name: smartcourse
 
 # Compose profiles (ADR-0018, docs/plans/microservices-split.md section 6):
 #   core          Postgres, Redis, MinIO (+init), Mailpit, Kafka (+init), Schema
-#                 Registry (+schema-init), MongoDB, Swagger UI and all nine
-#                 binaries: identity-api/-worker, course-api/-worker,
+#                 Registry (+schema-init), MongoDB, Temporal, Swagger UI and all
+#                 nine binaries: identity-api/-worker, course-api/-worker,
 #                 analytics-api/-worker, notification-worker, audit-api/-worker.
-#                 Course publishing needs the `workflow` profile (below): the
-#                 publish workflow runs in course-worker, which waits for Temporal.
-#   workflow      core + Temporal and Temporal UI.
+#                 Temporal is in core because every write that publishes an event
+#                 (registration, enrollment, progress, publishing) is a Temporal
+#                 workflow (ADR-0037).
+#   workflow      core + Temporal UI.
 #   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin,
 #                 Redis Commander, Mongo Express.
 #   full          everything.
@@ -15,9 +16,8 @@ name: smartcourse
 # `core`, `make dev-full` starts everything. See README.md, docs/guides/local-stack.md
 # and docs/rfc/smartcourse-rfc.md section 17.1.
 #
-# `observability` includes `workflow` on purpose: the workflow_* metrics and the
-# publish traces come from course-worker, which only does its Temporal work when
-# Temporal is up.
+# `observability` includes `workflow` on purpose: the Temporal UI is where a stuck
+# or failed flow is inspected.
 
 x-profiles-core: &profiles-core [core, workflow, observability, full]
 x-profiles-workflow: &profiles-workflow [workflow, observability, full]
@@ -552,11 +552,11 @@ services:
       kafka-init:
         condition: service_completed_successfully
 
-  # --- workflow profile ------------------------------------------------------
+  # --- Temporal (core) and its UI (workflow profile) --------------------------
 
   temporal:
     image: temporalio/auto-setup:1.29.3
-    profiles: *profiles-workflow
+    profiles: *profiles-core
     restart: unless-stopped
     environment:
       DB: postgres12

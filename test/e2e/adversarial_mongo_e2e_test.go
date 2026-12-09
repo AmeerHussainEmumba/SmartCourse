@@ -41,7 +41,7 @@ func TestAdversarial_MongoOutage_BeyondDefaultRetryBudget_NothingLost(t *testing
 	late := s.NewStudent(t)
 	enrLate := s.Enroll(t, late, course)
 	var enrolledEvent string
-	harness.Eventually(t, time.Minute, "the StudentEnrolled event in the outbox", func() error {
+	harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
 		var err error
 		enrolledEvent, err = s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrLate.String())
 		return err

@@ -32,7 +32,6 @@ func TestRunner_HandlerSeesTheRecordSource(t *testing.T) {
 		}
 		return nil
 	})
-	s.startRelay(s.publisher(10*time.Second), 1)
 	s.startRunner(runnerCfg{}, h)
 
 	agg := uuid.New()

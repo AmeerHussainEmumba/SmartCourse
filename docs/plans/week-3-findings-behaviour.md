@@ -1,5 +1,7 @@
 # Week 3 adversarial pass: behaviour and concurrency findings
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 **Date:** 2026-11-25 · **Companion to:** `docs/plans/week-3.md` (Phase 8), `docs/plans/module-split-findings.md` (the first pass; same register format) · **Scope:** the finished Week 3 layer (dual transport, libs/kafka, dead letters and replay, archiver, jobs, notifications, certificates, idempotency).
 
 > **Superseded in part by the microservices split (ADR-0033..0035, `docs/plans/microservices-split.md`), 2026-11-26.** This register describes the code as of 2026-11-25 and is kept as written. `services/worker` no longer exists; its transport and dead-letter code moved, and the "dual transport" and "replay re-runs the consumer's handler" designs it attacked were replaced (Kafka only; replay is republish to `retry.<consumer>` through `audit-api`, and a record that cannot be decoded is never replayed). Paths moved as follows (verified in the tree on 2026-11-26; whether each finding is fixed after the move is **not** re-verified here, the split's Wave D lists the survivors to fix):

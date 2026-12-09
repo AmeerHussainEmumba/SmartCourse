@@ -27,8 +27,8 @@ func FuzzDecode(f *testing.F) {
 	}
 	f.Add([]byte{0, 0, 0, 0, 1, 0}, "x")
 	f.Add([]byte{}, "")
-	f.Fuzz(func(t *testing.T, value []byte, outbox string) {
-		rec := kafka.Record{Topic: "enrollment.events", Value: value, Headers: []kafka.Header{{Key: eventbus.HeaderEventSeq, Value: []byte(outbox)}}}
+	f.Fuzz(func(t *testing.T, value []byte, seq string) {
+		rec := kafka.Record{Topic: "enrollment.events", Value: value, Headers: []kafka.Header{{Key: eventbus.HeaderEventSeq, Value: []byte(seq)}}}
 		evt, err := eventbus.Decode(rec)
 		if err != nil {
 			return
@@ -51,7 +51,7 @@ func testSchemasFuzz(testing.TB) eventbus.Schemas {
 	return s
 }
 
-// FuzzEncode: an outbox payload of any shape must encode or fail with an error
+// FuzzEncode: an event payload of any shape must encode or fail with an error
 // (never panic), and what encodes must decode.
 func FuzzEncode(f *testing.F) {
 	codec := eventbus.NewCodec(testSchemasFuzz(f))

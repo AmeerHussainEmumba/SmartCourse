@@ -41,8 +41,9 @@ type JobsConfig struct {
 	IdempotencyPruneInterval   time.Duration // JOBS_IDEMPOTENCY_PRUNE_INTERVAL, default 1h
 	PruneInterval              time.Duration // JOBS_PRUNE_INTERVAL, default 1h
 
-	// FlowResultsRetention is how long a published outbox row is kept before the
-	// prune job may delete it (FLOW_RESULTS_RETENTION, default 168h = 7 days).
+	// FlowResultsRetention is how long a workflow step's stored result is kept
+	// before the prune job may delete it (FLOW_RESULTS_RETENTION, default 168h =
+	// 7 days); it must exceed Temporal's workflow retention.
 	FlowResultsRetention time.Duration
 
 	// ProcessedEventsRetention is how long a consumer's processed_events row

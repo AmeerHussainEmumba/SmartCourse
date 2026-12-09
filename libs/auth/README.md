@@ -2,7 +2,7 @@
 
 JWT access tokens, opaque refresh/reset/verification tokens, argon2id password hashing, and the three-layer authorization middleware (`RequireAuth`, `RequireRole`, `RequireFreshPrivilege`). See `docs/adr/smartcourse-adr.md` ADR-0015 (and its addendum) for the full reasoning; `services/identity/identity` is this package's only real consumer and owns the actual login/refresh/reset flows — this package is the toolkit, not the flow.
 
-**Used by** the API binaries: `identity-api` (issue and verify, hashing), `course-api` and `analytics-api` (verify, role and freshness middleware) and `audit-api` (`RequireAuth`, `RequireRole`, `RequireFreshPrivilegeStrict`). Workers do not import it. `libs/infra` also imports it to install the outbox actor resolver.
+**Used by** the API binaries: `identity-api` (issue and verify, hashing), `course-api` and `analytics-api` (verify, role and freshness middleware) and `audit-api` (`RequireAuth`, `RequireRole`, `RequireFreshPrivilegeStrict`). Workers do not import it. The API binaries' flow runners read the authenticated user through it and hand it to `libs/eventflow`, so an event keeps its `actor_id`.
 
 ## The shape
 

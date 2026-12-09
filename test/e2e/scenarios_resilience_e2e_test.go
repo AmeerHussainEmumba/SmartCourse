@@ -211,7 +211,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 }
 
 // TestE2E_E05_KafkaDownThenUp is E5, matrix row E05 (Phase 3; metrics from
-// Phase 7).
+// Phase 7; reshaped for Temporal-published events, ADR-0037).
 //
 // Steps:
 //  1. Stack as E01. Record baseline analytics counters.
@@ -220,23 +220,21 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 //     beforehand) in 20 courses with seats, and call read endpoints
 //     (GET /courses, GET /enrollments) throughout.
 //  4. Assert while Kafka is down. Start Kafka again.
-//  5. Wait for the outbox to drain.
+//  5. Wait for every publish workflow to finish.
 //
 // Assertions:
-//   - While down: every enroll is 201 and every read is 200 (the API does not
-//     depend on Kafka; /health/ready for course-api stays 200 because Kafka is
-//     a non-fatal check). outbox rows for the 20 events are unpublished and
-//     outbox_backlog on /metrics rises to at least 20;
-//     outbox_oldest_unpublished_seconds grows.
-//   - After Kafka returns: outbox_backlog returns to 0 within a bounded time;
-//     every event is on its topic exactly once (the same outbox id seen once
-//     per topic, key preserved, per-aggregate order preserved); analytics
-//     counters moved by exactly 20, not 40 (idempotency absorbed any
-//     redelivery); nothing lost.
-//
-// The outbox gauges are refreshed by a 15 s poller, so the metric checks poll
-// for up to a minute. Everything registered and published before the broker
-// stops is settled first, so the backlog counts only the 20 enrollments.
+//   - While down: every enroll is 201 and every read is 200 (an enrollment is a
+//     workflow whose database step commits and answers; the publish is a
+//     detached workflow that retries without limit; /health/ready for course-api
+//     stays 200). The 20 enrollments are committed, their events are not on
+//     any topic, the publish step's retry counter
+//     (event_publish_total{outcome="retry"}) rises on course-worker and on
+//     identity-worker (two accounts registered during the outage), and at least
+//     22 publish workflows are pending in Temporal.
+//   - After Kafka returns: the pending publishes drain within a bounded time;
+//     every event is on its topic exactly once (key preserved, per-aggregate
+//     event_seq order preserved); analytics counters moved by exactly 20, not 40
+//     (idempotency absorbed any redelivery); nothing lost.
 func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	const n = 20
 	s := harness.Start(t, harness.Options{})
@@ -269,9 +267,8 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	// Step 2 and 3: Kafka goes down; the API keeps working for 30 seconds.
 	s.StopKafka(t)
 	began := time.Now()
-	// identity's relay recovers too: two accounts registered during the outage
-	// leave identity.user_registered events in identity.outbox, not in
-	// course's.
+	// Registrations are flows too: two accounts registered during the outage
+	// commit at once and leave identity.user_registered events pending.
 	outageUsers := []*harness.User{s.NewStudentNamed(t, "OutageOne"), s.NewStudentNamed(t, "OutageTwo")}
 	for i := range students {
 		s.Enroll(t, students[i], courses[i]) // 201 or the test fails
@@ -292,31 +289,32 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	}
 
 	// Step 4: while it is down.
-	if got := s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type = 'enrollment.student_enrolled' AND published_at IS NULL`); got != n {
-		t.Errorf("unpublished StudentEnrolled rows in course.outbox with Kafka down: %d, want %d", got, n)
+	if got := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id IN ?`, courseIDs); got != n {
+		t.Errorf("committed enrollments with Kafka down: %d, want %d", got, n)
 	}
-	if got := s.MustCount(t, `SELECT count(*) FROM identity.outbox WHERE event_type = 'identity.user_registered' AND published_at IS NULL`); got != int64(len(outageUsers)) {
-		t.Errorf("unpublished user_registered rows in identity.outbox with Kafka down: %d, want %d", got, len(outageUsers))
+	if rows, err := s.EventRows(); err == nil {
+		for _, r := range rows {
+			if r.EventType == "enrollment.student_enrolled" && containsID(courseIDs, r.AggregateID) {
+				t.Errorf("a StudentEnrolled event of the test is on a topic while Kafka is down")
+			}
+		}
 	}
-	var oldest float64
-	harness.Eventually(t, time.Minute, "outbox_backlog >= 20 on course-api /metrics", func() error {
-		m, err := s.CourseMetrics()
-		if err != nil {
-			return err
+	harness.Eventually(t, time.Minute, "event_publish_total{outcome=retry} on course-worker and identity-worker", func() error {
+		for _, w := range []string{harness.CourseWorker, harness.IdentityWorker} {
+			m, err := s.Metrics(w)
+			if err != nil {
+				return err
+			}
+			if got := m.SumWhere("event_publish_total", `outcome="retry"`); got <= 0 {
+				return harness.Errf("%s: no retried publish attempts yet", w)
+			}
 		}
-		if got := m.Sum("outbox_backlog"); got < n {
-			return harness.Errf("outbox_backlog %v, want at least %d", got, n)
-		}
-		oldest = m.Sum("outbox_oldest_unpublished_seconds")
 		return nil
 	})
-	harness.Eventually(t, time.Minute, "outbox_oldest_unpublished_seconds to grow", func() error {
-		m, err := s.CourseMetrics()
-		if err != nil {
-			return err
-		}
-		if got := m.Sum("outbox_oldest_unpublished_seconds"); got <= oldest {
-			return harness.Errf("outbox_oldest_unpublished_seconds %v, was %v", got, oldest)
+	harness.Eventually(t, time.Minute, "at least 22 publish workflows pending in Temporal", func() error {
+		pending, err := s.PublishesPending(t)
+		if err != nil || pending < n+int64(len(outageUsers)) {
+			return harness.Errf("%d publish workflows pending (err %v), want at least %d", pending, err, n+len(outageUsers))
 		}
 		return nil
 	})
@@ -324,23 +322,18 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		t.Errorf("analytics moved to %d (err %v) with Kafka down, want 0", got, err)
 	}
 
-	// Step 5: Kafka returns and the outbox drains.
+	// Step 5: Kafka returns and the pending publishes drain.
 	s.StartKafka(t)
-	s.WaitOutboxDrained(t, 3*time.Minute)
-	harness.Eventually(t, time.Minute, "outbox_backlog back to 0 on course-api /metrics", func() error {
-		m, err := s.CourseMetrics()
-		if err != nil {
-			return err
-		}
-		if got := m.Sum("outbox_backlog"); got != 0 {
-			return harness.Errf("outbox_backlog %v, want 0", got)
-		}
-		return nil
-	})
+	s.WaitEventsSent(t, 3*time.Minute)
 	s.WaitSettled(t, 3*time.Minute)
 
-	// Every event is on its topic exactly once, with its key, in order.
-	rows, err := s.OutboxRows() // both services' outboxes
+	// Every committed change has its event on its topic exactly once, with its
+	// key, in order.
+	var enrollmentIDs []string
+	if err := s.DB().Raw(`SELECT id::text FROM course.enrollments WHERE course_id IN ?`, courseIDs).Scan(&enrollmentIDs).Error; err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.EventRows()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,29 +348,39 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		}
 		seen[r.EventID()] = r
 	}
+	for _, id := range enrollmentIDs {
+		eid, err := s.EventIDFor("enrollment.student_enrolled", "enrollment_id", id)
+		if err != nil {
+			t.Errorf("enrollment %s: its event never reached a topic: lost (%v)", id, err)
+			continue
+		}
+		if rec := seen[eid]; rec.Topic != "enrollment.events" {
+			t.Errorf("the event of enrollment %s is on %q, want enrollment.events", id, rec.Topic)
+		}
+	}
+	for _, u := range outageUsers {
+		if _, err := s.EventIDFor("identity.user_registered", "user_id", u.ID.String()); err != nil {
+			t.Errorf("registration of %s: its event never reached a topic: lost (%v)", u.Email, err)
+		}
+	}
 	for _, r := range rows {
-		rec, ok := seen[r.EventID]
+		rec := seen[r.EventID]
 		switch {
-		case !ok:
-			t.Errorf("event %s (%s) never reached a topic: lost", r.EventID, r.EventType)
 		case rec.Topic != topicOf(r.EventType):
 			t.Errorf("event %s (%s) is on %s", r.EventID, r.EventType, rec.Topic)
 		case rec.Key != r.AggregateID:
 			t.Errorf("event %s (%s) key %s, want %s", r.EventID, r.EventType, rec.Key, r.AggregateID)
 		}
 	}
-	if len(recs) != len(rows) {
-		t.Errorf("%d records on the topics for %d outbox rows", len(recs), len(rows))
-	}
-	lastOutboxID := map[string]int64{} // per partition key: outbox ids must rise with the offset
-	for _, r := range recs {           // recs are sorted by partition, then offset
+	lastSeq := map[string]int64{} // per partition key: event_seq must rise with the offset
+	for _, r := range recs {      // recs are sorted by partition, then offset
 		var id int64
 		_, _ = fmt.Sscan(r.Headers["event_seq"], &id)
 		k := r.Topic + "/" + r.Key
-		if id <= lastOutboxID[k] {
-			t.Errorf("order broken for %s: outbox id %d after %d", k, id, lastOutboxID[k])
+		if id <= lastSeq[k] {
+			t.Errorf("order broken for %s: event_seq %d after %d", k, id, lastSeq[k])
 		}
-		lastOutboxID[k] = id
+		lastSeq[k] = id
 	}
 
 	// Analytics moved by exactly 20, not 40, and every course by exactly one.
@@ -413,8 +416,8 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 				return harness.Errf("welcome mails for %s: %d (err %v), want 1", u.Email, len(msgs), err)
 			}
 		}
-		if total, err := s.Mongo.Count("events", nil); err != nil || total != int64(len(rows)) {
-			return harness.Errf("archive holds %d events (err %v), outboxes hold %d", total, err, len(rows))
+		if total, err := s.Mongo.Count("events", nil); err != nil || total != int64(len(recs)) {
+			return harness.Errf("archive holds %d events (err %v), the topics hold %d", total, err, len(recs))
 		}
 		return nil
 	})
@@ -503,7 +506,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	}
 	eventOf := func(enrollment uuid.UUID) string {
 		var id string
-		harness.Eventually(t, time.Minute, "the StudentEnrolled event in the outbox", func() error {
+		harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
 			var err error
 			id, err = s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrollment.String())
 			return err

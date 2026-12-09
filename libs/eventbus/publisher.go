@@ -41,7 +41,7 @@ type PublisherConfig struct {
 func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 	p, err := kafka.NewProducer(kafka.ProducerConfig{
 		Brokers:         cfg.Brokers,
-		ClientID:        "smartcourse-relay",
+		ClientID:        "smartcourse-publisher",
 		DeliveryTimeout: cfg.ProduceTimeout,
 	})
 	if err != nil {

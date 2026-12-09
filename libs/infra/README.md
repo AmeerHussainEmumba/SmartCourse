@@ -7,7 +7,7 @@ It replaces the Postgres/Redis half of the old `libs/bootstrap` package. The oth
 ## Packages
 
 - `infra`: `Connect`, `Dependencies` (`HealthCheckers`, `ReadinessChecks`, `Close`, `Observe`) and `Of`. It imports `libs/db` and `libs/cache`, so it links pgx, GORM and go-redis. Pass `Connect` to `runtime.WithDependencies`.
-- `infra/observe`: the tracing and metrics runtime (`observe.New`, `Observability`, `Options`) with no database code. `libs/runtime` imports only this, so a binary without a database links no driver. `infra.Observability` and `infra.ObserveOptions` are aliases of its types; `Dependencies.Observe` adds the database parts (`db_connections_*`, the outbox gauges, the GORM and go-redis tracing hooks) through `Options.SQLDB` and `Options.OnTracing`.
+- `infra/observe`: the tracing and metrics runtime (`observe.New`, `Observability`, `Options`) with no database code. `libs/runtime` imports only this, so a binary without a database links no driver. `infra.Observability` and `infra.ObserveOptions` are aliases of its types; `Dependencies.Observe` adds the database parts (`db_connections_*`, the GORM and go-redis tracing hooks) through `Options.SQLDB` and `Options.OnTracing`.
 
 ## Testing
 
@@ -15,7 +15,7 @@ No dedicated test file — `Connect` is exercised indirectly by every test that 
 
 ## Observability
 
-`libs/runtime` makes the one call (`deps.Observe(ctx, cfg, infra.ObserveOptions{Service, Outbox, Workflows})`, or `observe.New` without dependencies); a binary does not call it itself except in tests. See `libs/telemetry/README.md` ("Wiring") for what it installs and `libs/config/README.md` for the environment. Run `Shutdown` with a deadline at exit. Importing this package also installs the `libs/auth` identity as the outbox actor resolver.
+`libs/runtime` makes the one call (`deps.Observe(ctx, cfg, infra.ObserveOptions{Service, Workflows})`, or `observe.New` without dependencies); a binary does not call it itself except in tests. See `libs/telemetry/README.md` ("Wiring") for what it installs and `libs/config/README.md` for the environment. Run `Shutdown` with a deadline at exit. Importing this package also installs the `libs/auth` identity as the outbox actor resolver.
 
 `/metrics` is served by the internal listener of `libs/runtime` (`Observability.MetricsHandler()`); there is no public mounting (`RegisterMetricsRoute` was removed).
 

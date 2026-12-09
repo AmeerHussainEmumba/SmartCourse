@@ -1,5 +1,7 @@
 # Week 3 final assessment
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 **Date:** 2026-11-29 · **Branch:** `week3/microservices` / `week3/start-now` (PR #20) · **Source:** `docs/plans/week-3-acceptance-matrix.md` (122 rows). Every count below is read from that file's Status column; each rating has an evidence entry in its row.
 
 This replaces nothing: `docs/plans/module-split-assessment.md` stays as the 2026-11-17 point-in-time record. This document re-rates the project against the baseline, the Execution Guidelines and the supervisor's reviews as of the date above. It was confirmed by the project owner at the final code review (2026-12-01); ratings are the author's reading of the matrix evidence, not an audit by a third party.

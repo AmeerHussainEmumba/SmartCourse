@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc (ADR-0037): README refers to the publish activity of `libs/eventflow` instead of the relay; the non-fatal Kafka readiness note now rests on the publish workflows' retries. No code change.
 - Breaking (internal callers only): `ConsumerConfig.OnExhausted` now returns an `error`. nil keeps the old behaviour (the record is dealt with, the offset advances); a non-nil error leaves the record uncommitted so it is redelivered with a fresh budget instead of being skipped. This lets a dead-letter hook whose store is down hold the record rather than drop it (B-06, B-07; the hook in `libs/eventbus` holds until the sink accepts the record or the consumer stops). `TestKafka/ExhaustedHookErrorLeavesTheRecordUncommitted` covers it.
 
 - README: current users after the split (six worker/audit binaries, via `libs/eventbus`); the old "formerly services/worker" user statement is replaced. No code change.

@@ -6,7 +6,7 @@ The analytics service's background process. See `services/analytics/README.md` f
 go run ./services/analytics/cmd/analytics-worker
 ```
 
-`main.go` is one line over `libs/runtime`: `runtime.Main("analytics-worker", wire)`. `wire.go` registers the components. There is **no outbox, no relay and no producer**: analytics emits no events (`TestWorkerHasNoOutboxOrRelay`, and `svc_analytics` cannot name an `outbox` table).
+`main.go` is one line over `libs/runtime`: `runtime.Main("analytics-worker", wire)`. `wire.go` registers the components. There is **no producer**: analytics emits no events (`TestWorkerHasNoOutboxOrRelay` scans the worker's non-test sources for an outbox, a relay and a producer, and the outbox no longer exists anywhere, ADR-0037).
 
 | Component | What | On failure |
 |---|---|---|
@@ -26,7 +26,7 @@ Internal listener only (`METRICS_HTTP_ADDR`, default `:9100`, host 9113 in compo
 
 ## Tests
 
-Unit: consumers' group and topics (source topics plus the retry topic), jobs and their specs, the dead-letter mapping and counting, the no-outbox scan. `-tags=integration`: the binary under `runtime.Run` over real Postgres (as `svc_analytics`), Redis and Kafka: readiness and the internal listener, a record on a source topic and one on the retry topic both applied (a replay absorbed by `processed_events`), a reconcile task rebuilding wiped aggregates, a Kafka outage degrading readiness, MongoDB parking and an unreachable MongoDB. The Schema Registry is the `libs/eventbus/transporttest` stand-in.
+Unit: consumers' group and topics (source topics plus the retry topic), jobs and their specs, the dead-letter mapping and counting, the no-producer scan. `-tags=integration`: the binary under `runtime.Run` over real Postgres (as `svc_analytics`), Redis and Kafka: readiness and the internal listener, a record on a source topic and one on the retry topic both applied (a replay absorbed by `processed_events`), a reconcile task rebuilding wiped aggregates, a Kafka outage degrading readiness, MongoDB parking and an unreachable MongoDB. The Schema Registry is the `libs/eventbus/transporttest` stand-in.
 
 ## Configuration
 

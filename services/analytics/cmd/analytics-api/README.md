@@ -15,7 +15,7 @@ The binary connects as the Postgres role `svc_analytics` (`POSTGRES_SEARCH_PATH=
 
 ## Observability
 
-`/metrics` is served **only on the internal listener** (`METRICS_HTTP_ADDR`, default `:9100`, published on `127.0.0.1:9103` in compose), together with `/health/live` and `/health/ready` (Postgres and Redis). The public API port has no `/metrics` (`TestAnalyticsAPI_PublicRouterHasNoMetrics`). RED metrics by route template, DB pool and Go runtime series; no outbox gauges (analytics has no outbox). `/metrics` is unauthenticated by design: bind the internal listener privately.
+`/metrics` is served **only on the internal listener** (`METRICS_HTTP_ADDR`, default `:9100`, published on `127.0.0.1:9103` in compose), together with `/health/live` and `/health/ready` (Postgres and Redis). The public API port has no `/metrics` (`TestAnalyticsAPI_PublicRouterHasNoMetrics`). RED metrics by route template, DB pool and Go runtime series; no outbox gauges (they no longer exist anywhere, ADR-0037). `/metrics` is unauthenticated by design: bind the internal listener privately.
 
 ## GET /analytics/issues and MongoDB
 

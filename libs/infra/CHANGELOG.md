@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Breaking (ADR-0037): removed `actor.go` (the `libs/auth` identity is no longer installed as an outbox actor resolver; the API runners pass the actor to `libs/eventflow`), `ObserveOptions.Outbox`/`OutboxPollInterval`, `observe.QueryOutboxStats` and the outbox gauges. `libs/infra` no longer depends on `libs/outbox`. README updated.
 - Doc: README no longer lists `publishing-worker` among the binaries that skip the module (it was folded into `course-worker`, ADR-0036). No code change.
 - README and comments updated for the split: consumers listed per binary; the outbox-gauge option now refers to the service's own outbox table (identity, course), not `platform.outbox`. No behaviour change.
 

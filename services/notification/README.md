@@ -9,7 +9,7 @@ The notification service: it turns events into email without ever blocking the e
 | Package | `notification/` (handlers, dispatcher, delivery task, sweeper, SMTP provider, templates, sanitizer; its README has the detail) |
 | Schema | `notification` (migrations `migrations/notification`): `recipients`, `course_titles`, `enrollment_courses`, `deliveries`, `processed_events` |
 | Postgres role | `svc_notification`, `search_path` `notification,public` |
-| Produces | nothing: no outbox, no relay |
+| Produces | nothing: no events, no workflows |
 | Consumes | `identity.user_registered`, `identity.user_profile_updated`, `enrollment.student_enrolled`, `progress.course_completed`, `progress.certificate_issued`, `course.course_published`, `course.publish_failed`; consumer group `notification-dispatcher` plus `retry.notification-dispatcher` |
 
 ## Flow
@@ -45,7 +45,7 @@ Readiness (`/health/ready` on the internal listener): `postgres` and `redis` are
 - **Dead letters.** An event that exhausts `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked in MongoDB `failed_events` (one history entry per attempt) before the offset advances, only when `MONGO_URI` is set. Without Mongo it is logged in full and dropped (the documented gap), and the partition moves on. While Mongo is down `Park` fails and the consumer keeps the record retryable.
 - **Provider.** `SMTP_HOST` unset: no provider, no delivery task, no sweeper; deliveries stay `pending` and a warning says so at start-up. Locally the provider points at Mailpit (SMTP 1025, UI 8025). No real mail provider is integrated, by decision (DR-008, DR-015).
 - **Asynq namespace.** Queues are prefixed `notification:` (`notification:critical` for the delivery task), so workers of other services sharing the Redis database never take its tasks.
-- **Housekeeping.** `PruneProcessedEvents` (`libs/jobs`) on the `low` queue, cadence `JOBS_OUTBOX_PRUNE_INTERVAL` (default 1 h, the shared prune cadence; `libs/config` has no dedicated variable), retention `PROCESSED_EVENTS_RETENTION` (default 336h). The marker is the duplicate window: keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed.
+- **Housekeeping.** `PruneProcessedEvents` (`libs/jobs`) on the `low` queue, cadence `JOBS_PRUNE_INTERVAL` (default 1 h, the shared prune cadence), retention `PROCESSED_EVENTS_RETENTION` (default 336h). The marker is the duplicate window: keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed.
 
 ## Running it locally
 

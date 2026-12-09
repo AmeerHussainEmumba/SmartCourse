@@ -1,5 +1,7 @@
 # Plan: split the build graph into per-service and per-library Go modules
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 **Status:** Phases 1 to 8 implemented; the work reached `main` on 2026-12-01 (merge commit 6fa64c0, PR #20). Phase 0 (supervisor alignment): the owner states it was handled (matrix SR-3, `attested`); no written reply is recorded in the repository. Started 2026-11-16 on branch `refactor/module-split`, branched from `feat/m2-publish-workflow` (the Week 2 PR); work is stacked across `-libs`, `-services`, `-tooling`, `-docs` and `-tests` branches.
 **Origin:** Week 2 review feedback on PR #11. Estimates below are working estimates (medium confidence), not measurements.
 

@@ -21,12 +21,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-// stack is a real Postgres (outbox, processed_events, an effects table), a real
+// stack is a real Postgres (processed_events, an effects table), a real
 // Kafka broker with the RFC topics provisioned, and the registry stand-in.
 // Schema ids come from the stand-in, so what is not exercised is the real
 // Schema Registry (see transporttest.Registry).
@@ -35,19 +34,23 @@ type stack struct {
 	env     *testenv.Env // nil in a stream-only stack
 	kafka   *testenv.KafkaEnv
 	schemas eventbus.Schemas
+
+	mu  sync.Mutex
+	seq int64
+	pub *eventbus.Publisher
 }
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// newStack is newKafkaStack plus Postgres (outbox, processed_events, an effects
-// table), for the transactional consumers and the eventing.
+// newStack is newKafkaStack plus Postgres (processed_events, an effects table),
+// for the transactional consumers.
 func newStack(t *testing.T) *stack {
 	t.Helper()
 	env := testenv.Setup(t)
 	s := newKafkaStack(t)
 	s.env = env
 	// The owner creates the effects table; the stack then acts as the course
-	// service (its outbox and processed_events, search_path course,public), the
+	// service (its processed_events, search_path course,public), the
 	// connection a real consumer has (testenv.Env.ServiceDB).
 	if err := env.DB.Exec(`CREATE TABLE public.test_effects (
 		consumer TEXT NOT NULL, event_id UUID NOT NULL, agg UUID NOT NULL, seq INT NOT NULL, n SERIAL, PRIMARY KEY (consumer, event_id))`).Error; err != nil {
@@ -86,21 +89,6 @@ func (s *stack) publisher(produceTimeout time.Duration) *eventbus.Publisher {
 	}
 	s.t.Cleanup(p.Close)
 	return p
-}
-
-// startRelay runs a relay in publish mode and returns it with its stop func.
-func (s *stack) startRelay(pub eventing.Publisher, workers int, opts ...eventing.Option) (*eventing.Relay, func()) {
-	s.t.Helper()
-	base := []eventing.Option{eventing.WithWorkerCount(workers), eventing.WithPollInterval(10 * time.Millisecond),
-		eventing.WithPublishBackoff(100 * time.Millisecond)}
-	rl := eventing.New(s.env.DB, pub, append(base, opts...)...)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { rl.Run(ctx); close(done) }()
-	var once sync.Once
-	stop := func() { once.Do(func() { cancel(); <-done }) }
-	s.t.Cleanup(stop)
-	return rl, stop
 }
 
 // runnerCfg is what a test tunes on the consumers; the rest is filled in by
@@ -153,7 +141,38 @@ func (s *stack) startRunner(cfg runnerCfg, handlers ...eventing.Handler) (*event
 
 const effectType = "identity.user_profile_updated"
 
-// write adds one outbox row for aggregate agg whose payload carries seq.
+// event builds the event for aggregate agg of eventType, with a fresh id and the
+// next ordering number.
+func (s *stack) event(agg uuid.UUID, eventType string, payload map[string]any) eventing.DecodedEvent {
+	s.t.Helper()
+	body, err := json.Marshal(payload)
+	if err != nil {
+		s.t.Fatalf("marshal payload: %v", err)
+	}
+	s.mu.Lock()
+	s.seq++
+	seq := s.seq
+	s.mu.Unlock()
+	return eventing.DecodedEvent{
+		Seq: seq, EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: eventType,
+		SchemaVersion: 1, Payload: body, OccurredAt: time.Now().UTC(),
+	}
+}
+
+// defaultPublisher is the publisher write and writeType use, built once.
+func (s *stack) defaultPublisher() *eventbus.Publisher {
+	s.t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pub == nil {
+		s.pub = s.publisher(10 * time.Second)
+	}
+	return s.pub
+}
+
+// write publishes one event for aggregate agg whose payload carries seq, and
+// returns once the broker acknowledged it. Writing event by event keeps an
+// aggregate's records in order on its partition.
 func (s *stack) write(agg uuid.UUID, seq int) {
 	s.t.Helper()
 	s.writeType(agg, effectType, map[string]any{"user_id": agg, "full_name": fmt.Sprint(seq)})
@@ -161,13 +180,25 @@ func (s *stack) write(agg uuid.UUID, seq int) {
 
 func (s *stack) writeType(agg uuid.UUID, eventType string, payload map[string]any) {
 	s.t.Helper()
-	err := s.env.DB.Transaction(func(tx *gorm.DB) error {
-		return outbox.Write(context.Background(), tx, outbox.Event{
-			AggregateType: "user", AggregateID: agg, EventType: eventType, SchemaVersion: 1, Payload: payload,
-		})
-	})
-	if err != nil {
-		s.t.Fatalf("write outbox: %v", err)
+	if err := s.defaultPublisher().Publish(context.Background(), s.event(agg, eventType, payload)); err != nil {
+		s.t.Fatalf("publish %s: %v", eventType, err)
+	}
+}
+
+// publishUntilSent publishes evt with unlimited, spaced retries on a transient
+// failure, the way the PublishEvent workflow step does (libs/eventflow), and
+// returns when the broker acknowledged it or ctx ended.
+func publishUntilSent(ctx context.Context, pub eventing.Publisher, evt eventing.DecodedEvent) error {
+	for {
+		err := pub.Publish(ctx, evt)
+		if err == nil || !eventing.IsTransient(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 }
 

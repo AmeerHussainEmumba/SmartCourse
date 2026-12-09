@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- README follows ADR-0037: events are described in workflow steps and published by `libs/eventflow` through `libs/eventbus`, not written to an outbox; the ordering header is `event_seq` (formerly `outbox_id`). `eventstest` is unchanged (its input is the event's JSON payload). No code change.
 - Added `eventstest` (`Check`, `RequireConforms`): the producer payload-contract check, restoring the test lost with `services/worker`. Test-support package, additive.
 
 - README: states which service binaries use the module (microservices split). No code change.

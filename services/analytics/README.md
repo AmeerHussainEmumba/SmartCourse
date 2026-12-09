@@ -13,7 +13,7 @@ Packages: `analytics` (handlers, repository, service, HTTP routes, reconciler, i
 
 ## Data
 
-Schema `analytics` (migrations in `migrations/analytics`): the event-fed mirrors `user_role_mirror`, `course_mirror`, `enrollment_mirror`, `publish_failures`; the aggregates `platform_snapshot`, `course_stats`, `daily_enrollments`, `workflow_issue_stats`; and `analytics.processed_events` (consumer idempotency, written in the same transaction as each handler's effect). Both binaries connect as the Postgres role `svc_analytics` with `POSTGRES_SEARCH_PATH=analytics,public`, which has no access to any other service's schema. Analytics **produces no events**: there is no outbox and no relay in either binary (a test scans for `relay.New(`, `outbox.Write` and a producer).
+Schema `analytics` (migrations in `migrations/analytics`): the event-fed mirrors `user_role_mirror`, `course_mirror`, `enrollment_mirror`, `publish_failures`; the aggregates `platform_snapshot`, `course_stats`, `daily_enrollments`, `workflow_issue_stats`; and `analytics.processed_events` (consumer idempotency, written in the same transaction as each handler's effect). Both binaries connect as the Postgres role `svc_analytics` with `POSTGRES_SEARCH_PATH=analytics,public`, which has no access to any other service's schema. Analytics **produces no events**: there is no event production in either binary (a test scans the worker for an outbox, a relay and a producer).
 
 ## What the worker consumes
 

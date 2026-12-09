@@ -33,7 +33,10 @@
 
 DO $cutover$
 BEGIN
-    IF to_regclass('platform.outbox') IS NOT NULL THEN
+    -- The per-service outboxes are dropped by identity/000004 and course/000011
+    -- (ADR-0037); on a database that has run those there is nothing to move into.
+    IF to_regclass('platform.outbox') IS NOT NULL
+       AND to_regclass('identity.outbox') IS NOT NULL AND to_regclass('course.outbox') IS NOT NULL THEN
         INSERT INTO identity.outbox (id, event_id, aggregate_type, aggregate_id, event_type,
                                      schema_version, payload, headers, occurred_at, published_at,
                                      attempts, last_error, trace_id, span_id, actor_id)

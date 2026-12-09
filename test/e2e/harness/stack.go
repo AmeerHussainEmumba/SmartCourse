@@ -88,8 +88,9 @@ type Stack struct {
 // Order: shared infrastructure (Schema Registry with the schemas registered by
 // the built register-schemas tool, and Temporal: once per test binary), this
 // scenario's own Postgres (real roles script and every migration), Redis,
-// Kafka, MongoDB and Mailpit, the first admin through the identity-admin CLI,
-// then the nine binaries, each as a subprocess with exactly the environment of
+// Kafka, MongoDB and Mailpit, identity-worker, the first admin through the
+// identity-admin CLI (a workflow that identity-worker runs), then the other eight
+// binaries, each as a subprocess with exactly the environment of
 // its configuration table.
 func Start(t *testing.T, opts Options) *Stack {
 	t.Helper()
@@ -151,13 +152,25 @@ func Start(t *testing.T, opts Options) *Stack {
 		wg.Wait()
 	})
 
+	// The first admin is a workflow too (ADR-0037): identity-worker must be up to
+	// run it, so it starts before the CLI and the rest of the stack.
+	if err := s.procs[IdentityWorker].Start(); err != nil {
+		t.Fatal(err)
+	}
+	s.waitReady(t, IdentityWorker, 0)
 	s.createFirstAdmin(t)
 	for _, name := range Binaries {
+		if name == IdentityWorker {
+			continue
+		}
 		if err := s.procs[name].Start(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, name := range Binaries {
+		if name == IdentityWorker {
+			continue
+		}
 		s.waitReady(t, name, 0)
 	}
 	t.Logf("stack: ready after %s", time.Since(began).Round(time.Second))
@@ -194,6 +207,8 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"IDENTITY_ADMIN_EMAIL="+s.adminEmail,
 		"IDENTITY_ADMIN_PASSWORD="+Password,
 		"IDENTITY_ADMIN_NAME=Admin E2E",
+		"TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default",
+		"TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("identity-admin: %v\n%s", err, out)
@@ -375,6 +390,8 @@ type EventRow struct {
 	EventID     string
 	EventType   string
 	AggregateID string
+	ActorID     string         // the envelope actor_id; empty for a system event
+	Payload     map[string]any // the payload as protobuf JSON (proto field names)
 	OccurredAt  time.Time
 }
 
@@ -401,9 +418,15 @@ func (s *Stack) EventRows() ([]EventRow, error) {
 		}
 		var seq int64
 		fmt.Sscan(r.Headers["event_seq"], &seq)
-		rows = append(rows, EventRow{
+		var payload map[string]any
+		if msg, err := events.OpenPayload(env); err == nil {
+			if raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg); err == nil {
+				_ = json.Unmarshal(raw, &payload)
+			}
+		}
+		rows = append(rows, EventRow{Payload: payload,
 			Topic: r.Topic, Schema: schema, Seq: seq, EventID: env.GetEventId(), EventType: env.GetEventType(),
-			AggregateID: env.GetAggregateId(), OccurredAt: env.GetOccurredAt().AsTime(),
+			AggregateID: env.GetAggregateId(), ActorID: env.GetActorId(), OccurredAt: env.GetOccurredAt().AsTime(),
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].OccurredAt.Before(rows[j].OccurredAt) })

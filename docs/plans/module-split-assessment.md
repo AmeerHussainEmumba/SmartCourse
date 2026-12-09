@@ -1,5 +1,7 @@
 # Assessment: where the project stands after the module split
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 **Date:** 2026-11-17 · **Branch:** `refactor/module-split-tests` · **Companion to:** `docs/plans/module-split.md`, ADR-0026, DR-020
 
 > **Superseded in part by the microservices split (ADR-0033..0035, `docs/plans/microservices-split.md`), 2026-11-26.** This is a point-in-time assessment (2026-11-17) and is kept as written. Statements that no longer hold: there is no `services/worker` and no worker that imports `course` and `analytics` (each service has its own workers; services import only `libs/*`); the repository has 33 modules and 11 binaries, not 20 modules and four images; the `platform` schema is gone; Kafka, MongoDB, Asynq, notifications, OpenTelemetry/Prometheus and the dead-letter store were built in Week 3 (so the "Not built (M3/M4)" rows and "Week 3: Not started" are out of date, and analytics is 9 of 9 metrics, DR-026); the in-process relay is removed. The ratings and counts below describe 2026-11-17, not today.

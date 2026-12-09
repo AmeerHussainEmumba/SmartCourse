@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
@@ -59,7 +60,7 @@ func redisZ(score float64, member string) redis.Z { return redis.Z{Score: score,
 // maintenanceJobs are the scheduler entry names (jobs.Type*).
 var maintenanceJobs = []string{
 	"maintenance:reconcile-stale-publishes", "maintenance:analytics-reconcile",
-	"maintenance:enrollment-counts", "maintenance:idempotency-prune", "maintenance:outbox-prune",
+	"maintenance:enrollment-counts", "maintenance:idempotency-prune", "maintenance:flow-results-prune",
 }
 
 // completedTicks counts, per maintenance job type, the scheduler ticks that
@@ -93,4 +94,14 @@ func completedTicks(t testing.TB, s *harness.Stack) map[string]int {
 		}
 	}
 	return out
+}
+
+// containsID reports whether ids holds the uuid written as s.
+func containsID(ids []uuid.UUID, s string) bool {
+	for _, id := range ids {
+		if id.String() == s {
+			return true
+		}
+	}
+	return false
 }

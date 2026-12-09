@@ -118,9 +118,10 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 	s.WaitSettled(t, time.Minute)
 
 	t.Run("kafka", func(t *testing.T) {
-		// Every event of the system sits in exactly one service's outbox
-		// (identity.outbox or course.outbox, there is no shared table).
-		rows, err := s.OutboxRows()
+		// Every event of the system is on its topic exactly once: each state
+		// change is a Temporal workflow whose last step publishes the event
+		// (ADR-0037), and a retried step names the same event id.
+		rows, err := s.EventRows()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -158,7 +159,14 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			}
 		}
 		if len(recs) != len(rows) {
-			t.Errorf("%d records on the topics, %d outbox rows", len(recs), len(rows))
+			t.Errorf("%d records on the topics, %d events", len(recs), len(rows))
+		}
+		seen := map[string]bool{}
+		for _, r := range rows {
+			if seen[r.EventID] {
+				t.Errorf("event id %s is on the topics twice", r.EventID)
+			}
+			seen[r.EventID] = true
 		}
 		count := func(eventType string) (n int) {
 			for _, r := range rows {
@@ -183,10 +191,18 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 	})
 
 	t.Run("lesson and certificate events", func(t *testing.T) {
-		lesson := int(s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type = 'progress.lesson_completed'`))
-		cert := int(s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type = 'progress.certificate_issued'`))
-		if lesson == 0 && cert == 0 {
-			t.Skip("known gap: E1's spec lists LessonCompleted x2 and CertificateIssued on progress.events, but no service writes them to the outbox and libs/events has no message for them (libs/events/catalog.go, services/course/certificate/README); only CourseCompleted exists")
+		rows, err := s.EventRows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lesson, cert int
+		for _, r := range rows {
+			switch r.EventType {
+			case "progress.lesson_completed":
+				lesson++
+			case "progress.certificate_issued":
+				cert++
+			}
 		}
 		if lesson != 2 || cert != 1 {
 			t.Errorf("progress events: %d lesson_completed, %d certificate_issued, want 2 and 1", lesson, cert)
@@ -235,7 +251,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 	})
 
 	t.Run("archive", func(t *testing.T) {
-		rows, err := s.OutboxRows()
+		rows, err := s.EventRows()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +267,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			}
 			total, err := s.Mongo.Count("events", nil)
 			if err != nil || total != int64(len(ids)) {
-				return harness.Errf("events collection holds %d documents (err %v), outbox has %d", total, err, len(ids))
+				return harness.Errf("events collection holds %d documents (err %v), the topics hold %d", total, err, len(ids))
 			}
 			return nil
 		})
@@ -319,7 +335,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 
 	enrollment := s.Enroll(t, student, course)
 	eventID := ""
-	harness.Eventually(t, time.Minute, "the StudentEnrolled event in the outbox", func() error {
+	harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
 		var err error
 		eventID, err = s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrollment.String())
 		return err

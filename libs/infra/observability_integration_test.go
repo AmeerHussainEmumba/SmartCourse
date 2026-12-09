@@ -22,8 +22,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-// depsOf acts as the course service (its outbox, search_path course,public): the
-// owner connection no longer resolves an unqualified outbox.
+// depsOf acts as the course service (search_path course,public), the connection
+// a real binary has.
 func depsOf(t *testing.T, env *testenv.Env) *infra.Dependencies {
 	t.Helper()
 	env.DB = env.ServiceDB(t, "course")
@@ -117,11 +117,7 @@ func TestObserve_RequestProducesHTTPDBAndRedisSpansInOneTrace(t *testing.T) {
 func TestObserve_MetricsUseRouteTemplatesAndExposeCatalogue(t *testing.T) {
 	env := testenv.Setup(t)
 	deps := depsOf(t, env)
-	if err := env.DB.Exec(`INSERT INTO outbox (event_id, aggregate_type, aggregate_id, event_type, schema_version, payload, occurred_at)
-		VALUES (?, 'x', ?, 'x.y', 1, '{}', now() - interval '90 seconds')`, uuid.New(), uuid.New()).Error; err != nil {
-		t.Fatal(err)
-	}
-	obs := deps.Observe(context.Background(), telemetryCfg("", true), infra.ObserveOptions{Service: "test-api", Outbox: true, OutboxPollInterval: 100 * time.Millisecond})
+	obs := deps.Observe(context.Background(), telemetryCfg("", true), infra.ObserveOptions{Service: "test-api"})
 	t.Cleanup(func() { obs.Shutdown(context.Background()) })
 	r := serve(t, deps, obs)
 
@@ -129,25 +125,15 @@ func TestObserve_MetricsUseRouteTemplatesAndExposeCatalogue(t *testing.T) {
 	get(r, "/things/"+id)
 	get(r, "/nope/"+id)
 
-	var body string
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		rec := get(r, "/metrics")
-		b, _ := io.ReadAll(rec.Body)
-		body = string(b)
-		if strings.Contains(body, "outbox_backlog 1") || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	rec := get(r, "/metrics")
+	b, _ := io.ReadAll(rec.Body)
+	body := string(b)
 	for _, want := range []string{
 		`http_requests_total{method="GET",route="/things/:id",status="200"} 1`,
 		`http_requests_total{method="GET",route="unmatched",status="404"} 1`,
 		"http_request_duration_seconds_bucket",
 		"db_connections_in_use",
 		"db_connections_max",
-		"outbox_backlog 1",
-		"outbox_oldest_unpublished_seconds",
 		"go_goroutines",
 	} {
 		if !strings.Contains(body, want) {

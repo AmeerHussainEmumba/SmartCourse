@@ -1,5 +1,5 @@
 // Package eventstest is the producer payload-contract check. A producing
-// service writes its event payloads as JSON through libs/outbox and
+// service writes its event payloads as JSON through libs/eventflow and
 // deliberately does not import this module (so its API binary does not link
 // Protobuf); the JSON field names are the proto field names, and the relay's
 // codec rejects a payload that does not fit. This package lets a producing
@@ -20,7 +20,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 )
 
-// Check reports why payload (the JSON a producer wrote to the outbox) does not
+// Check reports why payload (the JSON a producer built for an event) does not
 // conform to the contract of eventType, or nil when it does. It requires:
 //
 //   - eventType is in events.Types();

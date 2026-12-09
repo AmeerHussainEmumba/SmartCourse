@@ -65,7 +65,7 @@ To change who may skip: edit `.github/e2e-skip-owners` (one GitHub login per lin
 The workflow cannot be run locally. Verify a change to it with throwaway PRs against `main` (close them without merging):
 
 1. Service-only: change a comment in `services/audit/`. Expect `select` to list `services/audit`, a `module services/audit` job, audit images, an E2E run with a regexp of audit scenarios, no other module jobs.
-2. Libs: touch a file in `libs/relay/`. Expect the dependents of `libs/relay` as module jobs and E2E `all`.
+2. Libs: touch a file in `libs/eventing/`. Expect the dependents of `libs/eventing` as module jobs and E2E `all`.
 3. Docs only: edit `docs/README.md`. Expect only `guards` and `compose-config`, plus `E2E skipped` (not required).
 4. Shared: touch `Makefile`. Expect a full run.
 5. Skip by an owner: on PR 1, an owner adds `skip-e2e`. Expect the `E2E skipped` job naming the owner and no `e2e` job.

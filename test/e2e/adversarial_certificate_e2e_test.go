@@ -38,7 +38,7 @@ func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	s.Kill(harness.CourseWorker) // downtime: course events pile up in the outbox (course-worker relays it and runs the mirror and the issuer)
+	s.Kill(harness.CourseWorker) // downtime: course events pile up unpublished (course-worker runs the flows, the publish and the mirror and the issuer)
 	student := s.NewStudent(t)
 	enrollment := s.Enroll(t, student, course)
 	s.CompleteAll(t, student, enrollment)

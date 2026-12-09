@@ -7,6 +7,8 @@
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
+> **Update 2026-12-09 (ADR-0037, Proposed).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
+
 ## Purpose
 
 `docs/baseline/SmartCourse.md` and `docs/baseline/Execution Guidelines.md` are frozen. They are not edited as the design evolves, and they are the documents this project is judged against. Whenever our design adds something they don't ask for, interprets something they leave silent, or deliberately reads a section of theirs differently from its literal wording, that decision is logged here — what changed, why, and why it was justified rather than simply avoided.
@@ -593,7 +595,7 @@ The ownership rule is one predicate in the service; a republish of existing cour
 | Certificate table | The `certificates` table already existed (migration 000003) and was unused; migration 000007 alters it: adds `student_id`, `course_id` and a nullable `course_version_id`, a CHECK on the verification code format, two indexes, and backfills the ids from enrollments. The RFC's column list had none of these; they make "my certificates" and the owner check single indexed reads |
 | Issuing | One certificate per enrollment (`UNIQUE(enrollment_id)`, `ON CONFLICT DO NOTHING`), idempotent under duplicate and concurrent delivery. The student's name comes from `instructor_mirror`; if it is not mirrored yet the handler errors so the consumer retries rather than issuing a nameless certificate (a relay handler when written; since ADR-0033 the `certificate-issuer` Kafka consumer in `course-worker`) |
 | Revocation | None. An issued certificate survives a completed enrollment returning to `active` (RFC §8.3/§8.4). Today nothing moves `completed` back to `active` |
-| Unknown or withdrawn enrollment | The completion event is acknowledged with a logged warning, because a retry cannot help and an error would only cycle the row until the relay gives up. This is a stopgap until the dead-letter store parks such events (the store now exists, ADR-0031 and ADR-0034; whether this handler should error instead is not re-decided here) |
+| Unknown or withdrawn enrollment | The completion event is acknowledged with a logged warning, because a retry cannot help and an error would only cycle the record until the consumer's retries give up. This is a stopgap until the dead-letter store parks such events (the store now exists, ADR-0031 and ADR-0034; whether this handler should error instead is not re-decided here) |
 | Public verification | `GET /certificates/verify/{code}` is unauthenticated, rate-limited (30 per minute per IP), and returns only course title, student name and issue date. A malformed code is a 400 with no database read |
 | Notification enqueue | Notification handlers only write delivery rows; they do not enqueue. (Written for the in-process relay; the reasoning holds for the Kafka consumer in `notification-worker`, which commits the handler transaction before the offset.) The relay commits a handler's transaction after the handler returns and has no after-commit hook, so an enqueue inside a handler could fire for a rolled-back transaction. A sweeper (`EnqueuePending`) is the single enqueue path and also repairs a crash between commit and enqueue. A row can be enqueued twice; the delivery claim makes that harmless |
 | Duplicate sends | A small duplicate-send window remains by design: the send succeeded but marking it sent failed, a send outlived its lease, or the connection dropped after DATA. It is documented, not denied |
@@ -636,7 +638,7 @@ The baseline names the metric but not its source, and the RFC lists events the c
 
 ### If this turns out to be wrong
 
-The count's definition is one query in `analytics/workflow_issues.go`; the event is one `outbox.Write` in each producer; the migration has a tested down path that drops both tables.
+The count's definition is one query in `analytics/workflow_issues.go`; the event was one `outbox.Write` in each producer (now a workflow step, RFC §6.2); the migration has a tested down path that drops both tables.
 
 ---
 

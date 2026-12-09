@@ -4,7 +4,6 @@ package testenv
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -72,40 +71,10 @@ type seededEvent struct {
 	Published bool
 }
 
-type outboxView struct {
-	ID        int64
-	EventID   uuid.UUID
-	EventType string
-	Published bool
-	Attempts  int
-	LastError *string
-	TraceID   *string
-	ActorID   *uuid.UUID
-	Payload   []byte
-}
-
-func readOutbox(t *testing.T, g *gorm.DB, schema string) []outboxView {
-	t.Helper()
-	rows, err := g.Raw(`SELECT id, event_id, event_type, published_at IS NOT NULL, attempts, last_error, trace_id, actor_id, payload
-		FROM ` + schema + `.outbox ORDER BY id`).Rows()
-	if err != nil {
-		t.Fatalf("read %s.outbox: %v", schema, err)
-	}
-	defer func() { _ = rows.Close() }()
-	var out []outboxView
-	for rows.Next() {
-		var v outboxView
-		if err := rows.Scan(&v.ID, &v.EventID, &v.EventType, &v.Published, &v.Attempts, &v.LastError, &v.TraceID, &v.ActorID, &v.Payload); err != nil {
-			t.Fatal(err)
-		}
-		out = append(out, v)
-	}
-	return out
-}
-
 // TestCutoverMovesPlatformRowsToTheOwningService seeds the old shared platform
-// tables, runs migrations/cutover, and proves every row landed in the right
-// service with its id, order and event id intact and that platform is gone.
+// tables, runs migrations/cutover, and proves the processed_events and
+// idempotency rows landed in the right service and that platform is gone. The
+// platform outbox is dropped, not moved: nothing writes an outbox any more.
 func TestCutoverMovesPlatformRowsToTheOwningService(t *testing.T) {
 	pg := startPostgres(t)
 	pg.provisionRoles(t)
@@ -156,7 +125,7 @@ func TestCutoverMovesPlatformRowsToTheOwningService(t *testing.T) {
 		seeded = append(seeded, ev)
 	}
 	// Burn some ids so the old table has a gap: ids must be preserved, not renumbered.
-	if err := g.Exec(`SELECT setval('platform.event_seq_seq', 100)`).Error; err != nil {
+	if err := g.Exec(`SELECT setval('platform.outbox_id_seq', 100)`).Error; err != nil {
 		t.Fatal(err)
 	}
 	for _, typ := range []string{"identity.user_registered", "course.course_updated"} {
@@ -222,78 +191,21 @@ func TestCutoverMovesPlatformRowsToTheOwningService(t *testing.T) {
 		t.Fatalf("citext and pg_trgm must stay installed, found %d", n)
 	}
 
-	// outbox: routed by prefix, same ids, same order, same event ids, payload and metadata intact.
-	wantIdentity, wantCourse := []outboxView{}, []outboxView{}
-	for _, e := range seeded {
-		if strings.HasPrefix(e.Type, "identity.") {
-			wantIdentity = append(wantIdentity, outboxView{ID: e.ID, EventID: e.EventID, EventType: e.Type})
-		} else {
-			wantCourse = append(wantCourse, outboxView{ID: e.ID, EventID: e.EventID, EventType: e.Type})
+	// outbox: the per-service outbox tables no longer exist (identity/000004 and
+	// course/000011, ADR-0037), so the platform rows are dropped with platform, and
+	// the ordering sequences the service schemas keep are intact.
+	for _, q := range []string{"identity.outbox", "course.outbox"} {
+		if tableExists(t, g, q) {
+			t.Fatalf("%s exists: the outbox tables are dropped", q)
 		}
 	}
-	for schema, want := range map[string][]outboxView{"identity": wantIdentity, "course": wantCourse} {
-		got := readOutbox(t, g, schema)
-		if len(got) != len(want) {
-			t.Fatalf("%s.outbox has %d rows, want %d", schema, len(got), len(want))
-		}
-		for i := range want {
-			if got[i].ID != want[i].ID || got[i].EventID != want[i].EventID || got[i].EventType != want[i].EventType {
-				t.Fatalf("%s.outbox[%d] = (%d %s %s), want (%d %s %s): id order or event id changed",
-					schema, i, got[i].ID, got[i].EventID, got[i].EventType, want[i].ID, want[i].EventID, want[i].EventType)
-			}
-		}
-		for i := 1; i < len(got); i++ {
-			if got[i].ID <= got[i-1].ID {
-				t.Fatalf("%s.outbox ids not increasing", schema)
-			}
-		}
-	}
-	// A moved row keeps its published flag, attempts, last_error, trace and actor, and payload.
-	for _, e := range seeded[:len(types)] {
-		schema := "course"
-		if strings.HasPrefix(e.Type, "identity.") {
-			schema = "identity"
-		}
-		var v outboxView
-		var i int
-		for i = range types {
-			if seeded[i].ID == e.ID {
-				break
-			}
-		}
-		rows := readOutbox(t, g, schema)
-		for _, r := range rows {
-			if r.ID == e.ID {
-				v = r
-			}
-		}
-		if v.Published != e.Published || v.Attempts != i || v.LastError == nil || *v.LastError != fmt.Sprintf("err-%d", i) ||
-			v.TraceID == nil || v.ActorID == nil || *v.ActorID != actor || !reflect.DeepEqual(v.Payload, []byte{byte(i), 0xff}) {
-			t.Fatalf("row %d changed in the move: %+v", e.ID, v)
-		}
-	}
-	unpublishedBefore := 0
-	for _, e := range seeded[:len(types)] {
-		if !e.Published {
-			unpublishedBefore++
-		}
-	}
-	unpublishedAfter := count(t, g, `SELECT count(*) FROM identity.outbox WHERE published_at IS NULL`) +
-		count(t, g, `SELECT count(*) FROM course.outbox WHERE published_at IS NULL`)
-	if unpublishedAfter != unpublishedBefore+2 { // the two extra rows seeded unpublished
-		t.Fatalf("unpublished rows after cutover = %d, want %d", unpublishedAfter, unpublishedBefore+2)
-	}
-
-	// The id sequences continue after the highest moved id, never collide.
 	for _, schema := range []string{"identity", "course"} {
-		max := count(t, g, `SELECT max(id) FROM `+schema+`.outbox`)
-		var next int
-		if err := g.Raw(`INSERT INTO ` + schema + `.outbox (event_id, aggregate_type, aggregate_id, event_type, schema_version, payload)
-			VALUES (gen_random_uuid(), 'agg', gen_random_uuid(), 'x.y', 1, '\x00') RETURNING id`).Row().Scan(&next); err != nil {
-			t.Fatalf("insert after cutover into %s.outbox: %v", schema, err)
+		if !tableExists(t, g, schema+".flow_results") {
+			t.Fatalf("%s.flow_results is missing", schema)
 		}
-		if next <= max {
-			t.Fatalf("%s.outbox next id %d <= max moved id %d", schema, next, max)
+		var next int64
+		if err := g.Raw(`SELECT nextval('` + schema + `.event_seq')`).Row().Scan(&next); err != nil || next <= 0 {
+			t.Fatalf("%s.event_seq: %d, %v", schema, next, err)
 		}
 	}
 
@@ -347,7 +259,7 @@ func TestCutoverOnFreshDatabase(t *testing.T) {
 	if n := count(t, g, `SELECT count(*) FROM pg_namespace WHERE nspname = 'platform'`); n != 0 {
 		t.Fatal("platform schema exists on a fresh database after all migrations")
 	}
-	for _, q := range []string{"identity.outbox", "course.outbox", "course.processed_events", "course.idempotency_keys", "analytics.processed_events", "notification.processed_events"} {
+	for _, q := range []string{"identity.flow_results", "course.flow_results", "course.processed_events", "course.idempotency_keys", "analytics.processed_events", "notification.processed_events"} {
 		if !tableExists(t, g, q) {
 			t.Fatalf("%s missing", q)
 		}
@@ -372,9 +284,8 @@ func TestCutoverIsIdempotentAndHasADownPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := ownerDB(t, pg.dsn)
-	ev := uuid.New()
-	if err := g.Exec(`INSERT INTO course.outbox (event_id, aggregate_type, aggregate_id, event_type, schema_version, payload)
-		VALUES (?, 'agg', gen_random_uuid(), 'course.x', 1, '\x00')`, ev).Error; err != nil {
+	key := uuid.NewString()
+	if err := g.Exec(`INSERT INTO course.flow_results (key, result) VALUES (?, '{}')`, key).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -393,7 +304,7 @@ func TestCutoverIsIdempotentAndHasADownPath(t *testing.T) {
 		AND column_name IN ('trace_id','span_id','actor_id')`); n != 3 {
 		t.Fatalf("restored platform.outbox lacks trace/actor columns (%d of 3)", n)
 	}
-	if n := count(t, g, `SELECT count(*) FROM course.outbox WHERE event_id = ?`, ev); n != 1 {
+	if n := count(t, g, `SELECT count(*) FROM course.flow_results WHERE key = ?`, key); n != 1 {
 		t.Fatal("rows are not supposed to move back, but the course row vanished")
 	}
 
@@ -401,8 +312,8 @@ func TestCutoverIsIdempotentAndHasADownPath(t *testing.T) {
 	if err := applyMigrations(pg.dsn, "cutover"); err != nil {
 		t.Fatalf("cutover up again: %v", err)
 	}
-	if n := count(t, g, `SELECT count(*) FROM course.outbox`); n != 1 {
-		t.Fatalf("course.outbox has %d rows after a second cutover, want 1", n)
+	if n := count(t, g, `SELECT count(*) FROM course.flow_results`); n != 1 {
+		t.Fatalf("course.flow_results has %d rows after a second cutover, want 1", n)
 	}
 
 	// Full teardown in the reverse of the apply order (make migrate-down-all).
@@ -439,9 +350,12 @@ func TestNewTableMigrationsHaveWorkingDownPaths(t *testing.T) {
 		tables []string
 		steps  int // migrations from the one that creates the tables to the set's latest
 	}{
-		{"identity", []string{"identity.outbox"}, 1},
-		// course/000009 (idempotency_keys.response_raw and response_headers) sits on top of 000008.
-		{"course", []string{"course.outbox", "course.processed_events", "course.idempotency_keys"}, 2},
+		// identity/000002 (outbox, dropped by 000004) and 000003 (event_seq, flow_results).
+		{"identity", []string{"identity.flow_results"}, 3},
+		// course/000008 (processed_events, idempotency_keys), 000009 (idempotency_keys
+		// response_raw and response_headers), 000010 (event_seq, flow_results) and
+		// 000011 (drops the outbox) sit on top of each other.
+		{"course", []string{"course.flow_results", "course.processed_events", "course.idempotency_keys"}, 4},
 		{"analytics", []string{"analytics.processed_events"}, 1},
 		{"notification", []string{"notification.processed_events"}, 1},
 	}

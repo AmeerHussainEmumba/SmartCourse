@@ -99,12 +99,6 @@ func reconcileEnrollmentCounts(db *gorm.DB, spec string) jobs.Job {
 	}}
 }
 
-// flowResultsRetention is how long a workflow activity's stored result is kept
-// (eventflow.Run). It must exceed the Temporal namespace's workflow retention and
-// the longest time a workflow can keep retrying an activity, or a retry arriving
-// after the prune would run its step a second time.
-const flowResultsRetention = 7 * 24 * time.Hour
-
 // buildJobs assembles the course service's scheduled jobs from cfg:
 //
 //   - stale-publish reconciliation (JOBS_RECONCILE_PUBLISHES_INTERVAL, 1 m);
@@ -113,7 +107,7 @@ const flowResultsRetention = 7 * 24 * time.Hour
 //   - idempotency-key pruning (JOBS_IDEMPOTENCY_PRUNE_INTERVAL);
 //   - processed_events pruning (JOBS_PRUNE_INTERVAL, the shared prune
 //     interval), with processedRetention;
-//   - flow_results pruning, on the same interval, with flowResultsRetention.
+//   - flow_results pruning, on the same interval, with FLOW_RESULTS_RETENTION (it must exceed the Temporal namespace's workflow retention, or a retry arriving after the prune would run its step a second time).
 //
 // db must be the svc_course connection: every prune acts on the course schema.
 func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, error) {
@@ -121,7 +115,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 	specs := map[string]string{}
 	for name, interval := range map[string]time.Duration{
 		"publishes": j.ReconcilePublishesInterval, "enrollments": j.EnrollmentCountInterval, "repair": j.RepairDerivedInterval,
-		"idempotency": j.IdempotencyPruneInterval, "outbox": j.PruneInterval,
+		"idempotency": j.IdempotencyPruneInterval, "prune": j.PruneInterval,
 	} {
 		s, err := config.CronSpec(interval)
 		if err != nil {
@@ -129,11 +123,11 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 		}
 		specs[name] = s
 	}
-	pruneProcessed, err := jobs.PruneProcessedEvents(db, j.ProcessedEventsRetention, specs["outbox"])
+	pruneProcessed, err := jobs.PruneProcessedEvents(db, j.ProcessedEventsRetention, specs["prune"])
 	if err != nil {
 		return nil, err
 	}
-	pruneFlows, err := jobs.PruneFlowResults(db, flowResultsRetention, specs["outbox"])
+	pruneFlows, err := jobs.PruneFlowResults(db, j.FlowResultsRetention, specs["prune"])
 	if err != nil {
 		return nil, err
 	}

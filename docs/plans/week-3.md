@@ -1,5 +1,7 @@
 # Plan: Week 3 (events, background workers, analytics, observability), rough edges, E2E, and a deliverables audit
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 > **Status (2026-11-30):** executed. The plan and the 2026-11-18 status line below are kept as written; the current state is in `docs/plans/week-3-acceptance-matrix.md` (a status per row, last updated 2026-11-29) and `docs/plans/week-3-final-assessment.md` (counts as of 2026-11-29). Module counts quoted in this file (24, 26) are as of the entries' dates; the repository now has 33 Go modules.
 
 **Status:** scope confirmed by the project owner 2026-11-18; execution starts with the review-independent work (section 4a) · **Date:** 2026-11-18 · **Base:** `refactor/module-split-fixes` (PR #18) · **Companions:** RFC §6, §9, §12, §21; ADR-0006/0007/0008/0013/0014/0017/0021; DR-018, DR-019; `docs/plans/module-split-assessment.md`

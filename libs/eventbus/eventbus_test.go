@@ -19,8 +19,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 )
 
-// samplePayloads are what the services write to the outbox for each event type
-// (the outbox.Write call sites), the input the relay has to encode.
+// samplePayloads are what the services build for each event type
+// (the eventflow call sites), the input the publisher has to encode.
 func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 	now := time.Date(2026, 11, 20, 9, 30, 15, 123456000, time.FixedZone("PKT", 5*3600))
 	return map[string]map[string]any{

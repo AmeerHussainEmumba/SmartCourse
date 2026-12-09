@@ -122,30 +122,35 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	})
 	s.WaitSettled(t, time.Minute)
 
-	type outboxRow struct {
+	type eventRow struct {
 		EventID, EventType, AggregateID string
 		ActorID                         *string
 	}
-	readOutbox := func() []outboxRow {
-		var rows []outboxRow
-		if err := s.DB().Raw(`SELECT event_id, event_type, aggregate_id, actor_id FROM (
-			SELECT event_id::text AS event_id, event_type, aggregate_id::text AS aggregate_id, actor_id::text AS actor_id, occurred_at, id FROM identity.outbox
-			UNION ALL
-			SELECT event_id::text, event_type, aggregate_id::text, actor_id::text, occurred_at, id FROM course.outbox
-		) o ORDER BY occurred_at, id`).Scan(&rows).Error; err != nil {
+	readEvents := func() []eventRow {
+		recs, err := s.EventRows()
+		if err != nil {
 			t.Fatal(err)
+		}
+		var rows []eventRow
+		for _, r := range recs {
+			row := eventRow{EventID: r.EventID, EventType: r.EventType, AggregateID: r.AggregateID}
+			if r.ActorID != "" {
+				a := r.ActorID
+				row.ActorID = &a
+			}
+			rows = append(rows, row)
 		}
 		return rows
 	}
-	rows := readOutbox()
-	outboxIDs := func() []string {
+	rows := readEvents()
+	eventIDs := func() []string {
 		var ids []string
-		for _, r := range readOutbox() {
+		for _, r := range readEvents() {
 			ids = append(ids, r.EventID)
 		}
 		return ids
 	}
-	harness.Eventually(t, time.Minute, "every event archived exactly once", archiveCompleteWith(s, outboxIDs))
+	harness.Eventually(t, time.Minute, "every event archived exactly once", archiveCompleteWith(s, eventIDs))
 
 	t.Run("one document per event with its schema id", func(t *testing.T) {
 		recs, err := s.ReadTopics(harness.EventTopics...)
@@ -189,7 +194,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		}
 		for _, ty := range events.Types() {
 			if types[ty.EventType] == 0 {
-				t.Errorf("the catalogue type %s was not driven or not found in the outboxes", ty.EventType)
+				t.Errorf("the catalogue type %s was not driven or is not on a topic", ty.EventType)
 			}
 		}
 	})
@@ -271,7 +276,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		return nil
 	})
 	s.WaitSettled(t, time.Minute)
-	rows = readOutbox() // the poison event bypasses the outbox: it is archived too
+	rows = readEvents() // the poison event was produced by the test: it is archived too
 	harness.Eventually(t, time.Minute, "the poison event archived once", func() error {
 		if n, err := s.Mongo.ArchivedEvents(poisonID); err != nil || n != 1 {
 			return harness.Errf("poison event archived %d times (err %v), want 1", n, err)
@@ -324,7 +329,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	d := s.NewStudentNamed(t, "Dora")
 	enrD := s.Enroll(t, d, course1)
 	harness.Eventually(t, 5*time.Minute, "the restarted audit-worker to archive the new events", func() error {
-		return archiveCompleteWith(s, outboxIDs, poisonID)()
+		return archiveCompleteWith(s, eventIDs, poisonID)()
 	})
 	evD, err := s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrD.String())
 	if err != nil {
@@ -342,7 +347,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	s.StopMongo(t)
 	enrE := s.Enroll(t, e, course1) // 201 with MongoDB down
 	var evE string
-	harness.Eventually(t, time.Minute, "the StudentEnrolled event in the outbox", func() error {
+	harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
 		var err error
 		evE, err = s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrE.String())
 		return err
@@ -376,15 +381,24 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		return nil
 	})
 	s.WaitSettled(t, 2*time.Minute)
-	harness.Eventually(t, time.Minute, "the archive to be complete and single", archiveCompleteWith(s, outboxIDs, poisonID))
+	harness.Eventually(t, time.Minute, "the archive to be complete and single", archiveCompleteWith(s, eventIDs, poisonID))
 }
 
-// archiveCompleteWith asserts that every outbox event, and the extra ids (events
-// produced past the outbox), is archived once and that the collection holds
+// archiveCompleteWith asserts that every event on the topics, and the extra ids
+// (events the test produced itself), is archived once and that the collection holds
 // nothing else.
-func archiveCompleteWith(s *harness.Stack, outboxIDs func() []string, extra ...string) func() error {
+func archiveCompleteWith(s *harness.Stack, eventIDs func() []string, extra ...string) func() error {
 	return func() error {
-		ids := append(outboxIDs(), extra...)
+		// The extra ids are produced straight onto a topic by the test, so they are
+		// on the topics too: count each id once.
+		var ids []string
+		seen := map[string]bool{}
+		for _, id := range append(eventIDs(), extra...) {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
 		for _, id := range ids {
 			if n, err := s.Mongo.ArchivedEvents(id); err != nil || n != 1 {
 				return harness.Errf("event %s archived %d times (err %v), want 1", id, n, err)

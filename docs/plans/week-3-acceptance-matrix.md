@@ -1,5 +1,7 @@
 # Week 3 acceptance matrix
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 > **Supervisor review (2026-12-01):** the changes she asked for after delivery (Asynq give-up to `failed_events`, the two-replica test, a new draft of a published course) and the three things to show in the final review are mapped in `docs/plans/week-3-final-assessment.md`; they are not matrix rows and do not change the counts below.
 
 > **Status (2026-11-30):** as of 2026-11-29 the Status column holds 108 `proven`, 6 `proven (existing)`, 5 `attested`, 2 `partial` (EG-G-6, P1-8), 1 `not built` (B-7.4) and 0 `pending`: 122 rows, summarised in `docs/plans/week-3-final-assessment.md`. The 2026-11-18 header and the "Known state when this file was written" section below are historical. "Ten-process" means the ten long-running binaries (`services/README.md`).

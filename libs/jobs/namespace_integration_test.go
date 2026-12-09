@@ -30,7 +30,7 @@ func (r *recordingScheduler) Register(e asynqx.Entry) error {
 func TestRegister_JobRunsOnTheNamespacedLowQueue(t *testing.T) {
 	env := testenv.Setup(t)
 	redis := asynqx.RedisClient(env.RDB.Options().Addr, "", 0)
-	const ns, name = "course", "maintenance:outbox-prune"
+	const ns, name = "course", "maintenance:flow-results-prune"
 
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis: redis, Namespace: ns, Pools: map[string]int{asynqx.QueueLow: 1},

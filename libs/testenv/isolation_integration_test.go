@@ -16,12 +16,12 @@ import (
 )
 
 // probeTables are the tables each role is tried against in every OTHER
-// service's schema. They include the integration tables (outbox,
+// service's schema. They include the integration tables (flow_results,
 // processed_events, idempotency_keys), which the split moved into the owning
 // service's schema and which must never be reachable from another service.
 var probeTables = map[string][]string{
-	"identity":     {"users", "refresh_tokens", "outbox"},
-	"course":       {"courses", "enrollments", "outbox", "processed_events", "idempotency_keys"},
+	"identity":     {"users", "refresh_tokens", "flow_results"},
+	"course":       {"courses", "enrollments", "flow_results", "processed_events", "idempotency_keys"},
 	"analytics":    {"course_mirror", "course_stats", "processed_events"},
 	"notification": {"recipients", "deliveries", "processed_events"},
 }
@@ -48,7 +48,7 @@ func firstColumn(t *testing.T, owner *gorm.DB, schema, table string) string {
 // microservices split (docs/plans/microservices-split.md section 3.2): every
 // service role against every OTHER service's schema must get "permission
 // denied" for SELECT, INSERT, UPDATE, DELETE and CREATE TABLE, including the
-// outbox and processed_events tables specifically. One row of the table is
+// flow_results and processed_events tables specifically. One row of the table is
 // "identity cannot SELECT course.courses".
 func TestRolesCannotTouchOtherServiceSchemas(t *testing.T) {
 	env := testenv.Setup(t)
@@ -108,7 +108,7 @@ func TestRolesCannotTouchOtherServiceSchemas(t *testing.T) {
 func TestRolesCannotReachOtherSchemasByName(t *testing.T) {
 	env := testenv.Setup(t)
 
-	for _, name := range []string{"outbox", "processed_events", "idempotency_keys"} {
+	for _, name := range []string{"flow_results", "processed_events", "idempotency_keys"} {
 		var n int
 		err := env.DB.Raw(`SELECT count(*) FROM ` + name).Row().Scan(&n)
 		if err == nil || !strings.Contains(err.Error(), "does not exist") {
@@ -148,49 +148,52 @@ func TestRolesCannotReachOtherSchemasByName(t *testing.T) {
 }
 
 // TestEachRoleCanDoItsOwnWork proves the roles are usable: in its own schema
-// each role writes and reads back its outbox / processed_events in a
+// each role writes and reads back its flow_results / processed_events in a
 // transaction, runs DML, uses citext and pg_trgm, and sees tables the owner
 // creates later (default privileges). It also proves a role has no DDL.
 func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 	env := testenv.Setup(t)
 
-	hasOutbox := map[string]bool{"identity": true, "course": true}
+	hasFlows := map[string]bool{"identity": true, "course": true}
 	hasInbox := map[string]bool{"course": true, "analytics": true, "notification": true}
 
 	for _, role := range testenv.Services {
 		t.Run(role, func(t *testing.T) {
 			g := env.ServiceDB(t, role)
 
-			if hasOutbox[role] {
-				eventID := uuid.New()
+			if hasFlows[role] {
+				key := uuid.NewString()
 				err := g.Transaction(func(tx *gorm.DB) error {
-					if err := tx.Exec(`INSERT INTO outbox (event_id, aggregate_type, aggregate_id, event_type, schema_version, payload)
-						VALUES (?, 'test', ?, ?, 1, '\x01')`, eventID, uuid.New(), role+".thing_happened").Error; err != nil {
+					if err := tx.Exec(`INSERT INTO flow_results (key, result) VALUES (?, '{"ok":true}')`, key).Error; err != nil {
 						return err
 					}
-					var et string
-					return tx.Raw(`SELECT event_type FROM outbox WHERE event_id = ?`, eventID).Row().Scan(&et)
+					var r string
+					return tx.Raw(`SELECT result::text FROM flow_results WHERE key = ?`, key).Row().Scan(&r)
 				})
 				if err != nil {
-					t.Fatalf("outbox write/read in a transaction: %v", err)
+					t.Fatalf("flow_results write/read in a transaction: %v", err)
 				}
 				var n int
-				if err := g.Raw(`SELECT count(*) FROM outbox WHERE event_id = ?`, eventID).Row().Scan(&n); err != nil || n != 1 {
-					t.Fatalf("committed outbox row: n=%d err=%v", n, err)
+				if err := g.Raw(`SELECT count(*) FROM flow_results WHERE key = ?`, key).Row().Scan(&n); err != nil || n != 1 {
+					t.Fatalf("committed flow_results row: n=%d err=%v", n, err)
 				}
 				// Lands in this service's schema, not another's.
-				if err := env.DB.Raw(`SELECT count(*) FROM `+testenv.Qualify(role, "outbox")+` WHERE event_id = ?`, eventID).Row().Scan(&n); err != nil || n != 1 {
-					t.Fatalf("row not in %s.outbox: n=%d err=%v", role, n, err)
+				if err := env.DB.Raw(`SELECT count(*) FROM `+testenv.Qualify(role, "flow_results")+` WHERE key = ?`, key).Row().Scan(&n); err != nil || n != 1 {
+					t.Fatalf("row not in %s.flow_results: n=%d err=%v", role, n, err)
 				}
-				// Sequence use, UPDATE and DELETE.
-				if err := g.Exec(`UPDATE outbox SET attempts = attempts + 1 WHERE event_id = ?`, eventID).Error; err != nil {
-					t.Fatalf("update outbox: %v", err)
+				// The ordering sequence, UPDATE and DELETE.
+				var seq int64
+				if err := g.Raw(`SELECT nextval('event_seq')`).Row().Scan(&seq); err != nil || seq <= 0 {
+					t.Fatalf("event_seq: %d, %v", seq, err)
 				}
-				if err := g.Exec(`DELETE FROM outbox WHERE event_id = ?`, eventID).Error; err != nil {
-					t.Fatalf("delete outbox: %v", err)
+				if err := g.Exec(`UPDATE flow_results SET result = '{}' WHERE key = ?`, key).Error; err != nil {
+					t.Fatalf("update flow_results: %v", err)
 				}
-			} else if err := g.Exec(`SELECT 1 FROM outbox`).Error; err == nil || !strings.Contains(err.Error(), "does not exist") {
-				t.Fatalf("%s has no outbox; unqualified outbox must fail with 'does not exist', got %v", role, err)
+				if err := g.Exec(`DELETE FROM flow_results WHERE key = ?`, key).Error; err != nil {
+					t.Fatalf("delete flow_results: %v", err)
+				}
+			} else if err := g.Exec(`SELECT 1 FROM flow_results`).Error; err == nil || !strings.Contains(err.Error(), "does not exist") {
+				t.Fatalf("%s has no flow_results; unqualified flow_results must fail with 'does not exist', got %v", role, err)
 			}
 
 			if hasInbox[role] {

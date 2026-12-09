@@ -14,7 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 )
 
-// B-04 (was): the codec parsed the outbox JSON leniently for MISSING fields: a payload
+// B-04 (was): the codec parsed the event JSON leniently for MISSING fields: a payload
 // of {} (or one with null ids) encodes, is produced, and every consumer receives
 // an event whose ids are absent, which handlers decode as the nil UUID. The
 // poison then surfaces as a garbage effect (B-01 shows what a handler does
