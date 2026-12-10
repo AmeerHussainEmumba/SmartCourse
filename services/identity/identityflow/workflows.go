@@ -81,5 +81,5 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMe
 // stored version), and giving up would leave a revoked token valid.
 func setTokenVersion(ctx workflow.Context, userID uuid.UUID, version int16) error {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second, RetryPolicy: eventflow.ChangeRetry})
-	return workflow.ExecuteActivity(actx, ActivitySetTokenVersion, TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
+	return workflow.ExecuteActivity(actx, ActivitySetSessionVersion, TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
 }

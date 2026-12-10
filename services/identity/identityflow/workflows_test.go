@@ -148,14 +148,14 @@ func TestChangeRole_WritesTheCommittedTokenVersionAfterTheChange(t *testing.T) {
 		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 7}, event("identity.user_role_changed", in.TargetUserID))
 	})
 	var gotSet identityflow.TokenVersionInput
-	s.activity(identityflow.ActivitySetTokenVersion, func(_ context.Context, in identityflow.TokenVersionInput) error {
-		s.ran(identityflow.ActivitySetTokenVersion)
+	s.activity(identityflow.ActivitySetSessionVersion, func(_ context.Context, in identityflow.TokenVersionInput) error {
+		s.ran(identityflow.ActivitySetSessionVersion)
 		gotSet = in
 		return nil
 	})
 	s.env.ExecuteWorkflow(identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{identityflow.ActivityChangeRole, identityflow.ActivitySetTokenVersion}, s.log)
+	require.Equal(t, []string{identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
 	require.Equal(t, identityflow.TokenVersionInput{UserID: target, Version: 7}, gotSet)
 	require.Equal(t, []string{"identity.user_role_changed"}, s.pub.types())
 }
@@ -168,7 +168,7 @@ func TestChangeRole_ARedisFailureIsRetriedUntilItSucceeds(t *testing.T) {
 		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 3}, event("identity.user_role_changed", in.TargetUserID))
 	})
 	calls := 0
-	s.activity(identityflow.ActivitySetTokenVersion, func(context.Context, identityflow.TokenVersionInput) error {
+	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error {
 		calls++
 		if calls < 5 {
 			return errors.New("redis: connection refused")
@@ -188,7 +188,7 @@ func TestChangeRole_ARejectionWritesNoRedisKeyAndPublishesNothing(t *testing.T) 
 		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "last_admin", "This change would leave the platform without an active admin."))
 	})
 	set := 0
-	s.activity(identityflow.ActivitySetTokenVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
+	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
 	s.env.ExecuteWorkflow(identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
 	var ae *apperrors.AppError
 	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
@@ -225,14 +225,14 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 		require.Equal(t, in.Register.UserID, c.TargetUserID)
 		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 2}, event("identity.user_role_changed", c.TargetUserID))
 	})
-	s.activity(identityflow.ActivitySetTokenVersion, func(_ context.Context, v identityflow.TokenVersionInput) error {
-		s.ran(identityflow.ActivitySetTokenVersion)
+	s.activity(identityflow.ActivitySetSessionVersion, func(_ context.Context, v identityflow.TokenVersionInput) error {
+		s.ran(identityflow.ActivitySetSessionVersion)
 		require.Equal(t, int16(2), v.Version)
 		return nil
 	})
 	s.env.ExecuteWorkflow(identityflow.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{identityflow.ActivityRegisterUser, identityflow.ActivityChangeRole, identityflow.ActivitySetTokenVersion}, s.log)
+	require.Equal(t, []string{identityflow.ActivityRegisterUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
 	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
 }
 

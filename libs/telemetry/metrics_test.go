@@ -289,17 +289,6 @@ func TestVectorGaugesDropVanishedSeries(t *testing.T) {
 	}
 }
 
-func gaugeValue(t *testing.T, g prometheus.Gauge) float64 {
-	t.Helper()
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(g)
-	fams, err := reg.Gather()
-	if err != nil || len(fams) != 1 {
-		t.Fatalf("gather: %v", err)
-	}
-	return fams[0].GetMetric()[0].GetGauge().GetValue()
-}
-
 func TestPollerRunsAndStops(t *testing.T) {
 	var calls atomic.Int32
 	stop := StartPoller(context.Background(), 5*time.Millisecond, GaugeCollectorFunc(func(context.Context) error {

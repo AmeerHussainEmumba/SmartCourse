@@ -155,7 +155,7 @@ func TestRegisterFlows_IdentityWorkflowsActivitiesAndPublishOnOneWorker(t *testi
 	sort.Strings(wantWF)
 	wantAct := []string{
 		identityflow.ActivityChangeRole, eventflow.ActivityPublishEvent, identityflow.ActivityRegisterUser,
-		identityflow.ActivitySetTokenVersion, identityflow.ActivityUpdateProfile,
+		identityflow.ActivitySetSessionVersion, identityflow.ActivityUpdateProfile,
 	}
 	sort.Strings(wantAct)
 	if !reflect.DeepEqual(rec.workflows, wantWF) {

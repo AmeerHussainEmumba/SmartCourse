@@ -417,7 +417,7 @@ func (s *Stack) EventRows() ([]EventRow, error) {
 			schema = "identity"
 		}
 		var seq int64
-		fmt.Sscan(r.Headers["event_seq"], &seq)
+		_, _ = fmt.Sscan(r.Headers["event_seq"], &seq) // a record without the header keeps seq 0
 		var payload map[string]any
 		if msg, err := events.OpenPayload(env); err == nil {
 			if raw, err := (protojson.MarshalOptions{UseProtoNames: true}).Marshal(msg); err == nil {

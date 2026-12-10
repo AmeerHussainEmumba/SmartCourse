@@ -24,10 +24,10 @@ const (
 	ProfileWorkflowName        = "UpdateProfileWorkflow"
 	BootstrapAdminWorkflowName = "BootstrapAdminWorkflow"
 
-	ActivityRegisterUser    = "RegisterUser"
-	ActivityChangeRole      = "ChangeRole"
-	ActivityUpdateProfile   = "UpdateProfile"
-	ActivitySetTokenVersion = "SetTokenVersion"
+	ActivityRegisterUser      = "RegisterUser"
+	ActivityChangeRole        = "ChangeRole"
+	ActivityUpdateProfile     = "UpdateProfile"
+	ActivitySetSessionVersion = "SetTokenVersion"
 )
 
 // RegisterInput is everything RegisterUser needs. The handler has already hashed

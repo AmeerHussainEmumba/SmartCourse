@@ -97,18 +97,18 @@ d=$(fresh c3); add_dep "$d/services/analytics" services/identity ../identity
 expect_fail "module graph rejects analytics -> identity" "FAIL services/analytics requires services/identity" "$d" scripts/check-module-graph.sh
 
 echo
-echo "== inject: identity-api imports the Temporal SDK =="
+echo "== inject: analytics-api imports the Temporal SDK =="
 d=$(fresh c4)
-cat >"$d/services/identity/cmd/identity-api/zz_inject.go" <<'EOF'
+cat >"$d/services/analytics/cmd/analytics-api/zz_inject.go" <<'EOF'
 package main
 
 import _ "go.temporal.io/sdk/client"
 EOF
 tsdk=$(awk '$1=="go.temporal.io/sdk" {print $2; exit}' "$d/services/course/go.mod")
-(cd "$d/services/identity" && GOWORK=off go mod edit -require="go.temporal.io/sdk@$tsdk")
-if tidy_offline "$d/services/identity"; then
-  expect_fail "link graph rejects identity-api -> go.temporal.io" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh
-else skp "identity-api imports temporal (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
+(cd "$d/services/analytics" && GOWORK=off go mod edit -require="go.temporal.io/sdk@$tsdk")
+if tidy_offline "$d/services/analytics"; then
+  expect_fail "link graph rejects analytics-api -> go.temporal.io" "FAIL analytics-api links packages it must not" "$d" scripts/check-link-graph.sh
+else skp "analytics-api imports temporal (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: cmd/identity-api imports services/course =="

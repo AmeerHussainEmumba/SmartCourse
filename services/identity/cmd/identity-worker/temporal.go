@@ -41,7 +41,7 @@ func registerFlows(r flowRegistry, a *activities.Activities, ev *eventflow.Activ
 		{identityflow.ActivityRegisterUser, a.RegisterUser},
 		{identityflow.ActivityChangeRole, a.ChangeRole},
 		{identityflow.ActivityUpdateProfile, a.UpdateProfile},
-		{identityflow.ActivitySetTokenVersion, a.SetTokenVersion},
+		{identityflow.ActivitySetSessionVersion, a.SetTokenVersion},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}

@@ -36,8 +36,6 @@ const (
 	reseedInterval = 15 * time.Second
 	// queueGaugeInterval is how often the Asynq queue gauges read Redis.
 	queueGaugeInterval = 15 * time.Second
-	// publisherRetryMax caps the wait between attempts to reach Kafka at start.
-	publisherRetryMax = 30 * time.Second
 )
 
 // publisherFactory builds the events' publisher (topics, schemas, producer) and
