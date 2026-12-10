@@ -532,3 +532,146 @@ func TestE2E_F5_ConcurrentEnrollAndWithdrawConverge(t *testing.T) {
 		return nil
 	})
 }
+
+// TestE2E_F9_FailedPublishLeavesNothingBehind: a publish that fails after the
+// index and cache steps have written removes what it wrote (CleanupFailedPublish),
+// and never touches the live version.
+//
+// The fault: a trigger in the course schema refuses any change to
+// courses.published_version_id, so PromoteAndPublish, the last step, fails (and
+// retries, and fails) after IndexSearch and WarmCache have already written the
+// failed version's search-index row and its cache key. The trigger is dropped
+// when the scenario ends.
+//
+// Two courses, two cases:
+//   - A: version 1 is live, a version 2 draft is published and fails. Version 2's
+//     row and key are removed; version 1's row, its key, the search result and the
+//     detail page are intact.
+//   - B: a never-published course whose first publish fails. It ends with no
+//     index row and no key, and is neither in search nor readable.
+//
+// Assertions are polled: the state turns publish_failed first and the cleanup
+// runs right after, as the workflow's last step.
+func TestE2E_F9_FailedPublishLeavesNothingBehind(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	inst := s.NewInstructor(t)
+	live := s.PublishedCourse(t, inst, 1) // A: version 1 is live
+	first := s.NewCourse(t, inst, 1, 100) // B: never published
+	s.WaitSettled(t, time.Minute)
+
+	rdb := s.Env.RDB
+	cacheKey := func(c *harness.Course, version int) string {
+		return fmt.Sprintf("course:detail:%s:v%d", c.ID, version)
+	}
+	exists := func(key string) bool {
+		n, err := rdb.Exists(t.Context(), key).Result()
+		if err != nil {
+			t.Fatalf("redis EXISTS %s: %v", key, err)
+		}
+		return n == 1
+	}
+	versionID := func(c *harness.Course, number int) string {
+		t.Helper()
+		var id string
+		if err := s.DB().Raw(`SELECT id::text FROM course.course_versions WHERE course_id = ? AND version_number = ?`, c.ID, number).Row().Scan(&id); err != nil {
+			t.Fatalf("version %d of %s: %v", number, c.Slug, err)
+		}
+		return id
+	}
+	indexRows := func(c *harness.Course, versionID string) int64 {
+		return s.MustCount(t, `SELECT count(*) FROM course.course_search_index WHERE course_id = ? AND version_id = ?`, c.ID, versionID)
+	}
+	inSearch := func(c *harness.Course) bool {
+		code, raw, err := harness.Do("GET", s.CourseURL+"/api/v1/courses/search?q="+c.Slug, "", nil)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("GET /courses/search: HTTP %d %s (err %v)", code, raw, err)
+		}
+		return strings.Contains(string(raw), c.ID.String())
+	}
+
+	v1 := versionID(live, 1)
+	if indexRows(live, v1) != 1 || !exists(cacheKey(live, 1)) || !inSearch(live) {
+		t.Fatalf("precondition: the live course must have its index row (%d), its cache key (%v) and be in search (%v)",
+			indexRows(live, v1), exists(cacheKey(live, 1)), inSearch(live))
+	}
+
+	// The fault, dropped at the end whatever happens.
+	for _, q := range []string{
+		`CREATE OR REPLACE FUNCTION course.f9_refuse_promotion() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'f9: promotion refused'; END $$`,
+		`CREATE TRIGGER f9_refuse_promotion BEFORE UPDATE OF published_version_id ON course.courses FOR EACH ROW EXECUTE FUNCTION course.f9_refuse_promotion()`,
+	} {
+		if err := s.DB().Exec(q).Error; err != nil {
+			t.Fatalf("install the fault: %v", err)
+		}
+	}
+	t.Cleanup(func() {
+		_ = s.DB().Exec(`DROP TRIGGER IF EXISTS f9_refuse_promotion ON course.courses`).Error
+		_ = s.DB().Exec(`DROP FUNCTION IF EXISTS course.f9_refuse_promotion()`).Error
+	})
+
+	// A: a version 2 draft (the API copies the live version), published and refused.
+	code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+live.ID.String()+"/draft", inst.Token, nil)
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("POST /courses/{id}/draft: HTTP %d %s (err %v), want 201", code, body, err)
+	}
+	publishRaw(t, s, inst, live)
+	// B: the first publish of a course, refused.
+	publishRaw(t, s, inst, first)
+
+	// The promote retries with backoff before the publish is given up.
+	for _, c := range []*harness.Course{live, first} {
+		harness.Eventually(t, 3*time.Minute, "publish-status publish_failed for "+c.Slug, func() error {
+			if st := s.PublishState(t, inst, c); st != "publish_failed" {
+				return harness.Errf("publish-status %q", st)
+			}
+			return nil
+		})
+	}
+	v2 := versionID(live, 2)
+
+	// What the failed attempts wrote is removed, and nothing else. One poll for
+	// both courses that reports everything still left, so a failure names it all.
+	harness.Eventually(t, time.Minute, "the failed publishes of A (version 2) and B (version 1) to leave no index row and no cache key", func() error {
+		var left []string
+		if n := indexRows(live, v2); n != 0 {
+			left = append(left, fmt.Sprintf("A: %d index row(s) of the failed version 2", n))
+		}
+		if exists(cacheKey(live, 2)) {
+			left = append(left, "A: cache key "+cacheKey(live, 2))
+		}
+		if n := s.MustCount(t, `SELECT count(*) FROM course.course_search_index WHERE course_id = ?`, first.ID); n != 0 {
+			left = append(left, fmt.Sprintf("B: %d index row(s)", n))
+		}
+		if exists(cacheKey(first, 1)) {
+			left = append(left, "B: cache key "+cacheKey(first, 1))
+		}
+		if len(left) > 0 {
+			return harness.Errf("left behind: %s", strings.Join(left, "; "))
+		}
+		return nil
+	})
+	if inSearch(first) {
+		t.Errorf("the course whose first publish failed is in search")
+	}
+	if code, _, _ := harness.Do("GET", s.CourseURL+"/api/v1/courses/"+first.Slug, "", nil); code != http.StatusNotFound {
+		t.Errorf("GET detail of the never-published course: HTTP %d, want 404", code)
+	}
+
+	// The live version of A is untouched.
+	if n := indexRows(live, v1); n != 1 {
+		t.Errorf("the live version's index row: %d, want 1", n)
+	}
+	if !exists(cacheKey(live, 1)) {
+		t.Errorf("the live version's cache key %s was removed", cacheKey(live, 1))
+	}
+	if !inSearch(live) {
+		t.Errorf("the live course is no longer found by search")
+	}
+	l, err := fetchLive(s.CourseURL, live.Slug)
+	if err != nil || l.VersionID != v1 {
+		t.Errorf("the live detail = %+v (err %v), want version %s", l, err, v1)
+	}
+	if got := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND published_version_id::text = ?`, live.ID, v1); got != 1 {
+		t.Errorf("courses.published_version_id of A is not version 1 any more")
+	}
+}
