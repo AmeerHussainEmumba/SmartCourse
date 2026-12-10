@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -272,6 +273,111 @@ func TestE2E_F6_WorkerStartsWhileKafkaIsDown(t *testing.T) {
 	}
 	if n := countEvent(recs, eventID); n != 1 {
 		t.Errorf("%d records of the event on its topic, want 1", n)
+	}
+}
+
+// TestE2E_F7_DeadWorkerIs503NotAHangAndTheRetryGetsTheOriginalAnswer: with no
+// worker running, the workflow is queued and nobody answers. The request must end
+// at the runner's result bound with a 503 (not hang until the client gives up),
+// and once the worker is back the same Idempotency-Key must return the enrollment
+// the first request made, not a second run's "already enrolled".
+//
+// Steps: kill -9 course-worker, POST /enrollments with an Idempotency-Key, start
+// course-worker, repeat the request with the same key.
+//
+// Assertions: the first request answers 503 temporarily_unavailable before the
+// client's own timeout (bound: the runner's 20 s result timeout plus a margin); the
+// repeated request answers 201 with the same enrollment id as the row in the
+// database; one enrollment row and exactly one student_enrolled event exist.
+func TestE2E_F7_DeadWorkerIs503NotAHangAndTheRetryGetsTheOriginalAnswer(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	inst := s.NewInstructor(t)
+	student := s.NewStudent(t)
+	course := s.PublishedCourse(t, inst, 1)
+	s.WaitSettled(t, time.Minute)
+
+	s.Kill(harness.CourseWorker)
+	restarted := false
+	t.Cleanup(func() { // the stack is shared with later scenarios
+		if !restarted {
+			s.Start(t, harness.CourseWorker)
+		}
+	})
+
+	key := map[string]string{"Idempotency-Key": uuid.NewString()}
+	began := time.Now()
+	first, err := enrollRaw(s, student, course, key)
+	took := time.Since(began)
+	if err != nil {
+		t.Fatalf("enroll with the worker dead: %v after %s, want a 503 answer, not a hang", err, took.Round(time.Second))
+	}
+	if first.Status != http.StatusServiceUnavailable || first.ErrorCode() != "temporarily_unavailable" {
+		t.Fatalf("enroll with the worker dead: %d %s, want 503 temporarily_unavailable", first.Status, first.Body)
+	}
+	// libs/eventflow DefaultResultTimeout (20 s); this module does not import it.
+	if limit := 20*time.Second + 8*time.Second; took > limit {
+		t.Errorf("the 503 took %s, want within %s", took.Round(time.Second), limit)
+	}
+	t.Logf("F7: dead worker answered 503 after %s", took.Round(time.Millisecond))
+
+	s.Start(t, harness.CourseWorker)
+	restarted = true
+	second, err := enrollRaw(s, student, course, key)
+	if err != nil || second.Status != http.StatusCreated {
+		t.Fatalf("the same key after the worker is back: %+v (err %v), want 201 (the original enrollment, not 409)", second, err)
+	}
+	s.WaitSettled(t, 2*time.Minute)
+
+	var rows []string
+	if err := s.DB().Raw(`SELECT id::text FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, student.ID).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("%d enrollment rows, want 1", len(rows))
+	}
+	if !strings.Contains(string(second.Body), rows[0]) {
+		t.Errorf("the answer %s does not name the enrollment %s the first request made", second.Body, rows[0])
+	}
+	if evs := eventsOf(t, s, "enrollment.student_enrolled", "student_id", student.ID.String()); len(evs) != 1 {
+		t.Errorf("%d student_enrolled events, want 1", len(evs))
+	}
+}
+
+// TestE2E_F8_RejectedRequestIsNotAWorkflowFailure: a request the flow rejects
+// ("already enrolled", a 409) is the system answering correctly. It must not feed
+// workflow_failed_total (the WorkflowFailures alert); it is counted on
+// workflow_rejected_total.
+//
+// Assertions: after one enrollment and one duplicate enrollment (409), on
+// course-worker's /metrics workflow_failed_total did not move and
+// workflow_rejected_total rose by exactly one.
+func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	inst := s.NewInstructor(t)
+	student := s.NewStudent(t)
+	course := s.PublishedCourse(t, inst, 1)
+	s.WaitSettled(t, time.Minute)
+
+	before, err := s.Metrics(harness.CourseWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := enrollRaw(s, student, course, nil); err != nil || r.Status != http.StatusCreated {
+		t.Fatalf("enroll: %+v (err %v), want 201", r, err)
+	}
+	if r, err := enrollRaw(s, student, course, nil); err != nil || r.Status != http.StatusConflict {
+		t.Fatalf("duplicate enroll: %+v (err %v), want 409", r, err)
+	}
+	s.WaitSettled(t, time.Minute)
+	after, err := s.Metrics(harness.CourseWorker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := after.Sum("workflow_failed_total") - before.Sum("workflow_failed_total"); d != 0 {
+		t.Errorf("workflow_failed_total rose by %v for a rejected request, want 0", d)
+	}
+	if d := after.Sum("workflow_rejected_total") - before.Sum("workflow_rejected_total"); d != 1 {
+		t.Errorf("workflow_rejected_total rose by %v, want 1", d)
 	}
 }
 

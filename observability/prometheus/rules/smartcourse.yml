@@ -95,12 +95,14 @@ groups:
           description: "Provider trouble surfaces here first (RFC §12.3)."
 
       # Not a tuned number: any failure is reported. workflow_* counts runs
-      # first executed live on a worker process (replays are not counted).
+      # first executed live on a worker process (replays are not counted). A
+      # request the flow rejected (course full, already enrolled) is the system
+      # answering correctly: it is workflow_rejected_total, not a failure.
       - alert: WorkflowFailures
         expr: sum by (service) (increase(workflow_failed_total[15m])) > 0
         labels: {severity: warn}
         annotations:
-          summary: "Publish workflow failures in the last 15m ({{ $labels.service }})"
+          summary: "Workflow failures in the last 15m ({{ $labels.service }}); rejected requests are not counted"
 
   - name: smartcourse-http-and-db
     rules:
