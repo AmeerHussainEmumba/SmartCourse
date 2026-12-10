@@ -1154,12 +1154,13 @@ The activity names are the wire contract in `services/course/publishflow/contrac
 | `WarmCache` | `IndexSearch` | 3 | Write the version-scoped Redis key |
 | `PromoteAndPublish` | — | 5 | Transactional swap, search-index refresh and the description of `course.course_published` (returned to the workflow, which publishes it). **Must be last** |
 | `MarkPublishFailed` | — | 5 | Failure path: version to `publish_failed`, bounded reason recorded and `course.publish_failed` described and returned for the workflow to publish, in one transaction and only if the version was not already failed |
+| `CleanupFailedPublish` | — | 5 | Failure path, after `MarkPublishFailed` (and after the stale-claim release): removes the failed version's search-index row and its cache key; only while the version is `publish_failed`; idempotent and best-effort |
 
 `PromoteAndPublish` being last and atomic is what makes the whole workflow safe. Every preceding activity operates on the draft version or on derived stores; nothing a student can observe changes until that final transaction commits. Its idempotency guard runs inside the transaction after taking the course row lock, so two overlapping executions promote and emit once.
 
 Activities must be idempotent, because Temporal guarantees at-least-once activity execution. Each is written as an upsert or guarded transition.
 
-On unrecoverable failure: mark the version `publish_failed`, record the error, emit `CoursePublishFailed` (the notification service mails the instructor). No compensation of prior activities is needed, because none of them affected the live version — a property of the design, not an oversight. A publish whose process died between claiming the version and starting (or finishing) the workflow is released to `publish_failed` by a scheduled reconciliation job in `course-worker` that asks Temporal about stale claims (grace one minute; the 15 minute claim lease is the backstop).
+On unrecoverable failure: mark the version `publish_failed`, record the error, emit `CoursePublishFailed` (the notification service mails the instructor). No compensation of the live version is needed, because none of the earlier activities touched it. What a failed attempt did write, the version's search-index row and its cache key, was invisible (search joins on the promoted version and nothing reads a version's cache key before it is promoted); a final best-effort `CleanupFailedPublish` activity removes both, so a failed publish leaves nothing behind. It acts only on a version that is still `publish_failed`, never on the promoted one, and never changes the publish outcome. A publish whose process died between claiming the version and starting (or finishing) the workflow is released to `publish_failed` by a scheduled reconciliation job in `course-worker` that asks Temporal about stale claims (grace one minute; the 15 minute claim lease is the backstop).
 
 ### 7.5 API contract
 

@@ -45,6 +45,10 @@ const (
 	ActivityWarmCache         = "WarmCache"
 	ActivityPromoteAndPublish = "PromoteAndPublish"
 	ActivityMarkPublishFailed = "MarkPublishFailed"
+	// ActivityCleanupFailedPublish removes what a failed publish left in the
+	// derived stores (its search-index row and its cache key). Best-effort and
+	// idempotent; the workflow never waits on its outcome.
+	ActivityCleanupFailedPublish = "CleanupFailedPublish"
 )
 
 // ActivityNames lists every activity in the order of the activity graph, for a
@@ -54,6 +58,7 @@ func ActivityNames() []string {
 	return []string{
 		ActivityValidateMetadata, ActivityVerifyAssets, ActivityComputeMetadata, ActivityBuildOutline,
 		ActivityIndexSearch, ActivityWarmCache, ActivityPromoteAndPublish, ActivityMarkPublishFailed,
+		ActivityCleanupFailedPublish,
 	}
 }
 

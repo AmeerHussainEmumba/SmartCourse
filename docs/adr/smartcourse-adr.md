@@ -1526,7 +1526,7 @@ ADR-0035 moved `PublishCourseWorkflow` into its own service, `services/publishin
 - `course-worker` runs one Temporal worker (component `temporal`) that serves the workflow and every activity on the single queue `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-api` starts the workflow by name on that queue. `TEMPORAL_ACTIVITY_QUEUE` and `PublishWorkflowInput.ActivityQueue` are removed; the activities take the workflow's own queue.
 - `course-worker` now reports a non-fatal `temporal` readiness check (a Temporal outage shows as degraded, it does not stop the consumers or jobs) and exports the `workflow_*` counters on its own metrics listener.
 - The workflow still calls every activity by name, and the activities still call the course service layer in process; no internal HTTP layer is introduced.
-- Publish behaviour is unchanged: the claim, the activity graph, no compensation (RFC §7.4), the failure vocabulary and the idempotent `PromoteAndPublish`.
+- Publish behaviour is unchanged: the claim, the activity graph, no compensation of the live version (RFC §7.4; the failed version's index row and cache key are removed afterwards by `CleanupFailedPublish`, added later), the failure vocabulary and the idempotent `PromoteAndPublish`.
 - The binaries are nine long-running processes (ten with the `identity-admin` CLI); host port 9115 is retired. The compose `workflow` profile is Temporal and Temporal UI only.
 
 ### Consequences

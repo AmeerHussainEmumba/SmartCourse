@@ -124,6 +124,12 @@ func (a *Activities) MarkPublishFailed(ctx context.Context, versionID uuid.UUID,
 	return a.svc.MarkPublishFailed(ctx, a.flow(ctx), versionID, reason, failedActivity)
 }
 
+// CleanupFailedPublish removes the derived-store leftovers of a failed publish
+// (see course.Service.CleanupFailedPublish).
+func (a *Activities) CleanupFailedPublish(ctx context.Context, versionID uuid.UUID) error {
+	return a.svc.CleanupFailedPublish(ctx, versionID)
+}
+
 // ReleaseStalePublish is the database step of the release workflow the
 // stale-publish reconciler starts.
 func (a *Activities) ReleaseStalePublish(ctx context.Context, in publishflow.ReleaseStaleInput) (*eventflow.EventInput, error) {

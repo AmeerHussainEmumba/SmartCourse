@@ -51,10 +51,12 @@ func withRetry(policy *temporal.RetryPolicy) workflow.ActivityOptions {
 // PromoteAndPublish is deliberately last and un-parallelized (RFC §7.4:
 // "the only one whose effect students can observe" — everything before it
 // operates on the draft or on derived stores students never see directly).
-// On any activity's final failure, MarkPublishFailed records the error and
-// the workflow returns that error without attempting compensation: nothing
-// before PromoteAndPublish touched the live version, so there's nothing to
-// undo (RFC §7.4's own stated property of this design, not an oversight).
+// On any activity's final failure, MarkPublishFailed records the error, then
+// CleanupFailedPublish removes what the failed attempt left in the derived
+// stores (its search-index row and its cache key), and the workflow returns the
+// original error. Nothing before PromoteAndPublish touches the live version, so
+// the cleanup never has to undo a visible change; it only leaves nothing behind
+// (the leftovers were invisible, see cleanupFailedPublish).
 //
 // Registered under WorkflowName (see Register), which is also the
 // string course.Service.Publish passes to client.ExecuteWorkflow: the two sides
@@ -121,7 +123,27 @@ func ReleaseStalePublishWorkflow(ctx workflow.Context, in ReleaseStaleInput) (Re
 	if err := eventflow.HandOff(ctx, *ev); err != nil {
 		return ReleaseStaleResult{}, err
 	}
+	cleanupFailedPublish(ctx, in.VersionID)
 	return ReleaseStaleResult{Released: true}, nil
+}
+
+// cleanupVersion is the workflow.GetVersion change id of the cleanup step:
+// workflows that started before it was added replay without it.
+const cleanupVersion = "cleanup-failed-publish"
+
+// cleanupFailedPublish removes what a failed publish of versionID left behind:
+// the search-index row IndexSearch wrote and the cache key WarmCache wrote. Both
+// were invisible (search joins on the promoted version and nothing reads the
+// version's cache key until it is promoted), so this is tidiness, not safety.
+// The activity itself refuses to touch anything unless the version is still
+// publish_failed and not the course's promoted version. It is best-effort: a
+// failure here is logged by Temporal and never changes the publish outcome.
+func cleanupFailedPublish(ctx workflow.Context, versionID uuid.UUID) {
+	if workflow.GetVersion(ctx, cleanupVersion, workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+		return
+	}
+	cleanCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
+	_ = workflow.ExecuteActivity(cleanCtx, ActivityCleanupFailedPublish, versionID).Get(ctx, nil)
 }
 
 // failPublish records the failure (best-effort — a failure to even write
@@ -151,6 +173,7 @@ func failPublish(ctx workflow.Context, versionID uuid.UUID, cause error) error {
 	if err := workflow.ExecuteActivity(failCtx, ActivityMarkPublishFailed, versionID, reason, failedActivity).Get(ctx, &ev); err == nil && ev != nil {
 		_ = eventflow.Publish(ctx, *ev)
 	}
+	cleanupFailedPublish(ctx, versionID)
 	return cause
 }
 

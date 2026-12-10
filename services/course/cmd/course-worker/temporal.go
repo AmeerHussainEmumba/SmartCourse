@@ -65,6 +65,7 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 		{publishflow.ActivityWarmCache, a.WarmCache},
 		{publishflow.ActivityPromoteAndPublish, a.PromoteAndPublish},
 		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
+		{publishflow.ActivityCleanupFailedPublish, a.CleanupFailedPublish},
 		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
 		{courseflow.ActivityEnroll, a.Enroll},
 		{courseflow.ActivityWithdraw, a.Withdraw},

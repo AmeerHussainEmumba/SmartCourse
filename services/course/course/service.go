@@ -920,6 +920,35 @@ func (s *Service) MarkPublishFailed(ctx context.Context, f eventflow.Flow, versi
 	return ev, nil
 }
 
+// CleanupFailedPublish removes what a failed publish of versionID left in the
+// derived stores: its search-index row (IndexSearch) and its version-scoped cache
+// key (WarmCache). Both were invisible to students (search joins on the promoted
+// version; nothing reads a version's cache key before it is promoted), so this
+// only leaves nothing behind. It does nothing unless the version still exists
+// and is publish_failed, so a version that was republished meanwhile, or the
+// live one, is never touched, and it is idempotent: a retry or a second call
+// removes nothing. The live version's row and key are never matched, because
+// both are scoped by the failed version.
+func (s *Service) CleanupFailedPublish(ctx context.Context, versionID uuid.UUID) error {
+	v, err := s.repo.GetVersionByID(ctx, versionID)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return apperrors.ErrInternal.Wrap(err)
+	}
+	if v.State != StatePublishFailed {
+		return nil
+	}
+	if _, err := s.repo.DeleteSearchIndexForVersion(ctx, v.CourseID, v.ID); err != nil {
+		return apperrors.ErrInternal.Wrap(err)
+	}
+	if err := s.rdb.Del(ctx, cacheKeyForVersion(v.CourseID, v.VersionNumber)).Err(); err != nil {
+		return apperrors.ErrInternal.Wrap(err)
+	}
+	return nil
+}
+
 // ReleaseStalePublish is the step of the release workflow that moves a stale
 // `publishing` claim to publish_failed and describes course.publish_failed for
 // it. The release is one UPDATE guarded on the claim that was read, so a publish
