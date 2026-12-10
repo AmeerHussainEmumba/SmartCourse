@@ -22,7 +22,7 @@ func TestContractValues(t *testing.T) {
 	if publishflow.FailureType != "PublishFailure" {
 		t.Errorf("FailureType = %q", publishflow.FailureType)
 	}
-	want := []string{"ValidateMetadata", "VerifyAssets", "ComputeMetadata", "BuildOutline", "IndexSearch", "WarmCache", "PromoteAndPublish", "MarkPublishFailed"}
+	want := []string{"ValidateMetadata", "VerifyAssets", "ComputeMetadata", "BuildOutline", "IndexSearch", "WarmCache", "PromoteAndPublish", "MarkPublishFailed", "CleanupFailedPublish"}
 	if got := publishflow.ActivityNames(); !slices.Equal(got, want) {
 		t.Errorf("ActivityNames = %v, want %v", got, want)
 	}

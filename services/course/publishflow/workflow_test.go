@@ -83,6 +83,10 @@ func registerStubs(env *testsuite.TestWorkflowEnvironment, outline PublishOutlin
 		rec.note(ctx, ActivityMarkPublishFailed)
 		return nil
 	})
+	reg(ActivityCleanupFailedPublish, func(ctx context.Context, _ uuid.UUID) error {
+		rec.note(ctx, ActivityCleanupFailedPublish)
+		return nil
+	})
 	return rec
 }
 

@@ -330,6 +330,20 @@ func (r *Repository) UpsertSearchIndex(ctx context.Context, o *publishflow.Publi
 		pq.StringArray(tags), o.EnrollmentCount, o.Title, o.Description).Error
 }
 
+// DeleteSearchIndexForVersion removes the course's search-index row when it is
+// the row of versionID and versionID is not the course's promoted version. It is
+// what CleanupFailedPublish uses: a row for a version that never went live is
+// invisible to search (SearchCourses joins on the promoted version) but is
+// still a leftover. Reports whether a row was removed.
+func (r *Repository) DeleteSearchIndexForVersion(ctx context.Context, courseID, versionID uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).Exec(`
+		DELETE FROM course_search_index
+		WHERE course_id = ? AND version_id = ?
+		AND NOT EXISTS (SELECT 1 FROM courses c WHERE c.id = ? AND c.published_version_id = ?)`,
+		courseID, versionID, courseID, versionID)
+	return res.RowsAffected > 0, res.Error
+}
+
 // SearchRow is SearchCourses' result row.
 type SearchRow struct {
 	CourseID        uuid.UUID
