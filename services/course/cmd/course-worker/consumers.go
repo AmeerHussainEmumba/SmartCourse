@@ -12,6 +12,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
@@ -49,6 +50,40 @@ func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterS
 		opts = append(opts, eventbus.WithSink(sink))
 	}
 	return eventbus.NewConsumers(k, consumerHandlers(starter), db, opts...)
+}
+
+// topicWait bounds how long start-up waits for the topics before the consumers
+// start anyway, and topicRetry is the pause between attempts.
+const (
+	topicWait  = 20 * time.Second
+	topicRetry = 2 * time.Second
+)
+
+// provisionTopics creates the Kafka topics the consumers subscribe to, retrying
+// for up to topicWait. The worker no longer needs Kafka to start (its producer is
+// built on the first publish), so a failure is only logged: the consumers restart
+// themselves until the broker is back, and the first publish provisions the topics
+// again. A fresh Kafka without kafka-init is the case this serves: the consumers
+// should find their topics already there.
+func provisionTopics(ctx context.Context, brokers []string, logger *slog.Logger) {
+	deadline := time.Now().Add(topicWait)
+	for {
+		ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := topics.Ensure(ectx, brokers)
+		cancel()
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil || time.Now().Add(topicRetry).After(deadline) {
+			logger.Warn("kafka topics not provisioned at start-up; the consumers start anyway and retry", slog.Any("error", err))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(topicRetry):
+		}
+	}
 }
 
 // runConsumers runs the consumer groups, and the kafka_consumer_lag poller when

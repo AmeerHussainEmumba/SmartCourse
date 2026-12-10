@@ -607,7 +607,7 @@ check_TS_PROM() {
     case $name in
       *-api) [ "$name" = audit-api ] || grep -q '^http_request_duration_seconds_count' <<<"$body" || bad="$bad $name:no-RED" ;;
     esac
-    case $name in identity-api|course-api|identity-worker|course-worker) grep -q '^outbox_backlog' <<<"$body" || bad="$bad $name:outbox_backlog" ;; esac
+    case $name in identity-worker|course-worker) grep -q '^workflow_started_total' <<<"$body" || bad="$bad $name:workflow_started_total" ;; esac
     case $name in course-worker|analytics-worker|notification-worker) grep -q '^kafka_consumer_lag' <<<"$body" || bad="$bad $name:kafka_consumer_lag" ;; esac
     case $name in identity-worker|course-worker|notification-worker|analytics-worker) grep -q '^asynq_queue_depth' <<<"$body" || bad="$bad $name:asynq_queue_depth" ;; esac
   done

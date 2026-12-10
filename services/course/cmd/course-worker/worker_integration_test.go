@@ -118,7 +118,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 		},
 		Jobs: config.JobsConfig{
 			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
-			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour,
+			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour, FlowResultsRetention: 24 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,
@@ -188,17 +188,45 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	}
 }
 
-// With a Kafka broker that is not there, start-up fails with a message naming
-// Kafka instead of running half a worker.
-func TestBoot_UnreachableKafkaFailsStartUp(t *testing.T) {
+// With a Kafka broker that is not there the worker still starts: its producer is
+// built on the first publish and its consumers retry, so a restart during a Kafka
+// outage does not stop the workflows (ADR-0037). Kafka shows as not ready, the
+// rest of the worker runs, and it shuts down cleanly.
+func TestBoot_UnreachableKafkaStillStarts(t *testing.T) {
 	env := testenv.Setup(t)
-	cfg := workerConfig(t, env, []string{freeAddr(t)}, "http://"+freeAddr(t), freeAddr(t), "")
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	err := runtime.Run(ctx, "course-worker", wire,
-		runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithLogger(quiet()))
-	if err == nil || !strings.Contains(err.Error(), "kafka") {
-		t.Fatalf("Run = %v, want a start-up error naming kafka", err)
+	internal := freeAddr(t)
+	cfg := workerConfig(t, env, []string{freeAddr(t)}, "http://"+freeAddr(t), internal, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- runtime.Run(ctx, "course-worker", wire,
+			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithWorkflows(),
+			runtime.WithLogger(quiet()))
+	}()
+	t.Cleanup(cancel)
+
+	eventually(t, "readiness to answer with postgres up and kafka not", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("course-worker exited with Kafka unreachable: %v", err)
+		default:
+		}
+		_, body := get("http://" + internal + "/health/ready")
+		return strings.Contains(body, `"postgres":"ok"`) && !strings.Contains(body, `"kafka":"ok"`)
+	})
+	select {
+	case err := <-done:
+		t.Fatalf("course-worker exited with Kafka unreachable: %v", err)
+	case <-time.After(25 * time.Second): // longer than the topic wait at start-up
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+	case <-time.After(40 * time.Second):
+		t.Fatal("course-worker did not shut down")
 	}
 }
 

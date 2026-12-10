@@ -66,7 +66,10 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return fmt.Errorf("kafka consumers: %w", err)
 	}
-	p.Go("consumers", func(ctx context.Context) error { return runConsumers(ctx, logger, consumers, obs.Metrics) })
+	p.Go("consumers", func(ctx context.Context) error {
+		provisionTopics(ctx, k.Brokers, logger)
+		return runConsumers(ctx, logger, consumers, obs.Metrics)
+	})
 
 	// (c) the jobs. The stale-publish reconciliation asks Temporal about
 	// workflows and starts the release workflow, so the jobs share the lazy

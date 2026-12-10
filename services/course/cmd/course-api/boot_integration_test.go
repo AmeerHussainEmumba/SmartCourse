@@ -123,7 +123,7 @@ func TestNewRouter_HasNoMetricsRoute(t *testing.T) {
 	env := testenv.Setup(t)
 	cfg := bootConfig(t, env, "127.0.0.1:0", "127.0.0.1:0")
 	deps := &infra.Dependencies{DB: env.ServiceDB(t, "course"), RDB: env.RDB}
-	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "course-api", Outbox: true})
+	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "course-api"})
 	t.Cleanup(func() { obs.Shutdown(context.Background()) })
 	if obs.MetricsHandler() == nil {
 		t.Fatal("test setup: metrics are not enabled, the check below would be vacuous")
