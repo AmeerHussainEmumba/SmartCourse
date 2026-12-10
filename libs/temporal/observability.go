@@ -1,14 +1,17 @@
 package temporal
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"go.opentelemetry.io/otel/propagation"
 	temporalotel "go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -87,10 +90,18 @@ type workflowCounter struct {
 	m *telemetry.Metrics
 }
 
+// isRejection reports whether err ended the workflow by rejecting the request
+// (eventflow.Fail: a non-retryable 4xx such as "course full"). That is the system
+// answering correctly, so it is counted apart from failures.
+func isRejection(err error) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.Type() == eventflow.AppErrorType
+}
+
 // ExecuteWorkflow counts a workflow when it first runs on this worker (not
 // when history is replayed, which happens after a cache eviction or a restart
 // and would double count) and counts its outcome once, on the live
-// completion. A cancelled or terminated-by-error run counts as failed; a
+// completion. A rejected request counts as rejected, not failed. A cancelled or terminated-by-error run counts as failed; a
 // workflow that continues as new counts as failed too (the publish workflow
 // never does).
 func (w *workflowCounter) ExecuteWorkflow(ctx workflow.Context, in *interceptor.ExecuteWorkflowInput) (any, error) {
@@ -99,10 +110,13 @@ func (w *workflowCounter) ExecuteWorkflow(ctx workflow.Context, in *interceptor.
 	}
 	out, err := w.Next.ExecuteWorkflow(ctx, in)
 	if !workflow.IsReplaying(ctx) {
-		if err != nil {
-			w.m.WorkflowFailedTotal.Inc()
-		} else {
+		switch {
+		case err == nil:
 			w.m.WorkflowCompletedTotal.Inc()
+		case isRejection(err):
+			w.m.WorkflowRejectedTotal.Inc()
+		default:
+			w.m.WorkflowFailedTotal.Inc()
 		}
 	}
 	return out, err

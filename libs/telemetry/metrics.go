@@ -24,6 +24,7 @@ const (
 	MetricWorkflowStartedTotal   = "workflow_started_total"
 	MetricWorkflowCompletedTotal = "workflow_completed_total"
 	MetricWorkflowFailedTotal    = "workflow_failed_total"
+	MetricWorkflowRejectedTotal  = "workflow_rejected_total"
 	MetricDBConnectionsInUse     = "db_connections_in_use"
 	MetricDBConnectionsMax       = "db_connections_max"
 	MetricEventProcessedTotal    = "event_processed_total"
@@ -75,6 +76,10 @@ type Metrics struct {
 	WorkflowStartedTotal   prometheus.Counter
 	WorkflowCompletedTotal prometheus.Counter
 	WorkflowFailedTotal    prometheus.Counter
+	// WorkflowRejectedTotal counts workflows that ended by rejecting the request
+	// (a 4xx the caller answered as such: "course full", "already enrolled"). The
+	// system worked; these are not failures.
+	WorkflowRejectedTotal  prometheus.Counter
 	EventProcessedTotal    *prometheus.CounterVec // consumer, outcome
 	DeadLetterHeld         *prometheus.GaugeVec   // consumer
 	EventPublishTotal      *prometheus.CounterVec // event_type, outcome
@@ -147,7 +152,12 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 	add(err)
 	m.WorkflowFailedTotal, err = registerOrGet(reg, prometheus.NewCounter(prometheus.CounterOpts{
 		Name: MetricWorkflowFailedTotal,
-		Help: "Workflows that ended in failure.",
+		Help: "Workflows that ended in failure (a rejected request is not one: see workflow_rejected_total).",
+	}))
+	add(err)
+	m.WorkflowRejectedTotal, err = registerOrGet(reg, prometheus.NewCounter(prometheus.CounterOpts{
+		Name: MetricWorkflowRejectedTotal,
+		Help: "Workflows that ended by rejecting the request (a 4xx such as course full or already enrolled).",
 	}))
 	add(err)
 	m.EventProcessedTotal, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{

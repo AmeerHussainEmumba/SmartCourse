@@ -8,7 +8,6 @@ require (
 )
 
 require (
-	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
@@ -82,6 +81,7 @@ require (
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/prometheus/client_golang v1.24.1

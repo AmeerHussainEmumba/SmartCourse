@@ -17,15 +17,25 @@ import (
 // tests substitute a runner that runs the database step in process.
 type Runner interface {
 	// Run starts workflowName with in under workflowID and returns its result.
-	// Starting a workflow that is already running under the same id attaches to it,
-	// so a retried request gets the answer of the first. The error is already a
-	// handler-ready error (see Decode).
+	// A workflow already running under the same id is attached to, and so is a
+	// run of that id that has already finished: a retried request (the same
+	// Idempotency-Key) gets the answer of the first, success or rejection, and
+	// never runs the change twice. The error is already a handler-ready error
+	// (see Decode).
 	Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error)
 }
 
 // StartTimeout bounds starting a workflow, so a request fails fast (503) when
 // Temporal cannot be reached.
 const StartTimeout = 5 * time.Second
+
+// DefaultResultTimeout is how long Run waits for the answer of a workflow it
+// started or attached to. It is below the API's HTTP write timeout (30 s by
+// default, HTTP_WRITE_TIMEOUT), so the caller gets a 503 from us and not a
+// connection the server cut. A workflow that has not answered by then (no worker
+// is polling, or it is overloaded) keeps running: only the wait ends, and the
+// client retries with the same Idempotency-Key to collect the answer.
+const DefaultResultTimeout = 20 * time.Second
 
 // TemporalRunner runs flows on a Temporal client and task queue.
 type TemporalRunner struct {
@@ -34,13 +44,34 @@ type TemporalRunner struct {
 	// Actor (optional) names the authenticated user behind the request in ctx. The
 	// flow's events carry it as actor_id (see ActorPropagator).
 	Actor func(ctx context.Context) (uuid.UUID, bool)
+	// ResultTimeout (optional) bounds the wait for the workflow's answer; zero
+	// means DefaultResultTimeout. Ending the wait never cancels the workflow.
+	ResultTimeout time.Duration
+}
+
+func (r TemporalRunner) resultTimeout() time.Duration {
+	if r.ResultTimeout > 0 {
+		return r.ResultTimeout
+	}
+	return DefaultResultTimeout
 }
 
 // Run implements Runner.
+//
+// The workflow id names the request. Starting uses WORKFLOW_ID_REUSE_POLICY
+// REJECT_DUPLICATE with the USE_EXISTING conflict policy: an id that is running
+// returns that run, and an id that has finished is refused as already started, in
+// which case Run reads the result of its latest run (the original success, or the
+// original rejection) instead of starting a second run that would redo the change
+// and answer differently ("already enrolled" for the request that just enrolled).
+// A request without an Idempotency-Key has a fresh id and is unaffected. How long
+// a finished id replays is the Temporal namespace's retention; the HTTP
+// idempotency table (libs/idempotency) is the other layer and only stores 2xx.
 func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error) {
 	// Starting is bounded on its own: with Temporal unreachable the client would
 	// otherwise retry for as long as the request lives. The wait for the result
-	// is bounded by the caller's context only.
+	// has its own bound too (ResultTimeout), so a dead worker is a 503, not a
+	// hang until the client gives up.
 	if r.Actor != nil {
 		if id, ok := r.Actor(ctx); ok {
 			ctx = WithActor(ctx, id)
@@ -52,12 +83,19 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 		ID:                       workflowID,
 		TaskQueue:                r.Queue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
 	}, workflowName, in)
 	if err != nil {
-		return nil, Decode(fmt.Errorf("start %s: %w", workflowName, err))
+		var already *serviceerror.WorkflowExecutionAlreadyStarted
+		if !errors.As(err, &already) {
+			return nil, Decode(fmt.Errorf("start %s: %w", workflowName, err))
+		}
+		run = r.Client.GetWorkflow(ctx, workflowID, "") // the latest run of this id
 	}
+	rctx, rcancel := context.WithTimeout(ctx, r.resultTimeout())
+	defer rcancel()
 	var out json.RawMessage
-	if err := run.Get(ctx, &out); err != nil {
+	if err := run.Get(rctx, &out); err != nil {
 		return nil, Decode(err)
 	}
 	return out, nil
