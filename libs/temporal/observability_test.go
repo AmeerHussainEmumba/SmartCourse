@@ -5,15 +5,19 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -123,5 +127,56 @@ func TestTracing_WorkflowRunProducesSpans(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(names, ","), "RunWorkflow") {
 		t.Errorf("no RunWorkflow span among %v", names)
+	}
+}
+
+// rejectingWorkflow ends the way every request-driven flow does when its database
+// step refuses the request: an activity returns eventflow.Fail of a 4xx, which
+// reaches the workflow as an ActivityError around a RequestRejected error.
+func rejectingWorkflow(ctx workflow.Context) error {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: time.Second})
+	return workflow.ExecuteActivity(ctx, "reject").Get(ctx, nil)
+}
+
+func rejectActivity(context.Context) error {
+	return eventflow.Fail(apperrors.New(409, "already_enrolled", "already enrolled"))
+}
+
+// A rejected request is the system working: it must not feed workflow_failed_total
+// (and so the WorkflowFailures alert), but it is counted on its own series.
+func TestWorkflowMetrics_RejectedRequestIsNotAFailure(t *testing.T) {
+	m := newMetrics(t)
+	opts := workerOpts(t, Observability{Metrics: m})
+
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	env.SetWorkerOptions(opts)
+	env.RegisterActivityWithOptions(rejectActivity, activity.RegisterOptions{Name: "reject"})
+	env.ExecuteWorkflow(rejectingWorkflow)
+	err := env.GetWorkflowError()
+	if err == nil {
+		t.Fatal("the workflow did not end in an error")
+	}
+	var ae *apperrors.AppError
+	if !errors.As(eventflow.Decode(err), &ae) || ae.HTTPStatus != 409 || ae.Code != "already_enrolled" {
+		t.Fatalf("Decode(%v) = %v, want the 409 already_enrolled rejection back", err, eventflow.Decode(err))
+	}
+
+	// A real failure alongside it still counts as one.
+	if err := runWorkflow(t, failingWorkflow, opts); err == nil {
+		t.Fatal("failing workflow returned no error")
+	}
+
+	for name, c := range map[string]struct {
+		got, want float64
+	}{
+		"started":   {testutil.ToFloat64(m.WorkflowStartedTotal), 2},
+		"completed": {testutil.ToFloat64(m.WorkflowCompletedTotal), 0},
+		"failed":    {testutil.ToFloat64(m.WorkflowFailedTotal), 1},
+		"rejected":  {testutil.ToFloat64(m.WorkflowRejectedTotal), 1},
+	} {
+		if c.got != c.want {
+			t.Errorf("workflow_%s_total = %v, want %v", name, c.got, c.want)
+		}
 	}
 }

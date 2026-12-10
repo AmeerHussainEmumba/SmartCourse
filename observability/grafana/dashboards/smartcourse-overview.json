@@ -419,6 +419,15 @@
           },
           "expr": "sum by (service) (rate(workflow_failed_total[5m]))",
           "legendFormat": "failed {{service}}"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service) (rate(workflow_rejected_total[5m]))",
+          "legendFormat": "rejected {{service}}"
         }
       ]
     },

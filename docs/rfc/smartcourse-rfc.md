@@ -1498,7 +1498,7 @@ Prometheus, scraped from `/metrics` on every binary's internal listener (`METRIC
 | `asynq_queue_depth{queue}`, `asynq_retry_count{queue}` | Provider trouble surfaces here first |
 | `dead_letter_total{consumer}` | Alert on rate of change, not existence |
 | `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | Non-zero held records mean a partition is stalled because the dead-letter store refused a record (§6.9) |
-| `workflow_started_total`, `workflow_completed_total`, `workflow_failed_total` | Workflow health, fed by the Temporal workers (`course-worker`, `identity-worker`) |
+| `workflow_started_total`, `workflow_completed_total`, `workflow_rejected_total`, `workflow_failed_total` | Workflow health, fed by the Temporal workers (`course-worker`, `identity-worker`); a request the flow rejected (a 4xx) is `rejected`, only real failures are `failed` |
 | `db_connections_in_use`, `db_connections_max` | Pool exhaustion precedes most cascading failures |
 
 The ten alert rules are `DeadLetterRateHigh`, `DeadLetterRecordHeld`, `EventPublishRetrying` (retries for 10 minutes), `EventPublishFailed` (a permanent failure that could not be parked), `KafkaConsumerLagGrowing`, `AsynqRetryGrowth`, `WorkflowFailures`, `High5xxRatio`, `DBConnectionPoolNearlyExhausted` and `ScrapeTargetDown` (`observability/README.md` still says nine; it predates `DeadLetterRecordHeld`). **Not verified:** any alert firing (none was triggered), panels rendered in a browser, behaviour under load, and a real MongoDB outage against a live Prometheus (only unit tests and the end-to-end scenarios cover the held-record path). `dead_letter_total` has no series until an event is parked.

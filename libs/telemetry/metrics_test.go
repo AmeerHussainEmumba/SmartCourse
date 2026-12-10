@@ -93,7 +93,7 @@ func TestMetricCatalogue(t *testing.T) {
 		"http_requests_total", "http_request_duration_seconds", "event_publish_total",
 		"kafka_consumer_lag", "asynq_queue_depth",
 		"asynq_retry_count", "dead_letter_total", "workflow_started_total",
-		"workflow_completed_total", "workflow_failed_total", "db_connections_in_use",
+		"workflow_completed_total", "workflow_failed_total", "workflow_rejected_total", "db_connections_in_use",
 		"db_connections_max", "event_processed_total",
 		"dead_letter_held_records", "dead_letter_park_failures_total",
 	}

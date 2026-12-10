@@ -102,6 +102,14 @@
       "services": ["identity", "course", "analytics"],
       "note": "mirrors converge under concurrent enroll and withdraw"
     },
+    "TestE2E_F7_DeadWorkerIs503NotAHangAndTheRetryGetsTheOriginalAnswer": {
+      "services": ["identity", "course"],
+      "note": "a dead worker answers 503 within the result bound, and the same key then returns the original enrollment"
+    },
+    "TestE2E_F8_RejectedRequestIsNotAWorkflowFailure": {
+      "services": ["identity", "course"],
+      "note": "a rejected request counts as workflow_rejected_total, not workflow_failed_total"
+    },
     "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
       "services": ["identity", "course"],
       "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"
