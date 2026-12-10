@@ -7,9 +7,11 @@
 // (the retry happens, with the same arguments, and the publish finishes) is
 // services/course/publishflow/faults_test.go. This is the data-side half: the
 // real activities run a second time over their own committed effect and
-// change nothing. It restores a scenario of the retired in-service workflow's
-// tests, on the split topology: no Temporal here, the activities are called
-// directly the way a retry calls them.
+// change nothing, and the activities that return an event return the SAME event
+// (same id, same ordering number) both times, because eventflow.Run stores the
+// first result under the activity's identity. No Temporal here: the activities are
+// called directly the way a retry calls them, with a fixed Flow standing for the
+// activity's identity.
 package activities_test
 
 import (
@@ -19,11 +21,18 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
+
+// fixedFlow is the identity of one activity run: every call with it is a retry of
+// the same run.
+func fixedFlow(id string) func(context.Context) eventflow.Flow {
+	return func(context.Context) eventflow.Flow { return eventflow.Flow{Key: id, WorkflowID: id} }
+}
 
 func count(t *testing.T, db *gorm.DB, query string, args ...any) int {
 	t.Helper()
@@ -41,7 +50,7 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := activities.NewActivities(svc).WithFlow(fixedFlow("publish-wf"))
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-lost-ack")
 	ctx := context.Background()
 	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
@@ -62,15 +71,18 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 	twice(publishflow.ActivityBuildOutline, func() (err error) { outline, err = acts.BuildOutline(ctx, courseID, versionID); return })
 	twice(publishflow.ActivityIndexSearch, func() error { return acts.IndexSearch(ctx, *outline) })
 	twice(publishflow.ActivityWarmCache, func() error { return acts.WarmCache(ctx, *outline) })
+	var events []*eventflow.EventInput
 	twice(publishflow.ActivityPromoteAndPublish, func() error {
-		return acts.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
+		ev, err := acts.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
+		events = append(events, ev)
+		return err
 	})
 
 	if n := count(t, env.DB, `SELECT count(*) FROM course_search_index WHERE course_id = ?`, courseID); n != 1 {
 		t.Errorf("%d search rows after repeated runs, want 1", n)
 	}
-	if n := count(t, env.DB, `SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID); n != 1 {
-		t.Errorf("%d course_published events after repeated runs, want 1", n)
+	if len(events) != 2 || events[0] == nil || events[1] == nil || events[0].EventID != events[1].EventID || events[0].Seq != events[1].Seq {
+		t.Errorf("the repeated promote returned %+v, want the same course_published event twice", events)
 	}
 	if n := count(t, env.DB, `SELECT count(*) FROM course_versions WHERE id = ? AND state = 'ready'`, versionID); n != 1 {
 		t.Errorf("version not ready after repeated runs")
@@ -88,7 +100,7 @@ func TestActivities_LostAck_MarkPublishFailedRepeatedWritesOneEvent(t *testing.T
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := activities.NewActivities(svc).WithFlow(fixedFlow("publish-wf"))
 	ctx := context.Background()
 	instr := seedInstructor(t, env)
 	cResp, vResp, err := svc.CreateCourse(ctx, instr, course.CreateCourseRequest{Title: "Lost Ack Fail", Slug: "acts-lost-ack-fail", Description: "d"})
@@ -97,13 +109,20 @@ func TestActivities_LostAck_MarkPublishFailedRepeatedWritesOneEvent(t *testing.T
 	}
 	courseID, versionID := uuid.MustParse(cResp.ID), uuid.MustParse(vResp.ID)
 
+	var first *eventflow.EventInput
 	for attempt := 1; attempt <= 3; attempt++ {
-		if err := acts.MarkPublishFailed(ctx, versionID, "asset_invalid: asset not found", publishflow.ActivityVerifyAssets); err != nil {
+		ev, err := acts.MarkPublishFailed(ctx, versionID, "asset_invalid: asset not found", publishflow.ActivityVerifyAssets)
+		if err != nil {
 			t.Fatalf("MarkPublishFailed attempt %d: %v", attempt, err)
 		}
-	}
-	if n := count(t, env.DB, `SELECT count(*) FROM outbox WHERE event_type = 'course.publish_failed' AND aggregate_id = ?`, courseID); n != 1 {
-		t.Errorf("%d publish_failed events after 3 identical calls, want 1", n)
+		if ev == nil || ev.EventType != "course.publish_failed" || ev.AggregateID != courseID {
+			t.Fatalf("attempt %d returned %+v, want course.publish_failed for the course", attempt, ev)
+		}
+		if first == nil {
+			first = ev
+		} else if ev.EventID != first.EventID || ev.Seq != first.Seq {
+			t.Errorf("attempt %d returned event %s seq %d, want the first attempt's %s seq %d", attempt, ev.EventID, ev.Seq, first.EventID, first.Seq)
+		}
 	}
 	var state, reason string
 	if err := env.DB.Raw(`SELECT state::text, publish_error FROM course_versions WHERE id = ?`, versionID).Row().Scan(&state, &reason); err != nil {

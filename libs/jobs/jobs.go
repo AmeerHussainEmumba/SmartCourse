@@ -6,7 +6,7 @@
 // twice or from two replicas at once, so Asynq's at-least-once delivery costs
 // nothing.
 //
-// Housekeeping every service worker needs (pruning its own outbox, its own
+// Housekeeping every service worker needs (pruning its own flow results, its own
 // idempotency keys and its own processed_events) lives here. Reconciliations
 // that belong to one service (stale publishes, enrollment counters, analytics)
 // are built by that service from Job and Runner.
@@ -24,14 +24,13 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 )
 
 // Task types, also the scheduler entry names: the same string on every replica.
 // Services add their own beside these.
 const (
 	TypeIdempotencyPrune = "maintenance:idempotency-prune"
-	TypeOutboxPrune      = "maintenance:outbox-prune"
+	TypeFlowResultsPrune = "maintenance:flow-results-prune"
 	TypeProcessedPrune   = "maintenance:processed-events-prune"
 )
 
@@ -140,16 +139,19 @@ func PruneIdempotencyKeys(db *gorm.DB, spec string) Job {
 	}}
 }
 
-// PruneOutbox deletes the service's published outbox rows older than
-// retention. Unpublished rows are never touched (outbox.Prune).
-func PruneOutbox(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
+// PruneFlowResults deletes the service's flow_results rows older than retention.
+// A row is only needed while Temporal can still retry the activity that wrote
+// it, so retention must comfortably exceed the namespace's workflow retention
+// (the table is written by libs/eventflow; this package does not import it so
+// the analytics and notification workers do not link the Temporal SDK).
+func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
 	if retention <= 0 {
-		return Job{}, errors.New("jobs: outbox retention must be positive")
+		return Job{}, errors.New("jobs: flow_results retention must be positive")
 	}
-	return Job{Name: TypeOutboxPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := outbox.Prune(ctx, db, retention)
+	return Job{Name: TypeFlowResultsPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
+		n, err := pruneFlowResults(ctx, db, retention)
 		if err == nil && n > 0 {
-			slog.Info("published outbox rows pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
+			slog.Info("flow_results pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
 		}
 		return err
 	}}, nil
@@ -170,4 +172,35 @@ func PruneProcessedEvents(db *gorm.DB, retention time.Duration, spec string) (Jo
 		}
 		return err
 	}}, nil
+}
+
+// flowPruneBatch bounds one DELETE, like the other maintenance prunes.
+const flowPruneBatch = 1000
+
+// pruneFlowResults deletes flow_results rows older than olderThan and returns how
+// many it removed. A row is only needed while Temporal can still retry the
+// activity that wrote it, so olderThan must comfortably exceed the namespace's
+// workflow retention. olderThan must be positive.
+func pruneFlowResults(ctx context.Context, db *gorm.DB, olderThan time.Duration) (int64, error) {
+	if olderThan <= 0 {
+		return 0, errors.New("eventflow: PruneFlowResults retention must be positive")
+	}
+	cutoff := time.Now().UTC().Add(-olderThan)
+	var total int64
+	for {
+		res := db.WithContext(ctx).Exec(`
+			DELETE FROM flow_results WHERE key IN (
+				SELECT key FROM flow_results WHERE created_at < ? ORDER BY created_at LIMIT ?
+			)`, cutoff, flowPruneBatch)
+		if res.Error != nil {
+			return total, fmt.Errorf("prune flow_results: %w", res.Error)
+		}
+		total += res.RowsAffected
+		if res.RowsAffected < flowPruneBatch {
+			return total, nil
+		}
+		if err := ctx.Err(); err != nil {
+			return total, err
+		}
+	}
 }

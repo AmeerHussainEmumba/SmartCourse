@@ -38,14 +38,18 @@ func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	s.Kill(harness.CourseWorker) // downtime: course events pile up in the outbox (course-worker relays it and runs the mirror and the issuer)
+	// course-worker is down while the student registers (a registration is an
+	// identity flow, which identity-worker runs), so the mirror consumer has the
+	// student's event waiting for it when course-worker returns. Flows of the
+	// course service (enroll, complete) need course-worker too, so it starts again
+	// before the student acts; the mirror's insert is held back instead.
+	s.Kill(harness.CourseWorker)
 	student := s.NewStudent(t)
-	enrollment := s.Enroll(t, student, course)
-	s.CompleteAll(t, student, enrollment)
-
 	// The mirror's insert for this student will wait on this uncommitted row.
 	lock := s.HoldRowLock(t, `INSERT INTO course.instructor_mirror (user_id, full_name, last_event_id) VALUES (?, 'held', 0) RETURNING 1`, student.ID)
 	s.Start(t, harness.CourseWorker)
+	enrollment := s.Enroll(t, student, course)
+	s.CompleteAll(t, student, enrollment)
 	time.Sleep(90 * time.Second)
 	lock.Release() // the mirror catches up now
 

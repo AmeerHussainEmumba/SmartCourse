@@ -39,11 +39,12 @@ type JobsConfig struct {
 	RepairDerivedInterval      time.Duration // JOBS_REPAIR_DERIVED_INTERVAL, default 15m
 	EnrollmentCountInterval    time.Duration // JOBS_ENROLLMENT_COUNT_INTERVAL, default 1h
 	IdempotencyPruneInterval   time.Duration // JOBS_IDEMPOTENCY_PRUNE_INTERVAL, default 1h
-	OutboxPruneInterval        time.Duration // JOBS_OUTBOX_PRUNE_INTERVAL, default 1h
+	PruneInterval              time.Duration // JOBS_PRUNE_INTERVAL, default 1h
 
-	// OutboxRetention is how long a published outbox row is kept before the
-	// prune job may delete it (OUTBOX_RETENTION, default 168h = 7 days).
-	OutboxRetention time.Duration
+	// FlowResultsRetention is how long a workflow step's stored result is kept
+	// before the prune job may delete it (FLOW_RESULTS_RETENTION, default 168h =
+	// 7 days); it must exceed Temporal's workflow retention.
+	FlowResultsRetention time.Duration
 
 	// ProcessedEventsRetention is how long a consumer's processed_events row
 	// (the idempotency ledger) is kept before the prune job may delete it
@@ -62,8 +63,8 @@ const (
 	// DefaultProcessedEventsRetention is PROCESSED_EVENTS_RETENTION's default.
 	DefaultProcessedEventsRetention = 14 * 24 * time.Hour
 
-	minOutboxRetention = time.Hour
-	maxOutboxRetention = 365 * 24 * time.Hour
+	minFlowResultsRetention = time.Hour
+	maxFlowResultsRetention = 365 * 24 * time.Hour
 )
 
 // CronSpec renders interval as the cron expression the asynqx scheduler
@@ -145,8 +146,8 @@ func loadAsynq(
 		RepairDerivedInterval:      optDuration("JOBS_REPAIR_DERIVED_INTERVAL", 15*time.Minute),
 		EnrollmentCountInterval:    optDuration("JOBS_ENROLLMENT_COUNT_INTERVAL", time.Hour),
 		IdempotencyPruneInterval:   optDuration("JOBS_IDEMPOTENCY_PRUNE_INTERVAL", time.Hour),
-		OutboxPruneInterval:        optDuration("JOBS_OUTBOX_PRUNE_INTERVAL", time.Hour),
-		OutboxRetention:            optDuration("OUTBOX_RETENTION", 7*24*time.Hour),
+		PruneInterval:              optDuration("JOBS_PRUNE_INTERVAL", time.Hour),
+		FlowResultsRetention:       optDuration("FLOW_RESULTS_RETENTION", 7*24*time.Hour),
 		ProcessedEventsRetention:   optDuration("PROCESSED_EVENTS_RETENTION", DefaultProcessedEventsRetention),
 	}
 	for key, d := range map[string]time.Duration{
@@ -155,14 +156,14 @@ func loadAsynq(
 		"JOBS_REPAIR_DERIVED_INTERVAL":      j.RepairDerivedInterval,
 		"JOBS_ENROLLMENT_COUNT_INTERVAL":    j.EnrollmentCountInterval,
 		"JOBS_IDEMPOTENCY_PRUNE_INTERVAL":   j.IdempotencyPruneInterval,
-		"JOBS_OUTBOX_PRUNE_INTERVAL":        j.OutboxPruneInterval,
+		"JOBS_PRUNE_INTERVAL":               j.PruneInterval,
 	} {
 		if _, err := CronSpec(d); err != nil {
 			bad("%s: %v", key, err)
 		}
 	}
-	if j.OutboxRetention < minOutboxRetention || j.OutboxRetention > maxOutboxRetention {
-		bad("OUTBOX_RETENTION must be between %v and %v", minOutboxRetention, maxOutboxRetention)
+	if j.FlowResultsRetention < minFlowResultsRetention || j.FlowResultsRetention > maxFlowResultsRetention {
+		bad("FLOW_RESULTS_RETENTION must be between %v and %v", minFlowResultsRetention, maxFlowResultsRetention)
 	}
 	if j.ProcessedEventsRetention <= 0 {
 		bad("PROCESSED_EVENTS_RETENTION must be a positive duration such as 336h")

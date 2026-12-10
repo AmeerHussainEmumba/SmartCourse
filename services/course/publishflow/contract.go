@@ -8,17 +8,30 @@
 // workflow history, so changing one breaks workflows already running.
 package publishflow
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // WorkflowName is the registered Temporal workflow type of the publish workflow.
 // The starter passes it to client.ExecuteWorkflow and the orchestrating worker
 // registers the workflow function under it.
 const WorkflowName = "PublishCourseWorkflow"
 
+// ReleaseStaleWorkflowName is the registered type of the workflow the
+// stale-publish reconciler starts to release one stale claim and publish the
+// resulting course.publish_failed. ActivityReleaseStalePublish is its one
+// database step.
+const (
+	ReleaseStaleWorkflowName    = "ReleaseStalePublishWorkflow"
+	ActivityReleaseStalePublish = "ReleaseStalePublish"
+)
+
 // TaskQueue is the one task queue of the publish flow: the workflow and every
-// activity run on it, served by course-worker. TEMPORAL_TASK_QUEUE (libs/config)
+// activity run on it, served by course-worker. TEMPORAL_COURSE_TASK_QUEUE (libs/config)
 // overrides it per deployment.
-const TaskQueue = "course-publish"
+const TaskQueue = "course-flows"
 
 // The activity names, as registered by the activity worker and as the workflow
 // calls them. They equal the method names of the activity implementation, so a
@@ -58,6 +71,20 @@ type PublishWorkflowInput struct {
 	OldVersionID *uuid.UUID
 	Title        string
 }
+
+// ReleaseStaleInput is the stale claim ReleaseStalePublishWorkflow releases: the
+// version, and the workflow id and claim time the reconciler read, which guard the
+// release against a claim that changed since.
+type ReleaseStaleInput struct {
+	VersionID  uuid.UUID
+	WorkflowID string
+	StartedAt  *time.Time
+	Reason     string
+}
+
+// ReleaseStaleResult says whether the release changed the version. False means
+// the guard failed (the publish finished, failed or was claimed again meanwhile).
+type ReleaseStaleResult struct{ Released bool }
 
 // PublishOutline is BuildOutline's result and IndexSearch/WarmCache's input (RFC
 // §7.4): everything about a draft needed to index it for search and warm its

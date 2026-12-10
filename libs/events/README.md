@@ -2,11 +2,11 @@
 
 Event contracts (ADR-0030, RFC §6.4, §6.5, §6.8): the `.proto` files, the generated Go code (committed), the envelope, a codec for the Confluent Schema Registry wire format, a small registry client, and the bootstrap command that registers every subject. Pure Go (`CGO_ENABLED=0` builds); the only dependency is `google.golang.org/protobuf`. It imports no service and no Kafka client.
 
-**Used by** `libs/eventbus` (encoding, decoding, schema ids) and the audit service (`services/audit/archive`, `replay`; binaries `audit-worker` and `audit-api`); `test/e2e` uses it in tests. Each producing service writes its payloads through `libs/outbox` and the relay encodes them with this module via `libs/eventbus`.
+**Used by** `libs/eventbus` (encoding, decoding, schema ids) and the audit service (`services/audit/archive`, `replay`; binaries `audit-worker` and `audit-api`); `test/e2e` uses it in tests. Each producing service describes its events in the workflow step that changes its data (`libs/eventflow`), and the publish activity encodes them with this module via `libs/eventbus`.
 
 ## What is defined
 
-The eleven events the services write to the outbox today. Each payload's fields were derived from the `outbox.Write` call sites, not from the RFC's wider list. RFC §6.5 names 13 events; three of them (`CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested`) are not written by any service and have no consumer in the RFC's own consumer table, so they get a message when a service starts writing them. `identity.user_profile_updated` is in this catalogue but not in the RFC's §6.5 list.
+The eleven events the services publish today (from workflow steps, `eventflow.Flow.Event` call sites). Each payload's fields were derived from the call sites that wrote them (formerly `outbox.Write`), not from the RFC's wider list. RFC §6.5 names 13 events; three of them (`CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested`) are not written by any service and have no consumer in the RFC's own consumer table, so they get a message when a service starts writing them. `identity.user_profile_updated` is in this catalogue but not in the RFC's §6.5 list.
 
 | event_type | In RFC §6.5 | Topic (key) | Payload message | Emitted in |
 |---|---|---|---|---|
@@ -22,7 +22,7 @@ The eleven events the services write to the outbox today. Each payload's fields 
 | `progress.course_completed` | yes | `progress.events` | `progress.v1.CourseCompleted` | same |
 | `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `services/course/certificate/service.go` |
 
-The topic follows the event type's prefix, not the outbox `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). `events.Types()` is the machine-readable form of this table.
+The topic follows the event type's prefix, not the event's `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). `events.Types()` is the machine-readable form of this table.
 
 ## Layout
 
@@ -32,7 +32,7 @@ The topic follows the event type's prefix, not the outbox `aggregate_type` (whic
 - `catalog.go`, `envelope.go` - `Types()`, `Subjects()`, `NewEnvelope`, `OpenPayload`.
 - `registry/` - REST client: `Register`, `SetCompatibility`, `Compatibility`, `IsCompatible`, `SchemaByID`, `LatestVersion`.
 - `cmd/register-schemas/` - idempotent bootstrap.
-- `eventstest/` - the producer payload-contract check for tests (`Check`, `RequireConforms`): a producing service's test hands it the JSON it wrote to the outbox and the event type, and it fails if the keys are not exactly the proto field names or protojson rejects the values. Imports `testing`; production code must not use it. Used by the producer tests in `services/identity` and `services/course` (a `_test` import is not linked into a binary, so the link budgets do not change).
+- `eventstest/` - the producer payload-contract check for tests (`Check`, `RequireConforms`): a producing service's test hands it the JSON payload of the event it produced and the event type, and it fails if the keys are not exactly the proto field names or protojson rejects the values. Imports `testing`; production code must not use it. Used by the producer tests in `services/identity` and `services/course` (a `_test` import is not linked into a binary, so the link budgets do not change).
 - `testdata/golden/` - the compatibility guard (below).
 
 ## Wire format
@@ -86,7 +86,7 @@ GOWORK=off go test -tags live -run Live -v ./cmd/register-schemas
 
 ## Used by
 
-`libs/eventbus` (ADR-0029) is the one consumer. In Kafka mode the relay's publisher parses the outbox row's JSON payload strictly into the message `Lookup(event_type)` names (unknown fields and wrong types are errors), wraps it with `NewEnvelope` (metadata from the row, `schema_version` from `registry.LatestSchema` of the payload subject), frames it with the id of the `<topic>-value` subject via `Encode`, and produces it keyed by `aggregate_id`. A consumer reverses it with `DecodeInto` and `OpenPayload`, then renders the payload as JSON with the proto field names (the keys the outbox payloads use) so the existing handlers decode it unchanged. Fields left at their zero value are absent from that JSON, timestamps come back in UTC, and `outbox_id` (which the mirror handlers need) travels in a record header because the envelope has no field for it.
+`libs/eventbus` (ADR-0029) is the one consumer. The publisher (`libs/eventbus`, called by the publish activity of `libs/eventflow`) parses the event's JSON payload strictly into the message `Lookup(event_type)` names (unknown fields and wrong types are errors), wraps it with `NewEnvelope` (metadata from the event, `schema_version` from `registry.LatestSchema` of the payload subject), frames it with the id of the `<topic>-value` subject via `Encode`, and produces it keyed by `aggregate_id`. A consumer reverses it with `DecodeInto` and `OpenPayload`, then renders the payload as JSON with the proto field names (the keys the producers' JSON payloads use) so the existing handlers decode it unchanged. Fields left at their zero value are absent from that JSON, timestamps come back in UTC, and `event_seq` (which the mirror handlers need; formerly `outbox_id`) travels in a record header because the envelope has no field for it.
 
-Interop: still **not** verified against a real Confluent client reading these bytes. What was checked is that our own decoder round-trips every event (`libs/eventbus` tests) and, earlier, that the registry accepts the schemas. A Java or Go Confluent deserializer reading what the relay produced remains the open item; do it before relying on the bytes outside this repository. One thing to look at when doing so: the envelope subjects (`<topic>-value`) all share one schema id, and the message index in the frame (`[0]` for `Envelope`) is what selects the message.
+Interop: still **not** verified against a real Confluent client reading these bytes. What was checked is that our own decoder round-trips every event (`libs/eventbus` tests) and, earlier, that the registry accepts the schemas. A Java or Go Confluent deserializer reading what the publisher produced remains the open item; do it before relying on the bytes outside this repository. One thing to look at when doing so: the envelope subjects (`<topic>-value`) all share one schema id, and the message index in the frame (`[0]` for `Envelope`) is what selects the message.
 

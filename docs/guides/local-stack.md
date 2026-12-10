@@ -8,12 +8,12 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 
 | Profile / target | Contains |
 |---|---|
-| `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, swagger-ui, and nine binaries: identity-api, identity-worker, course-api, course-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
-| `workflow` / `make dev-workflow` | `core` + temporal, temporal-ui |
+| `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, temporal, swagger-ui, and nine binaries: identity-api, identity-worker, course-api, course-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
+| `workflow` / `make dev-workflow` | `core` + temporal-ui (Temporal itself is in `core`) |
 | `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger, kafka-ui, pgadmin, redis-commander, mongo-express (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running; Kafka UI is a read-only browser for topics, events and consumer lag on port 8094; pgAdmin, Redis Commander and Mongo Express are local browsers for Postgres, Redis and MongoDB on 8095 to 8097; nothing depends on any of them) |
 | `full` / `make dev-full` | everything |
 
-**Course publishing needs `workflow`.** The publish workflow runs in `course-worker` (ADR-0036), which is in `core` but has no Temporal there: on plain `core`, `POST /courses/{id}/publish` answers 503 because the workflow cannot be started, and `course-worker` reports `degraded` on its `temporal` readiness check. `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
+**Temporal is in `core`.** Every write that produces an event (registration, profile and role changes, enrollment, withdrawal, lesson completion, archive, publish) is a Temporal workflow started by `identity-api` or `course-api` and run by `identity-worker` or `course-worker` (ADR-0037). With Temporal down those routes answer 503 within about 5 seconds and the workers report `degraded` on their `temporal` readiness check. `identity-admin` needs Temporal and `identity-worker` too (it waits up to two minutes for the bootstrap workflow). `workflow` only adds the Temporal UI, at port 8088. Settings: `TEMPORAL_COURSE_TASK_QUEUE` and `TEMPORAL_IDENTITY_TASK_QUEUE` (one queue per service) and `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16); the `x-env-temporal` block of `docker-compose.yml` sets them. `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
 
 `make dev-core UP_FLAGS=--build` rebuilds the images (plain `up -d` only builds the ones that do not exist yet).
 
@@ -22,7 +22,7 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 ```bash
 make stack-up        # postgres + registry, migrate-up (+ roles), register-schemas, every service, then identity-admin
 # or by hand:
-make dev-workflow && make migrate-up && make register-schemas
+make dev-core && make migrate-up && make register-schemas
 docker compose run --rm --no-deps --entrypoint identity-admin \
   -e IDENTITY_ADMIN_EMAIL=admin@smartcourse.local -e IDENTITY_ADMIN_PASSWORD='...' identity-api
 ```

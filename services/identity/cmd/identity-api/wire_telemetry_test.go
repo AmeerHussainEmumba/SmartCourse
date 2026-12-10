@@ -1,8 +1,10 @@
 //go:build integration
 
-// identity-api with telemetry wired the way wire.go does it: a registration
-// writes an outbox row carrying the request's trace, and /metrics exposes the
-// route-template RED series and the outbox and DB gauges.
+// identity-api with telemetry wired the way wire.go does it: a registration runs
+// through the identity workflow (in process here, no Temporal server) and
+// /metrics exposes the route-template RED series and the DB gauges. That the
+// request's trace continues into the workflow and the published event is the
+// end-to-end suite's check (E02), which has a real Temporal.
 package main
 
 import (
@@ -18,13 +20,14 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identitytest"
 )
 
-func TestIdentityAPI_RegisterTracesToOutboxAndExposesMetrics(t *testing.T) {
+func TestIdentityAPI_RegisterRunsTheWorkflowAndExposesMetrics(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 	deps := &infra.Dependencies{DB: db, RDB: env.RDB}
@@ -37,10 +40,14 @@ func TestIdentityAPI_RegisterTracesToOutboxAndExposesMetrics(t *testing.T) {
 		},
 	}
 	exp := tracetest.NewInMemoryExporter()
-	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "identity-api", Outbox: true, OutboxPollInterval: 100 * time.Millisecond, SpanExporter: exp})
+	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "identity-api", SpanExporter: exp})
 	t.Cleanup(func() { obs.Shutdown(context.Background()) })
 
-	r, err := newRouter(cfg, deps, obs)
+	// The workflow steps only need the database; a second service instance on the
+	// same connection runs them.
+	stepSvc := identity.NewService(identity.NewRepository(db), env.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+	flows := identitytest.NewInline(stepSvc)
+	r, err := newRouter(cfg, deps, obs, flows)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,29 +67,17 @@ func TestIdentityAPI_RegisterTracesToOutboxAndExposesMetrics(t *testing.T) {
 		t.Fatalf("register returned %d: %s", rec.Code, rec.Body)
 	}
 
-	var row outbox.Row
-	if err := db.Where("event_type = ?", "identity.user_registered").First(&row).Error; err != nil {
-		t.Fatalf("no outbox row: %v", err)
-	}
-	if row.TraceID == nil || *row.TraceID != traceID || row.SpanID == nil {
-		t.Errorf("outbox trace/span = %v/%v, want trace %s", row.TraceID, row.SpanID, traceID)
+	if evs := flows.Events(); len(evs) != 1 || evs[0].EventType != "identity.user_registered" {
+		t.Fatalf("events = %+v, want one identity.user_registered", evs)
 	}
 
-	var body string
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		m := httptest.NewRecorder()
-		internal.ServeHTTP(m, httptest.NewRequest(http.MethodGet, "/metrics", nil))
-		b, _ := io.ReadAll(m.Body)
-		body = string(b)
-		if strings.Contains(body, "outbox_backlog 1") || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	m := httptest.NewRecorder()
+	internal.ServeHTTP(m, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	b, _ := io.ReadAll(m.Body)
+	body := string(b)
 	for _, want := range []string{
 		`http_requests_total{method="POST",route="/api/v1/auth/register",status="202"} 1`,
-		"http_request_duration_seconds_bucket", "outbox_backlog 1", "outbox_oldest_unpublished_seconds",
+		"http_request_duration_seconds_bucket",
 		"db_connections_in_use", "db_connections_max",
 	} {
 		if !strings.Contains(body, want) {

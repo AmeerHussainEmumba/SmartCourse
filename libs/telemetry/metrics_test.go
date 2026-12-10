@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 func newMetrics(t *testing.T) (*prometheus.Registry, *Metrics) {
@@ -85,11 +86,12 @@ func TestMetricCatalogue(t *testing.T) {
 	m.WorkflowStartedTotal.Inc()
 	m.HeldDelta("c", 1)
 	m.ParkFailed("c")
+	m.EventPublished("x.y", PublishSent)
 
 	got := seriesByFamily(t, reg)
 	want := []string{
-		"http_requests_total", "http_request_duration_seconds", "outbox_backlog",
-		"outbox_oldest_unpublished_seconds", "kafka_consumer_lag", "asynq_queue_depth",
+		"http_requests_total", "http_request_duration_seconds", "event_publish_total",
+		"kafka_consumer_lag", "asynq_queue_depth",
 		"asynq_retry_count", "dead_letter_total", "workflow_started_total",
 		"workflow_completed_total", "workflow_failed_total", "db_connections_in_use",
 		"db_connections_max", "event_processed_total",
@@ -187,7 +189,6 @@ func TestMetricsEndpoint(t *testing.T) {
 	for _, want := range []string{
 		`http_requests_total{method="GET",route="/ping",status="204"} 1`,
 		"http_request_duration_seconds_bucket",
-		"outbox_backlog 0",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/metrics body lacks %q", want)
@@ -241,27 +242,24 @@ func do(h http.Handler, method, path string) {
 	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))
 }
 
-func TestOutboxGauges(t *testing.T) {
-	_, m := newMetrics(t)
-	c := OutboxGauges(m, func(context.Context) (OutboxStats, error) {
-		return OutboxStats{Backlog: 7, OldestUnpublished: 90 * time.Second}, nil
-	})
-	if err := c.Collect(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if v := gaugeValue(t, m.OutboxBacklog); v != 7 {
-		t.Errorf("backlog %v", v)
-	}
-	if v := gaugeValue(t, m.OutboxOldestUnpublish); v != 90 {
-		t.Errorf("oldest %v", v)
-	}
-	// A failing query must leave the last value, not zero it.
-	fail := OutboxGauges(m, func(context.Context) (OutboxStats, error) { return OutboxStats{}, errors.New("db down") })
-	if err := fail.Collect(context.Background()); err == nil {
-		t.Fatal("error swallowed")
-	}
-	if v := gaugeValue(t, m.OutboxBacklog); v != 7 {
-		t.Errorf("failed query changed backlog to %v", v)
+func TestEventPublished_CountsPerEventTypeAndOutcome(t *testing.T) {
+	reg, m := newMetrics(t)
+	m.EventPublished("enrollment.student_enrolled", PublishSent)
+	m.EventPublished("enrollment.student_enrolled", PublishSent)
+	m.EventPublished("enrollment.student_enrolled", PublishRetry)
+	m.EventPublished("course.course_published", PublishParked)
+	m.EventPublished("course.course_published", PublishOutcome("made-up")) // unbounded values collapse to "other"
+
+	body := scrapeText(t, reg)
+	for _, want := range []string{
+		`event_publish_total{event_type="enrollment.student_enrolled",outcome="sent"} 2`,
+		`event_publish_total{event_type="enrollment.student_enrolled",outcome="retry"} 1`,
+		`event_publish_total{event_type="course.course_published",outcome="parked"} 1`,
+		`event_publish_total{event_type="course.course_published",outcome="other"} 1`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("metrics lack %q:\n%s", want, body)
+		}
 	}
 }
 
@@ -291,17 +289,6 @@ func TestVectorGaugesDropVanishedSeries(t *testing.T) {
 	}
 }
 
-func gaugeValue(t *testing.T, g prometheus.Gauge) float64 {
-	t.Helper()
-	reg := prometheus.NewRegistry()
-	reg.MustRegister(g)
-	fams, err := reg.Gather()
-	if err != nil || len(fams) != 1 {
-		t.Fatalf("gather: %v", err)
-	}
-	return fams[0].GetMetric()[0].GetGauge().GetValue()
-}
-
 func TestPollerRunsAndStops(t *testing.T) {
 	var calls atomic.Int32
 	stop := StartPoller(context.Background(), 5*time.Millisecond, GaugeCollectorFunc(func(context.Context) error {
@@ -321,4 +308,12 @@ func TestPollerRunsAndStops(t *testing.T) {
 	if calls.Load() != n {
 		t.Fatal("poller kept running after stop")
 	}
+}
+
+// scrapeText is the text exposition of reg, as Prometheus would scrape it.
+func scrapeText(t *testing.T, reg prometheus.Gatherer) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	return w.Body.String()
 }

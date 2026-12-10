@@ -8,7 +8,8 @@ import (
 	"gorm.io/gorm"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
 var errNotYourEnrollment = apperrors.New(403, "not_your_enrollment", "This enrollment does not belong to you.")
@@ -16,98 +17,119 @@ var errLessonNotFound = apperrors.New(404, "lesson_not_found", "This lesson is n
 var errEnrollmentNotActive = apperrors.New(409, "enrollment_not_active", "This enrollment is not active.")
 
 type Service struct {
-	repo *Repository
+	repo   *Repository
+	runner eventflow.Runner
 }
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
-// MarkComplete is RFC §8.3's transaction: mark the lesson complete
-// (idempotent no-op if already done), then check whether every lesson in
-// the CURRENT published version is now complete — evaluated in the same
-// transaction so completion status can never be read mid-update.
+// WithRunner sets how MarkComplete starts its workflow (eventflow.TemporalRunner
+// in the binaries). Returns s for chaining.
+func (s *Service) WithRunner(r eventflow.Runner) *Service {
+	s.runner = r
+	return s
+}
+
+// MarkComplete marks a lesson complete by running CompleteLessonWorkflow and
+// waiting for its database step. The answer is nil (also for a repeat) or the
+// rejection the transaction always returned; the events are published by the
+// workflow afterwards.
 func (s *Service) MarkComplete(ctx context.Context, studentID, enrollmentID, lessonKey uuid.UUID) error {
-	return s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	_, err := s.runner.Run(ctx, courseflow.CompleteLessonWorkflowName,
+		courseflow.CompleteLessonWorkflowID(enrollmentID, lessonKey, uuid.NewString()),
+		courseflow.CompleteLessonInput{StudentID: studentID, EnrollmentID: enrollmentID, LessonKey: lessonKey})
+	return err
+}
+
+// completed is what the completion step stores: the events its transaction
+// produced (none for an idempotent repeat; lesson_completed; and course_completed
+// when this was the last lesson).
+type completed struct{ Events []eventflow.EventInput }
+
+// DoMarkComplete is the database step of CompleteLessonWorkflow, RFC §8.3's
+// transaction: mark the lesson complete (idempotent no-op if already done), then
+// check whether every lesson in the CURRENT published version is now complete —
+// evaluated in the same transaction so completion status can never be read
+// mid-update. It returns the events to publish.
+func (s *Service) DoMarkComplete(ctx context.Context, f eventflow.Flow, studentID, enrollmentID, lessonKey uuid.UUID) ([]eventflow.EventInput, error) {
+	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (completed, error) {
+		var res completed
 		// Row lock: serialises concurrent completions of one enrollment so
 		// the last two lessons cannot each miss the other (F-06).
 		e, err := s.repo.getEnrollmentForUpdate(ctx, tx, enrollmentID)
 		if err != nil {
-			return apperrors.ErrNotFound
+			return res, apperrors.ErrNotFound
 		}
 		if e.StudentID != studentID {
-			return errNotYourEnrollment
+			return res, errNotYourEnrollment
 		}
 		if e.Status != "active" {
 			// Idempotent by design (RFC §8.3): a completed enrollment
 			// re-confirming a lesson is a no-op, not an error — but a
 			// withdrawn one can't progress.
 			if e.Status == "completed" {
-				return nil
+				return res, nil
 			}
-			return errEnrollmentNotActive
+			return res, errEnrollmentNotActive
 		}
 		if e.PublishedVersionID == nil {
-			return errEnrollmentNotActive
+			return res, errEnrollmentNotActive
 		}
 
 		inVersion, err := s.repo.lessonInPublishedVersion(ctx, tx, *e.PublishedVersionID, lessonKey)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return res, apperrors.ErrInternal.Wrap(err)
 		}
 		if !inVersion {
-			return errLessonNotFound
+			return res, errLessonNotFound
 		}
 		// Lessons added by a republish have no row yet; create them lazily
 		// so completion is evaluated against the current version (F-07).
 		if err := s.repo.ensureProgressRows(ctx, tx, enrollmentID, *e.PublishedVersionID); err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return res, apperrors.ErrInternal.Wrap(err)
 		}
 
 		lessonDoneAt, lessonChanged, err := s.repo.markLessonComplete(ctx, tx, enrollmentID, lessonKey)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return res, apperrors.ErrInternal.Wrap(err)
 		}
 		if lessonChanged {
 			// Once per lesson completion: an idempotent repeat changed no row
-			// and writes nothing (RFC §8.3).
-			if err := outbox.Write(ctx, tx, outbox.Event{
-				AggregateType: "enrollment",
-				AggregateID:   enrollmentID,
-				EventType:     EventLessonCompleted,
-				SchemaVersion: 1,
-				Payload:       LessonCompletedPayload{EnrollmentID: enrollmentID, StudentID: studentID, LessonKey: lessonKey, CompletedAt: lessonDoneAt},
-			}); err != nil {
-				return apperrors.ErrInternal.Wrap(err)
+			// and has no event (RFC §8.3).
+			ev, err := f.Event(ctx, tx, EventLessonCompleted, "enrollment", enrollmentID,
+				LessonCompletedPayload{EnrollmentID: enrollmentID, StudentID: studentID, LessonKey: lessonKey, CompletedAt: lessonDoneAt}, nil)
+			if err != nil {
+				return res, apperrors.ErrInternal.Wrap(err)
 			}
+			res.Events = append(res.Events, ev)
 		}
 
 		complete, err := s.repo.isFullyComplete(ctx, tx, enrollmentID, *e.PublishedVersionID)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return res, apperrors.ErrInternal.Wrap(err)
 		}
 		if !complete {
-			return nil
+			return res, nil
 		}
 
 		completedAt, changed, err := s.repo.markEnrollmentCompleted(ctx, tx, enrollmentID)
 		if err != nil {
-			return apperrors.ErrInternal.Wrap(err)
+			return res, apperrors.ErrInternal.Wrap(err)
 		}
 		if !changed {
-			return nil // already completed by another call: no second event (F-22)
+			return res, nil // already completed by another call: no second event (F-22)
 		}
-		// CourseCompleted triggers certificate issuance via a Kafka
-		// consumer — M3 scope (no consumer exists yet; see README.md).
-		// The event is still written now, so M3's consumer can pick up
-		// completions that happened before it existed, once outbox
-		// replay/backfill is in place.
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "enrollment",
-			AggregateID:   enrollmentID,
-			EventType:     EventCourseCompleted,
-			SchemaVersion: 1,
-			Payload:       CourseCompletedPayload{EnrollmentID: enrollmentID, StudentID: studentID, CompletedAt: completedAt},
-		})
+		// CourseCompleted triggers certificate issuance: the certificate issuer's
+		// Kafka consumer starts the certificate workflow from it.
+		ev, err := f.Event(ctx, tx, EventCourseCompleted, "enrollment", enrollmentID,
+			CourseCompletedPayload{EnrollmentID: enrollmentID, StudentID: studentID, CompletedAt: completedAt}, nil)
+		if err != nil {
+			return res, apperrors.ErrInternal.Wrap(err)
+		}
+		res.Events = append(res.Events, ev)
+		return res, nil
 	})
+	return out.Events, err
 }
 
 type ProgressItem struct {

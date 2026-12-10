@@ -10,8 +10,8 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -34,7 +34,7 @@ type mongoSink struct {
 	store   atomic.Pointer[mongostore.Store]
 }
 
-var _ relay.DeadLetterSink = (*mongoSink)(nil)
+var _ eventing.DeadLetterSink = (*mongoSink)(nil)
 
 func newMongoSink(cfg config.MongoConfig, m *telemetry.Metrics) *mongoSink {
 	return &mongoSink{cfg: cfg, metrics: m}
@@ -94,7 +94,7 @@ func (m *mongoSink) run(ctx context.Context, logger *slog.Logger) error {
 // (event_id, consumer). A non-nil error means the event was NOT parked. The call
 // is detached from ctx's cancellation (a process shutting down should still
 // record what it was parking) and bounded by parkTimeout.
-func (m *mongoSink) Park(ctx context.Context, d relay.DeadLetter) (err error) {
+func (m *mongoSink) Park(ctx context.Context, d eventing.DeadLetter) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = errors.New("dead letter: panic parking event")
@@ -111,11 +111,11 @@ func (m *mongoSink) Park(ctx context.Context, d relay.DeadLetter) (err error) {
 	in := mongostore.ParkInput{
 		EventID: e.EventID.String(), Consumer: d.Consumer, EventType: e.EventType,
 		AggregateType: e.AggregateType, AggregateID: e.AggregateID.String(),
-		Payload: []byte(e.Payload), OutboxID: e.OutboxID, SchemaVersion: int32(e.SchemaVersion),
+		Payload: []byte(e.Payload), Seq: e.Seq, SchemaVersion: int32(e.SchemaVersion),
 		OccurredAt: e.OccurredAt.UTC(), TraceID: e.TraceID, SpanID: e.SpanID,
 		Attempts: d.Attempts, Err: errMessage(d.Err),
 	}
-	if src, ok := relay.SourceFrom(ctx); ok {
+	if src, ok := eventing.SourceFrom(ctx); ok {
 		in.Topic, in.SchemaID = src.Topic, int32(src.SchemaID) //nolint:gosec // registry ids are small
 	}
 	for _, h := range d.History {

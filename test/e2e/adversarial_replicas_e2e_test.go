@@ -17,12 +17,12 @@ import (
 // replicas of every worker that holds state or a consumer group (identity-,
 // course-, analytics-, notification- and audit-worker: the harness's process
 // and a second one of each on the same Postgres, Kafka, Redis and MongoDB: two
-// relays on one outbox, two members of each consumer group, two Asynq servers,
+// two workflow workers on one queue, two members of each consumer group, two Asynq servers,
 // two schedulers, two notification sweepers), kills each replica set with
 // SIGKILL in turn while enrollments and lesson completions are flowing, and
 // then checks the invariants the ADRs claim:
 //
-//   - no event is lost: the outbox drains, every event id is archived once;
+//   - no event is lost: every publish finishes, every event id is archived once;
 //   - no effect is doubled: analytics counts, one processed_events row per
 //     (consumer, event), exactly one certificate per completed enrollment;
 //   - no half state: no failed_events, no stuck notification deliveries;
@@ -65,10 +65,10 @@ func TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant(t *testin
 		}
 	}
 
-	harness.Eventually(t, 6*time.Minute, "the outbox to drain and every group to catch up", func() error {
-		n, err := s.OutboxUnpublished()
+	harness.Eventually(t, 6*time.Minute, "every publish to finish and every group to catch up", func() error {
+		n, err := s.PublishesPending(t)
 		if err != nil || n != 0 {
-			return harness.Errf("%d unpublished outbox rows (err %v)", n, err)
+			return harness.Errf("%d publish workflows pending (err %v)", n, err)
 		}
 		for _, g := range harness.ConsumerGroups {
 			if lag, err := s.ConsumerLag(g); err != nil || lag != 0 {
@@ -96,7 +96,7 @@ func TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant(t *testin
 	})
 	t.Run("archive has every event once and nothing is parked", func(t *testing.T) {
 		harness.Eventually(t, 2*time.Minute, "archive complete", func() error {
-			rows, err := s.OutboxRows()
+			rows, err := s.EventRows()
 			if err != nil {
 				return err
 			}

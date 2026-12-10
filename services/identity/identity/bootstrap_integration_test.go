@@ -39,16 +39,23 @@ func TestBootstrapAdmin_CreatesAdminLikeRegistrationPlusRoleChange(t *testing.T)
 	}
 
 	var types []string
-	if err := h.env.DB.Raw(`SELECT event_type FROM outbox WHERE aggregate_id = ? ORDER BY id`, res.UserID).Scan(&types).Error; err != nil {
-		t.Fatal(err)
+	var payloads strings.Builder
+	var seqs []int64
+	for _, ev := range flowsOf(h.svc).Events() {
+		if ev.AggregateID == res.UserID {
+			types = append(types, ev.EventType)
+			payloads.Write(ev.Payload)
+			seqs = append(seqs, ev.Seq)
+		}
 	}
 	if len(types) != 2 || types[0] != "identity.user_registered" || types[1] != "identity.user_role_changed" {
-		t.Errorf("outbox events = %v, want registered then role_changed", types)
+		t.Errorf("events = %v, want registered then role_changed", types)
 	}
-	var payloads string
-	h.env.DB.Raw(`SELECT string_agg(payload::text, ' ') FROM outbox WHERE aggregate_id = ?`, res.UserID).Row().Scan(&payloads)
-	if strings.Contains(payloads, bootstrapPassword) || strings.Contains(payloads, "argon2") {
-		t.Error("outbox payload carries the password or its hash")
+	if len(seqs) == 2 && seqs[1] <= seqs[0] {
+		t.Errorf("event sequence numbers %v are not increasing", seqs)
+	}
+	if strings.Contains(payloads.String(), bootstrapPassword) || strings.Contains(payloads.String(), "argon2") {
+		t.Error("event payload carries the password or its hash")
 	}
 
 	if v, err := h.env.RDB.Get(ctx, auth.TokenVersionRedisKey(res.UserID.String())).Int(); err != nil || v != 2 {
@@ -78,11 +85,9 @@ func TestBootstrapAdmin_IsIdempotentAndNeverTouchesAnExistingAccount(t *testing.
 		t.Fatalf("second: %+v, %v", again, err)
 	}
 	var hashAfter string
-	var n int
 	h.env.DB.Raw(`SELECT password_hash FROM users WHERE id = ?`, first.UserID).Row().Scan(&hashAfter)
-	h.env.DB.Raw(`SELECT count(*) FROM outbox`).Row().Scan(&n)
-	if hashAfter != hashBefore || n != 2 {
-		t.Errorf("second run changed state: hash same=%v outbox rows=%d (want 2)", hashAfter == hashBefore, n)
+	if n := len(flowsOf(h.svc).Events()); hashAfter != hashBefore || n != 2 {
+		t.Errorf("second run changed state: hash same=%v events=%d (want 2)", hashAfter == hashBefore, n)
 	}
 
 	// A plain student with that email is not promoted by someone holding the env vars.
@@ -112,9 +117,9 @@ func TestBootstrapAdmin_RejectsWhatRegistrationRejects(t *testing.T) {
 		}
 	}
 	var n int
-	h.env.DB.Raw(`SELECT (SELECT count(*) FROM users) + (SELECT count(*) FROM outbox)`).Row().Scan(&n)
-	if n != 0 {
-		t.Errorf("rejected input left %d rows behind", n)
+	h.env.DB.Raw(`SELECT count(*) FROM users`).Row().Scan(&n)
+	if n+len(flowsOf(h.svc).Events()) != 0 {
+		t.Errorf("rejected input left %d users and %d events behind", n, len(flowsOf(h.svc).Events()))
 	}
 }
 
@@ -142,10 +147,9 @@ func TestBootstrapAdmin_ConcurrentRunsCreateExactlyOneAdmin(t *testing.T) {
 			created++
 		}
 	}
-	var users, events int
+	var users int
 	h.env.DB.Raw(`SELECT count(*) FROM users`).Row().Scan(&users)
-	h.env.DB.Raw(`SELECT count(*) FROM outbox`).Row().Scan(&events)
-	if created != 1 || users != 1 || events != 2 {
-		t.Errorf("created=%d users=%d outbox=%d, want 1/1/2", created, users, events)
+	if events := len(flowsOf(h.svc).Events()); created != 1 || users != 1 || events != 2 {
+		t.Errorf("created=%d users=%d events=%d, want 1/1/2", created, users, events)
 	}
 }

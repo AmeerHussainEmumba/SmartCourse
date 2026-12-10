@@ -14,6 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
 )
 
@@ -41,7 +42,7 @@ func newAssetWorld(t *testing.T) *assetWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "").WithAssetStore(store)
+	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "").WithAssetStore(store).WithRunner(flowtest.Runner(env.DB))
 	instr := seedInstructor(t, env)
 	courseID, draftID := newCourse(t, svc, instr, "assets-"+uuid.NewString()[:8], "Assets")
 	mod, err := svc.AddModule(context.Background(), courseID, instr, course.CreateModuleRequest{Title: "M", Position: 1})
@@ -242,7 +243,7 @@ func TestVerifyAssets_StorageUnreachable_IsTransient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := course.NewService(course.NewRepository(w.env.DB), w.env.RDB, nil, "").WithAssetStore(dead)
+	svc := course.NewService(course.NewRepository(w.env.DB), w.env.RDB, nil, "").WithAssetStore(dead).WithRunner(flowtest.Runner(w.env.DB))
 	if err := svc.VerifyAssets(context.Background(), w.draftID); !isAppErr(err, 503, "temporarily_unavailable") {
 		t.Fatalf("err = %v, want 503 temporarily_unavailable", err)
 	}

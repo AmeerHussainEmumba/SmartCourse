@@ -46,7 +46,7 @@ func bootConfig(t *testing.T, env *testenv.Env, publicAddr, internalAddr string)
 		JWT: config.JWTConfig{
 			SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute,
 		},
-		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", TaskQueue: "course-publish"},
+		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows"},
 		Telemetry: config.TelemetryConfig{MetricsAddr: internalAddr, MetricsEnabled: true, SampleRatio: 1},
 	}
 }
@@ -82,7 +82,7 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, "course-api", wire,
-			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithOutbox(),
+			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect),
 			runtime.WithLogger(slog.New(slog.NewTextHandler(io.Discard, nil))))
 	}()
 	t.Cleanup(cancel)
@@ -100,10 +100,10 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 	if code, body := get(t, "http://"+public+"/metrics"); code != http.StatusNotFound {
 		t.Fatalf("public GET /metrics = %d, want 404 (body %.200q)", code, body)
 	}
-	// Internal listener: /metrics with the request series and the outbox gauges.
+	// Internal listener: /metrics with the request series and no outbox gauges (the service has no outbox).
 	eventually(t, "metrics on the internal listener", func() bool {
 		code, body := get(t, "http://"+internal+"/metrics")
-		return code == 200 && strings.Contains(body, "http_requests_total") && strings.Contains(body, "outbox_backlog")
+		return code == 200 && strings.Contains(body, "http_requests_total") && !strings.Contains(body, "outbox_backlog")
 	})
 
 	cancel()
@@ -123,7 +123,7 @@ func TestNewRouter_HasNoMetricsRoute(t *testing.T) {
 	env := testenv.Setup(t)
 	cfg := bootConfig(t, env, "127.0.0.1:0", "127.0.0.1:0")
 	deps := &infra.Dependencies{DB: env.ServiceDB(t, "course"), RDB: env.RDB}
-	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "course-api", Outbox: true})
+	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "course-api"})
 	t.Cleanup(func() { obs.Shutdown(context.Background()) })
 	if obs.MetricsHandler() == nil {
 		t.Fatal("test setup: metrics are not enabled, the check below would be vacuous")

@@ -12,15 +12,15 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
-// samplePayloads are what the services write to the outbox for each event type
-// (the outbox.Write call sites), the input the relay has to encode.
+// samplePayloads are what the services build for each event type
+// (the eventflow call sites), the input the publisher has to encode.
 func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 	now := time.Date(2026, 11, 20, 9, 30, 15, 123456000, time.FixedZone("PKT", 5*3600))
 	return map[string]map[string]any{
@@ -50,15 +50,15 @@ func testSchemas(t *testing.T) eventbus.Schemas {
 	return s
 }
 
-func rowFor(t *testing.T, eventType string, payload map[string]any, agg uuid.UUID) relay.DecodedEvent {
+func rowFor(t *testing.T, eventType string, payload map[string]any, agg uuid.UUID) eventing.DecodedEvent {
 	t.Helper()
 	b, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	actor := uuid.New()
-	return relay.DecodedEvent{
-		OutboxID: 77, EventID: uuid.New(), AggregateType: "x", AggregateID: agg, EventType: eventType, SchemaVersion: 1,
+	return eventing.DecodedEvent{
+		Seq: 77, EventID: uuid.New(), AggregateType: "x", AggregateID: agg, EventType: eventType, SchemaVersion: 1,
 		Payload: b, OccurredAt: time.Date(2026, 11, 20, 4, 30, 15, 0, time.UTC), TraceID: strings.Repeat("a", 32), SpanID: strings.Repeat("b", 16), ActorID: &actor,
 	}
 }
@@ -104,16 +104,16 @@ func TestTopicFor_AgreesWithEventCatalogAndTopicList(t *testing.T) {
 }
 
 func TestTopicsFor_HandlerSubscribesToItsEventTypesTopics(t *testing.T) {
-	h := relay.NewHandler("c", []string{"enrollment.student_enrolled", "enrollment.student_withdrawn", "course.course_archived", "progress.course_completed"}, nil)
+	h := eventing.NewHandler("c", []string{"enrollment.student_enrolled", "enrollment.student_withdrawn", "course.course_archived", "progress.course_completed"}, nil)
 	got, err := eventbus.TopicsFor(h)
 	want := []string{topics.Course, topics.Enrollment, topics.Progress}
 	if err != nil || strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("TopicsFor = %v, %v; want %v", got, err, want)
 	}
-	if _, err := eventbus.TopicsFor(relay.NewHandler("c", []string{"nope.x"}, nil)); err == nil {
+	if _, err := eventbus.TopicsFor(eventing.NewHandler("c", []string{"nope.x"}, nil)); err == nil {
 		t.Error("an event type with no topic must be an error")
 	}
-	if _, err := eventbus.TopicsFor(relay.NewHandler("c", nil, nil)); err == nil {
+	if _, err := eventbus.TopicsFor(eventing.NewHandler("c", nil, nil)); err == nil {
 		t.Error("a handler with no event types must be an error")
 	}
 }
@@ -141,7 +141,7 @@ func TestCodec_EveryEventTypeRoundTripsToTheHandlerInput(t *testing.T) {
 				t.Fatalf("Decode: %v", err)
 			}
 			if got.EventID != row.EventID || got.EventType != row.EventType || got.AggregateID != agg ||
-				got.AggregateType != "x" || got.OutboxID != 77 || got.TraceID != row.TraceID || got.SpanID != row.SpanID ||
+				got.AggregateType != "x" || got.Seq != 77 || got.TraceID != row.TraceID || got.SpanID != row.SpanID ||
 				got.ActorID == nil || *got.ActorID != *row.ActorID || !got.OccurredAt.Equal(row.OccurredAt) {
 				t.Fatalf("metadata did not survive:\n got  %+v\n want %+v", got, row)
 			}
@@ -208,7 +208,7 @@ func TestCodec_FrameCarriesTheRegistrySchemaIDAndVersion(t *testing.T) {
 func TestCodec_UnencodableRowsAreMarkedAndNamed(t *testing.T) {
 	codec := eventbus.NewCodec(testSchemas(t))
 	agg := uuid.New()
-	cases := map[string]relay.DecodedEvent{
+	cases := map[string]eventing.DecodedEvent{
 		"unknown event type":  rowFor(t, "course.course_created", map[string]any{"course_id": agg}, agg),
 		"no topic prefix":     rowFor(t, "billing.paid", map[string]any{}, agg),
 		"field not in schema": rowFor(t, "course.course_archived", map[string]any{"course_id": agg, "surprise": 1}, agg),
@@ -221,7 +221,7 @@ func TestCodec_UnencodableRowsAreMarkedAndNamed(t *testing.T) {
 			if !errors.Is(err, eventbus.ErrUnencodable) {
 				t.Fatalf("want ErrUnencodable, got %v", err)
 			}
-			if relay.IsTransient(err) {
+			if eventing.IsTransient(err) {
 				t.Fatal("an unencodable row must not be transient: no retry can fix it")
 			}
 		})

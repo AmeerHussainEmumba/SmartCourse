@@ -35,9 +35,9 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/audit/admin"
@@ -61,7 +61,7 @@ type recProducer struct {
 	sent []string // "consumer/event id"
 }
 
-func (p *recProducer) PublishRetry(_ context.Context, c string, _ uint32, evt relay.DecodedEvent) error {
+func (p *recProducer) PublishRetry(_ context.Context, c string, _ uint32, evt eventing.DecodedEvent) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.err != nil {
@@ -168,8 +168,8 @@ func (e *env) parkProfile(userID uuid.UUID, name string, outboxID int64) uuid.UU
 func (e *env) parkFor(c string, userID uuid.UUID, name string, outboxID int64, schemaID int32) uuid.UUID {
 	e.t.Helper()
 	payload, _ := json.Marshal(map[string]any{"user_id": userID, "full_name": name})
-	evt := relay.DecodedEvent{
-		OutboxID: outboxID, EventID: uuid.New(), AggregateType: "user", AggregateID: userID,
+	evt := eventing.DecodedEvent{
+		Seq: outboxID, EventID: uuid.New(), AggregateType: "user", AggregateID: userID,
 		EventType: "identity.user_profile_updated", SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
 	}
 	if err := e.sink.Park(context.Background(), deadletter.Parked{Event: evt, Consumer: c, SchemaID: schemaID, Topic: topics.Identity, Err: errors.New("db down"), Attempts: 5}); err != nil {
@@ -374,9 +374,9 @@ func TestAdmin(t *testing.T) {
 		user := uuid.New()
 		id := e.parkProfile(user, "Detail Name", 1)
 		// A second consumer parked the same event.
-		var evt relay.DecodedEvent
+		var evt eventing.DecodedEvent
 		rec0, _ := e.store.GetFailedEvent(context.Background(), id.String(), consumer)
-		evt = relay.DecodedEvent{EventID: id, AggregateType: "user", AggregateID: user, EventType: rec0.EventType, SchemaVersion: 1, Payload: rec0.Payload, OccurredAt: time.Now().UTC()}
+		evt = eventing.DecodedEvent{EventID: id, AggregateType: "user", AggregateID: user, EventType: rec0.EventType, SchemaVersion: 1, Payload: rec0.Payload, OccurredAt: time.Now().UTC()}
 		if err := e.sink.Park(context.Background(), deadletter.Parked{Event: evt, Consumer: topics.ConsumerAnalyticsAggregator, SchemaID: 7, Err: errors.New("other")}); err != nil {
 			t.Fatal(err)
 		}
@@ -912,7 +912,7 @@ func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *en
 		for _, c := range []string{"not-a-consumer", "../course-instructor-mirror", "course-instructor-mirror\x00", "retry.x"} {
 			_, _ = e.store.ParkFailedEvent(context.Background(), mongostore.ParkInput{
 				EventID: eid.String(), Consumer: c, EventType: "identity.user_profile_updated", AggregateID: uuid.NewString(),
-				SchemaID: 7, SchemaVersion: 1, Payload: payload, OutboxID: 1, Attempts: 1, Err: "x", FailedAt: time.Now().UTC(),
+				SchemaID: 7, SchemaVersion: 1, Payload: payload, Seq: 1, Attempts: 1, Err: "x", FailedAt: time.Now().UTC(),
 			})
 		}
 		rec := e.do("POST", base+"/"+eid.String()+"/replay", e.admin(), nil)

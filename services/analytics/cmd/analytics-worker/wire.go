@@ -14,10 +14,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
@@ -71,7 +71,7 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 		return errors.New("KAFKA_BROKERS is required: Kafka is the only event transport")
 	}
 
-	var sink relay.DeadLetterSink
+	var sink eventing.DeadLetterSink
 	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		dl := newDeadLetters(cfg.Mongo, p.Obs.Metrics)
@@ -138,7 +138,7 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 // consumer group per consumer name the handlers declare ("analytics-aggregator"),
 // subscribed to the handlers' source topics and its retry topic. sink is nil
 // without MongoDB (log and drop). Nothing is started.
-func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink relay.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
+func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
 	opts := []eventbus.ConsumerOption{
 		eventbus.WithLogger(logger),
 		eventbus.WithTracing(obs.TracingEnabled()),

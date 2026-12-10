@@ -20,6 +20,8 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
 // Retry counts below mirror RFC §7.4's activity table. RFC §21's D1
@@ -91,10 +93,35 @@ func PublishCourseWorkflow(ctx workflow.Context, in PublishWorkflowInput) error 
 	}
 
 	promoteCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
-	if err := workflow.ExecuteActivity(promoteCtx, ActivityPromoteAndPublish, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Get(ctx, nil); err != nil {
+	var ev *eventflow.EventInput
+	if err := workflow.ExecuteActivity(promoteCtx, ActivityPromoteAndPublish, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Get(ctx, &ev); err != nil {
 		return failPublish(ctx, in.VersionID, err)
 	}
+	// The version is live: from here the publish has succeeded, whatever happens
+	// to the event. Publishing it retries without limit while Kafka is down; an
+	// event that cannot be published at all is parked or shows in the Temporal UI,
+	// and does not turn a promoted course into a failed publish.
+	if ev != nil {
+		_ = eventflow.Publish(ctx, *ev)
+	}
 	return nil
+}
+
+// ReleaseStalePublishWorkflow releases one stale `publishing` claim to
+// publish_failed and hands course.publish_failed to a detached publish, so the
+// reconciler that started it can read the outcome without waiting for Kafka.
+func ReleaseStalePublishWorkflow(ctx workflow.Context, in ReleaseStaleInput) (ReleaseStaleResult, error) {
+	var ev *eventflow.EventInput
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, withRetry(retry5x)), ActivityReleaseStalePublish, in).Get(ctx, &ev); err != nil {
+		return ReleaseStaleResult{}, err
+	}
+	if ev == nil {
+		return ReleaseStaleResult{}, nil
+	}
+	if err := eventflow.HandOff(ctx, *ev); err != nil {
+		return ReleaseStaleResult{}, err
+	}
+	return ReleaseStaleResult{Released: true}, nil
 }
 
 // failPublish records the failure (best-effort — a failure to even write
@@ -120,7 +147,10 @@ func failPublish(ctx workflow.Context, versionID uuid.UUID, cause error) error {
 		failedActivity = actErr.ActivityType().GetName()
 	}
 	failCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
-	_ = workflow.ExecuteActivity(failCtx, ActivityMarkPublishFailed, versionID, reason, failedActivity).Get(ctx, nil)
+	var ev *eventflow.EventInput
+	if err := workflow.ExecuteActivity(failCtx, ActivityMarkPublishFailed, versionID, reason, failedActivity).Get(ctx, &ev); err == nil && ev != nil {
+		_ = eventflow.Publish(ctx, *ev)
+	}
 	return cause
 }
 

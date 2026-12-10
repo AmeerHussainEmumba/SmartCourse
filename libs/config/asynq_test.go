@@ -19,11 +19,11 @@ func TestLoad_AsynqAndJobs_Defaults(t *testing.T) {
 	if a.MaxRetry != 5 || a.BackoffBase != 2*time.Second || a.BackoffMax != 10*time.Minute || a.ShutdownTimeout != 30*time.Second {
 		t.Errorf("retry/backoff/shutdown defaults = %+v", a)
 	}
-	if j.OutboxRetention != 7*24*time.Hour {
-		t.Errorf("OutboxRetention = %v, want 7 days", j.OutboxRetention)
+	if j.FlowResultsRetention != 7*24*time.Hour {
+		t.Errorf("FlowResultsRetention = %v, want 7 days", j.FlowResultsRetention)
 	}
 	if j.ReconcilePublishesInterval != time.Minute || j.AnalyticsReconcileInterval != time.Minute ||
-		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.OutboxPruneInterval != time.Hour ||
+		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.PruneInterval != time.Hour ||
 		j.RepairDerivedInterval != 15*time.Minute {
 		t.Errorf("interval defaults = %+v", j)
 	}
@@ -35,14 +35,14 @@ func TestLoad_AsynqAndJobs_Overrides(t *testing.T) {
 	t.Setenv("ASYNQ_LOW_CONCURRENCY", "1")
 	t.Setenv("ASYNQ_MAX_RETRY", "0")
 	t.Setenv("ASYNQ_BACKOFF_BASE", "500ms")
-	t.Setenv("OUTBOX_RETENTION", "48h")
-	t.Setenv("JOBS_OUTBOX_PRUNE_INTERVAL", "6h")
+	t.Setenv("FLOW_RESULTS_RETENTION", "48h")
+	t.Setenv("JOBS_PRUNE_INTERVAL", "6h")
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if cfg.Asynq.CriticalConcurrency != 12 || cfg.Asynq.LowConcurrency != 1 || cfg.Asynq.MaxRetry != 0 ||
-		cfg.Asynq.BackoffBase != 500*time.Millisecond || cfg.Jobs.OutboxRetention != 48*time.Hour || cfg.Jobs.OutboxPruneInterval != 6*time.Hour {
+		cfg.Asynq.BackoffBase != 500*time.Millisecond || cfg.Jobs.FlowResultsRetention != 48*time.Hour || cfg.Jobs.PruneInterval != 6*time.Hour {
 		t.Fatalf("overrides not applied: %+v %+v", cfg.Asynq, cfg.Jobs)
 	}
 }
@@ -60,13 +60,13 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"ASYNQ_BACKOFF_MAX", "-5s"},
 		{"ASYNQ_SHUTDOWN_TIMEOUT", "0s"},
 		{"ASYNQ_SHUTDOWN_TIMEOUT", "soon"},
-		{"OUTBOX_RETENTION", "30m"},
-		{"OUTBOX_RETENTION", "9000h"},
+		{"FLOW_RESULTS_RETENTION", "30m"},
+		{"FLOW_RESULTS_RETENTION", "9000h"},
 		{"JOBS_RECONCILE_PUBLISHES_INTERVAL", "30s"},
 		{"JOBS_ANALYTICS_RECONCILE_INTERVAL", "7m"},
 		{"JOBS_ENROLLMENT_COUNT_INTERVAL", "90m"},
 		{"JOBS_IDEMPOTENCY_PRUNE_INTERVAL", "5h"},
-		{"JOBS_OUTBOX_PRUNE_INTERVAL", "48h"},
+		{"JOBS_PRUNE_INTERVAL", "48h"},
 		{"JOBS_REPAIR_DERIVED_INTERVAL", "45m"},
 		{"JOBS_REPAIR_DERIVED_INTERVAL", "30s"},
 	}

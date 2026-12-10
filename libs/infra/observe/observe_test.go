@@ -39,9 +39,8 @@ func TestNew_OnTracingRunsOnlyWhenTracingIsOn(t *testing.T) {
 	}
 }
 
-// With no SQLDB the registry carries no db_* series and no outbox gauges even
-// when the outbox is asked for (the with-database series are covered by the infra
-// integration tests).
+// With no SQLDB the registry carries no db_* series (the with-database series
+// are covered by the infra integration tests).
 func TestNew_DatabaseSeriesComeFromSQLDB(t *testing.T) {
 	scrape := func(o observe.Options) string {
 		obs := observe.New(context.Background(), cfg("", true), o)
@@ -52,11 +51,11 @@ func TestNew_DatabaseSeriesComeFromSQLDB(t *testing.T) {
 		return string(b)
 	}
 
-	body := scrape(observe.Options{Service: "svc", Outbox: true})
+	body := scrape(observe.Options{Service: "svc"})
 	if !strings.Contains(body, "go_goroutines") {
 		t.Error("no Go runtime metrics")
 	}
-	for _, absent := range []string{"db_connections_in_use", "outbox_backlog"} {
+	for _, absent := range []string{"db_connections_in_use"} {
 		if strings.Contains(body, "# HELP "+absent+" ") {
 			t.Errorf("%s exported without a database", absent)
 		}

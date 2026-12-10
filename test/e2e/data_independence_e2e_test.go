@@ -4,13 +4,14 @@ package e2e_test
 
 import (
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// TestE2E_DataIndependence_RolesAndOutboxes checks the data-independence
+// TestE2E_DataIndependence_RolesAndEventTables checks the data-independence
 // boundary of docs/plans/microservices-split.md sections 1 and 3 through the
 // real stack. Each binary connects as its own Postgres role, so a probe that
 // reads another schema through a service's own connection cannot be made from
@@ -24,18 +25,19 @@ import (
 //     have SELECT and INSERT on its own tables (so the check is not vacuous).
 //   - The running binaries really connect as those roles: each role has live
 //     connections, which only a service binary of that service holds.
-//   - The `platform` schema no longer exists, and outbox, processed_events and
-//     idempotency_keys exist only in the schemas of the service that owns each
-//     (identity.outbox, course.outbox, course.processed_events,
-//     course.idempotency_keys, analytics.processed_events,
-//     notification.processed_events); no table outside the service schemas
-//     has an event_id column.
-//   - A registration's outbox row (identity.user_registered) is in
-//     identity.outbox and in no other table; an enrollment's
-//     (enrollment.student_enrolled) is in course.outbox and in no other
-//     table; the consumers' markers are in the consuming service's own
-//     processed_events, not in the producer's.
-func TestE2E_DataIndependence_RolesAndOutboxes(t *testing.T) {
+//   - The `platform` schema no longer exists, there is no outbox table
+//     anywhere (events are published by workflows, ADR-0037), and
+//     processed_events, idempotency_keys and flow_results exist only in the
+//     schemas of the service that owns each (course.idempotency_keys,
+//     course.flow_results, identity.flow_results, course/analytics/
+//     notification.processed_events); each producing service has its own
+//     event_seq; no table outside the service schemas has an event_id column.
+//   - A registration (identity.user_registered) and an enrollment
+//     (enrollment.student_enrolled) are each on their topic exactly once,
+//     produced under the owning service's workflow queue, and nowhere in
+//     the database as a row; the consumers' markers are in the consuming
+//     service's own processed_events, not in the producer's.
+func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
 	student := s.NewStudent(t)
@@ -96,17 +98,17 @@ func TestE2E_DataIndependence_RolesAndOutboxes(t *testing.T) {
 		}
 		var got []string
 		if err := s.DB().Raw(`SELECT table_schema || '.' || table_name FROM information_schema.tables
-			WHERE table_name IN ('outbox', 'processed_events', 'idempotency_keys') ORDER BY 1`).Scan(&got).Error; err != nil {
+			WHERE table_name IN ('outbox', 'processed_events', 'idempotency_keys', 'flow_results') ORDER BY 1`).Scan(&got).Error; err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"analytics.processed_events", "course.idempotency_keys", "course.outbox", "course.processed_events", "identity.outbox", "notification.processed_events"}
+		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "course.processed_events", "identity.flow_results", "notification.processed_events"}
 		sort.Strings(want)
 		if len(got) != len(want) {
-			t.Fatalf("outbox, processed_events and idempotency_keys tables: %v, want exactly %v", got, want)
+			t.Fatalf("event bookkeeping tables: %v, want exactly %v", got, want)
 		}
 		for i := range want {
 			if got[i] != want[i] {
-				t.Fatalf("outbox, processed_events and idempotency_keys tables: %v, want exactly %v", got, want)
+				t.Fatalf("event bookkeeping tables: %v, want exactly %v", got, want)
 			}
 		}
 		var shared []string
@@ -119,34 +121,50 @@ func TestE2E_DataIndependence_RolesAndOutboxes(t *testing.T) {
 		}
 	})
 
-	t.Run("events are in the owning service's outbox and nowhere else", func(t *testing.T) {
+	t.Run("events are on their service's topic once and in no table", func(t *testing.T) {
+		rows, err := s.EventRows()
+		if err != nil {
+			t.Fatal(err)
+		}
+		onTopic := func(eventType, aggregate string) (n int) {
+			for _, r := range rows {
+				if r.EventType == eventType && r.AggregateID == aggregate {
+					n++
+				}
+			}
+			return n
+		}
 		// Registration: identity.user_registered, aggregate = the new user.
-		for _, c := range []struct {
-			what, schema, query string
-			id                  any
-		}{
-			{"registration", "identity", `SELECT count(*) FROM identity.outbox WHERE event_type = 'identity.user_registered' AND aggregate_id = ?`, student.ID},
-			{"enrollment", "course", `SELECT count(*) FROM course.outbox WHERE event_type = 'enrollment.student_enrolled' AND convert_from(payload, 'UTF8')::jsonb ->> 'enrollment_id' = ?`, enrollment.String()},
-		} {
-			if n := s.MustCount(t, c.query, c.id); n != 1 {
-				t.Errorf("the %s event is in %s.outbox %d times, want 1", c.what, c.schema, n)
+		if n := onTopic("identity.user_registered", student.ID.String()); n != 1 {
+			t.Errorf("the registration event is on its topic %d times, want 1", n)
+		}
+		// Enrollment: keyed by the course id (ADR-0007).
+		if n := onTopic("enrollment.student_enrolled", course.ID.String()); n != 1 {
+			t.Errorf("the enrollment event is on its topic %d times, want 1", n)
+		}
+		for _, r := range rows {
+			if r.Schema == "identity" && !strings.HasPrefix(r.EventType, "identity.") {
+				t.Errorf("identity.events carries %s", r.EventType)
+			}
+			if r.Schema == "course" && strings.HasPrefix(r.EventType, "identity.") {
+				t.Errorf("a course topic carries %s", r.EventType)
 			}
 		}
-		// And not in the other service's outbox.
-		if n := s.MustCount(t, `SELECT count(*) FROM course.outbox WHERE event_type LIKE 'identity.%'`); n != 0 {
-			t.Errorf("course.outbox holds %d identity events", n)
+		// Each producing service has its own ordering sequence, and the dropped
+		// outbox is gone with it.
+		for _, seq := range []string{"identity.event_seq", "course.event_seq"} {
+			if n := s.MustCount(t, `SELECT count(*) FROM pg_class WHERE relkind = 'S' AND oid = to_regclass(?)`, seq); n != 1 {
+				t.Errorf("sequence %s is missing", seq)
+			}
 		}
-		if n := s.MustCount(t, `SELECT count(*) FROM identity.outbox WHERE event_type NOT LIKE 'identity.%'`); n != 0 {
-			t.Errorf("identity.outbox holds %d events that are not identity's", n)
-		}
-		// The enrollment event id is the only place it appears across all outbox
-		// tables of the database: one row in total, in course.outbox.
 		eventID, err := s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrollment.String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if n := s.MustCount(t, `SELECT (SELECT count(*) FROM identity.outbox WHERE event_id = ?) + (SELECT count(*) FROM course.outbox WHERE event_id = ?)`, eventID, eventID); n != 1 {
-			t.Errorf("the enrollment event id is in %d outbox rows in total, want 1", n)
+		// The event id is in no table of the database except the consumers' markers
+		// (checked below): the events are not stored by their producers.
+		if n := s.MustCount(t, `SELECT count(*) FROM course.flow_results WHERE result::text LIKE '%' || ? || '%'`, eventID); n > 1 {
+			t.Errorf("the enrollment event is recorded %d times in course.flow_results, want at most 1", n)
 		}
 		// The consumers' markers: in the consumer's service, not the producer's.
 		for _, c := range []struct{ consumer, schema string }{

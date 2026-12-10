@@ -24,12 +24,12 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/audit/archive"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/audit/deadletter"
@@ -123,7 +123,7 @@ func (s *stack) count(q string, args ...any) int64 {
 }
 
 // eventOf is a valid event of type tp (an empty payload message is valid).
-func eventOf(tp events.Type, actor *uuid.UUID) relay.DecodedEvent {
+func eventOf(tp events.Type, actor *uuid.UUID) eventing.DecodedEvent {
 	msg := tp.New()
 	// The codec refuses a payload that sets none of the event's fields (B-04), so
 	// give every string field (the ids) a value.
@@ -134,20 +134,20 @@ func eventOf(tp events.Type, actor *uuid.UUID) relay.DecodedEvent {
 		}
 	}
 	payload, _ := protojson.Marshal(msg)
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "agg", AggregateID: uuid.New(), EventType: tp.EventType,
 		Payload: payload, OccurredAt: time.Now().UTC(), TraceID: "trace", ActorID: actor,
 	}
 }
 
-func profileEvent(agg uuid.UUID, name string) relay.DecodedEvent {
-	return relay.DecodedEvent{
+func profileEvent(agg uuid.UUID, name string) eventing.DecodedEvent {
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_profile_updated",
 		Payload: []byte(fmt.Sprintf(`{"user_id":%q,"full_name":%q}`, agg, name)), OccurredAt: time.Now().UTC(),
 	}
 }
 
-func (s *stack) publish(pub *eventbus.Publisher, evts ...relay.DecodedEvent) {
+func (s *stack) publish(pub *eventbus.Publisher, evts ...eventing.DecodedEvent) {
 	s.t.Helper()
 	for _, e := range evts {
 		if err := pub.Publish(context.Background(), e); err != nil {
@@ -186,7 +186,7 @@ func (s *stack) startArchiver(st archive.Store) func() {
 // ---- the archiver end to end ----
 
 // Every event type reaches the archive with its Kafka coordinates and the
-// frame's schema id (carried from the relay.Source seam), the audit types also
+// frame's schema id (carried from the eventing.Source seam), the audit types also
 // reach audit_log with their actor, a duplicate delivery leaves one document,
 // and after a restart (a new consumer group member over events already
 // archived, plus new ones) every event is there exactly once.
@@ -196,7 +196,7 @@ func TestArchiver_EndToEnd_CompletenessIdempotencyAndRestart(t *testing.T) {
 	stop := s.startArchiver(s.wiring)
 
 	actor := uuid.New()
-	var evts []relay.DecodedEvent
+	var evts []eventing.DecodedEvent
 	for _, tp := range events.Types() {
 		evts = append(evts, eventOf(tp, &actor))
 	}
@@ -232,7 +232,7 @@ func TestArchiver_EndToEnd_CompletenessIdempotencyAndRestart(t *testing.T) {
 
 	// Restart: stop, publish more while nothing consumes, start a new archiver.
 	stop()
-	more := []relay.DecodedEvent{eventOf(events.Types()[0], nil), eventOf(events.Types()[3], nil)}
+	more := []eventing.DecodedEvent{eventOf(events.Types()[0], nil), eventOf(events.Types()[3], nil)}
 	s.publish(pub, more...)
 	s.startArchiver(s.wiring)
 	for _, e := range more {
@@ -369,13 +369,13 @@ func (s *stack) effectsOf(consumer string, eventID uuid.UUID) int64 {
 	return s.count(`SELECT count(*) FROM public.test_effects WHERE consumer = ? AND event_id = ?`, consumer, eventID)
 }
 
-func effectHandler(consumer string) relay.Handler {
-	return relay.NewHandler(consumer, []string{"identity.user_profile_updated"}, func(_ context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func effectHandler(consumer string) eventing.Handler {
+	return eventing.NewHandler(consumer, []string{"identity.user_profile_updated"}, func(_ context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return tx.Exec(`INSERT INTO public.test_effects (consumer, event_id) VALUES (?, ?)`, consumer, evt.EventID).Error
 	})
 }
 
-func (s *stack) startConsumers(handlers ...relay.Handler) {
+func (s *stack) startConsumers(handlers ...eventing.Handler) {
 	s.t.Helper()
 	c, err := eventbus.NewConsumers(s.kafkaCfg(), handlers, s.pg.DB, eventbus.WithLogger(quiet))
 	if err != nil {
@@ -387,7 +387,7 @@ func (s *stack) startConsumers(handlers ...relay.Handler) {
 	s.t.Cleanup(func() { cancel(); <-done })
 }
 
-func (s *stack) park(consumer string, evt relay.DecodedEvent) {
+func (s *stack) park(consumer string, evt eventing.DecodedEvent) {
 	s.t.Helper()
 	err := deadletter.NewSink(s.wiring).Park(context.Background(), deadletter.Parked{
 		Event: evt, Consumer: consumer, SchemaID: int32(s.schemas.EnvelopeIDs[topics.Identity]), Topic: topics.Identity,

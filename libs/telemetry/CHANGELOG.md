@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Breaking (ADR-0037): removed the outbox gauges (`outbox_backlog`, `outbox_oldest_unpublished_seconds`, `Metrics.OutboxBacklog`, `OutboxOldestUnpublish`, `OutboxGauges`, `OutboxStats`) and `StartRelay`. Added `event_publish_total{event_type,outcome}` with `Metrics.EventPublished` and the `PublishOutcome` values `sent`, `retry`, `parked`, `failed`, fed by the publish activity in `libs/eventflow`. README updated.
 - Doc: README says `course-worker`, not `publishing-worker`, feeds `workflow_*` (ADR-0036). No code change.
 - Added `dead_letter_held_records{consumer}` (gauge) and `dead_letter_park_failures_total{consumer}` (counter), with `Metrics.HeldDelta` and `Metrics.ParkFailed`; fed by `libs/eventbus` while the dead-letter sink refuses a record. Sixteen metric families now.
 

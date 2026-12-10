@@ -19,4 +19,4 @@ No dedicated test file — `Open`'s behavior (pool sizing, `search_path` injecti
 
 ## Tracing
 
-`EnableTracing(gdb)` registers GORM callbacks that make each statement run under a request span a CLIENT child span (`SELECT courses`, `INSERT outbox`, ...). Statement text carries bind placeholders, not values; an error records only its Go type, because a Postgres message can quote a row. A statement with no active span starts nothing. It is hand-written rather than `otelgorm`/the GORM OpenTelemetry plugin to avoid another module; `libs/infra` calls it only when tracing is on.
+`EnableTracing(gdb)` registers GORM callbacks that make each statement run under a request span a CLIENT child span (`SELECT courses`, `INSERT flow_results`, ...). Statement text carries bind placeholders, not values; an error records only its Go type, because a Postgres message can quote a row. A statement with no active span starts nothing. It is hand-written rather than `otelgorm`/the GORM OpenTelemetry plugin to avoid another module; `libs/infra` calls it only when tracing is on.

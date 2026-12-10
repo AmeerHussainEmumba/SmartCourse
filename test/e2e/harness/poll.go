@@ -9,7 +9,7 @@ import (
 // Eventually polls cond until it returns nil or timeout passes. A scenario
 // never sleeps for a fixed time as its only wait: it names the condition. On
 // timeout the test fails with what was being waited for and the last error
-// cond returned, which should state the value it saw ("outbox backlog 3, want
+// cond returned, which should state the value it saw ("3 publishes pending, want
 // 0"), so the failure reads as an observation, not as "timed out".
 func Eventually(t testing.TB, timeout time.Duration, what string, cond func() error) {
 	t.Helper()

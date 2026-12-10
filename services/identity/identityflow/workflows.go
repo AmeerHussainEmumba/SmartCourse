@@ -1,0 +1,85 @@
+package identityflow
+
+import (
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+)
+
+// Registry is the part of a Temporal worker Register needs.
+type Registry interface {
+	RegisterWorkflowWithOptions(w any, options workflow.RegisterOptions)
+}
+
+// Register registers every workflow of this package under its contract name.
+func Register(r Registry) {
+	r.RegisterWorkflowWithOptions(RegisterUserWorkflow, workflow.RegisterOptions{Name: RegisterWorkflowName})
+	r.RegisterWorkflowWithOptions(ChangeRoleWorkflow, workflow.RegisterOptions{Name: RoleChangeWorkflowName})
+	r.RegisterWorkflowWithOptions(UpdateProfileWorkflow, workflow.RegisterOptions{Name: ProfileWorkflowName})
+	r.RegisterWorkflowWithOptions(BootstrapAdminWorkflow, workflow.RegisterOptions{Name: BootstrapAdminWorkflowName})
+}
+
+// RegisterUserWorkflow creates the account: RegisterUser writes the user and its
+// email-verification token in one transaction and returns the user and
+// identity.user_registered. A taken email ends the workflow without retry
+// (a rejection, before anything is committed).
+func RegisterUserWorkflow(ctx workflow.Context, in RegisterInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, ActivityRegisterUser, in)
+}
+
+// ChangeRoleWorkflow changes a user's role and status, then writes the new token
+// version to Redis. ChangeRole commits the change, bumps token_version and returns
+// identity.user_role_changed (handed off to a detached publish); SetTokenVersion
+// then makes the revocation visible to every API. The request waits for both, as
+// it did before workflows: the revocation must be live when the admin is told.
+func ChangeRoleWorkflow(ctx workflow.Context, in RoleChangeInput) (json.RawMessage, error) {
+	res, err := eventflow.Change(ctx, ActivityChangeRole, in)
+	if err != nil {
+		return nil, err
+	}
+	var changed RoleChanged
+	if err := json.Unmarshal(res, &changed); err != nil {
+		return nil, err
+	}
+	if err := setTokenVersion(ctx, in.TargetUserID, changed.TokenVersion); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// UpdateProfileWorkflow renames the user and hands off identity.user_profile_updated.
+func UpdateProfileWorkflow(ctx workflow.Context, in ProfileInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, ActivityUpdateProfile, in)
+}
+
+// BootstrapAdminWorkflow registers the first admin as a verified account, then
+// promotes it, in two steps with an event each, in that order.
+func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMessage, error) {
+	if _, err := eventflow.Change(ctx, ActivityRegisterUser, in.Register); err != nil {
+		return nil, err
+	}
+	res, err := eventflow.Change(ctx, ActivityChangeRole, RoleChangeInput{TargetUserID: in.Register.UserID, Role: "admin", Status: "active"})
+	if err != nil {
+		return nil, err
+	}
+	var changed RoleChanged
+	if err := json.Unmarshal(res, &changed); err != nil {
+		return nil, err
+	}
+	if err := setTokenVersion(ctx, in.Register.UserID, changed.TokenVersion); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// setTokenVersion runs the Redis write with the same unlimited, quickly capped
+// retry as a database change: it is idempotent (the activity only ever raises the
+// stored version), and giving up would leave a revoked token valid.
+func setTokenVersion(ctx workflow.Context, userID uuid.UUID, version int16) error {
+	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second, RetryPolicy: eventflow.ChangeRetry})
+	return workflow.ExecuteActivity(actx, ActivitySetSessionVersion, TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
+}

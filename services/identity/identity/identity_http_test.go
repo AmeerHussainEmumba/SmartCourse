@@ -46,6 +46,7 @@ func newTestRouter(t *testing.T) (*gin.Engine, *identity.Service, config.JWTConf
 	argonCfg := config.Argon2Config{MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
 	repo := identity.NewRepository(env.DB)
 	svc := identity.NewService(repo, env.RDB, jwtCfg, argonCfg, identity.LoggingEmailSender{})
+	trackFlows(svc)
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()

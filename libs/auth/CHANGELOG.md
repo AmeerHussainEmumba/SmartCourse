@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc (ADR-0037): README no longer says `libs/infra` installs an outbox actor resolver; the API runners pass the authenticated user to `libs/eventflow`. No code change.
 - README and one comment: the strict (fail-closed) middleware is used by audit-api and analytics-api (the admin routes left the shared worker). No code change.
 
 - Added `RequireFreshPrivilegeStrict`: `RequireFreshPrivilege` for admin-only routes of services without a durable token-version source; a Redis miss fails closed with 401 `token_stale` instead of reading as version 1 (E10). `RequireFreshPrivilege` and `RequireFreshPrivilegeWithSource` are unchanged. README documents the three miss behaviours.

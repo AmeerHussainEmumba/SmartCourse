@@ -281,7 +281,7 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 		if cs := s.CourseStatsFor(t, s.Login(t, admin2.Email), course); cs.TotalEnrollments != want {
 			return harness.Errf("course stats %+v, want %d enrollments", cs, want)
 		}
-		rows, err := s.OutboxRows()
+		rows, err := s.EventRows()
 		if err != nil {
 			return err
 		}

@@ -12,7 +12,6 @@ FROM golang:1.26.11-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
 COPY libs/asynqx ./libs/asynqx
-COPY libs/auth ./libs/auth
 COPY libs/cache ./libs/cache
 COPY libs/config ./libs/config
 COPY libs/db ./libs/db
@@ -26,8 +25,7 @@ COPY libs/jobs ./libs/jobs
 COPY libs/kafka ./libs/kafka
 COPY libs/logging ./libs/logging
 COPY libs/mongostore ./libs/mongostore
-COPY libs/outbox ./libs/outbox
-COPY libs/relay ./libs/relay
+COPY libs/eventing ./libs/eventing
 COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry

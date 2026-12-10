@@ -13,7 +13,7 @@ import (
 )
 
 // A metric a binary never feeds is absent from its /metrics, not a constant 0
-// (an analytics-api outbox_backlog of 0 would read as "nothing is waiting").
+// (a workflow_started_total of 0 on an API would read as "no workflows ran").
 func TestObserve_MetricsTheBinaryDoesNotFeedAreAbsent(t *testing.T) {
 	env := testenv.Setup(t)
 	deps := depsOf(t, env)
@@ -28,7 +28,7 @@ func TestObserve_MetricsTheBinaryDoesNotFeedAreAbsent(t *testing.T) {
 	}
 
 	plain := scrapeWith(infra.ObserveOptions{Service: "analytics-api"})
-	for _, name := range []string{"outbox_backlog", "outbox_oldest_unpublished_seconds", "workflow_started_total", "workflow_completed_total", "workflow_failed_total"} {
+	for _, name := range []string{"workflow_started_total", "workflow_completed_total", "workflow_failed_total"} {
 		if strings.Contains(plain, "# HELP "+name+" ") {
 			t.Errorf("%s is exported by a binary that never feeds it", name)
 		}
@@ -37,8 +37,8 @@ func TestObserve_MetricsTheBinaryDoesNotFeedAreAbsent(t *testing.T) {
 		t.Error("the RED metrics must remain")
 	}
 
-	full := scrapeWith(infra.ObserveOptions{Service: "worker", Outbox: true, Workflows: true})
-	for _, name := range []string{"outbox_backlog", "workflow_started_total", "workflow_failed_total"} {
+	full := scrapeWith(infra.ObserveOptions{Service: "worker", Workflows: true})
+	for _, name := range []string{"workflow_started_total", "workflow_failed_total"} {
 		if !strings.Contains(full, "# HELP "+name+" ") {
 			t.Errorf("%s missing from the worker's metrics", name)
 		}

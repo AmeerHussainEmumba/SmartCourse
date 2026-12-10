@@ -12,12 +12,10 @@ require (
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
@@ -51,7 +49,6 @@ require (
 	github.com/go-playground/validator/v10 v10.30.1 // indirect
 	github.com/goccy/go-json v0.10.5 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang-migrate/migrate/v4 v4.20.1 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.30.0 // indirect
@@ -140,7 +137,6 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra => ../infra
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../logging
-	github.com/AmeerHussainEmumba/SmartCourse/libs/outbox => ../outbox
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../telemetry
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../testenv

@@ -2,8 +2,8 @@
 
 // The retry topic (docs/plans/microservices-split.md §4.1) against real Kafka and
 // Postgres: a consumer group also reads retry.<its name>, and a record from
-// there goes through the same idempotent relay.Deliver path as any other. A
-// service builds its consumers from its own handlers (no *relay.Relay) and its
+// there goes through the same idempotent eventing.Deliver path as any other. A
+// service builds its consumers from its own handlers (no *eventing.Relay) and its
 // relay publishes with no handler registered.
 package eventbus_test
 
@@ -15,15 +15,15 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 // storedEffectEvent is a parked-and-replayed event as the audit service would
 // hold it: decoded payload, registry versions from the schemas.
-func (s *stack) storedEffectEvent(agg uuid.UUID, seq int) (relay.DecodedEvent, uint32) {
+func (s *stack) storedEffectEvent(agg uuid.UUID, seq int) (eventing.DecodedEvent, uint32) {
 	s.t.Helper()
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: effectType,
 		SchemaVersion: int(s.schemas.PayloadVersions[effectType]),
 		Payload:       []byte(fmt.Sprintf(`{"user_id":%q,"full_name":"%d"}`, agg, seq)),
@@ -60,17 +60,13 @@ func TestConsumers_SubscribeToTheirRetryTopic(t *testing.T) {
 func TestConsumers_RetryOfAnAlreadyProcessedEventIsAbsorbed(t *testing.T) {
 	s := newStack(t)
 	agg := uuid.New()
-	s.write(agg, 0)
-	s.startRelay(s.publisher(10*time.Second), 1)
 	s.startRunner(runnerCfg{}, effectHandler("absorb-consumer", nil))
-	s.eventually(60*time.Second, "normal delivery", func() bool { return s.count(`SELECT count(*) FROM public.test_effects`) == 1 })
-
-	var row struct {
-		EventID uuid.UUID
-	}
-	if err := s.env.DB.Raw(`SELECT event_id FROM outbox LIMIT 1`).Scan(&row).Error; err != nil {
+	first := s.event(agg, effectType, map[string]any{"user_id": agg, "full_name": "0"})
+	if err := s.defaultPublisher().Publish(context.Background(), first); err != nil {
 		t.Fatal(err)
 	}
+	s.eventually(60*time.Second, "normal delivery", func() bool { return s.count(`SELECT count(*) FROM public.test_effects`) == 1 })
+	row := struct{ EventID uuid.UUID }{EventID: first.EventID}
 	// Replay the same event twice through the retry topic, then a different one
 	// behind them on the same key: once that is applied the replays have been
 	// handled (one partition, in order).
@@ -94,24 +90,20 @@ func TestConsumers_RetryOfAnAlreadyProcessedEventIsAbsorbed(t *testing.T) {
 	}
 }
 
-// A service's relay only publishes: no handler registered, the rows reach Kafka
-// and are marked published after the ack; its consumers are built from its own
-// handlers, with no relay value involved.
-func TestPublishOnlyRelayFeedsConsumersBuiltFromHandlers(t *testing.T) {
+// A service whose events are published by workflows has no relay value: its
+// consumers are built from its own handlers and read what the Publisher put on
+// the topics, in order.
+func TestPublishedEventsFeedConsumersBuiltFromHandlers(t *testing.T) {
 	s := newStack(t)
 	agg := uuid.New()
 	for n := 0; n < 5; n++ {
 		s.write(agg, n)
 	}
-	s.startRelay(s.publisher(10*time.Second), 2)
 	s.startRunner(runnerCfg{}, effectHandler("publish-only-consumer", nil))
 	s.eventually(60*time.Second, "all events consumed", func() bool {
 		return s.count(`SELECT count(*) FROM public.test_effects`) == 5
 	})
 	if got := s.effectsFor("publish-only-consumer", agg); !equalInts(got, seqs(5)) {
 		t.Fatalf("effects %v, want 0..4 in order", got)
-	}
-	if n := s.count(`SELECT count(*) FROM outbox WHERE published_at IS NULL`); n != 0 {
-		t.Fatalf("%d rows unpublished", n)
 	}
 }

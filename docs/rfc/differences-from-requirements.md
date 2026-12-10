@@ -7,6 +7,8 @@
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
+> **Update 2026-12-09 (ADR-0037).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
+
 ## Purpose
 
 `docs/baseline/SmartCourse.md` and `docs/baseline/Execution Guidelines.md` are frozen. They are not edited as the design evolves, and they are the documents this project is judged against. Whenever our design adds something they don't ask for, interprets something they leave silent, or deliberately reads a section of theirs differently from its literal wording, that decision is logged here — what changed, why, and why it was justified rather than simply avoided.
@@ -30,7 +32,6 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-004](#dr-004--gorm-is-bounded-to-simple-crud-raw-sql-elsewhere) | GORM is bounded to simple CRUD; raw SQL elsewhere | Interpretation | Accepted |
 | [DR-005](#dr-005--a-formal-prd-is-authored-as-a-new-document) | A formal PRD is authored as a new document | Addition | Accepted |
 | [DR-006](#dr-006--weekly-milestones-are-review-checkpoints-not-a-build-order) | Weekly milestones are review checkpoints, not a build order | Interpretation | Accepted |
-| [DR-007](#dr-007--celery-citation-correction) | Celery citation correction | Correction | Accepted |
 | [DR-008](#dr-008--password-reset-and-email-verification) | Password reset and email verification | Addition | Accepted |
 | [DR-009](#dr-009--separate-api-and-worker-binaries-per-supervisor-review) | Separate API and worker binaries, per supervisor review | Addition | Accepted; the single worker superseded in part by ADR-0033 (decided 2026-11-25, applied 2026-11-26) |
 | [DR-010](#dr-010--per-service-table-ownership-and-liquibase-deferred-pending-discussion) | Per-service table ownership and Liquibase — deferred pending discussion | Interpretation | Resolved — both halves confirmed by 2026-11-03 (see entry's updates; tables → DR-013, Liquibase → entry itself) |
@@ -167,24 +168,6 @@ Retrofitting the outbox, idempotency keys, and `lesson_key` after other write pa
 ### If this turns out to be wrong
 
 If the mentor/reviewer intends the weekly scope as a hard technical gate rather than a review cadence, this entry is superseded and the delivery plan is resequenced to match.
-
----
-
-## DR-007 — Celery citation correction
-
-**Category:** Correction · **Date:** 2026-09-24 · **Related:** RFC assumption A11, ADR-0013
-
-### What differs
-
-An earlier draft of RFC-001 (assumption A11) and ADR-0013 asserted that the *current* Execution Guidelines document references Celery — a Python library — as carry-over evidence from a Python variant of the brief. On audit, that claim did not match `docs/baseline/Execution Guidelines.md` as provided: no occurrence of "Celery" exists in the current baseline. Confirmed with the document owner: an earlier draft did mention Celery, and it was removed by the owner before this baseline was finalized, because it didn't fit a Go-only stack.
-
-### Why this is logged
-
-Not a deviation from the baseline — a correction to our own prior documentation, which had cited the baseline inaccurately. It's logged here rather than silently fixed because an ADR asserting something false about a source document, however minor, is a document-integrity issue worth a visible trail. The underlying decision (Asynq over RabbitMQ) is unaffected — it was never dependent on the Celery reference and stands on the reasoning in ADR-0013 and RFC §19.3.
-
-### If this turns out to be wrong
-
-Not applicable — this entry itself is the correction.
 
 ---
 
@@ -348,7 +331,7 @@ If `internal/search` lands in M3 as its own module with its own schema and ranki
 
 ## DR-015 — DR-008's "existing Asynq notification path" was inaccurate
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, DR-007, `services/identity/identity/email.go`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `services/identity/identity/email.go`
 
 ### What was wrongly asserted
 
@@ -356,11 +339,11 @@ DR-008 (password reset and email verification) states both flows are "delivered 
 
 ### Why this is logged
 
-Same reason as DR-007: not a deviation from the baseline, a correction to our own prior documentation, which asserted something false about implementation state. DR-008's underlying decision (add password reset/email verification, reusing the token-hashing pattern already built for refresh tokens) is unaffected and stands — only the "through the existing Asynq notification path" clause was wrong; it should have said "through `LoggingEmailSender`, a stand-in pending real delivery (Asynq, M3)." Left uncorrected, a reviewer reading DR-008 alone would believe background email delivery is built; it isn't.
+Not a deviation from the baseline, a correction to our own prior documentation, which asserted something false about implementation state. DR-008's underlying decision (add password reset/email verification, reusing the token-hashing pattern already built for refresh tokens) is unaffected and stands — only the "through the existing Asynq notification path" clause was wrong; it should have said "through `LoggingEmailSender`, a stand-in pending real delivery (Asynq, M3)." Left uncorrected, a reviewer reading DR-008 alone would believe background email delivery is built; it isn't.
 
 ### If this turns out to be wrong
 
-Not applicable — this entry itself is the correction, the same way DR-007 is. DR-008 is not edited, per this register's own rule against editing an entry to reflect a reversal.
+Not applicable — this entry itself is the correction. DR-008 is not edited, per this register's own rule against editing an entry to reflect a reversal.
 
 ---
 
@@ -396,7 +379,7 @@ RFC §21.0 and `services/analytics/analytics/README.md` both claimed analytics c
 
 ### Why this is logged, and what changed
 
-Same category as DR-007/DR-015: a correction to our own status claims, not a baseline deviation. Fixed in the same pass this was found, rather than left open: `Repository.GetCourseStats`/`ListDailyEnrollments`, `Service` wrappers, and two new routes (`GET /analytics/courses/{id}`, `GET /analytics/courses/{id}/daily-enrollments`) now give both tables a real read path, with integration and HTTP-level test coverage (`service_integration_test.go`, `analytics_http_test.go`). FR-5 is now honestly 7 of 10 — the remaining two ("Most Popular Courses," "Failed Events / Workflow Issues") are genuinely not built yet, not merely unexposed.
+Same category as DR-015: a correction to our own status claims, not a baseline deviation. Fixed in the same pass this was found, rather than left open: `Repository.GetCourseStats`/`ListDailyEnrollments`, `Service` wrappers, and two new routes (`GET /analytics/courses/{id}`, `GET /analytics/courses/{id}/daily-enrollments`) now give both tables a real read path, with integration and HTTP-level test coverage (`service_integration_test.go`, `analytics_http_test.go`). FR-5 is now honestly 7 of 10 — the remaining two ("Most Popular Courses," "Failed Events / Workflow Issues") are genuinely not built yet, not merely unexposed.
 
 ### If this turns out to be wrong
 
@@ -491,7 +474,7 @@ The PRD (FR-5 and its traceability row), RFC §21.0 and §A, `services/analytics
 
 ### Why this is logged, and what changed
 
-Same category as DR-007, DR-015 and DR-017: a correction to our own status claims, not a baseline deviation. The count is now "nine" in the documents above, and progress was **7 of 9** on 2026-11-17 (8 of 9 after Week 3, see DR-024). Verified against the code on 2026-11-17: total students, total instructors, total courses published and average courses per student are in `platform_snapshot`; completion rate and average completion time are in `course_stats`; new enrollments over time are in `daily_enrollments`. **Most popular courses** and **failed events / workflow issues** are not implemented.
+Same category as DR-015 and DR-017: a correction to our own status claims, not a baseline deviation. The count is now "nine" in the documents above, and progress was **7 of 9** on 2026-11-17 (8 of 9 after Week 3, see DR-024). Verified against the code on 2026-11-17: total students, total instructors, total courses published and average courses per student are in `platform_snapshot`; completion rate and average completion time are in `course_stats`; new enrollments over time are in `daily_enrollments`. **Most popular courses** and **failed events / workflow issues** are not implemented.
 
 ### If this turns out to be wrong
 
@@ -593,7 +576,7 @@ The ownership rule is one predicate in the service; a republish of existing cour
 | Certificate table | The `certificates` table already existed (migration 000003) and was unused; migration 000007 alters it: adds `student_id`, `course_id` and a nullable `course_version_id`, a CHECK on the verification code format, two indexes, and backfills the ids from enrollments. The RFC's column list had none of these; they make "my certificates" and the owner check single indexed reads |
 | Issuing | One certificate per enrollment (`UNIQUE(enrollment_id)`, `ON CONFLICT DO NOTHING`), idempotent under duplicate and concurrent delivery. The student's name comes from `instructor_mirror`; if it is not mirrored yet the handler errors so the consumer retries rather than issuing a nameless certificate (a relay handler when written; since ADR-0033 the `certificate-issuer` Kafka consumer in `course-worker`) |
 | Revocation | None. An issued certificate survives a completed enrollment returning to `active` (RFC §8.3/§8.4). Today nothing moves `completed` back to `active` |
-| Unknown or withdrawn enrollment | The completion event is acknowledged with a logged warning, because a retry cannot help and an error would only cycle the row until the relay gives up. This is a stopgap until the dead-letter store parks such events (the store now exists, ADR-0031 and ADR-0034; whether this handler should error instead is not re-decided here) |
+| Unknown or withdrawn enrollment | The completion event is acknowledged with a logged warning, because a retry cannot help and an error would only cycle the record until the consumer's retries give up. This is a stopgap until the dead-letter store parks such events (the store now exists, ADR-0031 and ADR-0034; whether this handler should error instead is not re-decided here) |
 | Public verification | `GET /certificates/verify/{code}` is unauthenticated, rate-limited (30 per minute per IP), and returns only course title, student name and issue date. A malformed code is a 400 with no database read |
 | Notification enqueue | Notification handlers only write delivery rows; they do not enqueue. (Written for the in-process relay; the reasoning holds for the Kafka consumer in `notification-worker`, which commits the handler transaction before the offset.) The relay commits a handler's transaction after the handler returns and has no after-commit hook, so an enqueue inside a handler could fire for a rolled-back transaction. A sweeper (`EnqueuePending`) is the single enqueue path and also repairs a crash between commit and enqueue. A row can be enqueued twice; the delivery claim makes that harmless |
 | Duplicate sends | A small duplicate-send window remains by design: the send succeeded but marking it sent failed, a send outlived its lease, or the connection dropped after DATA. It is documented, not denied |
@@ -636,7 +619,7 @@ The baseline names the metric but not its source, and the RFC lists events the c
 
 ### If this turns out to be wrong
 
-The count's definition is one query in `analytics/workflow_issues.go`; the event is one `outbox.Write` in each producer; the migration has a tested down path that drops both tables.
+The count's definition is one query in `analytics/workflow_issues.go`; the event was one `outbox.Write` in each producer (now a workflow step, RFC §6.2); the migration has a tested down path that drops both tables.
 
 ---
 

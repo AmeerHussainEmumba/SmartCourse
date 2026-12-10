@@ -11,18 +11,18 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// The dead-letter path (RFC §6.9, ADR-0031). When the relay cannot publish an
-// identity.outbox row (an unencodable event, or attempts exhausted), the event is parked in
+// The dead-letter path (RFC §6.9, ADR-0031). When the publish step cannot
+// publish an identity event (an unencodable event, or a record the broker rejects), the event is parked in
 // MongoDB `failed_events` before it is dropped; audit-api lists and replays
 // those records (by republishing to retry.<consumer>, never by re-invoking a
 // handler here). The identity-worker only WRITES. With MONGO_URI unset there is
-// no sink at all: the relay logs the event in full and drops it (ADR-0031's
-// documented gap), rather than keeping a poison event unpublished forever.
+// no sink at all: the publish step logs the event and fails without retry
+// (ADR-0031's documented gap), rather than retrying a poison event forever.
 
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.
@@ -106,7 +106,7 @@ func (m *mongoConn) run(ctx context.Context, logger *slog.Logger) error {
 	}
 }
 
-// parkSink is the relay.DeadLetterSink over a parker. A non-nil error from Park
+// parkSink is the eventing.DeadLetterSink over a parker. A non-nil error from Park
 // means "not parked": the relay keeps the row unpublished
 // and retries rather than dropping the event.
 type parkSink struct {
@@ -123,7 +123,7 @@ func newParkSink(store parker, m *telemetry.Metrics) *parkSink {
 // (event_id, consumer). It is detached from ctx's cancellation (a process shutting
 // down should still record what it was parking) but bounded by the timeout, and
 // it never panics.
-func (s *parkSink) Park(ctx context.Context, d relay.DeadLetter) (err error) {
+func (s *parkSink) Park(ctx context.Context, d eventing.DeadLetter) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("deadletter: panic parking event: %v", r)
@@ -143,7 +143,7 @@ func (s *parkSink) Park(ctx context.Context, d relay.DeadLetter) (err error) {
 		AggregateType: e.AggregateType,
 		AggregateID:   e.AggregateID.String(),
 		Payload:       []byte(e.Payload),
-		OutboxID:      e.OutboxID,
+		Seq:           e.Seq,
 		SchemaVersion: int32(e.SchemaVersion),
 		OccurredAt:    e.OccurredAt.UTC(),
 		TraceID:       e.TraceID,

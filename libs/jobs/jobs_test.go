@@ -56,8 +56,8 @@ func TestRunnerJob_NilRunnerFailsTheJobInsteadOfPanicking(t *testing.T) {
 }
 
 func TestPruneJobs_RejectNonPositiveRetention(t *testing.T) {
-	if _, err := PruneOutbox(nil, 0, "* * * * *"); err == nil {
-		t.Error("outbox retention 0 must be refused")
+	if _, err := PruneFlowResults(nil, 0, "* * * * *"); err == nil {
+		t.Error("flow_results retention 0 must be refused")
 	}
 	if _, err := PruneProcessedEvents(nil, -time.Hour, "* * * * *"); err == nil {
 		t.Error("processed_events retention <= 0 must be refused")

@@ -41,7 +41,7 @@ func scalarInt(t *testing.T, env *testenv.Env, q string, args ...any) int64 {
 func TestBugrepro_ConcurrentFinalLessons_EnrollmentNeverCompletes(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
 
@@ -76,7 +76,7 @@ func TestBugrepro_ConcurrentFinalLessons_EnrollmentNeverCompletes(t *testing.T) 
 	}
 	var status string
 	env.DB.Raw(`SELECT status FROM enrollments WHERE id = ?`, enrollmentID).Row().Scan(&status)
-	events := scalarInt(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'progress.course_completed'`)
+	events := int64(len(producedEvents(env, progress.EventCourseCompleted, uuid.Nil)))
 	if status != "completed" || events != 1 {
 		t.Errorf("all lessons are complete but enrollment status=%q and %d course_completed events (want completed, 1)", status, events)
 	}
@@ -92,7 +92,7 @@ func TestBugrepro_ConcurrentFinalLessons_EnrollmentNeverCompletes(t *testing.T) 
 func TestBugrepro_ConcurrentSameFinalLesson_EmitsDuplicateCompletionEvents(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
 	if err := svc.MarkComplete(ctx, studentID, enrollmentID, keys[0]); err != nil {
@@ -124,7 +124,7 @@ func TestBugrepro_ConcurrentSameFinalLesson_EmitsDuplicateCompletionEvents(t *te
 	hold.Commit()
 	wg.Wait()
 
-	if n := scalarInt(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'progress.course_completed'`); n != 1 {
+	if n := int64(len(producedEvents(env, progress.EventCourseCompleted, uuid.Nil))); n != 1 {
 		t.Errorf("%d progress.course_completed events for ONE completion", n)
 	}
 }
@@ -138,7 +138,7 @@ func TestBugrepro_ConcurrentSameFinalLesson_EmitsDuplicateCompletionEvents(t *te
 func TestBugrepro_LessonAddedByRepublish_ExistingEnrollmentCanNeverComplete(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
 
@@ -180,7 +180,7 @@ func TestBugrepro_LessonAddedByRepublish_ExistingEnrollmentCanNeverComplete(t *t
 func TestBugrepro_MarkCompleteUnknownLessonKeyReportsSuccess(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	enrollmentID, _, studentID := seedEnrollmentWithTwoLessons(t, env)
 	if err := svc.MarkComplete(context.Background(), studentID, enrollmentID, uuid.New()); err == nil {
 		t.Error("MarkComplete accepted a lesson_key that does not belong to the enrollment's course and reported success (HTTP 204)")

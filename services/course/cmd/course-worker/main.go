@@ -2,17 +2,16 @@
 // (docs/plans/microservices-split.md §6). It runs four independent components
 // beside each other; a failure in one never stops another:
 //
-//   - relay: publish-only over course.outbox (libs/relay + libs/eventbus);
 //   - consumers: one Kafka consumer set for the instructor mirror, enrollment
 //     archival and the certificate issuer (libs/eventbus);
 //   - jobs: the Asynq scheduler and pool for the stale-publish and
-//     enrollment-count reconciliations and the outbox, processed_events and
+//     enrollment-count reconciliations and the processed_events, flow_results and
 //     idempotency-key pruning (libs/jobs, libs/asynqx);
 //   - temporal: the Temporal worker for the publish workflow
 //     (services/course/publishflow) and its activities, both on one task queue.
 //
 // Bootstrap is libs/runtime. It connects as the svc_course role (search_path
-// course,public), so every unqualified outbox, processed_events and
+// course,public), so every unqualified processed_events, flow_results and
 // idempotency_keys here is the course schema's own.
 package main
 
@@ -27,13 +26,13 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It relays course.outbox, consumes Kafka and runs the publish workflow and its activities (which write to the object store); MONGO_URI stays optional (dead-letter parking).
-var requirements = config.Requirements{Postgres: true, Redis: true, MinIO: true, Kafka: true, Relay: true}
+// the variables of any other group. It consumes Kafka and runs the publish workflow and its activities (which write to the object store); MONGO_URI stays optional (dead-letter parking).
+var requirements = config.Requirements{Postgres: true, Redis: true, MinIO: true, Kafka: true}
 
 // loadConfig is the runtime's configuration loader for this binary.
 func loadConfig() (*config.Config, error) { return config.LoadWith(requirements) }
 
 // options is the runtime configuration of this binary.
 func options() []runtime.Option {
-	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig), runtime.WithOutbox(), runtime.WithWorkflows()}
+	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig), runtime.WithWorkflows()}
 }

@@ -8,6 +8,7 @@ use (
 	./libs/db
 	./libs/eventbus
 	./libs/errors
+	./libs/eventflow
 	./libs/events
 	./libs/httpx
 	./libs/idempotency
@@ -16,9 +17,8 @@ use (
 	./libs/kafka
 	./libs/logging
 	./libs/mongostore
-	./libs/outbox
 	./libs/ratelimit
-	./libs/relay
+	./libs/eventing
 	./libs/runtime
 	./libs/router
 	./libs/telemetry

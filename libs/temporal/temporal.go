@@ -1,16 +1,17 @@
 // Package temporal builds the Temporal client. It is its own package, apart
-// from libs/infra, so that identity-api and analytics-api —
-// which never touch Temporal (ADR-0009: Temporal backs publishing and
-// nothing else) — don't link the Temporal SDK. Only course-api and
-// course-worker (under services/course) import it.
+// from libs/infra, so that analytics, notification and audit binaries, which
+// never touch Temporal, don't link the Temporal SDK. The course and identity
+// binaries import it (ADR-0037).
 package temporal
 
 import (
 	"fmt"
 
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
 // Connect builds a Temporal client for course-api (to start the publish
@@ -30,6 +31,9 @@ func Connect(cfg *config.Config) (temporalclient.Client, error) {
 		HostPort:     cfg.Temporal.HostPort,
 		Namespace:    cfg.Temporal.Namespace,
 		Interceptors: ints,
+		// Carries the authenticated user from the request that starts a flow to
+		// its activities, so events keep their actor_id (libs/eventflow).
+		ContextPropagators: []workflow.ContextPropagator{eventflow.ActorPropagator{}},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("build temporal client: %w", err)

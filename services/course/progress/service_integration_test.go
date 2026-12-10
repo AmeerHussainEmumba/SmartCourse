@@ -15,7 +15,6 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 )
 
 // seedEnrollmentWithTwoLessons builds a published course with two lessons
@@ -60,7 +59,7 @@ func seedEnrollmentWithTwoLessons(t *testing.T, env *testenv.Env) (enrollmentID 
 func TestMarkComplete_TransitionsEnrollmentOnlyWhenAllLessonsDone(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 
 	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
@@ -94,7 +93,7 @@ func TestMarkComplete_TransitionsEnrollmentOnlyWhenAllLessonsDone(t *testing.T) 
 func TestMarkComplete_IsIdempotent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 
 	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
@@ -127,7 +126,7 @@ func TestMarkComplete_IsIdempotent(t *testing.T) {
 func TestGetProgress_ReflectsRealStateAndRejectsNonOwner(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 
 	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
@@ -186,7 +185,7 @@ func TestGetProgress_ReflectsRealStateAndRejectsNonOwner(t *testing.T) {
 func TestMarkComplete_RejectsNonOwner(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := progress.NewService(progress.NewRepository(env.DB))
+	svc := newSvc(env)
 	ctx := context.Background()
 
 	enrollmentID, lessonKeys, _ := seedEnrollmentWithTwoLessons(t, env)

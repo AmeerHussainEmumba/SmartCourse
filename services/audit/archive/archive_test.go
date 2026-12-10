@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/audit/archive"
 )
 
@@ -37,7 +37,7 @@ func (f *fakeStore) AppendAuditOnce(_ context.Context, a mongostore.AuditEntry) 
 	return true, nil
 }
 
-func deliver(t *testing.T, ctx context.Context, store archive.Store, evt relay.DecodedEvent, opts ...archive.Option) {
+func deliver(t *testing.T, ctx context.Context, store archive.Store, evt eventing.DecodedEvent, opts ...archive.Option) {
 	t.Helper()
 	hs := archive.Handlers(store, opts...)
 	if len(hs) != 1 || !hs[0].Handles(evt.EventType) {
@@ -48,9 +48,9 @@ func deliver(t *testing.T, ctx context.Context, store archive.Store, evt relay.D
 	}
 }
 
-func eventOf(eventType string, resourceKey string, resource uuid.UUID) relay.DecodedEvent {
+func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.DecodedEvent {
 	payload, _ := json.Marshal(map[string]any{resourceKey: resource.String()})
-	return relay.DecodedEvent{
+	return eventing.DecodedEvent{
 		EventID: uuid.New(), EventType: eventType, AggregateType: "agg", AggregateID: uuid.New(), SchemaVersion: 1,
 		Payload: payload, OccurredAt: time.Now().UTC(), TraceID: "t",
 	}
@@ -135,7 +135,7 @@ func TestSystemEventsAuditedAsSystem_AndOthersNotAudited(t *testing.T) {
 // topic, key, partition and offset (0 and 0 included).
 func TestArchive_StoresTheKafkaSource(t *testing.T) {
 	store := &fakeStore{}
-	ctx := relay.WithSource(context.Background(), relay.Source{Topic: "course.events", Partition: 0, Offset: 0, Key: "agg-1", SchemaID: 17})
+	ctx := eventing.WithSource(context.Background(), eventing.Source{Topic: "course.events", Partition: 0, Offset: 0, Key: "agg-1", SchemaID: 17})
 	deliver(t, ctx, store, eventOf("course.course_published", "course_id", uuid.New()),
 		archive.WithSchemaResolver(func(string, int) int32 { return 99 })) // the frame's id wins
 	d := store.events[0]

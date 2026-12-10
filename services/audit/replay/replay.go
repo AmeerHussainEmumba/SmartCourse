@@ -47,10 +47,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 )
 
 var (
@@ -128,7 +128,7 @@ type Store interface {
 
 // Producer is *eventbus.Publisher's replay half.
 type Producer interface {
-	PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt relay.DecodedEvent) error
+	PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt eventing.DecodedEvent) error
 }
 
 // DefaultProduceTimeout bounds one produce; keep it below the HTTP write timeout.
@@ -314,26 +314,26 @@ func (r *Replayer) refuse(o Outcome, rec *mongostore.FailedEvent, reason string,
 
 // decode rebuilds the event the consumer saw from its failed_events record,
 // or says why it cannot (a fixed reason, safe to show).
-func decode(rec *mongostore.FailedEvent) (relay.DecodedEvent, string) {
+func decode(rec *mongostore.FailedEvent) (eventing.DecodedEvent, string) {
 	eid, err := uuid.Parse(rec.EventID)
 	if err != nil {
-		return relay.DecodedEvent{}, "the stored record has a malformed event id"
+		return eventing.DecodedEvent{}, "the stored record has a malformed event id"
 	}
 	if _, ok := events.Lookup(rec.EventType); !ok {
-		return relay.DecodedEvent{}, "the stored record has an unknown or missing event type (an undecodable record is never replayed)"
+		return eventing.DecodedEvent{}, "the stored record has an unknown or missing event type (an undecodable record is never replayed)"
 	}
 	if rec.SchemaID <= 0 || rec.SchemaVersion <= 0 {
-		return relay.DecodedEvent{}, "the stored record has no schema id or version, so it cannot be framed"
+		return eventing.DecodedEvent{}, "the stored record has no schema id or version, so it cannot be framed"
 	}
 	if len(rec.Payload) == 0 {
-		return relay.DecodedEvent{}, "the stored record has no payload"
+		return eventing.DecodedEvent{}, "the stored record has no payload"
 	}
 	aid, err := uuid.Parse(rec.AggregateID)
 	if err != nil {
-		return relay.DecodedEvent{}, "the stored record has a malformed aggregate id"
+		return eventing.DecodedEvent{}, "the stored record has a malformed aggregate id"
 	}
-	evt := relay.DecodedEvent{
-		OutboxID:      rec.OutboxID,
+	evt := eventing.DecodedEvent{
+		Seq:           rec.Seq,
 		EventID:       eid,
 		AggregateType: rec.AggregateType,
 		AggregateID:   aid,

@@ -84,7 +84,7 @@ Asynq's concurrency is per server and the weights only split one shared pool, so
 
 `Register` takes the payload bytes, not an `*asynq.Task`, so a package (the notification dispatcher, the scheduled jobs) can export `TaskType...` and a `func(ctx, payload []byte) error` without importing Asynq. A task type belongs to one queue, registering it twice is an error, and `Register` must precede `Start`. Retry and backoff policy (`Backoff`, or `RetryDelay`) and `OnExhausted` are shared by all pools; the retry budget itself is per job (`Job.MaxRetry`, `Entry.MaxRetry`). `Shutdown` drains the pools in parallel, so the wait is one `ShutdownTimeout`, not three. `Start` does not fail when Redis is unreachable (Asynq retries its connection and logs); it fails only on local misconfiguration.
 
-Pool sizes must be chosen against the database pool: the pools whose handlers use Postgres, plus the relay's workers, must fit in `MaxOpenConns` (RFC §10.2). This package cannot see which handlers do.
+Pool sizes must be chosen against the database pool: the pools whose handlers use Postgres, plus the Temporal activity cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) for a service that runs a Temporal worker, must fit in `MaxOpenConns` (RFC §10.2). This package cannot see which handlers do.
 
 ## Inspector (feeding metrics)
 

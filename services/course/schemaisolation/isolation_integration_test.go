@@ -9,10 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 	"gorm.io/gorm"
 )
@@ -34,9 +35,13 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		}
 	}
 
-	csvc := course.NewService(course.NewRepository(conn), env.RDB, nil, "")
-	esvc := enrollment.NewService(enrollment.NewRepository(conn))
-	psvc := progress.NewService(progress.NewRepository(conn))
+	// Every flow runs in process on the restricted svc_course connection: the
+	// transactions, event_seq, flow_results and the advisory lock all work for that
+	// role in its own schema.
+	runner := flowtest.Runner(conn)
+	csvc := course.NewService(course.NewRepository(conn), env.RDB, nil, "").WithRunner(runner)
+	esvc := enrollment.NewService(enrollment.NewRepository(conn)).WithRunner(runner)
+	psvc := progress.NewService(progress.NewRepository(conn)).WithRunner(runner)
 
 	instructor, student := uuid.New(), uuid.New()
 
@@ -47,7 +52,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		}
 		raw, _ := json.Marshal(map[string]any{"user_id": instructor, "full_name": "Iso Instructor", "role": "instructor"})
 		if err := conn.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(ctx, tx, relay.DecodedEvent{OutboxID: 1, EventID: uuid.New(), EventType: "identity.user_registered", Payload: raw})
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: "identity.user_registered", Payload: raw})
 		}); err != nil {
 			t.Fatalf("course handler on restricted path: %v", err)
 		}
@@ -97,7 +102,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 	if err := csvc.WarmCache(ctx, outline); err != nil {
 		t.Fatalf("WarmCache: %v", err)
 	}
-	if err := csvc.PromoteAndPublish(ctx, courseID, draftID, nil, "Isolated Course"); err != nil {
+	if err := flowtest.Promote(csvc, ctx, courseID, draftID, nil, "Isolated Course"); err != nil {
 		t.Fatalf("PromoteAndPublish: %v", err)
 	}
 	if _, err := csvc.GetPublishStatus(ctx, courseID, instructor); err != nil {
@@ -127,7 +132,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 	}
 
 	// enrollment + progress
-	e, err := esvc.Enroll(ctx, student, courseID)
+	e, err := esvc.Enroll(ctx, uuid.NewString(), student, courseID)
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -144,7 +149,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		t.Fatalf("GetProgress: %v %+v", err, items)
 	}
 	s2 := uuid.New()
-	e2, err := esvc.Enroll(ctx, s2, courseID)
+	e2, err := esvc.Enroll(ctx, uuid.NewString(), s2, courseID)
 	if err != nil {
 		t.Fatalf("Enroll #2: %v", err)
 	}
@@ -157,12 +162,17 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		t.Fatalf("ArchiveCourse: %v", err)
 	}
 	var archivedEvt []byte
-	if err := conn.Raw(`SELECT payload FROM outbox WHERE event_type = 'course.course_archived'`).Row().Scan(&archivedEvt); err != nil {
-		t.Fatalf("course.outbox row not visible to svc_course: %v", err)
+	for _, e := range runner.Events() {
+		if e.EventType == "course.course_archived" {
+			archivedEvt = e.Payload
+		}
+	}
+	if archivedEvt == nil {
+		t.Fatal("ArchiveCourse produced no course.course_archived event")
 	}
 	for _, h := range enrollment.Handlers() {
 		if err := conn.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(ctx, tx, relay.DecodedEvent{OutboxID: 99, EventID: uuid.New(), EventType: "course.course_archived", Payload: archivedEvt})
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 99, EventID: uuid.New(), EventType: "course.course_archived", Payload: archivedEvt})
 		}); err != nil {
 			t.Fatalf("enrollment archive handler: %v", err)
 		}

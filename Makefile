@@ -40,9 +40,10 @@ MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity pl
 #
 # Profiles are cumulative:
 #   dev-core           Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry,
-#                      MongoDB, Swagger UI and all nine binaries (course PUBLISHING
-#                      does not work on `core`: no Temporal for course-worker).
-#   dev-workflow       core + Temporal and Temporal UI.
+#                      MongoDB, Temporal, Swagger UI and all nine binaries
+#                      (Temporal is in core: every write that publishes an event
+#                      is a workflow, ADR-0037).
+#   dev-workflow       core + Temporal UI.
 #   dev-observability  workflow + Prometheus, Grafana, Jaeger, Kafka UI,
 #                     pgAdmin, Redis Commander, Mongo Express.
 #   dev-full           everything.

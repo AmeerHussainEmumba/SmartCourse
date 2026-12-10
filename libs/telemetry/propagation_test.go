@@ -23,15 +23,15 @@ func spanByName(t *testing.T, spans tracetest.SpanStubs, name string) tracetest.
 	return tracetest.SpanStub{}
 }
 
-// TestTraceSurvivesHTTPOutboxConsumerJob simulates the RFC §12.2 chain:
-// POST /enrollments writes an outbox row, the relay publishes, a Kafka
+// TestTraceSurvivesHTTPEventConsumerJob simulates the RFC §12.2 chain:
+// POST /enrollments starts a workflow whose event carries the ids, the publish step produces, a Kafka
 // consumer handles it and enqueues an Asynq job, the worker runs the job.
-// Only strings (what the outbox row and message headers hold) cross each hop.
-func TestTraceSurvivesHTTPOutboxConsumerJob(t *testing.T) {
+// Only strings (what the event and message headers hold) cross each hop.
+func TestTraceSurvivesHTTPEventConsumerJob(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	p, exp := newTestProvider(t, 1)
 
-	// Hop 1: HTTP request; the handler writes the outbox row.
+	// Hop 1: HTTP request; the event records its ids.
 	var rowTraceID, rowSpanID, rowTraceparent string
 	r := gin.New()
 	r.Use(HTTPTracing())
@@ -41,7 +41,7 @@ func TestTraceSurvivesHTTPOutboxConsumerJob(t *testing.T) {
 	})
 	r.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/enrollments", nil))
 	if rowTraceID == "" || rowSpanID == "" || rowTraceparent == "" {
-		t.Fatal("outbox row got no trace context")
+		t.Fatal("event got no trace context")
 	}
 
 	// Hop 2: relay (a different goroutine, fresh context) publishes the row.
@@ -74,7 +74,7 @@ func TestTraceSurvivesHTTPOutboxConsumerJob(t *testing.T) {
 	}
 	http1 := spanByName(t, spans, "POST /enrollments")
 	if http1.SpanContext.SpanID().String() != rowSpanID {
-		t.Error("outbox row span id is not the HTTP span")
+		t.Error("event span id is not the HTTP span")
 	}
 	prod := spanByName(t, spans, "enrollment.events publish")
 	cons := spanByName(t, spans, "enrollment.events process")

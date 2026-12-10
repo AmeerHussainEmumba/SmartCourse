@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -25,10 +25,10 @@ type flakySink struct {
 	mu       sync.Mutex
 	failures int // refuse this many calls, then accept
 	calls    int
-	parked   []relay.DeadLetter
+	parked   []eventing.DeadLetter
 }
 
-func (s *flakySink) Park(_ context.Context, d relay.DeadLetter) error {
+func (s *flakySink) Park(_ context.Context, d eventing.DeadLetter) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.calls++
@@ -41,7 +41,7 @@ func (s *flakySink) Park(_ context.Context, d relay.DeadLetter) error {
 
 func (s *flakySink) callCount() int { s.mu.Lock(); defer s.mu.Unlock(); return s.calls }
 
-func holdConsumers(sink relay.DeadLetterSink) *Consumers {
+func holdConsumers(sink eventing.DeadLetterSink) *Consumers {
 	return &Consumers{
 		cfg: consumerSettings{Sink: sink, ParkBackoffBase: time.Millisecond, ParkBackoffMax: 5 * time.Millisecond},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil)),

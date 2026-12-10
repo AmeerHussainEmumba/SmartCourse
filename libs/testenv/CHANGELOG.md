@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- README follows ADR-0037: the `outbox` tables are gone (migrations `course/000011`, `identity/000004`), `flow_results` and `event_seq` exist in `identity` and `course`; isolation tests list `flow_results` instead of `outbox`. `libs/outbox` and `libs/relay` are no longer users.
 - README: states who uses the module and which services have a Postgres role. No code change.
 
 - Per-service Postgres roles (microservices split, wave A1). `Setup` now runs `scripts/db-roles.sh` in the container and applies `platform identity course analytics notification cutover`; the `platform` schema no longer exists afterwards. Added `Env.ServiceDB(t, service)` (connects as `svc_<service>` with search_path `<service>,public`), `Env.ServiceDSN`, `Env.Owner`, `Qualify`, `Services` and `OwnerSearchPath`. `Env.DB` is still the owner connection, but BREAKING: its search_path is now `public` only (was `identity,course,analytics,platform,public`), so unqualified service tables, and above all `outbox`, `processed_events` and `idempotency_keys`, which now exist in several schemas, fail with "relation does not exist" instead of silently resolving to the first schema. Qualify them (`course.outbox`) or use `ServiceDB`. `OpenWithSearchPath` is unchanged. See README "Name-collision hazard".

@@ -1,6 +1,6 @@
 // Command identity-api serves services/identity/identity's HTTP routes only
 // (ADR-0023). It is one of identity's three binaries: identity-worker runs the
-// outbox relay, the token-version re-seeder and the housekeeping jobs, and
+// Temporal worker for the identity workflows, the token-version re-seeder and the housekeeping jobs, and
 // identity-admin creates the first admin. The process bootstrap (config,
 // Postgres and Redis, telemetry, the internal /metrics and health listener,
 // signals, graceful shutdown) is libs/runtime; wire.go holds everything
@@ -19,7 +19,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It serves the HTTP API: it signs and verifies JWTs and hashes passwords (Argon); it neither produces nor consumes Kafka and has no object store.
+// the variables of any other group. It serves the HTTP API: it signs and verifies JWTs and hashes passwords (Argon); it neither produces nor consumes Kafka and has no object store. It starts the identity workflows (registration, role change, profile update) on Temporal, whose optional settings default.
 var requirements = config.Requirements{Postgres: true, Redis: true, JWT: true, Argon: true}
 
 // loadConfig is the runtime's configuration loader for this binary.
@@ -27,5 +27,5 @@ func loadConfig() (*config.Config, error) { return config.LoadWith(requirements)
 
 // options is the runtime configuration of this binary.
 func options() []runtime.Option {
-	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig), runtime.WithOutbox()}
+	return []runtime.Option{runtime.WithDependencies(infra.Connect), runtime.WithConfig(loadConfig)}
 }

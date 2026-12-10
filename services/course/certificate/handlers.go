@@ -1,11 +1,10 @@
-// Relay handler registration (RFC §6.5's consumer table, §8.4). Same shape as
-// services/course/enrollment/handlers.go: the function has the
-// libs/relay.HandlerFunc signature and receives the transaction the
-// idempotency marker will commit in, so the certificate and "I've processed
-// this" become atomic together (RFC §6.6).
+// Relay handler registration (RFC §6.5's consumer table, §8.4). The function has
+// the libs/eventing.HandlerFunc signature; unlike the other consumers it writes
+// nothing in the idempotency transaction, because the effect happens in a
+// workflow started idempotently from the event id (ADR-0037).
 //
 // The caller (course-worker's consumer wiring) registers Handlers() alongside
-// the other modules' handlers; nothing in this package starts a relay.
+// the other modules' handlers.
 package certificate
 
 import (
@@ -17,31 +16,34 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
 const consumerName = "certificate-issuer"
 
-// Handlers takes no database: every query the issuing path runs goes through
-// the tx the relay passes in, so the service is built with a nil-DB
-// repository (only the HTTP read paths use Repository.db).
-func Handlers() []relay.Handler {
-	issuer := NewService(NewRepository(nil))
-	return []relay.Handler{
-		relay.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted(issuer)),
+// Handlers returns the certificate issuer consumer. It issues nothing itself: it
+// starts IssueCertificateWorkflow, whose id comes from the incoming event's id, so
+// a redelivered event attaches to the run already in flight (ADR-0037). The
+// certificate, its event and the retries are the workflow's.
+func Handlers(starter eventflow.Starter) []eventing.Handler {
+	return []eventing.Handler{
+		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted(starter)),
 	}
 }
 
-// handleCourseCompleted issues one certificate per completed enrollment.
+// handleCourseCompleted starts the certificate workflow for one completed
+// enrollment.
 //
-// A malformed payload is returned as an error: the relay records it and, once
-// retries run out, gives up on the row loudly (no dead-letter store yet,
-// Week 3 Phase 4). An event that decodes but can never produce a certificate
-// (unknown or withdrawn enrollment) is acknowledged with a logged reason
-// instead: retrying cannot help, and failing it would hold the row in the
-// relay's retry loop for no gain. Both outcomes leave the stream moving.
-func handleCourseCompleted(svc *Service) relay.HandlerFunc {
-	return func(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+// A malformed payload is returned as an error: the consumer retries and, once
+// retries run out, parks the event in failed_events. An event that decodes but
+// can never produce a certificate (unknown or withdrawn enrollment) still starts
+// the workflow, whose step skips it with a logged reason: retrying cannot help,
+// and failing it would hold the partition for no gain. Temporal being
+// unreachable is an error too, so the consumer's own retry and parking apply.
+func handleCourseCompleted(starter eventflow.Starter) eventing.HandlerFunc {
+	return func(ctx context.Context, _ *gorm.DB, evt eventing.DecodedEvent) error {
 		var payload struct {
 			EnrollmentID uuid.UUID `json:"enrollment_id"`
 			StudentID    uuid.UUID `json:"student_id"`
@@ -50,14 +52,13 @@ func handleCourseCompleted(svc *Service) relay.HandlerFunc {
 			return fmt.Errorf("decode progress.course_completed payload: %w", err)
 		}
 		if payload.EnrollmentID == uuid.Nil || payload.StudentID == uuid.Nil {
-			return fmt.Errorf("progress.course_completed payload (outbox %d) is missing enrollment_id or student_id", evt.OutboxID)
+			return fmt.Errorf("progress.course_completed payload (event %s) is missing enrollment_id or student_id", evt.EventID)
 		}
-		outcome, err := svc.IssueForCompletion(ctx, tx, payload.EnrollmentID, payload.StudentID)
-		if err != nil {
-			return err
+		if err := starter.Start(ctx, courseflow.IssueCertificateWorkflowName, courseflow.IssueCertificateWorkflowID(evt.EventID),
+			courseflow.IssueCertificateInput{EnrollmentID: payload.EnrollmentID, StudentID: payload.StudentID}); err != nil {
+			return fmt.Errorf("start certificate workflow: %w", err)
 		}
-		slog.Debug("course_completed handled", slog.String("consumer", consumerName),
-			slog.Int64("outbox_id", evt.OutboxID), slog.String("outcome", string(outcome)))
+		slog.Debug("course_completed handled", slog.String("consumer", consumerName), slog.String("event_id", evt.EventID.String()))
 		return nil
 	}
 }

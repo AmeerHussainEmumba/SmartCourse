@@ -10,12 +10,12 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// Publisher is the relay's Kafka publish step (relay.Publisher). Publish
+// Publisher is the relay's Kafka publish step (eventing.Publisher). Publish
 // returns nil only after the broker acknowledged the record (acks=all), which is
 // the moment the relay may mark the outbox row published.
 type Publisher struct {
@@ -41,7 +41,7 @@ type PublisherConfig struct {
 func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 	p, err := kafka.NewProducer(kafka.ProducerConfig{
 		Brokers:         cfg.Brokers,
-		ClientID:        "smartcourse-relay",
+		ClientID:        "smartcourse-publisher",
 		DeliveryTimeout: cfg.ProduceTimeout,
 	})
 	if err != nil {
@@ -54,10 +54,10 @@ func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 //
 // An unencodable row returns its error unmarked, so the relay spends the row's
 // attempt budget on it and then dead-letters it. A broker problem is marked
-// relay.Transient: an outage must not use up the budget of good events. The
+// eventing.Transient: an outage must not use up the budget of good events. The
 // exceptions are the broker rejecting the record itself (too large, corrupt),
 // which no retry can fix.
-func (p *Publisher) Publish(ctx context.Context, evt relay.DecodedEvent) error {
+func (p *Publisher) Publish(ctx context.Context, evt eventing.DecodedEvent) error {
 	msg, err := p.codec.Encode(evt)
 	if err != nil {
 		return err
@@ -69,8 +69,8 @@ func (p *Publisher) Publish(ctx context.Context, evt relay.DecodedEvent) error {
 // replay path of a parked event. It returns nil only after the broker
 // acknowledged the record, so a caller that marks the event replayed afterwards
 // never marks one that was not sent. An event that cannot be framed returns an
-// ErrUnencodable error; a broker problem is relay.Transient as in Publish.
-func (p *Publisher) PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt relay.DecodedEvent) error {
+// ErrUnencodable error; a broker problem is eventing.Transient as in Publish.
+func (p *Publisher) PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt eventing.DecodedEvent) error {
 	msg, err := EncodeForRetry(consumer, schemaID, evt)
 	if err != nil {
 		return err
@@ -78,7 +78,7 @@ func (p *Publisher) PublishRetry(ctx context.Context, consumer string, schemaID 
 	return p.produce(ctx, msg, evt)
 }
 
-func (p *Publisher) produce(ctx context.Context, msg kafka.Message, evt relay.DecodedEvent) (err error) {
+func (p *Publisher) produce(ctx context.Context, msg kafka.Message, evt eventing.DecodedEvent) (err error) {
 	if p.tracing {
 		var span trace.Span
 		ctx, span = telemetry.StartProduce(ctx, msg.Topic, evt.EventType, evt.EventID.String())
@@ -119,5 +119,5 @@ func classifyProduceError(err error) error {
 			}
 		}
 	}
-	return relay.Transient(err)
+	return eventing.Transient(err)
 }

@@ -1,5 +1,7 @@
 # Findings from the adversarial test phase
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 > **Status update (2026-11-17, later the same day): all 36 findings are fixed** on branch `refactor/module-split-fixes`, by four fixing sessions with non-overlapping directory ownership, merged and verified (full suite green; every reproducer now passes and is a regular regression test with its original name). The register below is kept as the record of what was found. Read the section "How each was fixed, and what is still imperfect" at the end for the design choices and the trade-offs that remain. The original text, which says nothing is fixed, describes the state when the register was written.
 
 > **Superseded in part by the microservices split (ADR-0033..0035, `docs/plans/microservices-split.md`), 2026-11-26.** The register below describes the code as of 2026-11-17 and is kept as written. Some file paths and process names have moved; most `services/course`, `services/identity` and `services/analytics` domain paths are unchanged. Where the finding names the old shared worker, the in-process relay handlers or the shared `platform.outbox`, read it with this mapping (verified against the tree on 2026-11-26; line numbers are not re-checked):

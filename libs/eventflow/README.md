@@ -1,0 +1,41 @@
+# libs/eventflow
+
+How a state change becomes a Kafka event without an outbox (ADR-0037). The workflow that makes the change ends by publishing the event; Temporal's retries replace the relay.
+
+```
+handler ──start workflow by id──▶ Temporal            (TemporalRunner.Run, bounded to 5 s; 503 if unreachable)
+                                    │  1. DB activity: the service transaction inside eventflow.Run,
+                                    │     returns an Outcome (result + event[s]); its result is stored in flow_results
+                                    │  2. HandOff: start a detached PublishEventWorkflow (id = "event-" + event id)
+                                    ▼
+                         PublishEvent activity ──▶ Kafka   (no attempt limit, 1 s doubling to 30 s, 30 s per attempt)
+```
+
+The request answers when step 1 has committed; it never waits for Kafka. A flow nobody waits on (publish, the certificate issuer) calls `Publish` / `ChangeAsync` and publishes inside its own workflow.
+
+## What is here
+
+- `EventInput`: one event (type, aggregate, payload as JSON, `OccurredAt`, `Seq`, actor). The database activity fills it in the transaction that made the change.
+- `EventID(workflowID, eventType)`: the deterministic UUIDv5 event id, so a retry, a replay and a redelivery name the same event and `processed_events` absorbs the duplicate.
+- `Flow` / `FlowOf(ctx)` / `NewFlow()`: the identity of one run of one activity (`Key` = workflow id, run id, activity id; `WorkflowID`). A service method takes a `Flow` instead of a Temporal context, so the service packages import no Temporal SDK. `Flow.Event` describes an event for the change in progress (marshals the payload, takes `Seq`, stamps the time, sets the event id) and falls back to the user who started the flow when no actor is given.
+- `Run[T](ctx, db, flow, fn)`: runs `fn` in one transaction at most once per `Flow.Key`. The first run stores what `fn` returned in the service's `flow_results` table in the same transaction; a retry (lost acknowledgement, or a second attempt racing the first after a timeout, serialised by an advisory lock) returns the stored result without running `fn` again. An error from `fn` rolls back and stores nothing. `PruneResults` deletes rows older than a retention (`libs/jobs.PruneFlowResults`, default 168 h, longer than Temporal's retention).
+- `NextSeq` / `NewEvent`: the ordering number from the schema's `event_seq` sequence, taken in the writing transaction.
+- `Outcome` / `NewOutcome`: what a database activity returns: the service's result as JSON for the caller waiting on the workflow, and the event(s) to publish (`Event`, plus `Events` when one transaction produces several).
+- `Change` / `ChangeAsync`: the whole body of a flow. `Change` runs the activity (`ChangeRetry`: 500 ms doubling to 10 s, no attempt limit, 15 s per attempt), hands each event to a detached publish and returns the activity's result; `ChangeAsync` publishes inside the workflow.
+- `Fail` / `Decode`: a rejection of the request (an `*AppError` below 500: "course full", "not found", a validation failure) crosses Temporal as a non-retryable `RequestRejected` ApplicationError carrying status, code and message, so the handler answers exactly as before; anything else is retried, and a failure that is not a rejection decodes to a 503.
+- `Runner` / `TemporalRunner{Client, Queue, Actor}`: `Run` starts a flow by id (an id already running is attached to, so a retried request gets the first answer) and waits for its result, bounded to `StartTimeout` (5 s) to start; `Start` (the `Starter` interface) starts a flow nobody waits on, idempotently, for a consumer that moves on.
+- `Activities.PublishEvent`: encodes and produces through `libs/eventbus`'s publisher. A broker problem is retried; a permanent failure (cannot encode, record rejected) is parked in MongoDB `failed_events` (consumer name `relay`, kept so old parked records still resolve) and counts as done; with no store it fails without retry. Every attempt is counted in `event_publish_total{event_type,outcome}` (`sent`, `retry`, `parked`, `failed`).
+- `HandOff` / `Publish` / `PublishEventWorkflow`: `HandOff` starts the detached child and returns once it has started, so the parent finishes while the publish is still retrying. `PublishRetry` is the retry policy of the publish.
+- `ActorPropagator` / `WithActor` / `ActorFrom`: a Temporal context propagator that carries the authenticated user from the request that starts a flow to its activities, so an event keeps its `actor_id` (RFC §6.4). `libs/temporal.Connect` registers it on every client; the API runners set `TemporalRunner.Actor`.
+- `Register`: puts the publish workflow and activity on a worker.
+- `eventflowtest.Inline`: a `Runner` and `Starter` that runs each workflow's database step in process and records the events instead of publishing, for handler and consumer integration tests.
+
+## Rules
+
+- Names and the JSON shape of `EventInput` are wire format (Temporal stores them in history): never rename without a versioning plan.
+- `Seq` is the schema's `event_seq` value taken in the writing transaction; consumers' `last_event_id` guards compare it.
+- The database activity must go through `Run`, so a Temporal retry cannot change the data twice or lose the event.
+- A workflow id names one request, not the business entity: business uniqueness stays with the database's constraints.
+- Alert on `event_publish_total{outcome="retry"}` rising for several minutes: unlimited retries hide an outage unless something is watching (`EventPublishRetrying`, `EventPublishFailed`).
+
+Tests: `go test ./...` (Temporal's in-process test environment, no Docker); `go test -tags integration ./...` for `Run` and `NextSeq` against Postgres.

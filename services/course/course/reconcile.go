@@ -2,13 +2,16 @@ package course
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
 
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
-	"gorm.io/gorm"
+	temporalclient "go.temporal.io/sdk/client"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // publishReconcileGrace is how old a `publishing` claim must be before
@@ -74,16 +77,10 @@ func (s *Service) ReconcileStalePublishes(ctx context.Context) (ReconcileResult,
 			res.Running++
 			continue
 		}
-		// The release and its course.publish_failed event commit together.
-		var changed bool
-		err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-			var err error
-			changed, err = s.repo.WithTx(tx).ReleaseStalePublish(ctx, sp, reason)
-			if err != nil || !changed {
-				return err
-			}
-			return s.writePublishFailed(ctx, tx, sp.VersionID, FailedActivityReconciler, reason)
-		})
+		// The release and its course.publish_failed event are one workflow, started
+		// here and nowhere committed first, so a crash between the two cannot lose
+		// the event: the claim is still stale on the next pass.
+		changed, err := s.releaseStale(ctx, sp, reason)
 		switch {
 		case err != nil:
 			res.Errors++
@@ -95,6 +92,32 @@ func (s *Service) ReconcileStalePublishes(ctx context.Context) (ReconcileResult,
 		}
 	}
 	return res, errors.Join(errs...)
+}
+
+// releaseStale runs the release workflow for sp and waits for its database step
+// (the publish of the event carries on without it). Its id names the claim, so a
+// second pass, or a second replica, attaches to the run already in flight.
+func (s *Service) releaseStale(ctx context.Context, sp StalePublish, reason string) (bool, error) {
+	started := ""
+	if sp.StartedAt != nil {
+		started = sp.StartedAt.UTC().Format(time.RFC3339Nano)
+	}
+	sum := sha256.Sum256([]byte(sp.WorkflowID + "|" + started))
+	run, err := s.temporal.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{
+		ID:                       fmt.Sprintf("release-%s-%x", sp.VersionID, sum[:6]),
+		TaskQueue:                s.taskQueue,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+	}, publishflow.ReleaseStaleWorkflowName, publishflow.ReleaseStaleInput{
+		VersionID: sp.VersionID, WorkflowID: sp.WorkflowID, StartedAt: sp.StartedAt, Reason: reason,
+	})
+	if err != nil {
+		return false, fmt.Errorf("start release workflow: %w", err)
+	}
+	var out publishflow.ReleaseStaleResult
+	if err := run.Get(ctx, &out); err != nil {
+		return false, fmt.Errorf("release workflow: %w", err)
+	}
+	return out.Released, nil
 }
 
 // publishLiveness decides whether a stale claim should be released and why.

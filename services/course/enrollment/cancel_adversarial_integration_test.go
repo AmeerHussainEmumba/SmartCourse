@@ -13,6 +13,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 // Enroll/Withdraw requests whose context dies at a random moment inside the
@@ -22,7 +23,8 @@ import (
 func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	runner := flowtest.Runner(env.DB)
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(runner)
 	const seats = 12
 	limit := seats
 	courseID := seedCourse(t, env, &limit)
@@ -37,7 +39,7 @@ func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *
 			sid := newStudentID()
 			for i := 0; i < 25; i++ {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rng.Intn(4000))*time.Microsecond)
-				e, err := svc.Enroll(ctx, sid, courseID)
+				e, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID)
 				cancel()
 				if err == nil && rng.Intn(2) == 0 {
 					wctx, wcancel := context.WithTimeout(context.Background(), time.Duration(rng.Intn(4000))*time.Microsecond)
@@ -62,13 +64,13 @@ func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	assertSeatInvariants(t, env, courseID, seats)
+	assertSeatInvariants(t, env, runner, courseID, seats)
 
 	// And the system still enrolls normally once the storm is over.
 	var free int64
 	env.DB.Raw(`SELECT enrollment_limit - enrollment_count FROM courses WHERE id = ?`, courseID).Row().Scan(&free)
 	if free > 0 {
-		if _, err := svc.Enroll(context.Background(), uuid.Must(uuid.NewV7()), courseID); err != nil {
+		if _, err := svc.Enroll(context.Background(), uuid.NewString(), uuid.Must(uuid.NewV7()), courseID); err != nil {
 			t.Fatalf("enrollment after the storm: %v", err)
 		}
 	}

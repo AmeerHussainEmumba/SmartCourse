@@ -1,6 +1,6 @@
 # libs/kafka
 
-A pure-Go Kafka transport for SmartCourse: ADR-0030 (client choice), ADR-0021 (the relay), RFC §6.2, §6.5, §6.6, §6.9. `libs/eventbus` (formerly `services/worker/transport`) is the library that builds on it (ADR-0029, ADR-0033): each service's relay producer and consumer groups are built on `Producer`, `Consumer`, `topics` and `HealthCheck`. `libs/relay` does not import it. **Used directly (non-test imports) by** `identity-worker`, `course-worker`, `analytics-worker`, `notification-worker`, `audit-worker` and `audit-api` (the readiness `HealthCheck` and `topics`), and indirectly through `libs/eventbus` by the same binaries and `libs/jobs`. The APIs of identity, course and analytics do not use Kafka.
+A pure-Go Kafka transport for SmartCourse: ADR-0030 (client choice), ADR-0037 (events published by workflows), RFC §6.2, §6.5, §6.6, §6.9. `libs/eventbus` (formerly `services/worker/transport`) is the library that builds on it (ADR-0029, ADR-0033): each service's producer (called by the publish activity of `libs/eventflow`) and consumer groups are built on `Producer`, `Consumer`, `topics` and `HealthCheck`. `libs/eventing` does not import it. **Used directly (non-test imports) by** `identity-worker`, `course-worker`, `analytics-worker`, `notification-worker`, `audit-worker` and `audit-api` (the readiness `HealthCheck` and `topics`), and indirectly through `libs/eventbus` by the same binaries and `libs/jobs`. The APIs of identity, course and analytics do not use Kafka.
 
 Built against franz-go v1.22.3 (`pkg/kgo`) with `pkg/kadm` v1.20.0 for topic administration, both BSD-3-Clause. Pure Go, `CGO_ENABLED=0`. It depends on no other SmartCourse module (`testenv` only in tests), and not on `libs/telemetry` or `libs/mongostore`: callers wire metrics and dead-letter parking through `Stats` and the `OnExhausted` hook.
 
@@ -9,7 +9,7 @@ It moves bytes. Envelopes, Protobuf and the schema registry live in `libs/events
 ## Producer
 
 ```go
-p, _ := kafka.NewProducer(kafka.ProducerConfig{Brokers: brokers, ClientID: "relay"})
+p, _ := kafka.NewProducer(kafka.ProducerConfig{Brokers: brokers, ClientID: "smartcourse-publisher"})
 defer p.Close()
 
 res, err := p.Produce(ctx, kafka.Message{
@@ -25,7 +25,7 @@ res, err := p.Produce(ctx, kafka.Message{
 - **Idempotent producer** (franz-go's default; it has no switch to turn it on). A record the client re-sends after a lost ack or a broker restart is stored once.
 - **Retries with backoff**: `MaxRetries` (default 10) with `Backoff` (default 200ms doubling to 10s, 20% jitter), inside a `DeliveryTimeout` (default 30s) per record. Size the timeout to the longest broker outage a single `Produce` call should ride out.
 - **Ordering per key** holds for one caller that produces one record after another. Two goroutines producing the same key at once have no defined order.
-- **Not covered by idempotence**: a caller that retries `Produce` itself after an error. An error after the delivery timeout or a cancelled context means the record may or may not be stored, and a caller retry can duplicate it. Consumers stay idempotent (RFC §6.6). The relay should mark an outbox row published only after `Produce` returns nil, and treat an error as "retry the row".
+- **Not covered by idempotence**: a caller that retries `Produce` itself after an error. An error after the delivery timeout or a cancelled context means the record may or may not be stored, and a caller retry can duplicate it. Consumers stay idempotent (RFC §6.6). The publish activity (`libs/eventflow`) counts an event as sent only after `Produce` returns nil, and treats an error as "retry the publish" (Temporal retries it without limit; consumers absorb the duplicate).
 - `AlwaysRetryEOF` is on, see "What a test found" below.
 
 ## Consumer-group runner
@@ -66,7 +66,7 @@ err := c.Run(ctx) // blocks; cancel ctx to drain
 checks["kafka"] = kafka.HealthCheck(brokers) // func(context.Context) error, the router.Checker shape
 ```
 
-`Ping` opens a short-lived client and asks any broker for metadata, failing fast. Register it as a **non-fatal** check: the API keeps serving while Kafka is down because the outbox buffers events (RFC §6.2).
+`Ping` opens a short-lived client and asks any broker for metadata, failing fast. Register it as a **non-fatal** check: the API keeps serving while Kafka is down because the publish workflows retry the events until Kafka is back (ADR-0037).
 
 ## topics
 
@@ -80,7 +80,7 @@ A broker that is stopped behind Docker's published port, or restarting behind a 
 
 `go test ./...` runs the unit tests (config validation, backoff, the topic list against docker-compose). `go test -tags=integration ./...` needs Docker and runs the integration suite against a real `apache/kafka:3.7.0` broker (the image docker-compose pins) through `testenv.SetupKafka`: round trip with key and headers, ordering per key across four partitions, a consumer cancelled mid-handler redelivering to the next consumer with nothing lost, a poison record not stalling the healthy record behind it, a graceful drain, bounded in-flight work, a consumer joining mid-stream, `Ping`, topic provisioning, and a broker stopped (gracefully and killed without grace) and restarted while four producers are mid-flight.
 
-Not verified: a multi-broker cluster (replication, leader election, `min.insync.replicas`), TLS or SASL, throughput and lag under load, a Confluent-format consumer reading what the relay will produce (that is `libs/events`' open item), a producer whose ack is lost on a broker crash that also loses the producer-state snapshot (the kill test restarts a single broker with its data intact).
+Not verified: a multi-broker cluster (replication, leader election, `min.insync.replicas`), TLS or SASL, throughput and lag under load, a Confluent-format consumer reading what the publisher produces (that is `libs/events`' open item), a producer whose ack is lost on a broker crash that also loses the producer-state snapshot (the kill test restarts a single broker with its data intact).
 
 ## Retry topics
 

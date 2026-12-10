@@ -13,10 +13,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/notification"
@@ -47,7 +47,7 @@ func wire(p *runtime.Process) error {
 
 	// Dead-letter sink: only with MONGO_URI. Without it an event that exhausts
 	// its budget is logged in full and dropped (the documented gap).
-	var sink relay.DeadLetterSink
+	var sink eventing.DeadLetterSink
 	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
 	if cfg.Mongo.Configured() {
 		ms := newMongoSink(cfg.Mongo, p.Obs.Metrics)
@@ -127,7 +127,7 @@ func wire(p *runtime.Process) error {
 // The notification service has no outbox, no idempotency keys and no
 // reconciliation to run.
 func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
-	spec, err := config.CronSpec(cfg.Jobs.OutboxPruneInterval) // the shared prune cadence (JOBS_OUTBOX_PRUNE_INTERVAL, default 1h)
+	spec, err := config.CronSpec(cfg.Jobs.PruneInterval) // the shared prune cadence (JOBS_PRUNE_INTERVAL, default 1h)
 	if err != nil {
 		return nil, fmt.Errorf("prune job interval: %w", err)
 	}

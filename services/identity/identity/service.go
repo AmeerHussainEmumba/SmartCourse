@@ -5,6 +5,7 @@ package identity
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,8 +20,9 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 var errInvalidCredentials = apperrors.New(401, "invalid_credentials", "Invalid email or password.")
@@ -56,6 +58,7 @@ type Service struct {
 	email     EmailSender
 	dummyHash string // built from the configured Argon2 parameters (F-30)
 	gate      *auth.ArgonGate
+	runner    eventflow.Runner // starts the identity workflows (WithRunner)
 
 	reseedBatch int // 0 = default; set by tests
 }
@@ -67,6 +70,14 @@ func NewService(repo *Repository, rdb *redis.Client, jwtCfg config.JWTConfig, ar
 		dummy = auth.DummyHash
 	}
 	return &Service{repo: repo, rdb: rdb, limiter: ratelimit.New(rdb), jwtCfg: jwtCfg, argon: argon, email: email, dummyHash: dummy, gate: auth.NewArgonGate(argon)}
+}
+
+// WithRunner sets how the service starts its workflows (eventflow.TemporalRunner
+// in the binaries). A service without one cannot register, rename or re-role a
+// user. Returns s for chaining.
+func (s *Service) WithRunner(r eventflow.Runner) *Service {
+	s.runner = r
+	return s
 }
 
 // argonErr maps a gate failure (saturated queue, caller gone) to the standard
@@ -142,62 +153,101 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (*AuthRespo
 	return s.issueAuthResponse(ctx, user)
 }
 
-// createUser persists the user, a verification token and the outbox event in
-// one transaction. It returns errEmailTaken for a duplicate email.
+// createUser registers the user by running RegisterUserWorkflow and waiting for
+// its database step, which persists the user and a verification token in one
+// transaction. The password is hashed here, before the workflow, and the
+// verification token is generated here: only their hashes travel through Temporal
+// (identityflow/README.md, "Sensitive data in workflow history"), and the raw token
+// stays in this process for the email. It returns errEmailTaken for a duplicate
+// email.
 func (s *Service) createUser(ctx context.Context, req RegisterRequest) (*User, string, error) {
 	hash, err := s.gate.Hash(ctx, s.argon, req.Password)
 	if err != nil {
 		return nil, "", argonErr(err)
 	}
-
-	user := &User{
-		ID:           uuid.Must(uuid.NewV7()),
-		Email:        req.Email,
-		PasswordHash: hash,
-		FullName:     req.FullName,
-		Role:         RoleStudent,
-		Status:       StatusActive,
-		TokenVersion: 1,
-	}
-
-	var verifyRawToken string
-	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		txRepo := s.repo.WithTx(tx)
-		if err := txRepo.CreateUser(ctx, user); err != nil {
-			return err
-		}
-
-		rawToken, hash, err := auth.GenerateOpaqueToken()
-		if err != nil {
-			return fmt.Errorf("generate verification token: %w", err)
-		}
-		verifyRawToken = rawToken
-		if err := txRepo.CreateEmailVerificationToken(ctx, &EmailVerificationToken{
-			ID:        uuid.Must(uuid.NewV7()),
-			UserID:    user.ID,
-			TokenHash: hash,
-			ExpiresAt: time.Now().UTC().Add(emailVerifyTokenTTL),
-		}); err != nil {
-			return fmt.Errorf("create verification token: %w", err)
-		}
-
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "user",
-			AggregateID:   user.ID,
-			EventType:     "identity.user_registered",
-			SchemaVersion: 1,
-			// full_name lets course.instructor_mirror seed itself without
-			// a cross-schema join into identity.users (ADR-0024).
-			Payload: map[string]any{"user_id": user.ID, "email": user.Email, "role": user.Role, "full_name": user.FullName},
-		})
-	})
-	if isUniqueViolation(err) {
-		return nil, "", errEmailTaken
-	}
+	rawToken, tokenHash, err := auth.GenerateOpaqueToken()
 	if err != nil {
+		return nil, "", apperrors.ErrInternal.Wrap(fmt.Errorf("generate verification token: %w", err))
+	}
+	userID := uuid.Must(uuid.NewV7())
+	res, err := s.runner.Run(ctx, identityflow.RegisterWorkflowName, identityflow.RegisterWorkflowID(userID), identityflow.RegisterInput{
+		UserID: userID, Email: req.Email, PasswordHash: hash, FullName: req.FullName,
+		VerifyTokenHash: tokenHash, VerifyExpiresAt: time.Now().UTC().Add(emailVerifyTokenTTL),
+	})
+	if err != nil {
+		if isRejection(err, errEmailTaken) {
+			return nil, "", errEmailTaken
+		}
+		return nil, "", err
+	}
+	var user User
+	if err := json.Unmarshal(res, &user); err != nil {
 		return nil, "", apperrors.ErrInternal.Wrap(err)
 	}
-	return user, verifyRawToken, nil
+	return &user, rawToken, nil
+}
+
+// isRejection reports whether err is the rejection want, which crossed Temporal
+// as a new *AppError with the same status and code rather than the same pointer.
+func isRejection(err error, want *apperrors.AppError) bool {
+	ae, ok := apperrors.As(err)
+	return ok && ae.Code == want.Code && ae.HTTPStatus == want.HTTPStatus
+}
+
+// registered is what the registration step stores and returns.
+type registered struct {
+	User  *User
+	Event *eventflow.EventInput
+}
+
+// DoRegister is the database step of RegisterUserWorkflow: the user, its email
+// verification token (unless the account is created verified) and the description
+// of identity.user_registered, in one eventflow.Run so Temporal retrying the
+// activity gets its own committed result back. A duplicate email is the rejection
+// errEmailTaken.
+func (s *Service) DoRegister(ctx context.Context, f eventflow.Flow, in identityflow.RegisterInput) (*User, *eventflow.EventInput, error) {
+	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (registered, error) {
+		user := &User{
+			ID: in.UserID, Email: in.Email, PasswordHash: in.PasswordHash, FullName: in.FullName,
+			Role: RoleStudent, Status: StatusActive, TokenVersion: 1,
+		}
+		if in.EmailVerified {
+			now := time.Now().UTC()
+			user.EmailVerifiedAt = &now
+		}
+		txRepo := s.repo.WithTx(tx)
+		if err := txRepo.CreateUser(ctx, user); err != nil {
+			if isUniqueViolation(err) {
+				return registered{}, errEmailTaken
+			}
+			return registered{}, apperrors.ErrInternal.Wrap(err)
+		}
+		if !in.EmailVerified {
+			if err := txRepo.CreateEmailVerificationToken(ctx, &EmailVerificationToken{
+				ID:        uuid.Must(uuid.NewV7()),
+				UserID:    user.ID,
+				TokenHash: in.VerifyTokenHash,
+				ExpiresAt: in.VerifyExpiresAt,
+			}); err != nil {
+				return registered{}, apperrors.ErrInternal.Wrap(fmt.Errorf("create verification token: %w", err))
+			}
+		}
+		// full_name lets course.instructor_mirror seed itself without a
+		// cross-schema join into identity.users (ADR-0024).
+		ev, err := f.Event(ctx, tx, "identity.user_registered", "user", user.ID,
+			map[string]any{"user_id": user.ID, "email": user.Email, "role": user.Role, "full_name": user.FullName}, nil)
+		if err != nil {
+			return registered{}, apperrors.ErrInternal.Wrap(err)
+		}
+		// The hash is already in the workflow input; keep it out of the result
+		// and out of flow_results.
+		user.PasswordHash = ""
+		return registered{User: user, Event: &ev}, nil
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return out.User, out.Event, nil
 }
 
 func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, error) {
@@ -387,21 +437,31 @@ func (s *Service) GetMe(ctx context.Context, userID uuid.UUID) (*UserResponse, e
 // instructor renames themselves after course.ListCatalogue has already
 // mirrored their old name.
 func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, req UpdateProfileRequest) (*UserResponse, error) {
-	if err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := s.repo.WithTx(tx).UpdateProfile(ctx, userID, req.FullName); err != nil {
-			return err
-		}
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "user",
-			AggregateID:   userID,
-			EventType:     "identity.user_profile_updated",
-			SchemaVersion: 1,
-			Payload:       map[string]any{"user_id": userID, "full_name": req.FullName},
-		})
-	}); err != nil {
-		return nil, apperrors.ErrInternal.Wrap(err)
+	if _, err := s.runner.Run(ctx, identityflow.ProfileWorkflowName, identityflow.ProfileWorkflowID(userID, uuid.NewString()),
+		identityflow.ProfileInput{UserID: userID, FullName: req.FullName}); err != nil {
+		return nil, err
 	}
 	return s.GetMe(ctx, userID)
+}
+
+// DoUpdateProfile is the database step of UpdateProfileWorkflow: the rename and
+// the description of identity.user_profile_updated in one transaction.
+func (s *Service) DoUpdateProfile(ctx context.Context, f eventflow.Flow, in identityflow.ProfileInput) (*eventflow.EventInput, error) {
+	ev, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+		if err := s.repo.WithTx(tx).UpdateProfile(ctx, in.UserID, in.FullName); err != nil {
+			return nil, apperrors.ErrInternal.Wrap(err)
+		}
+		e, err := f.Event(ctx, tx, "identity.user_profile_updated", "user", in.UserID,
+			map[string]any{"user_id": in.UserID, "full_name": in.FullName}, nil)
+		if err != nil {
+			return nil, apperrors.ErrInternal.Wrap(err)
+		}
+		return &e, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ev, nil
 }
 
 // UpdateUserRole is the admin action guarded by RequireFreshPrivilege at
@@ -409,65 +469,89 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, req UpdateProf
 // value to Redis in the same request, so the privilege-revocation check
 // (ADR-0015 addendum) sees it on the target user's very next request.
 func (s *Service) UpdateUserRole(ctx context.Context, targetUserID uuid.UUID, role Role, status UserStatus) (*UserResponse, error) {
-	var newVersion int16
-	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	if _, err := s.runner.Run(ctx, identityflow.RoleChangeWorkflowName, identityflow.RoleChangeWorkflowID(targetUserID, uuid.NewString()),
+		identityflow.RoleChangeInput{TargetUserID: targetUserID, Role: string(role), Status: string(status)}); err != nil {
+		return nil, err
+	}
+	return s.GetMe(ctx, targetUserID)
+}
+
+// DoChangeRole is the database step of ChangeRoleWorkflow: RFC §15's admin
+// action in one transaction (existence, last-admin guard, role and status,
+// token_version bump, and the description of identity.user_role_changed). It
+// returns the committed token version for the Redis write that follows
+// (SeedTokenVersion), which the workflow runs as its own activity.
+func (s *Service) DoChangeRole(ctx context.Context, f eventflow.Flow, in identityflow.RoleChangeInput) (identityflow.RoleChanged, *eventflow.EventInput, error) {
+	role, status := Role(in.Role), UserStatus(in.Status)
+	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (roleChanged, error) {
 		txRepo := s.repo.WithTx(tx)
-		// Existence first: nothing below (Redis key, outbox row) may happen
-		// for an id that is not a user (F-33).
-		current, err := txRepo.GetUserByID(ctx, targetUserID)
+		// Existence first: nothing below (token version, event) may happen for an
+		// id that is not a user (F-33).
+		current, err := txRepo.GetUserByID(ctx, in.TargetUserID)
 		if errors.Is(err, ErrNotFound) {
-			return apperrors.ErrNotFound
+			return roleChanged{}, apperrors.ErrNotFound
 		}
 		if err != nil {
-			return err
+			return roleChanged{}, apperrors.ErrInternal.Wrap(err)
 		}
 		// Last-admin guard: never leave the platform without an active admin.
 		// The advisory lock serialises concurrent demotions so two admins
 		// demoting each other cannot both pass the check.
 		if current.Role == RoleAdmin && current.Status == StatusActive && (role != RoleAdmin || status != StatusActive) {
 			if err := txRepo.LockAdminSet(ctx); err != nil {
-				return err
+				return roleChanged{}, apperrors.ErrInternal.Wrap(err)
 			}
-			others, err := txRepo.CountOtherActiveAdmins(ctx, targetUserID)
+			others, err := txRepo.CountOtherActiveAdmins(ctx, in.TargetUserID)
 			if err != nil {
-				return err
+				return roleChanged{}, apperrors.ErrInternal.Wrap(err)
 			}
 			if others == 0 {
-				return errLastAdmin
+				return roleChanged{}, errLastAdmin
 			}
 		}
-		if err := txRepo.UpdateRoleAndStatus(ctx, targetUserID, role, status); err != nil {
-			return err
+		if err := txRepo.UpdateRoleAndStatus(ctx, in.TargetUserID, role, status); err != nil {
+			return roleChanged{}, apperrors.ErrInternal.Wrap(err)
 		}
-		v, err := txRepo.BumpTokenVersion(ctx, targetUserID)
+		v, err := txRepo.BumpTokenVersion(ctx, in.TargetUserID)
 		if err != nil {
-			return err
+			return roleChanged{}, apperrors.ErrInternal.Wrap(err)
 		}
-		newVersion = v
-		return outbox.Write(ctx, tx, outbox.Event{
-			AggregateType: "user",
-			AggregateID:   targetUserID,
-			EventType:     "identity.user_role_changed",
-			SchemaVersion: 1,
-			Payload:       map[string]any{"user_id": targetUserID, "role": role, "status": status},
-		})
+		ev, err := f.Event(ctx, tx, "identity.user_role_changed", "user", in.TargetUserID,
+			map[string]any{"user_id": in.TargetUserID, "role": role, "status": status}, nil)
+		if err != nil {
+			return roleChanged{}, apperrors.ErrInternal.Wrap(err)
+		}
+		return roleChanged{Version: identityflow.RoleChanged{TokenVersion: v}, Event: &ev}, nil
 	})
 	if err != nil {
-		if appErr, ok := apperrors.As(err); ok {
-			return nil, appErr
-		}
-		return nil, apperrors.ErrInternal.Wrap(err)
+		return identityflow.RoleChanged{}, nil, err
 	}
+	return out.Version, out.Event, nil
+}
 
-	if err := s.rdb.Set(ctx, auth.TokenVersionRedisKey(targetUserID.String()), newVersion, 0).Err(); err != nil {
-		// The DB write already committed; a Redis failure here only delays
-		// (not prevents) the revocation taking effect — RequireFreshPrivilege
-		// falls back to treating a cache miss as version 1, so this is a
-		// narrowed window, not a silent bypass, and is logged for follow-up.
-		return nil, apperrors.ErrUnavailable.Wrap(fmt.Errorf("role changed but revocation cache update failed: %w", err))
-	}
+// roleChanged is what the role-change step stores and returns.
+type roleChanged struct {
+	Version identityflow.RoleChanged
+	Event   *eventflow.EventInput
+}
 
-	return s.GetMe(ctx, targetUserID)
+// raiseTokenVersion sets the key only when the stored version is lower or the key
+// is absent, so a retried or late write never moves the version backwards.
+var raiseTokenVersion = redis.NewScript(`
+local cur = tonumber(redis.call('GET', KEYS[1]))
+if cur == nil or cur < tonumber(ARGV[1]) then
+  redis.call('SET', KEYS[1], ARGV[1])
+end
+return 1`)
+
+// SeedTokenVersion pushes a committed token version to Redis, where the
+// privilege-revocation check (ADR-0015 addendum) reads it on the target user's
+// very next request. It only ever raises the stored value, so Temporal retrying
+// the activity, or two role changes finishing out of order, cannot reintroduce a
+// revoked token's version. A failed write is retried by the workflow without limit,
+// and the token-version re-seeder repairs a flushed Redis.
+func (s *Service) SeedTokenVersion(ctx context.Context, userID uuid.UUID, version int16) error {
+	return raiseTokenVersion.Run(ctx, s.rdb, []string{auth.TokenVersionRedisKey(userID.String())}, int(version)).Err()
 }
 
 // --- password reset ---------------------------------------------------------

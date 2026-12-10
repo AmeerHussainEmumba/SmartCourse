@@ -160,10 +160,10 @@ func testNamespaceInspector(t *testing.T, redis asynqx.RedisOpt) {
 	}
 }
 
-// Both services schedule the same shared job name ("maintenance:outbox-prune")
+// Both services schedule the same shared job name ("maintenance:flow-results-prune")
 // every minute. Each must run it: neither may swallow the other's tick.
 func testNamespaceSchedulers(t *testing.T, redis asynqx.RedisOpt) {
-	const job = "maintenance:outbox-prune"
+	const job = "maintenance:flow-results-prune"
 	var mu sync.Mutex
 	tickIDs := map[string]string{} // namespace -> tick task ID
 	runs := map[string]*atomic.Int64{"alpha": {}, "beta": {}}

@@ -6,32 +6,34 @@ package main
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
 	"time"
 
+	"go.temporal.io/sdk/activity"
+	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
+
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/activities"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 func testConfig(redisAddr string) *config.Config {
 	return &config.Config{
 		Redis: config.RedisConfig{Addr: redisAddr},
-		Relay: config.RelayConfig{Workers: 3},
 		Asynq: config.AsynqConfig{
 			CriticalConcurrency: 10, DefaultConcurrency: 5, LowConcurrency: 3,
 			MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 5 * time.Second,
 		},
-		Jobs: config.JobsConfig{OutboxPruneInterval: time.Hour, OutboxRetention: 7 * 24 * time.Hour},
+		Jobs: config.JobsConfig{PruneInterval: time.Hour, FlowResultsRetention: 24 * time.Hour},
 	}
 }
-
-type nopPublisher struct{}
-
-func (nopPublisher) Publish(context.Context, relay.DecodedEvent) error { return nil }
 
 func field(v reflect.Value, names ...string) reflect.Value {
 	for _, n := range names {
@@ -43,26 +45,6 @@ func field(v reflect.Value, names ...string) reflect.Value {
 	return v
 }
 
-// The identity relay only publishes: it carries a publisher and no handler can
-// be given to it (identity consumes nothing), so it can never run another
-// service's code.
-func TestBuildRelay_IsPublishOnly(t *testing.T) {
-	rl := buildRelay(nil, testConfig("x"), nopPublisher{}, nil, false)
-	if field(reflect.ValueOf(rl), "publisher").IsNil() {
-		t.Fatal("identity relay has no publisher")
-	}
-}
-
-// RELAY_WORKERS must reach the relay (Load sized the Postgres pool against it).
-func TestBuildRelay_UsesConfiguredWorkerCount(t *testing.T) {
-	cfg := testConfig("x")
-	cfg.Relay.Workers = 7
-	rl := buildRelay(nil, cfg, nopPublisher{}, nil, false)
-	if got := field(reflect.ValueOf(rl), "workerCount").Int(); got != 7 {
-		t.Fatalf("relay workerCount = %d, want 7", got)
-	}
-}
-
 func jobNames(js []jobs.Job) []string {
 	var out []string
 	for _, j := range js {
@@ -72,33 +54,28 @@ func jobNames(js []jobs.Job) []string {
 	return out
 }
 
-// Identity has no consumers (no processed_events) and no idempotency table:
-// the only housekeeping is PruneOutbox.
-func TestBuildJobs_IsPruneOutboxOnly(t *testing.T) {
+// Identity has no consumers (no processed_events) and no idempotency table, and
+// no outbox: the only housekeeping is the flow_results prune.
+func TestBuildJobs_IsPruneFlowResultsOnly(t *testing.T) {
 	js, err := buildJobs(nil, testConfig("x"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := jobNames(js), []string{jobs.TypeOutboxPrune + "@0 * * * *"}; !reflect.DeepEqual(got, want) {
+	if got, want := jobNames(js), []string{jobs.TypeFlowResultsPrune + "@0 * * * *"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("jobs = %v, want %v", got, want)
 	}
 }
 
 func TestBuildJobs_UsesConfiguredIntervalAndRefusesUnusableOnes(t *testing.T) {
 	cfg := testConfig("x")
-	cfg.Jobs.OutboxPruneInterval = 6 * time.Hour
+	cfg.Jobs.PruneInterval = 6 * time.Hour
 	js, err := buildJobs(nil, cfg)
 	if err != nil || js[0].Spec != "0 */6 * * *" {
 		t.Fatalf("jobs = %v, %v", js, err)
 	}
-	cfg.Jobs.OutboxPruneInterval = 7 * time.Minute
+	cfg.Jobs.PruneInterval = 7 * time.Minute
 	if _, err := buildJobs(nil, cfg); err == nil {
 		t.Error("a 7 minute interval has no common cron tick and must be refused")
-	}
-	cfg = testConfig("x")
-	cfg.Jobs.OutboxRetention = 0
-	if _, err := buildJobs(nil, cfg); err == nil {
-		t.Error("a zero outbox retention must be refused, not delete everything")
 	}
 }
 
@@ -146,5 +123,79 @@ func TestBuildAsynq_RejectsABrokenPoolConfig(t *testing.T) {
 	cfg.Asynq.LowConcurrency = 0
 	if _, _, err := buildAsynq(cfg, nil, nil, nil); err == nil {
 		t.Fatal("a zero-size pool must be refused")
+	}
+}
+
+// flowRecorder is a worker that notes what is registered on it.
+type flowRecorder struct {
+	workflows  []string
+	activities []string
+}
+
+func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOptions) {
+	r.workflows = append(r.workflows, o.Name)
+}
+
+func (r *flowRecorder) RegisterActivityWithOptions(_ any, o activity.RegisterOptions) {
+	r.activities = append(r.activities, o.Name)
+}
+
+// The one worker answers to every identity workflow, every identity activity and
+// the publish workflow and activity they hand events to: they share a task queue,
+// so a missing registration would strand a task on it.
+func TestRegisterFlows_IdentityWorkflowsActivitiesAndPublishOnOneWorker(t *testing.T) {
+	rec := &flowRecorder{}
+	registerFlows(rec, activities.New(nil), &eventflow.Activities{})
+	sort.Strings(rec.workflows)
+	sort.Strings(rec.activities)
+	wantWF := []string{
+		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName, identityflow.ProfileWorkflowName,
+		identityflow.RegisterWorkflowName, identityflow.RoleChangeWorkflowName,
+	}
+	sort.Strings(wantWF)
+	wantAct := []string{
+		identityflow.ActivityChangeRole, eventflow.ActivityPublishEvent, identityflow.ActivityRegisterUser,
+		identityflow.ActivitySetSessionVersion, identityflow.ActivityUpdateProfile,
+	}
+	sort.Strings(wantAct)
+	if !reflect.DeepEqual(rec.workflows, wantWF) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWF)
+	}
+	if !reflect.DeepEqual(rec.activities, wantAct) {
+		t.Fatalf("activities = %v, want %v", rec.activities, wantAct)
+	}
+}
+
+// fakeTemporal answers only CheckHealth; any other call panics on the nil
+// embedded client, which would mean the check does more than it should.
+type fakeTemporal struct {
+	temporalclient.Client
+	err error
+}
+
+func (f fakeTemporal) CheckHealth(context.Context, *temporalclient.CheckHealthRequest) (*temporalclient.CheckHealthResponse, error) {
+	return &temporalclient.CheckHealthResponse{}, f.err
+}
+
+// The "temporal" readiness check: failing before the worker has started, passing
+// while Temporal answers, failing when it does not, failing again after the
+// worker stops (the state is cleared on shutdown).
+func TestTemporalState_Check(t *testing.T) {
+	ctx := context.Background()
+	s := &temporalState{}
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed before the worker started")
+	}
+	s.set(fakeTemporal{})
+	if err := s.check(ctx); err != nil {
+		t.Fatalf("check with a healthy Temporal: %v", err)
+	}
+	s.set(fakeTemporal{err: errors.New("unavailable")})
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed while Temporal reports unhealthy")
+	}
+	s.set(nil)
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed after the worker stopped")
 	}
 }

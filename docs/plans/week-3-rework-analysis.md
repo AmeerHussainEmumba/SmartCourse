@@ -1,5 +1,7 @@
 # Week 3: how much had to be redone after the microservices split
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 ## Purpose
 
 Record what the supervisor's microservices feedback cost the Week 3 build, so the next planning round can estimate it.

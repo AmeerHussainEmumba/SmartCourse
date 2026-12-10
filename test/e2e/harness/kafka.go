@@ -27,7 +27,7 @@ type KRecord struct {
 	Headers   map[string]string
 }
 
-// EventID is the event_id header the relay sets on every record.
+// EventID is the event_id header the publish step sets on every record.
 func (r KRecord) EventID() string { return r.Headers["event_id"] }
 
 // EventType is the event_type header.
@@ -149,8 +149,8 @@ func (s *Stack) ConsumerLag(group string) (int64, error) {
 	return l.Lag.Total(), nil
 }
 
-// EventProducer writes records to the event topics the way the relay does, but
-// without the relay: a test-only producer that bypasses the outbox. It lets a
+// EventProducer writes records to the event topics the way the publish step does, but
+// without a workflow: a test-only producer that bypasses the services. It lets a
 // scenario re-deliver a record (E3) or inject one the services would never
 // produce (E4). It frames values with the real registry ids.
 type EventProducer struct {
@@ -171,7 +171,7 @@ func (s *Stack) NewEventProducer(t testing.TB) *EventProducer {
 }
 
 // Redeliver produces a copy of rec: the same topic, key, value bytes and
-// headers, so the same event id and outbox id, as an at-least-once redelivery.
+// headers, so the same event id and event_seq, as an at-least-once redelivery.
 func (p *EventProducer) Redeliver(t testing.TB, rec KRecord) {
 	t.Helper()
 	r := &kgo.Record{Topic: rec.Topic, Key: []byte(rec.Key), Value: rec.Value}
@@ -182,11 +182,11 @@ func (p *EventProducer) Redeliver(t testing.TB, rec KRecord) {
 }
 
 // Produce writes a new event (a fresh event id) of eventType whose payload is
-// the protobuf JSON payloadJSON, keyed by aggregateID, with outboxID in the
-// outbox_id header (the mirror handlers' ordering guard compares it with what
-// they stored, so pass a value above any real outbox id to make it "newest").
+// the protobuf JSON payloadJSON, keyed by aggregateID, with seq in the
+// event_seq header (the mirror handlers' ordering guard compares it with what
+// they stored, so pass a value above any real event_seq to make it "newest").
 // It returns the event id.
-func (p *EventProducer) Produce(t testing.TB, eventType string, aggregateID uuid.UUID, payloadJSON string, outboxID int64) string {
+func (p *EventProducer) Produce(t testing.TB, eventType string, aggregateID uuid.UUID, payloadJSON string, seq int64) string {
 	t.Helper()
 	typ, ok := events.Lookup(eventType)
 	if !ok {
@@ -228,7 +228,7 @@ func (p *EventProducer) Produce(t testing.TB, eventType string, aggregateID uuid
 		Headers: []kgo.RecordHeader{
 			{Key: "event_id", Value: []byte(eventID)},
 			{Key: "event_type", Value: []byte(eventType)},
-			{Key: "outbox_id", Value: []byte(fmt.Sprint(outboxID))},
+			{Key: "event_seq", Value: []byte(fmt.Sprint(seq))},
 		},
 	})
 	return eventID

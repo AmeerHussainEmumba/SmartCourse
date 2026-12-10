@@ -96,7 +96,7 @@ func TestNewProvider_NilWithoutSMTPHost(t *testing.T) {
 }
 
 func TestBuildJobs_SchedulesTheProcessedEventsPrune(t *testing.T) {
-	cfg := &config.Config{Jobs: config.JobsConfig{OutboxPruneInterval: time.Hour, ProcessedEventsRetention: time.Hour}}
+	cfg := &config.Config{Jobs: config.JobsConfig{PruneInterval: time.Hour, ProcessedEventsRetention: time.Hour}}
 	js, err := buildJobs(nil, cfg)
 	if err != nil {
 		t.Fatal(err)

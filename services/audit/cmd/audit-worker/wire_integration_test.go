@@ -15,9 +15,9 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	rt "github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -150,7 +150,7 @@ func TestAuditWorker_Wired_ArchivesAnEvent(t *testing.T) {
 	}
 	defer pub.Close()
 	agg := uuid.New()
-	evt := relay.DecodedEvent{
+	evt := eventing.DecodedEvent{
 		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_profile_updated",
 		Payload: []byte(`{"user_id":"` + agg.String() + `","full_name":"Ada"}`), OccurredAt: time.Now().UTC(),
 	}

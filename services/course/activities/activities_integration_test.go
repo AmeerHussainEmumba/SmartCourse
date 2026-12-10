@@ -66,9 +66,9 @@ func TestActivities_FullGraph_PromotesIndexesAndCachesTheCourse(t *testing.T) {
 		t.Fatalf("published detail: %v %+v", err, d)
 	}
 	var events int
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID).Row().Scan(&events)
+	events = countEvents(acts, "course.course_published", courseID)
 	if events != 1 {
-		t.Fatalf("%d course_published rows in course.outbox, want 1", events)
+		t.Fatalf("%d course_published events returned, want 1", events)
 	}
 }
 
@@ -83,15 +83,15 @@ func TestActivities_PromoteAndPublish_RetryIsANoOp(t *testing.T) {
 	if err := runPublish(t, acts, in); err != nil {
 		t.Fatal(err)
 	}
-	// Temporal retries an activity whose ack was lost: the second call must not
-	// emit a second event.
-	if err := acts.PromoteAndPublish(context.Background(), courseID, versionID, nil, "Go Concurrency"); err != nil {
-		t.Fatalf("retry: %v", err)
+	// A second publish of the same version (another workflow) finds it promoted
+	// already: it changes nothing and has no event of its own.
+	if ev, err := acts.PromoteAndPublish(context.Background(), courseID, versionID, nil, "Go Concurrency"); err != nil || ev != nil {
+		t.Fatalf("second promote: event %v, err %v; want none", ev, err)
 	}
 	var events int
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID).Row().Scan(&events)
+	events = countEvents(acts, "course.course_published", courseID)
 	if events != 1 {
-		t.Fatalf("%d course_published rows after a retry, want 1", events)
+		t.Fatalf("%d course_published events after a second promote, want 1", events)
 	}
 }
 
@@ -119,9 +119,9 @@ func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testi
 		t.Fatalf("state=%q publish_error=%v, want publish_failed with a reason", state, perr)
 	}
 	var events int
-	env.DB.Raw(`SELECT count(*) FROM outbox WHERE event_type = 'course.publish_failed' AND aggregate_id = ?`, courseID).Row().Scan(&events)
+	events = countEvents(acts, "course.publish_failed", courseID)
 	if events != 1 {
-		t.Fatalf("%d publish_failed rows in course.outbox, want 1", events)
+		t.Fatalf("%d publish_failed events returned, want 1", events)
 	}
 }
 

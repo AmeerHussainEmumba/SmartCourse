@@ -22,6 +22,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 func newIdempotentEngine(env *testenv.Env) *gin.Engine {
@@ -33,7 +34,7 @@ func newIdempotentEngine(env *testenv.Env) *gin.Engine {
 			return id.UserID, ok
 		},
 	})
-	enrollment.RegisterRoutes(r.Group("/api/v1"), enrollment.NewService(enrollment.NewRepository(env.DB)), testJWTCfg(), idem)
+	enrollment.RegisterRoutes(r.Group("/api/v1"), enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB)), testJWTCfg(), idem)
 	return r
 }
 

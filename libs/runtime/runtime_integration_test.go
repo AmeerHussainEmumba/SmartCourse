@@ -17,7 +17,7 @@ import (
 )
 
 // With dependencies: Run connects Postgres and Redis itself, adds their
-// readiness checks (fatal), exposes db_* and, on request, the outbox gauges on the
+// readiness checks (fatal), exposes db_* on the
 // internal listener, and closes the connections at shutdown.
 func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.T) {
 	env := testenv.Setup(t)
@@ -39,7 +39,7 @@ func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.
 			sawDeps = d != nil && d.DB != nil && d.RDB != nil && p.Obs != nil
 			p.Go("idle", func(ctx context.Context) error { <-ctx.Done(); return nil })
 			return nil
-		}, runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithOutbox(), runtime.WithLogger(quiet))
+		}, runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithLogger(quiet))
 		close(h.done)
 	}()
 	t.Cleanup(func() { cancel(); <-h.done })
@@ -56,11 +56,11 @@ func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		_, body = h.get("/metrics")
-		if strings.Contains(body, "db_connections_in_use") && strings.Contains(body, "outbox_backlog") {
+		if strings.Contains(body, "db_connections_in_use") {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("/metrics lacks db_connections_in_use or outbox_backlog:\n%.600s", body)
+			t.Fatalf("/metrics lacks db_connections_in_use:\n%.600s", body)
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

@@ -1,5 +1,5 @@
 // Relay handler registrations (RFC §6.5's consumer table, "analytics-
-// aggregator"). Each function has the libs/relay.HandlerFunc
+// aggregator"). Each function has the libs/eventing.HandlerFunc
 // signature: it receives the transaction the idempotency marker will
 // commit in, so its effect and "I've processed this" become atomic
 // together (RFC §6.6).
@@ -20,26 +20,26 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
 
 const consumerName = "analytics-aggregator"
 
-// Handlers returns every relay.Handler this module registers. Called once
+// Handlers returns every eventing.Handler this module registers. Called once
 // at worker startup (analytics-worker's consumers, services/analytics/cmd/analytics-worker — ADR-0022, ADR-0033) — wiring lives there, not
 // here, so a binary only links the modules it actually runs.
-func Handlers() []relay.Handler {
-	return []relay.Handler{
-		relay.NewHandler(consumerName, []string{"identity.user_registered", "identity.user_role_changed"}, handlePlatformCounts),
-		relay.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
-		relay.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
-		relay.NewHandler(consumerName, []string{"enrollment.student_withdrawn"}, handleStudentWithdrawn),
-		relay.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
-		relay.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
+func Handlers() []eventing.Handler {
+	return []eventing.Handler{
+		eventing.NewHandler(consumerName, []string{"identity.user_registered", "identity.user_role_changed"}, handlePlatformCounts),
+		eventing.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
+		eventing.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
+		eventing.NewHandler(consumerName, []string{"enrollment.student_withdrawn"}, handleStudentWithdrawn),
+		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
+		eventing.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
 	}
 }
 
-func handlePlatformCounts(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handlePlatformCounts(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		UserID uuid.UUID `json:"user_id"`
 		Role   string    `json:"role"`
@@ -47,13 +47,13 @@ func handlePlatformCounts(ctx context.Context, tx *gorm.DB, evt relay.DecodedEve
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 		return fmt.Errorf("decode %s payload: %w", evt.EventType, err)
 	}
-	if err := UpsertUserRoleMirror(ctx, tx, payload.UserID, payload.Role, evt.OutboxID); err != nil {
+	if err := UpsertUserRoleMirror(ctx, tx, payload.UserID, payload.Role, evt.Seq); err != nil {
 		return err
 	}
 	return RecomputePlatformSnapshot(ctx, tx)
 }
 
-func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		CourseID     uuid.UUID  `json:"course_id"`
 		InstructorID *uuid.UUID `json:"instructor_id"`
@@ -70,7 +70,7 @@ func handleCoursePublished(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 	return RecomputePlatformSnapshot(ctx, tx)
 }
 
-func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		EnrollmentID uuid.UUID `json:"enrollment_id"`
 		StudentID    uuid.UUID `json:"student_id"`
@@ -80,7 +80,7 @@ func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 		return fmt.Errorf("decode enrollment.student_enrolled payload: %w", err)
 	}
-	if err := InsertEnrollmentMirror(ctx, tx, payload.EnrollmentID, payload.CourseID, payload.StudentID, payload.EnrolledAt, evt.OutboxID); err != nil {
+	if err := InsertEnrollmentMirror(ctx, tx, payload.EnrollmentID, payload.CourseID, payload.StudentID, payload.EnrolledAt, evt.Seq); err != nil {
 		return err
 	}
 	if err := RecomputeCourseStats(ctx, tx, payload.CourseID); err != nil {
@@ -92,7 +92,7 @@ func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 	return RecomputePlatformSnapshot(ctx, tx)
 }
 
-func handleStudentWithdrawn(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleStudentWithdrawn(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		EnrollmentID uuid.UUID `json:"enrollment_id"`
 		StudentID    uuid.UUID `json:"student_id"`
@@ -101,7 +101,7 @@ func handleStudentWithdrawn(ctx context.Context, tx *gorm.DB, evt relay.DecodedE
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
 		return fmt.Errorf("decode enrollment.student_withdrawn payload: %w", err)
 	}
-	if err := WithdrawEnrollmentMirror(ctx, tx, payload.EnrollmentID, payload.CourseID, payload.StudentID, evt.OutboxID); err != nil {
+	if err := WithdrawEnrollmentMirror(ctx, tx, payload.EnrollmentID, payload.CourseID, payload.StudentID, evt.Seq); err != nil {
 		return err
 	}
 	if err := RecomputeCourseStats(ctx, tx, payload.CourseID); err != nil {
@@ -116,7 +116,7 @@ func handleStudentWithdrawn(ctx context.Context, tx *gorm.DB, evt relay.DecodedE
 // student_id, not course_id — the event is deliberately minimal at the
 // source; consumers that need more join for it against their own data
 // (ADR-0024 — never against course.enrollments directly).
-func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt relay.DecodedEvent) error {
+func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		EnrollmentID uuid.UUID `json:"enrollment_id"`
 		CompletedAt  time.Time `json:"completed_at"`
@@ -129,7 +129,7 @@ func handleCourseCompleted(ctx context.Context, tx *gorm.DB, evt relay.DecodedEv
 		return fmt.Errorf("look up course_id for enrollment %s: %w", payload.EnrollmentID, err)
 	}
 	completedAt := payload.CompletedAt
-	if err := UpdateEnrollmentMirrorStatus(ctx, tx, payload.EnrollmentID, "completed", &completedAt, evt.OutboxID); err != nil {
+	if err := UpdateEnrollmentMirrorStatus(ctx, tx, payload.EnrollmentID, "completed", &completedAt, evt.Seq); err != nil {
 		return err
 	}
 	return RecomputeCourseStats(ctx, tx, courseID)

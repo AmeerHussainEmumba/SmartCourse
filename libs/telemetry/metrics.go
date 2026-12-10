@@ -17,8 +17,6 @@ import (
 const (
 	MetricHTTPRequestsTotal      = "http_requests_total"
 	MetricHTTPRequestDuration    = "http_request_duration_seconds"
-	MetricOutboxBacklog          = "outbox_backlog"
-	MetricOutboxOldestUnpublish  = "outbox_oldest_unpublished_seconds"
 	MetricKafkaConsumerLag       = "kafka_consumer_lag"
 	MetricAsynqQueueDepth        = "asynq_queue_depth"
 	MetricAsynqRetryCount        = "asynq_retry_count"
@@ -31,6 +29,7 @@ const (
 	MetricEventProcessedTotal    = "event_processed_total"
 	MetricDeadLetterHeld         = "dead_letter_held_records"
 	MetricDeadLetterParkFailures = "dead_letter_park_failures_total"
+	MetricEventPublishTotal      = "event_publish_total"
 )
 
 // Outcome is the bounded value set of the event_processed_total outcome label.
@@ -46,6 +45,20 @@ const (
 	OutcomeOther      Outcome = "other"
 )
 
+// PublishOutcome is the bounded value set of the event_publish_total outcome
+// label: one attempt of the workflow step that publishes an event to Kafka.
+type PublishOutcome string
+
+// Outcomes of one publish attempt. Any other value is recorded as
+// PublishOther so a caller bug cannot create unbounded series.
+const (
+	PublishSent   PublishOutcome = "sent"   // the broker acknowledged the record
+	PublishRetry  PublishOutcome = "retry"  // transient failure; Temporal retries the step
+	PublishParked PublishOutcome = "parked" // permanent failure, stored in failed_events
+	PublishFailed PublishOutcome = "failed" // permanent failure and nowhere to park it
+	PublishOther  PublishOutcome = "other"
+)
+
 // Metrics holds every application metric. Create it once per process with
 // NewMetrics; the fields are safe for concurrent use.
 //
@@ -55,8 +68,6 @@ type Metrics struct {
 	HTTPRequests *prometheus.CounterVec   // route, method, status
 	HTTPDuration *prometheus.HistogramVec // route, method
 
-	OutboxBacklog          prometheus.Gauge
-	OutboxOldestUnpublish  prometheus.Gauge
 	KafkaConsumerLag       *prometheus.GaugeVec   // group, topic
 	AsynqQueueDepth        *prometheus.GaugeVec   // queue
 	AsynqRetryCount        *prometheus.GaugeVec   // queue
@@ -66,6 +77,7 @@ type Metrics struct {
 	WorkflowFailedTotal    prometheus.Counter
 	EventProcessedTotal    *prometheus.CounterVec // consumer, outcome
 	DeadLetterHeld         *prometheus.GaugeVec   // consumer
+	EventPublishTotal      *prometheus.CounterVec // event_type, outcome
 	DeadLetterParkFailures *prometheus.CounterVec // consumer
 
 }
@@ -102,16 +114,6 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		Help:    "HTTP request duration in seconds by route template and method.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"route", "method"}))
-	add(err)
-	m.OutboxBacklog, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: MetricOutboxBacklog,
-		Help: "Outbox rows not yet published.",
-	}))
-	add(err)
-	m.OutboxOldestUnpublish, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
-		Name: MetricOutboxOldestUnpublish,
-		Help: "Age in seconds of the oldest unpublished outbox row; 0 when the outbox is empty.",
-	}))
 	add(err)
 	m.KafkaConsumerLag, err = registerOrGet(reg, prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: MetricKafkaConsumerLag,
@@ -158,6 +160,11 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		Help: "Records a consumer is holding right now because the dead-letter sink refused them; non-zero means a partition is stalled.",
 	}, []string{"consumer"}))
 	add(err)
+	m.EventPublishTotal, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricEventPublishTotal,
+		Help: "Attempts of the workflow step that publishes an event to Kafka, per event type and outcome; a steady retry rate means Kafka is unreachable.",
+	}, []string{"event_type", "outcome"}))
+	add(err)
 	m.DeadLetterParkFailures, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: MetricDeadLetterParkFailures,
 		Help: "Times the dead-letter sink refused a record, per consumer.",
@@ -179,6 +186,17 @@ func (m *Metrics) EventProcessed(consumer string, outcome Outcome) {
 		outcome = OutcomeOther
 	}
 	m.EventProcessedTotal.WithLabelValues(consumer, string(outcome)).Inc()
+}
+
+// EventPublished counts one attempt to publish eventType. outcome outside the
+// known set is recorded as PublishOther.
+func (m *Metrics) EventPublished(eventType string, outcome PublishOutcome) {
+	switch outcome {
+	case PublishSent, PublishRetry, PublishParked, PublishFailed:
+	default:
+		outcome = PublishOther
+	}
+	m.EventPublishTotal.WithLabelValues(eventType, string(outcome)).Inc()
 }
 
 // DeadLettered counts one event sent to a dead-letter topic by consumer.

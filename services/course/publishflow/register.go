@@ -15,4 +15,5 @@ type Registry interface {
 // (course.Service.Publish) passes to ExecuteWorkflow.
 func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(PublishCourseWorkflow, workflow.RegisterOptions{Name: WorkflowName})
+	r.RegisterWorkflowWithOptions(ReleaseStalePublishWorkflow, workflow.RegisterOptions{Name: ReleaseStaleWorkflowName})
 }

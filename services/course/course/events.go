@@ -8,15 +8,15 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/outbox"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
-// EventPublishFailed is the outbox event_type written when a version ends in
+// EventPublishFailed is the event_type of the event published when a version ends in
 // publish_failed (RFC §6.5 CoursePublishFailed).
 const EventPublishFailed = "course.publish_failed"
 
 // Bounds on the free-text fields of the event, so a pathological activity
-// error cannot bloat the outbox, Kafka or the permanent archive.
+// error cannot bloat Kafka or the permanent archive.
 const (
 	maxPublishFailedReason   = 500 // characters
 	maxPublishFailedActivity = 100
@@ -52,31 +52,25 @@ func truncateRunes(s string, n int) string {
 	return string([]rune(s)[:n])
 }
 
-// writePublishFailed writes course.publish_failed for a version that has just
-// moved to publish_failed. It runs on the caller's transaction, the one that
-// performed the transition, so the state change and the event commit together
-// (ADR-0006) and the event exists exactly once per transition.
-func (s *Service) writePublishFailed(ctx context.Context, tx *gorm.DB, versionID uuid.UUID, failedActivity, reason string) error {
+// publishFailedEvent describes course.publish_failed for a version that has just
+// moved to publish_failed. It runs on the transaction that performed the
+// transition, so the transition and the event's ordering number and payload are
+// one atomic fact; the workflow publishes the event afterwards (ADR-0037).
+func (s *Service) publishFailedEvent(ctx context.Context, tx *gorm.DB, f eventflow.Flow, versionID uuid.UUID, failedActivity, reason string) (eventflow.EventInput, error) {
 	txRepo := s.repo.WithTx(tx)
 	v, err := txRepo.GetVersionByID(ctx, versionID)
 	if err != nil {
-		return err
+		return eventflow.EventInput{}, err
 	}
 	c, err := txRepo.GetCourseByID(ctx, v.CourseID)
 	if err != nil {
-		return err
+		return eventflow.EventInput{}, err
 	}
-	return outbox.Write(ctx, tx, outbox.Event{
-		AggregateType: "course",
-		AggregateID:   v.CourseID,
-		EventType:     EventPublishFailed,
-		SchemaVersion: 1,
-		Payload: PublishFailedPayload{
-			CourseID: v.CourseID, VersionID: versionID, VersionNumber: v.VersionNumber,
-			Title: v.Title, InstructorID: c.InstructorID,
-			FailedActivity: truncateRunes(failedActivity, maxPublishFailedActivity),
-			Reason:         truncateRunes(reason, maxPublishFailedReason),
-			FailedAt:       time.Now().UTC(),
-		},
-	})
+	return f.Event(ctx, tx, EventPublishFailed, "course", v.CourseID, PublishFailedPayload{
+		CourseID: v.CourseID, VersionID: versionID, VersionNumber: v.VersionNumber,
+		Title: v.Title, InstructorID: c.InstructorID,
+		FailedActivity: truncateRunes(failedActivity, maxPublishFailedActivity),
+		Reason:         truncateRunes(reason, maxPublishFailedReason),
+		FailedAt:       time.Now().UTC(),
+	}, nil)
 }

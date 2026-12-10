@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc (ADR-0037): README names `libs/eventing` and `libs/eventflow` instead of `libs/relay`. No code change.
 - Added `ContextWithEventID(ctx, id)` and `EventLogger(ctx, id)`: the context logger gets `event_id` once, and a line that asks for it again (the relay's, under the observer's context) does not repeat the key. Before, `relay`'s failure lines carried `event_id` twice (duplicate JSON keys). `WithEventID` is unchanged.
 
 - README: states which service binaries use the module (microservices split). No code change.

@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Event types written to the outbox by this module. The payload structs below
+// Event types of the events this module produces (published by its workflows). The payload structs below
 // are the producing side of the contracts in libs/events (progress.v1): the
 // JSON field names are the proto field names, which the transport decodes
 // strictly. TestPayloadContract_ProgressEvents (libs/events/eventstest) keeps

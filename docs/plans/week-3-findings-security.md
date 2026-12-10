@@ -1,5 +1,7 @@
 # Week 3 security and abuse findings (adversarial pass)
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 **Date:** 2026-11-25 · **Branch:** worktree of `week3/start-now` (049f561) · **Companion to:** `docs/plans/module-split-findings.md` (first pass), `docs/plans/week-3.md` sections 9 and 10, DR-022 to DR-026
 
 > **Superseded in part by the microservices split (ADR-0033..0035, `docs/plans/microservices-split.md`), 2026-11-26.** This register describes the code as of 2026-11-25 and is kept as written. The "worker admin surface" (`services/worker/admin`, port 8093) is now the audit service's `audit-api` (host port 8093, `services/audit/admin`), which uses `RequireFreshPrivilegeStrict` (fail closed on a Redis miss, per its own source comment). Paths moved as follows (verified in the tree on 2026-11-26; whether each finding is fixed is **not** re-verified here):

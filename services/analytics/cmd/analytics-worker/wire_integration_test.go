@@ -25,11 +25,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
@@ -197,13 +197,13 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 	t.Cleanup(pub.Close)
 	s.eventually(60*time.Second, "ready", func() bool { code, _ := s.ready(); return code == 200 })
 
-	mk := func(role string) relay.DecodedEvent {
+	mk := func(role string) eventing.DecodedEvent {
 		u := uuid.New()
 		raw, _ := json.Marshal(map[string]any{"user_id": u, "email": u.String() + "@example.com", "role": role, "full_name": "N"})
-		return relay.DecodedEvent{OutboxID: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: u,
+		return eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: u,
 			EventType: "identity.user_registered", SchemaVersion: 1, Payload: raw, OccurredAt: time.Now().UTC()}
 	}
-	mirrored := func(e relay.DecodedEvent) bool {
+	mirrored := func(e eventing.DecodedEvent) bool {
 		return s.count(`SELECT count(*) FROM user_role_mirror WHERE user_id = ?`, e.AggregateID) == 1
 	}
 
@@ -219,7 +219,7 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 	}
 	s.eventually(90*time.Second, "the retry-topic event to be applied", func() bool { return mirrored(viaRetry) })
 
-	for _, e := range []relay.DecodedEvent{viaTopic, viaRetry} {
+	for _, e := range []eventing.DecodedEvent{viaTopic, viaRetry} {
 		if n := s.count(`SELECT count(*) FROM processed_events WHERE consumer_name = 'analytics-aggregator' AND event_id = ?`, e.EventID); n != 1 {
 			t.Errorf("processed_events rows for %s = %d, want 1", e.EventID, n)
 		}
@@ -250,8 +250,8 @@ func TestAnalyticsWorker_ReconcileTaskRunsTheRealReconciler(t *testing.T) {
 			if !h.Handles(typ) {
 				continue
 			}
-			evt := relay.DecodedEvent{OutboxID: 1, EventID: uuid.New(), EventType: typ, Payload: raw, OccurredAt: time.Now().UTC()}
-			if err := relay.Deliver(context.Background(), s.env.DB, h, evt); err != nil {
+			evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: typ, Payload: raw, OccurredAt: time.Now().UTC()}
+			if err := eventing.Deliver(context.Background(), s.env.DB, h, evt); err != nil {
 				t.Fatal(err)
 			}
 		}

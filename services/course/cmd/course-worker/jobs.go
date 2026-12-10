@@ -105,9 +105,9 @@ func reconcileEnrollmentCounts(db *gorm.DB, spec string) jobs.Job {
 //   - enrollment-count reconciliation (JOBS_ENROLLMENT_COUNT_INTERVAL);
 //   - search-index and cache repair (JOBS_REPAIR_DERIVED_INTERVAL, 15 m);
 //   - idempotency-key pruning (JOBS_IDEMPOTENCY_PRUNE_INTERVAL);
-//   - outbox pruning (JOBS_OUTBOX_PRUNE_INTERVAL, OUTBOX_RETENTION);
-//   - processed_events pruning, on the outbox prune interval, with
-//     processedRetention.
+//   - processed_events pruning (JOBS_PRUNE_INTERVAL, the shared prune
+//     interval), with processedRetention;
+//   - flow_results pruning, on the same interval, with FLOW_RESULTS_RETENTION (it must exceed the Temporal namespace's workflow retention, or a retry arriving after the prune would run its step a second time).
 //
 // db must be the svc_course connection: every prune acts on the course schema.
 func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, error) {
@@ -115,7 +115,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 	specs := map[string]string{}
 	for name, interval := range map[string]time.Duration{
 		"publishes": j.ReconcilePublishesInterval, "enrollments": j.EnrollmentCountInterval, "repair": j.RepairDerivedInterval,
-		"idempotency": j.IdempotencyPruneInterval, "outbox": j.OutboxPruneInterval,
+		"idempotency": j.IdempotencyPruneInterval, "prune": j.PruneInterval,
 	} {
 		s, err := config.CronSpec(interval)
 		if err != nil {
@@ -123,11 +123,11 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 		}
 		specs[name] = s
 	}
-	pruneOutbox, err := jobs.PruneOutbox(db, j.OutboxRetention, specs["outbox"])
+	pruneProcessed, err := jobs.PruneProcessedEvents(db, j.ProcessedEventsRetention, specs["prune"])
 	if err != nil {
 		return nil, err
 	}
-	pruneProcessed, err := jobs.PruneProcessedEvents(db, j.ProcessedEventsRetention, specs["outbox"])
+	pruneFlows, err := jobs.PruneFlowResults(db, j.FlowResultsRetention, specs["prune"])
 	if err != nil {
 		return nil, err
 	}
@@ -136,8 +136,8 @@ func buildJobs(db *gorm.DB, cfg *config.Config, svc courseJobs) ([]jobs.Job, err
 		reconcileEnrollmentCounts(db, specs["enrollments"]),
 		repairDerivedData(svc, specs["repair"]),
 		jobs.PruneIdempotencyKeys(db, specs["idempotency"]),
-		pruneOutbox,
 		pruneProcessed,
+		pruneFlows,
 	}, nil
 }
 

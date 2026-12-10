@@ -36,10 +36,10 @@ Five services, ten binaries (nine long-running processes and the `identity-admin
 | Service | Binary | Host port (public / internal) | What it does |
 |---|---|---|---|
 | identity | `identity-api` | 8090 / 9101 | register, login, tokens, profile, roles (`/auth/*`, `/me`, `/admin/users/*`) |
-| identity | `identity-worker` | internal 9111 | relays the identity outbox to Kafka; token-version re-seeder |
+| identity | `identity-worker` | internal 9111 | Temporal worker for the identity workflows (registration, role change, profile, bootstrap admin) and their event publishing; token-version re-seeder |
 | identity | `identity-admin` | none (CLI) | creates the first admin (`make seed`, `make stack-up`) |
 | course | `course-api` | 8091 / 9102 | courses, modules, lessons, assets, publish, enrollments, progress, certificates |
-| course | `course-worker` | internal 9112 | course relay, consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs, Temporal activities |
+| course | `course-worker` | internal 9112 | Temporal worker for the course workflows (publish, enroll, withdraw, progress, archive, certificates) and their event publishing, consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs |
 | analytics | `analytics-api` | 8092 / 9103 | read-only analytics (`/analytics/*`) |
 | analytics | `analytics-worker` | internal 9113 | event consumers and the reconciler |
 | notification | `notification-worker` | internal 9114 | consumers, Asynq pools, SMTP delivery (no API) |
@@ -50,8 +50,8 @@ Five services, ten binaries (nine long-running processes and the `identity-admin
 
 | Command | Starts |
 |---|---|
-| `make dev-core` | Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry (+ schema bootstrap), MongoDB, Swagger UI and nine binaries: identity-api/-worker, course-api/-worker, analytics-api/-worker, notification-worker, audit-api/-worker |
-| `make dev-workflow` | `core` + Temporal and Temporal UI. **Course publishing needs this profile**: on plain `core` there is no Temporal, so `course-worker` cannot run the publish workflow and `POST /courses/{id}/publish` starts a workflow that nothing executes |
+| `make dev-core` | Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry (+ schema bootstrap), MongoDB, Temporal, Swagger UI and nine binaries: identity-api/-worker, course-api/-worker, analytics-api/-worker, notification-worker, audit-api/-worker |
+| `make dev-workflow` | `core` + the Temporal UI (http://localhost:8088). Temporal itself is in `core`: every write that publishes an event (registration, enrollment, progress, publishing) is a Temporal workflow, so those writes answer 503 without it |
 | `make dev-observability` | `workflow` + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander, Mongo Express |
 | `make dev-full` | everything |
 
@@ -76,7 +76,7 @@ The S3-compatible object store is `pgsty/minio` (a community fork of MinIO with 
 
 ## Architecture, in one paragraph
 
-PostgreSQL is the system of record (everything a user can assert as fact about their own account — enrolled, completed, certified — is strongly consistent, enforced by database constraints, not application code that can race). Redis and MongoDB hold only derived, rebuildable data. State changes are recorded and their side effects (search indexing, analytics, notifications, caching) happen asynchronously via a transactional outbox, so a crash mid-request never silently loses work or desyncs a dashboard from reality. The system is split into services that share no code but the libraries in `libs/*` (the plan is `docs/plans/microservices-split.md`): `identity`, `course`, `analytics`, `notification` and `audit`, built as ten binaries (an `-api` and a `-worker` per service where it has both; `notification-worker` has no API, and `identity-admin` is a CLI). Each service owns its Postgres schema, its own outbox (where it produces events) and its own idempotency tables, and connects with its own Postgres role (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`; `audit` uses MongoDB only), so a query across a service boundary fails with `permission denied` instead of silently working ([ADR-0024](docs/adr/smartcourse-adr.md#adr-0024--schema-per-service-within-one-shared-database), [ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles); the shared `platform` schema no longer exists). Services talk through Kafka events (Protobuf, Schema Registry); where one needs another's data it keeps an event-fed copy rather than reaching across. Each service's worker relays its own outbox to Kafka; consumers are idempotent through a `processed_events` marker written in the same transaction as the effect. The audit service archives every event in MongoDB and replays failed ones by republishing to a per-consumer retry topic ([ADR-0034](docs/adr/smartcourse-adr.md#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish)); the publish workflow (`services/course/publishflow`, no database access of its own) and its activities both run in `course-worker` on one Temporal task queue (ADR-0036, which supersedes ADR-0035). Every binary serves `/metrics` and `/health/*` on an internal listener that is never on a public port. The RFC was revised to this topology on 2026-11-29; where any document disagrees with the code, the code wins.
+PostgreSQL is the system of record (everything a user can assert as fact about their own account — enrolled, completed, certified — is strongly consistent, enforced by database constraints, not application code that can race). Redis and MongoDB hold only derived, rebuildable data. State changes are recorded and their side effects (search indexing, analytics, notifications, caching) happen asynchronously: a state change is a Temporal workflow whose first step commits the change and whose last step publishes the event to Kafka with unlimited retries, so a crash mid-request never silently loses work or desyncs a dashboard from reality (ADR-0037; it replaced the transactional outbox). The system is split into services that share no code but the libraries in `libs/*` (the plan is `docs/plans/microservices-split.md`): `identity`, `course`, `analytics`, `notification` and `audit`, built as ten binaries (an `-api` and a `-worker` per service where it has both; `notification-worker` has no API, and `identity-admin` is a CLI). Each service owns its Postgres schema, its own idempotency tables (and, where it produces events, its own `flow_results` table and `event_seq` sequence), and connects with its own Postgres role (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`; `audit` uses MongoDB only), so a query across a service boundary fails with `permission denied` instead of silently working ([ADR-0024](docs/adr/smartcourse-adr.md#adr-0024--schema-per-service-within-one-shared-database), [ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles); the shared `platform` schema no longer exists). Services talk through Kafka events (Protobuf, Schema Registry); where one needs another's data it keeps an event-fed copy rather than reaching across. Each producing service's worker runs the Temporal workflows that publish its events to Kafka; consumers are idempotent through a `processed_events` marker written in the same transaction as the effect. The audit service archives every event in MongoDB and replays failed ones by republishing to a per-consumer retry topic ([ADR-0034](docs/adr/smartcourse-adr.md#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish)); the workflows (`services/course/publishflow` and `courseflow`, `services/identity/identityflow`; no database access of their own, enforced by tests) and their activities run in `course-worker` and `identity-worker`, one Temporal task queue per service (ADR-0036 folded the publish worker into `course-worker`; ADR-0037 moved every event-producing write onto Temporal). The costs are that Temporal is in the write path and that identity workflows put an email address and a password hash in Temporal's workflow history (`services/identity/identityflow/README.md`; no payload codec yet). Every binary serves `/metrics` and `/health/*` on an internal listener that is never on a public port. The RFC was revised to this topology on 2026-11-29; where any document disagrees with the code, the code wins.
 
 
 ```mermaid
@@ -89,12 +89,14 @@ flowchart LR
     capi --> pg
     capi --> redis[(Redis<br/>cache, rate limits, Asynq)]
     capi --> minio[(MinIO)]
-    capi -- starts publish workflow --> temporal[Temporal]
-    temporal -- workflow and activities --> cw[course-worker]
-    idw[identity-worker<br/>outbox relay] --> kafka{{Kafka<br/>Protobuf, Schema Registry}}
-    cw -- outbox relay --> kafka
-    pg -. per-service outbox .-> idw
-    pg -. per-service outbox .-> cw
+    idapi -- starts workflows --> temporal[Temporal]
+    capi -- starts workflows --> temporal
+    temporal -- workflows and activities --> idw[identity-worker]
+    temporal -- workflows and activities --> cw[course-worker]
+    idw --> pg
+    cw --> pg
+    idw -- publish step --> kafka{{Kafka<br/>Protobuf, Schema Registry}}
+    cw -- publish step --> kafka
     kafka --> aw[analytics-worker]
     kafka --> nw[notification-worker<br/>Asynq to SMTP]
     kafka --> cw
@@ -106,18 +108,18 @@ flowchart LR
     aapi --> pg
 ```
 
-The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger, Kafka UI and the pgAdmin, Redis Commander and Mongo Express data browsers run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0036) and `docs/plans/microservices-split.md`.
+The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger, Kafka UI and the pgAdmin, Redis Commander and Mongo Express data browsers run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0037) and `docs/plans/microservices-split.md`.
 
 ## Repository layout
 
 ```
 services/              One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
-  identity/            identity-api, identity-worker, identity-admin (CLI: first admin)
-  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); `publishflow/` holds the Temporal publish workflow, which `course-worker` runs (ADR-0036)
+  identity/            identity-api, identity-worker, identity-admin (CLI: first admin); `identityflow/` holds the identity Temporal workflows (ADR-0037)
+  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); `publishflow/` and `courseflow/` hold the Temporal workflows, which `course-worker` runs (ADR-0036, ADR-0037)
   analytics/           analytics-api, analytics-worker
   notification/        notification-worker
   audit/               audit-api, audit-worker (MongoDB archive, failed-event replay)
-libs/                  Shared kernel and contracts, one Go module per package (23): auth cache config db errors eventbus events httpx idempotency infra jobs kafka logging mongostore outbox ratelimit relay router runtime telemetry temporal asynqx testenv (see libs/README.md)
+libs/                  Shared kernel and contracts, one Go module per package (23): auth cache config db errors eventbus eventflow eventing events httpx idempotency infra jobs kafka logging mongostore ratelimit router runtime telemetry temporal asynqx testenv (see libs/README.md)
 tools/seed/            `make seed` — populates a running stack by calling the HTTP APIs (after identity-admin creates the first admin); tools/guardcheck is the compose/source policy checker used by the guard scripts
 migrations/          Versioned SQL schema (golang-migrate) — see migrations/README.md
 docs/
@@ -157,7 +159,7 @@ Errors are always `{ "code", "message", "details" }` with a stable, documented `
 
 Go 1.26+ (toolchain 1.26.11 in CI and the images), Gin, GORM (bounded to simple CRUD — see [DR-004](docs/rfc/differences-from-requirements.md#dr-004--gorm-is-bounded-to-simple-crud-raw-sql-elsewhere)) + raw SQL for complex queries, PostgreSQL, Redis, MongoDB, Apache Kafka + Confluent Schema Registry, Temporal, Asynq, MinIO (S3-compatible — [ADR-0019](docs/adr/smartcourse-adr.md#adr-0019--minio-for-learning-asset-object-storage)), OpenTelemetry + Prometheus + Grafana + Jaeger, Kafka UI (kafbat, read-only, local only; [ADR-0032](docs/adr/smartcourse-adr.md#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) amendment 2026-12-07), Docker Compose.
 
-**Running in the compose stack** (checked end to end on 2026-11-25, see `docs/guides/local-stack.md`): Go, Gin, GORM, PostgreSQL (one database, a schema and a role per service), Redis (cache, rate limiting, Asynq), Kafka with Schema Registry and Protobuf events, MongoDB (audit archive and failed events), Temporal (course publishing), Mailpit (a local SMTP sink, not a mail provider) and, under the `observability` profile, Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander and Mongo Express (browsers, read-only where the tool allows it, local). What is built versus designed is tracked in `docs/plans/week-3.md` (§10 progress log) and `docs/rfc/smartcourse-rfc.md` §21.0, which are not all revised for the split yet.
+**Running in the compose stack** (checked end to end on 2026-11-25, see `docs/guides/local-stack.md`): Go, Gin, GORM, PostgreSQL (one database, a schema and a role per service), Redis (cache, rate limiting, Asynq), Kafka with Schema Registry and Protobuf events, MongoDB (audit archive and failed events), Temporal (the workflows that publish events: course and identity), Mailpit (a local SMTP sink, not a mail provider) and, under the `observability` profile, Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander and Mongo Express (browsers, read-only where the tool allows it, local). What is built versus designed is tracked in `docs/plans/week-3.md` (§10 progress log) and `docs/rfc/smartcourse-rfc.md` §21.0, which are not all revised for the split yet.
 
 ## Testing
 

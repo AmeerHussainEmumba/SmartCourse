@@ -9,8 +9,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
@@ -26,11 +28,11 @@ const lagGaugeInterval = 15 * time.Second
 // enrollment archival (course.course_archived) and the certificate issuer
 // (progress.course_completed). One consumer set runs them all; each consumer
 // name is its own group, and every group also reads retry.<consumer-name>.
-func consumerHandlers() []relay.Handler {
-	var all []relay.Handler
+func consumerHandlers(starter eventflow.Starter) []eventing.Handler {
+	var all []eventing.Handler
 	all = append(all, course.Handlers()...)
 	all = append(all, enrollment.Handlers()...)
-	all = append(all, certificate.Handlers()...)
+	all = append(all, certificate.Handlers(starter)...)
 	return all
 }
 
@@ -38,7 +40,7 @@ func consumerHandlers() []relay.Handler {
 // connection: each handler and its processed_events marker commit in one
 // transaction in the course schema. sink is optional (nil logs and drops an
 // event whose budget is spent). Nothing starts until Run.
-func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink relay.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
+func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, starter eventflow.Starter, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
 	opts := []eventbus.ConsumerOption{
 		eventbus.WithLogger(logger),
 		eventbus.WithTracing(obs.TracingEnabled()),
@@ -47,7 +49,41 @@ func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink relay.DeadLetterSink
 	if sink != nil {
 		opts = append(opts, eventbus.WithSink(sink))
 	}
-	return eventbus.NewConsumers(k, consumerHandlers(), db, opts...)
+	return eventbus.NewConsumers(k, consumerHandlers(starter), db, opts...)
+}
+
+// topicWait bounds how long start-up waits for the topics before the consumers
+// start anyway, and topicRetry is the pause between attempts.
+const (
+	topicWait  = 20 * time.Second
+	topicRetry = 2 * time.Second
+)
+
+// provisionTopics creates the Kafka topics the consumers subscribe to, retrying
+// for up to topicWait. The worker no longer needs Kafka to start (its producer is
+// built on the first publish), so a failure is only logged: the consumers restart
+// themselves until the broker is back, and the first publish provisions the topics
+// again. A fresh Kafka without kafka-init is the case this serves: the consumers
+// should find their topics already there.
+func provisionTopics(ctx context.Context, brokers []string, logger *slog.Logger) {
+	deadline := time.Now().Add(topicWait)
+	for {
+		ectx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := topics.Ensure(ectx, brokers)
+		cancel()
+		if err == nil {
+			return
+		}
+		if ctx.Err() != nil || time.Now().Add(topicRetry).After(deadline) {
+			logger.Warn("kafka topics not provisioned at start-up; the consumers start anyway and retry", slog.Any("error", err))
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(topicRetry):
+		}
+	}
 }
 
 // runConsumers runs the consumer groups, and the kafka_consumer_lag poller when

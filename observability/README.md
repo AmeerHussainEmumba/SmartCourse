@@ -7,10 +7,10 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 | Path | What it is |
 |---|---|
 | `prometheus/prometheus.yml` | One scrape job per binary (nine) at `<service-name>:9100/metrics`, the internal listener (`METRICS_HTTP_ADDR`) of every container, plus Prometheus itself and rule loading. Each target carries the labels `service` (identity, course, analytics, notification, audit) and `binary` (identity-api, ...); the job name equals the binary. For host-run binaries use `host.docker.internal:<port>`. |
-| `prometheus/rules/smartcourse.yml` | Alert rules (10): dead-letter **rate** (not existence, RFC §6.9), outbox oldest-unpublished age, outbox backlog growth, consumer lag, Asynq retry growth, workflow failures, 5xx ratio, DB pool saturation, scrape target down, and a dead-letter record held (`DeadLetterRecordHeld`, ADR-0031 amendment). They group by `service` / `binary`, never by a hard-coded job list. **Every threshold is a placeholder** and each rule says why. No Alertmanager is wired; see `/alerts` in Prometheus. |
+| `prometheus/rules/smartcourse.yml` | Alert rules (10): dead-letter **rate** (not existence, RFC §6.9), event publishing retried for 10 minutes (`EventPublishRetrying`) and given up on (`EventPublishFailed`, ADR-0037), consumer lag, Asynq retry growth, workflow failures, 5xx ratio, DB pool saturation, scrape target down, and a dead-letter record held (`DeadLetterRecordHeld`, ADR-0031 amendment). They group by `service` / `binary`, never by a hard-coded job list. **Every threshold is a placeholder** and each rule says why. No Alertmanager is wired; see `/alerts` in Prometheus. |
 | `grafana/provisioning/datasources/` | Prometheus (uid `prometheus`, default) and Jaeger (uid `jaeger`). |
 | `grafana/provisioning/dashboards/` | File provider that loads every JSON in `grafana/dashboards/` into the "SmartCourse" folder. |
-| `grafana/dashboards/smartcourse-overview.json` | One dashboard, 13 panels: RED per service and route, outbox per service, consumer lag per group, Asynq, dead letters, events processed, workflows, DB pool per binary, scrape targets up. Each panel's description says which binaries feed it. |
+| `grafana/dashboards/smartcourse-overview.json` | One dashboard, 13 panels: RED per service and route, event publish attempts and delayed or lost events per service, consumer lag per group, Asynq, dead letters, events processed, workflows, DB pool per binary, scrape targets up. Each panel's description says which binaries feed it. |
 
 ## Targets
 
@@ -26,7 +26,7 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 | notification-worker | notification | `notification-worker:9100` | 9114 |
 | audit-worker | audit | `audit-worker:9100` | 9116 |
 
-All nine binaries run under `core`. The `workflow_*` series come from `course-worker` (host port 9112); they stay at zero until a publish runs, and a publish needs the `workflow` profile (Temporal), which `observability` includes. There is no `publishing` service label or port 9115 any more (ADR-0036).
+All nine binaries and Temporal run under `core`. The `workflow_*` series come from `course-worker` (host port 9112) and `identity-worker` (9111), and `event_publish_total` from the same two workers; they appear once a flow has run. There is no `publishing` service label or port 9115 any more (ADR-0036).
 
 ## Which series have data
 
@@ -36,11 +36,11 @@ Observed on 2026-11-25 against the live ten-process stack (before `publishing-wo
 |---|---|---|
 | `http_requests_total`, `http_request_duration_seconds` | the four APIs | yes: series for identity, course, analytics and audit (route templates; unmatched requests are `unmatched`) |
 | `db_connections_in_use`, `db_connections_max` | every binary with Postgres (not audit) | yes: 7 binaries |
-| `outbox_backlog`, `outbox_oldest_unpublished_seconds` | identity and course (each service owns its outbox; api and worker both report it, so the queries use `max by (service)`) | yes: `service="identity"` and `service="course"` |
+| `event_publish_total{event_type,outcome}` | the publish step in `course-worker` and `identity-worker` (outcomes `sent`, `retry`, `parked`, `failed`; replaces the outbox gauges, which no longer exist, ADR-0037) | not observed yet: added with the Temporal move |
 | `kafka_consumer_lag{group,topic}` | the workers that own a consumer group (group id = consumer name) | yes: 16 series across analytics, course and others |
 | `event_processed_total{consumer,outcome}` | the workers' consumers | yes: analytics-aggregator, audit-archiver, course-instructor-mirror, notification-dispatcher |
 | `asynq_queue_depth`, `asynq_retry_count` | the workers that run Asynq | yes: course and identity queues seen (queue labels critical, default, low) |
-| `workflow_started/completed/failed_total` | the Temporal worker in `course-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="course"` (not re-observed) |
+| `workflow_started/completed/failed_total` | the Temporal workers in `course-worker` and `identity-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="course"` and `service="identity"` (not re-observed) |
 | `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | the consumers, while the dead-letter sink (MongoDB) refuses a record | zero until the sink fails; alert `DeadLetterRecordHeld` |
 | `dead_letter_total{consumer}` | the consumers' dead-letter sinks, and the workers' parking of an Asynq job that used its retries (`consumer="job:<task type>"`) | no series until an event is parked (none was) |
 
@@ -50,15 +50,15 @@ Observed on 2026-11-25 against the live ten-process stack (before `publishing-wo
 
 ## Tracing
 
-Every binary exports OTLP/HTTP to `jaeger:4318` (`OTEL_EXPORTER_OTLP_ENDPOINT` in compose). Jaeger is in the `observability` profile: without it the endpoint is unreachable, spans are dropped, one WARN per minute is logged and nothing else changes (observed: the `opentelemetry error` warnings in the logs of a stack started without Jaeger). Probe routes (`/metrics`, `/health/*`) are not traced. Look up a trace at http://localhost:16686 or `GET /api/traces/<trace-id>`; the trace id is in the access log (`trace_id`) and in the owning service's `outbox.trace_id` for events a request caused.
+Every binary exports OTLP/HTTP to `jaeger:4318` (`OTEL_EXPORTER_OTLP_ENDPOINT` in compose). Jaeger is in the `observability` profile: without it the endpoint is unreachable, spans are dropped, one WARN per minute is logged and nothing else changes (observed: the `opentelemetry error` warnings in the logs of a stack started without Jaeger). Probe routes (`/metrics`, `/health/*`) are not traced. Look up a trace at http://localhost:16686 or `GET /api/traces/<trace-id>`; the trace id is in the access log (`trace_id`) and, for events a request caused, in the event envelope's `trace_id` (taken from the publish step's span; the trace travels through Temporal, not an outbox row).
 
-Logs are JSON lines (slog). The correlation keys are `trace_id`, `span_id`, `event_id` and `job_id`, each at most once per line. One INFO line per unit of work: the access line per request, `event handled` per event and consumer (consumer, event_type, event_id, outbox_id, duration_ms), `job completed` per Asynq job (type, queue, duration_ms, job_id). The relay's `relay published event` is DEBUG only (`LOG_LEVEL=debug`). `docker compose logs | grep <trace_id>` follows one request into the workers.
+Logs are JSON lines (slog). The correlation keys are `trace_id`, `span_id`, `event_id` and `job_id`, each at most once per line. One INFO line per unit of work: the access line per request, `event handled` per event and consumer (consumer, event_type, event_id, event_seq, duration_ms), `job completed` per Asynq job (type, queue, duration_ms, job_id). The publish step logs a WARN `event publish will be retried` per retried attempt and an ERROR when it parks or cannot park an event. `docker compose logs | grep <trace_id>` follows one request into the workers.
 
 ## Verified, and not
 
 Verified on 2026-11-25 (disposable compose project `sc-split`, images built from the working tree, removed with `down -v` afterwards): `promtool check config` passed from the pinned `prom/prometheus:v3.16.0` image (config plus the 9 rules that existed then; there are now 10, with `DeadLetterRecordHeld`); Prometheus listed all ten application targets UP with their `service` and `binary` labels (plus itself); all 9 rules loaded with health ok (none firing); 18 of the dashboard's 19 expressions returned `success` against Prometheus (the 19th, the p95-by-route panel, was edited afterwards to add `service` to its `sum by`; that edit was not re-run); Grafana provisioned the SmartCourse folder; Jaeger received traces from identity-api, course-worker and analytics-worker (it was started after the flow, so only later requests were traced).
 
-Not verified: panels rendered in a browser; any alert firing (none was triggered); Alertmanager (not wired); a trace across the relay, a Kafka consumer and the delivery job on the split topology; tail sampling; behaviour under load; the `ScrapeTargetDown` case for an absent target; anything on the nine-binary topology after `publishing-worker` was folded into `course-worker` (ADR-0036): the dashboard and rules were edited, not re-run.
+Not verified: panels rendered in a browser; any alert firing (none was triggered); Alertmanager (not wired); the trace across Temporal (client, workflow, activities), the Kafka publish, a consumer and the delivery job on the nine-binary topology; tail sampling; behaviour under load; the `ScrapeTargetDown` case for an absent target; anything on the topology after `publishing-worker` was folded into `course-worker` (ADR-0036) and the outbox was replaced by workflows (ADR-0037): the dashboard and rules were edited (the two outbox panels and alerts were replaced by `event_publish_total` ones), not re-run.
 
 ## Starting
 

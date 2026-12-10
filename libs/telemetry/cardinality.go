@@ -19,14 +19,15 @@ import (
 //	group    Kafka consumer groups, one per registered handler
 //	topic    the provisioned Kafka topics
 //	consumer the registered consumer handlers
-//	outcome  the five Outcome values
+//	outcome  the five Outcome values, or the publish outcomes of event_publish_total
+//	event_type the event types of the catalogue (libs/events), a fixed list
 //
 // group, topic and consumer are bounded by configuration (a fixed list in
 // code), not by a function here: callers must pass those names, never
 // anything derived from a request or an event.
 var boundedLabels = map[string]bool{
 	"route": true, "method": true, "status": true, "queue": true,
-	"group": true, "topic": true, "consumer": true, "outcome": true,
+	"group": true, "topic": true, "consumer": true, "outcome": true, "event_type": true,
 }
 
 // CheckLabels returns an error naming every metric in g that has a label

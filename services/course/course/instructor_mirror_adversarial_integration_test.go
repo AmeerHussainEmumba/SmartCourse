@@ -11,7 +11,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
@@ -24,7 +24,7 @@ type mirrorEvt struct {
 }
 
 // deliverMirror emulates one relay delivery (same idempotency rule as
-// relay.runOne) of e to every course handler subscribed to its type.
+// eventing.runOne) of e to every course handler subscribed to its type.
 func deliverMirror(t *testing.T, env *testenv.Env, e mirrorEvt) {
 	t.Helper()
 	raw, _ := json.Marshal(e.payload)
@@ -40,7 +40,7 @@ func deliverMirror(t *testing.T, env *testenv.Env, e mirrorEvt) {
 			if n > 0 {
 				return nil
 			}
-			if err := h.Handle(context.Background(), tx, relay.DecodedEvent{OutboxID: e.outboxID, EventID: e.eventID, EventType: e.typ, Payload: raw}); err != nil {
+			if err := h.Handle(context.Background(), tx, eventing.DecodedEvent{Seq: e.outboxID, EventID: e.eventID, EventType: e.typ, Payload: raw}); err != nil {
 				return err
 			}
 			return tx.Exec(`INSERT INTO processed_events (consumer_name, event_id) VALUES (?, ?)`, h.ConsumerName, e.eventID).Error

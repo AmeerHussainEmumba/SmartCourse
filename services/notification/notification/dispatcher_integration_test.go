@@ -25,7 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -94,7 +94,7 @@ func (p *recordingProvider) sends() []Message {
 	return append([]Message(nil), p.sent...)
 }
 
-func handlerFor(t *testing.T, eventType string) relay.Handler {
+func handlerFor(t *testing.T, eventType string) eventing.Handler {
 	t.Helper()
 	for _, h := range Handlers() {
 		if h.EventTypes[eventType] {
@@ -102,17 +102,17 @@ func handlerFor(t *testing.T, eventType string) relay.Handler {
 		}
 	}
 	t.Fatalf("no handler registered for %s", eventType)
-	return relay.Handler{}
+	return eventing.Handler{}
 }
 
-func evt(eventType string, outboxID int64, payload map[string]any) relay.DecodedEvent {
+func evt(eventType string, outboxID int64, payload map[string]any) eventing.DecodedEvent {
 	raw, _ := json.Marshal(payload)
-	return relay.DecodedEvent{OutboxID: outboxID, EventID: uuid.New(), EventType: eventType, Payload: raw}
+	return eventing.DecodedEvent{Seq: outboxID, EventID: uuid.New(), EventType: eventType, Payload: raw}
 }
 
 // apply runs the handler in its own transaction, the way the relay does.
-func apply(db *gorm.DB, e relay.DecodedEvent) error {
-	var h relay.Handler
+func apply(db *gorm.DB, e eventing.DecodedEvent) error {
+	var h eventing.Handler
 	for _, c := range Handlers() {
 		if c.EventTypes[e.EventType] {
 			h = c
@@ -121,7 +121,7 @@ func apply(db *gorm.DB, e relay.DecodedEvent) error {
 	return db.Transaction(func(tx *gorm.DB) error { return h.Handle(context.Background(), tx, e) })
 }
 
-func mustApply(t *testing.T, db *gorm.DB, e relay.DecodedEvent) {
+func mustApply(t *testing.T, db *gorm.DB, e eventing.DecodedEvent) {
 	t.Helper()
 	if err := apply(db, e); err != nil {
 		t.Fatalf("handle %s: %v", e.EventType, err)
@@ -531,7 +531,7 @@ func TestSweep_FailsRowsThatExhaustedTheirAttempts(t *testing.T) {
 	}
 }
 
-// End to end: events -> consumer path (relay.DeliverEvent: handler and
+// End to end: events -> consumer path (eventing.DeliverEvent: handler and
 // notification.processed_events marker in one transaction, as the Kafka
 // consumers run it) -> sweep -> delivery task -> real SMTP provider -> fake SMTP
 // server. The recipient's name carries a header-injection attempt. The service
@@ -550,11 +550,11 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 
 	student, instructor, course, enrollment := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	var seq int64
-	deliver := func(eventType string, payload map[string]any) relay.DecodedEvent {
+	deliver := func(eventType string, payload map[string]any) eventing.DecodedEvent {
 		t.Helper()
 		seq++
 		e := evt(eventType, seq, payload)
-		if _, err := relay.DeliverEvent(ctx, env.DB, handlerFor(t, eventType), e); err != nil {
+		if _, err := eventing.DeliverEvent(ctx, env.DB, handlerFor(t, eventType), e); err != nil {
 			t.Fatalf("deliver %s: %v", eventType, err)
 		}
 		return e
@@ -571,7 +571,7 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 	if n := count(t, env.Owner, `SELECT count(*) FROM notification.processed_events`); n != 5 {
 		t.Fatalf("notification.processed_events has %d markers, want 5", n)
 	}
-	if dup, err := relay.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_registered"), first); err != nil || !dup {
+	if dup, err := eventing.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_registered"), first); err != nil || !dup {
 		t.Fatalf("redelivery: duplicate=%v err=%v, want a recognised duplicate", dup, err)
 	}
 

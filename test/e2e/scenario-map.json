@@ -62,7 +62,7 @@
       "services": ["identity", "course"],
       "note": "F-38: token version re-seed after a Redis restart"
     },
-    "TestE2E_DataIndependence_RolesAndOutboxes": {
+    "TestE2E_DataIndependence_RolesAndEventTables": {
       "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "per-service roles and outboxes through the real stack"
     },
@@ -81,6 +81,30 @@
     "TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant": {
       "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "two replicas of every stateful worker killed in turn"
+    },
+    "TestE2E_F1_EventsKeepTheirActor": {
+      "services": ["identity", "course", "audit"],
+      "note": "actor_id of events travels through the workflows"
+    },
+    "TestE2E_F2_TemporalDown": {
+      "services": ["identity", "course"],
+      "note": "a flow write is refused cleanly while Temporal is unreachable"
+    },
+    "TestE2E_F3_WorkerKilledBetweenCommitAndPublish": {
+      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "note": "worker killed after the commit and before the publish"
+    },
+    "TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent": {
+      "services": ["identity", "course"],
+      "note": "a repeated request makes one enrollment and one event"
+    },
+    "TestE2E_F5_ConcurrentEnrollAndWithdrawConverge": {
+      "services": ["identity", "course", "analytics"],
+      "note": "mirrors converge under concurrent enroll and withdraw"
+    },
+    "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
+      "services": ["identity", "course"],
+      "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"
     }
   }
 }

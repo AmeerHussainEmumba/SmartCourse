@@ -10,7 +10,6 @@ import (
 	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
 
 // A retry that reclaims the version (same deterministic workflow ID, fresh
@@ -28,7 +27,7 @@ func TestReconcile_ReclaimedBetweenReadAndRelease_NotOverwritten(t *testing.T) {
 		}
 		return enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil
 	}
-	svc := course.NewService(course.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := newReconcileSvc(env, fake)
 	_, vid = publishingVersion(t, env, svc, instr, "rec-reclaim")
 
 	res, err := svc.ReconcileStalePublishes(context.Background())

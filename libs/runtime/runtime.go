@@ -136,14 +136,9 @@ type options struct {
 	load            func() (*config.Config, error)
 	logger          *slog.Logger
 	connect         func(*config.Config) (Dependencies, error)
-	outbox          bool
 	workflows       bool
 	shutdownTimeout time.Duration
 }
-
-// WithOutbox exports the outbox gauges (outbox_backlog and
-// outbox_oldest_unpublished_seconds): set it for a binary that owns an outbox.
-func WithOutbox() Option { return func(o *options) { o.outbox = true } }
 
 // WithWorkflows keeps the workflow_* counters: set it for the binary that runs
 // the Temporal workflow worker. Registering temporal.Observe (libs/temporal, not
@@ -236,7 +231,7 @@ func Run(ctx context.Context, name string, wire func(*Process) error, opts ...Op
 
 	runCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	obsOpts := observe.Options{Service: name, Outbox: o.outbox, Workflows: o.workflows}
+	obsOpts := observe.Options{Service: name, Workflows: o.workflows}
 	var obs *observe.Observability
 	if deps != nil {
 		obs = deps.Observe(runCtx, cfg, obsOpts)

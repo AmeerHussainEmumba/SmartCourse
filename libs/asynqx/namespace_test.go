@@ -51,7 +51,7 @@ func TestJobOptionsIn_PrefixesQueueAndRejectsPrefixedNames(t *testing.T) {
 
 func TestTickIDIn_IsNamespaced(t *testing.T) {
 	slot := time.Unix(1_700_000_040, 0)
-	const name = "maintenance:outbox-prune"
+	const name = "maintenance:flow-results-prune"
 	if TickIDIn("", name, slot) != TickID(name, slot) {
 		t.Error("TickID must equal TickIDIn with the empty namespace (unchanged behaviour)")
 	}

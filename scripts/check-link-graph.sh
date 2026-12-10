@@ -31,14 +31,17 @@ mod=github.com/AmeerHussainEmumba/SmartCourse
 # analytics-api MAY link libs/mongostore (ADR-0031 deviation note): the Failed
 # Events metric is served from failed_events. identity-api stays forbidden, and
 # so does every other forbidden prefix below; course-api's rule is unchanged.
-# identity-worker MAY link libs/mongostore (ADR-0031: it parks a poison identity.outbox
-# row in failed_events); that took it from 640 to 671 packages, budget 705.
+# identity-worker MAY link libs/mongostore (ADR-0031: it parks a poison identity
+# event in failed_events). The identity binaries link the Temporal SDK since the
+# identity events are published by workflows (ADR-0037): identity-api and
+# identity-admin start them, identity-worker runs them (658, 657 and 766 packages
+# when measured, budgets are that plus about 5%).
 # course-api serves HTTP only and must not link Kafka (libs/kafka, libs/eventbus),
 # Asynq, MongoDB or libs/jobs; those are course-worker's (docs/plans/microservices-split.md §6).
 rules=(
-  "services/identity  identity-api  services/course,services/analytics,libs/temporal,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  yes 580"
-  "services/identity  identity-admin services/course,services/analytics,libs/temporal,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  yes 580"
-  "services/identity  identity-worker services/course,services/analytics                                                 yes 705"
+  "services/identity  identity-api  services/course,services/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
+  "services/identity  identity-admin services/course,services/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
+  "services/identity  identity-worker services/course,services/analytics                                                 no  805"
   "services/analytics analytics-api services/identity,services/course,libs/temporal,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs   yes 650"
   "services/analytics analytics-worker services/identity,services/course,libs/temporal                             yes 695"
   "services/course    course-api    services/identity,services/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  765"
@@ -49,7 +52,7 @@ rules=(
 )
 # The last column of a rule is an optional extra regex for third-party packages.
 # audit-api and audit-worker dropped (650 -> 624, 651 -> 600) but still link
-# go-redis and gorm through libs/eventbus and libs/relay, so they do not forbid
+# go-redis and gorm through libs/eventbus and libs/eventing, so they do not forbid
 # them.
 slack=${LINK_BUDGET_SLACK:-0}
 

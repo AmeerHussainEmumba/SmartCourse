@@ -1,5 +1,7 @@
 # Microservices split: design and work plan
 
+> **Note 2026-12-09 (ADR-0037):** this record is history. It describes the transactional outbox and the relay (`libs/outbox`, `libs/relay`, `outbox_id`, `RELAY_WORKERS`, `OUTBOX_RETENTION`), which no longer exist: events are published by Temporal workflows (RFC §6.2), `libs/relay` is now `libs/eventing` and the header is `event_seq`.
+
 > **Status (2026-11-30):** implemented. *(Note 2026-12-09: ADR-0036 later removed `services/publishing` and `publishing-worker`, so the topology below is now five services and ten binaries; §5 and §2 keep the plan as written.)* The eleven binaries, per-service tables and roles, compose profiles and the E2E harness are in the tree, and E01 to E14 passed in the full runs of 2026-11-26 and 2026-11-29 (`docs/plans/week-3-acceptance-matrix.md`, `docs/plans/week-3-final-assessment.md`). The status row below ("Wave D ... in progress as of 2026-11-26") is kept as written and is historical.
 
 | Field | Value |

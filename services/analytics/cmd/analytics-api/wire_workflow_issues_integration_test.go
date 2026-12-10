@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
 )
@@ -35,8 +35,8 @@ func deliverPublishFailed(t *testing.T, db *gorm.DB, eventID uuid.UUID, outboxID
 			continue
 		}
 		if err := db.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(context.Background(), tx, relay.DecodedEvent{
-				OutboxID: outboxID, EventID: eventID, EventType: "course.publish_failed", Payload: payload, OccurredAt: time.Now(),
+			return h.Handle(context.Background(), tx, eventing.DecodedEvent{
+				Seq: outboxID, EventID: eventID, EventType: "course.publish_failed", Payload: payload, OccurredAt: time.Now(),
 			})
 		}); err != nil {
 			t.Fatal(err)

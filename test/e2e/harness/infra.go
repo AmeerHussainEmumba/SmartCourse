@@ -4,12 +4,16 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/netip"
 	"os/exec"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/moby/moby/api/types/container"
+	mobynet "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -40,7 +44,8 @@ const (
 // (E5), which must not take the registry down with it.
 type SharedInfra struct {
 	RegistryURL  string // reachable from the test process and from subprocesses
-	TemporalAddr string // host:port of the Temporal frontend
+	TemporalAddr string // host:port of the Temporal frontend (a fixed host port, so it survives a restart)
+	temporalC    testcontainers.Container
 }
 
 var (
@@ -123,7 +128,7 @@ func startShared(t testing.TB) (*SharedInfra, error) {
 	}()
 	go func() {
 		defer wg.Done()
-		si.TemporalAddr, temErr = startTemporal(ctx, run)
+		si.TemporalAddr, si.temporalC, temErr = startTemporal(ctx, run)
 	}()
 	wg.Wait()
 	if regErr != nil {
@@ -200,8 +205,12 @@ func startRegistry(ctx context.Context, run runFunc) (string, error) {
 // persistence in a small database container of its own) and waits until the
 // "default" namespace exists: the image creates it a little after the port
 // opens, and a publish before that fails.
-func startTemporal(ctx context.Context, run runFunc) (string, error) {
-	_, err := run("temporal's postgres", "temporal-pg", testcontainers.ContainerRequest{
+func startTemporal(ctx context.Context, run runFunc) (string, testcontainers.Container, error) {
+	hostPort, err := freePort()
+	if err != nil {
+		return "", nil, err
+	}
+	_, err = run("temporal's postgres", "temporal-pg", testcontainers.ContainerRequest{
 		Image: temporalDBImage,
 		Env: map[string]string{
 			"POSTGRES_USER":     "temporal",
@@ -210,11 +219,16 @@ func startTemporal(ctx context.Context, run runFunc) (string, error) {
 		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(time.Minute),
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	c, err := run("temporal", "", testcontainers.ContainerRequest{
 		Image:        temporalImage,
 		ExposedPorts: []string{"7233/tcp"},
+		// A fixed host port: a scenario stops and starts Temporal, and a random
+		// mapping would change across the restart.
+		HostConfigModifier: func(hc *container.HostConfig) {
+			hc.PortBindings = mobynet.PortMap{mobynet.MustParsePort("7233/tcp"): []mobynet.PortBinding{{HostIP: netip.MustParseAddr("127.0.0.1"), HostPort: strconv.Itoa(hostPort)}}}
+		},
 		Env: map[string]string{
 			"DB":             "postgres12",
 			"DB_PORT":        "5432",
@@ -225,19 +239,18 @@ func startTemporal(ctx context.Context, run runFunc) (string, error) {
 		WaitingFor: wait.ForListeningPort("7233/tcp").WithStartupTimeout(3 * time.Minute),
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	host, err := c.Host(ctx)
-	if err != nil {
-		return "", err
+	addr := fmt.Sprintf("127.0.0.1:%d", hostPort)
+	if err := waitTemporalReady(ctx, addr); err != nil {
+		return "", nil, err
 	}
-	port, err := c.MappedPort(ctx, "7233/tcp")
-	if err != nil {
-		return "", err
-	}
-	addr := fmt.Sprintf("%s:%s", host, port.Port())
+	return addr, c, nil
+}
 
-	err = WaitFor(2*time.Minute, func() error {
+// waitTemporalReady waits until a workflow can be started at addr.
+func waitTemporalReady(ctx context.Context, addr string) error {
+	err := WaitFor(2*time.Minute, func() error {
 		tc, err := temporalclient.Dial(temporalclient.Options{HostPort: addr})
 		if err != nil {
 			return err
@@ -261,7 +274,28 @@ func startTemporal(ctx context.Context, run runFunc) (string, error) {
 		return tc.TerminateWorkflow(dctx, run.GetID(), run.GetRunID(), "readiness probe")
 	})
 	if err != nil {
-		return "", fmt.Errorf("temporal namespace default not ready at %s: %w", addr, err)
+		return fmt.Errorf("temporal namespace default not ready at %s: %w", addr, err)
 	}
-	return addr, nil
+	return nil
+}
+
+// StopTemporal stops the shared Temporal server: every flow start now fails.
+func (s *Stack) StopTemporal(t testing.TB) {
+	t.Helper()
+	d := 30 * time.Second
+	if err := Shared(t).temporalC.Stop(context.Background(), &d); err != nil {
+		t.Fatalf("stop temporal: %v", err)
+	}
+}
+
+// StartTemporal starts it again on the same address and waits until it accepts
+// work. Call it (or t.Cleanup it) before the scenario ends: the server is shared.
+func (s *Stack) StartTemporal(t testing.TB) {
+	t.Helper()
+	if err := Shared(t).temporalC.Start(context.Background()); err != nil {
+		t.Fatalf("start temporal: %v", err)
+	}
+	if err := waitTemporalReady(context.Background(), s.TemporalAddr); err != nil {
+		t.Fatal(err)
+	}
 }

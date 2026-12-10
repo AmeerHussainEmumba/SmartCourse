@@ -15,10 +15,10 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/relay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
@@ -123,7 +123,7 @@ func TestBuildJobs_ProcessedRetentionFromConfig(t *testing.T) {
 	}
 }
 
-// Analytics produces no events: this binary must have no outbox and no relay.
+// Analytics produces no events: this binary must have no outbox and no eventing.
 // A source scan, so a later edit that adds either fails loudly.
 func TestWorkerHasNoOutboxOrRelay(t *testing.T) {
 	var offenders []string
@@ -137,7 +137,7 @@ func TestWorkerHasNoOutboxOrRelay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, bad := range []string{"relay.New(", "outbox.Write", "libs/outbox\"", "NewPublisher", "WithOutbox"} {
+			for _, bad := range []string{"eventing.New(", "outbox.Write", "libs/outbox\"", "NewPublisher", "WithOutbox"} {
 				if strings.Contains(string(b), bad) {
 					offenders = append(offenders, f+": "+bad)
 				}
@@ -162,11 +162,11 @@ func (f *fakeStore) ParkFailedEvent(_ context.Context, in mongostore.ParkInput) 
 	return &mongostore.FailedEvent{}, nil
 }
 
-func deadLetter() relay.DeadLetter {
+func deadLetter() eventing.DeadLetter {
 	actor := uuid.New()
-	return relay.DeadLetter{
-		Event: relay.DecodedEvent{
-			OutboxID: 7, EventID: uuid.New(), AggregateType: "course", AggregateID: uuid.New(),
+	return eventing.DeadLetter{
+		Event: eventing.DecodedEvent{
+			Seq: 7, EventID: uuid.New(), AggregateType: "course", AggregateID: uuid.New(),
 			EventType: "course.course_published", SchemaVersion: 1, Payload: []byte(`{"a":1}`),
 			OccurredAt: time.Now(), ActorID: &actor,
 		},
@@ -220,7 +220,7 @@ func TestDeadLetters_ParkMapsTheEventAndCountsOnlyWhatWasParked(t *testing.T) {
 	if n := deadLettered(); n != 1 {
 		t.Errorf("dead_letter_total = %v: a failed park must not count", n)
 	}
-	if err := d.Park(context.Background(), relay.DeadLetter{Event: dl.Event}); err == nil {
+	if err := d.Park(context.Background(), eventing.DeadLetter{Event: dl.Event}); err == nil {
 		t.Error("a park without a consumer must be rejected")
 	}
 }

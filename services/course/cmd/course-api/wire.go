@@ -14,6 +14,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
@@ -116,7 +117,8 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.TaskQueue)
+	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor}
+	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.CourseTaskQueue)
 	// Object storage backs POST /assets/upload-url. If it cannot be built
 	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
 	if store, err := assets.New(cfg.MinIO); err != nil {
@@ -126,10 +128,10 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	}
 	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 
-	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB))
+	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner)
 	enrollment.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
 
-	progressSvc := progress.NewService(progress.NewRepository(deps.DB))
+	progressSvc := progress.NewService(progress.NewRepository(deps.DB)).WithRunner(runner)
 	progress.RegisterRoutes(api, progressSvc, cfg.JWT)
 
 	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a
@@ -138,4 +140,11 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	limiter := ratelimit.New(deps.RDB)
 	certificate.RegisterRoutes(api, certificateSvc, cfg.JWT,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
+}
+
+// requestActor is the authenticated user of the request, which the flows' events
+// carry as actor_id (eventflow.ActorPropagator).
+func requestActor(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := auth.FromContext(ctx)
+	return id.UserID, ok
 }

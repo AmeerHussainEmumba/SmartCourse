@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 func storedCount(t *testing.T, env *testenv.Env, courseID uuid.UUID) int {
@@ -36,20 +37,20 @@ func corrupt(t *testing.T, env *testenv.Env, courseID uuid.UUID, to int) {
 func TestReconcileEnrollmentCounts_HealsHandCorruptedCounter(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := enrollment.NewService(enrollment.NewRepository(env.DB))
+	svc := enrollment.NewService(enrollment.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
 	courseA, courseB, healthy := seedCourse(t, env, nil), seedCourse(t, env, nil), seedCourse(t, env, nil)
 	students := []uuid.UUID{seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)}
 	for _, s := range students {
-		if _, err := svc.Enroll(ctx, s, courseA); err != nil {
+		if _, err := svc.Enroll(ctx, uuid.NewString(), s, courseA); err != nil {
 			t.Fatalf("Enroll: %v", err)
 		}
 	}
-	if _, err := svc.Enroll(ctx, students[0], courseB); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), students[0], courseB); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
-	if _, err := svc.Enroll(ctx, students[0], healthy); err != nil {
+	if _, err := svc.Enroll(ctx, uuid.NewString(), students[0], healthy); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
 	if err := svc.Withdraw(ctx, students[0], mustEnrollmentID(t, env, students[0], courseA)); err != nil {

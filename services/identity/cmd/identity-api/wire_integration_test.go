@@ -60,6 +60,7 @@ func startAPI(t *testing.T, env *testenv.Env) (public, internal string) {
 	t.Setenv("HTTP_PORT", port)
 	t.Setenv("METRICS_HTTP_ADDR", intAddr)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
+	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1") // nothing listens: the API must still boot
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -120,8 +121,13 @@ func TestIdentityAPI_MetricsOnlyOnTheInternalListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted {
-		t.Errorf("public register = %d, want 202", resp.StatusCode)
+	// Registration is a Temporal workflow now and nothing listens on the Temporal
+	// address: the route is wired and answers the standard 503, and the API booted
+	// without Temporal (the client is lazy). The 202 path runs against an in-process
+	// runner in wire_telemetry_test.go and against a real Temporal in the
+	// end-to-end suite.
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("public register with Temporal unreachable = %d, want 503", resp.StatusCode)
 	}
 }
 

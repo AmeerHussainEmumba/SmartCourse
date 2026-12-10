@@ -14,6 +14,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
 
 func errCode(err error) string {
@@ -52,7 +53,7 @@ func TestSearch_Republish_OldVersionServedUntilPromote_ThenNew(t *testing.T) {
 		t.Fatalf("new version must not be searchable before promotion, got %d results", len(res))
 	}
 
-	if err := svc.PromoteAndPublish(ctx, courseID, v2, &v1, "Lynx Advanced"); err != nil {
+	if err := flowtest.Promote(svc, ctx, courseID, v2, &v1, "Lynx Advanced"); err != nil {
 		t.Fatal(err)
 	}
 	if res, _ := svc.SearchCourses(ctx, "Lynx", 10); len(res) != 1 {
@@ -74,10 +75,10 @@ func TestPromoteAndPublish_ArchivedCourse_Refused_NoEvent(t *testing.T) {
 	if err := svc.ArchiveCourse(ctx, courseID, instr); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.PromoteAndPublish(ctx, courseID, draft, nil, "Arch Promote"); errCode(err) != "course_archived" {
+	if err := flowtest.Promote(svc, ctx, courseID, draft, nil, "Arch Promote"); errCode(err) != "course_archived" {
 		t.Fatalf("want course_archived, got %v", err)
 	}
-	if n := count(t, env, `SELECT count(*) FROM outbox WHERE event_type = 'course.course_published' AND aggregate_id = ?`, courseID); n != 0 {
+	if n := len(flowtest.Produced(svc, "course.course_published", courseID)); n != 0 {
 		t.Fatalf("%d course_published events for an archived course", n)
 	}
 }

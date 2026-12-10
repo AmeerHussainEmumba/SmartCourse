@@ -26,7 +26,7 @@ func TestLoadWith_NoRequirements_NeedsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWith(none) with no required vars: %v", err)
 	}
-	if cfg.Temporal.HostPort != "localhost:7233" || cfg.Temporal.TaskQueue != "course-publish" {
+	if cfg.Temporal.HostPort != "localhost:7233" || cfg.Temporal.CourseTaskQueue != "course-flows" {
 		t.Errorf("temporal config = %+v", cfg.Temporal)
 	}
 	if cfg.Telemetry.MetricsAddr != ":9100" {
@@ -89,7 +89,6 @@ func TestLoadWith_UnrequestedGroupIsNotValidated(t *testing.T) {
 	for want, need := range map[string]Requirements{
 		"JWT_SIGNING_KEY must be at least 32 bytes": {JWT: true},
 		"ARGON2_ITERATIONS must be between":         {Argon: true},
-		"POSTGRES_MAX_OPEN_CONNS":                   {Postgres: true, Relay: true},
 	} {
 		_, err := LoadWith(need)
 		if err == nil || !strings.Contains(err.Error(), want) {

@@ -16,7 +16,7 @@ func TestContractValues(t *testing.T) {
 	if publishflow.WorkflowName != "PublishCourseWorkflow" {
 		t.Errorf("WorkflowName = %q", publishflow.WorkflowName)
 	}
-	if publishflow.TaskQueue != "course-publish" {
+	if publishflow.TaskQueue != "course-flows" {
 		t.Errorf("TaskQueue = %q", publishflow.TaskQueue)
 	}
 	if publishflow.FailureType != "PublishFailure" {

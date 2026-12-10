@@ -34,11 +34,13 @@ Limitations: only the failed span itself is exported for an unsampled trace, not
 ### Carrying the trace through events
 
 ```go
-// At the state change (inside the handler's transaction): store on the outbox row.
-traceID, spanID, traceparent := telemetry.InjectTraceContext(ctx)
+// From the request to the publish step the trace travels through Temporal (the
+// libs/temporal interceptor carries it from StartWorkflow into every activity).
+// The publish activity takes the ids from its own span for the envelope (RFC §6.4):
+traceID, spanID, _ := telemetry.InjectTraceContext(ctx)
 
-// Relay: continue from the row, publish, put the new traceparent in the Kafka header.
-ctx, span := telemetry.StartProduce(telemetry.ContinueFromEvent(ctx, row.Traceparent), topic, eventType, eventID)
+// Publisher: produce under a PRODUCER span and put its traceparent in the Kafka header.
+ctx, span := telemetry.StartProduce(ctx, topic, eventType, eventID)
 _, _, header := telemetry.InjectTraceContext(ctx)
 defer telemetry.EndSpan(span, err)
 
@@ -51,7 +53,7 @@ _, _, payloadTP := telemetry.InjectTraceContext(ctx)
 ctx, span := telemetry.StartJob(ctx, payloadTP, queue, jobType, jobID)
 ```
 
-Where only the two id columns of an outbox row exist (no stored header), `TraceparentFromIDs(row.TraceID, row.SpanID)` builds the traceparent (flags `01`: the ids alone do not say whether the head sampler kept the trace, so continuing spans are exported even for a trace the HTTP side sampled out, a fragment without its root). The stored span id is the writer's HTTP server span, so `StartRelay` makes the relay span its child. The carrier names are `TraceparentHeader` (`traceparent`) for a Kafka record header and an Asynq task header.
+Where a record carries only the envelope's two id fields (no `traceparent` header: a producer that did not trace), `TraceparentFromIDs(traceID, spanID)` builds the traceparent (flags `01`: the ids alone do not say whether the head sampler kept the trace, so continuing spans are exported even for a trace the HTTP side sampled out, a fragment without its root). The carrier names are `TraceparentHeader` (`traceparent`) for a Kafka record header and an Asynq task header.
 
 `traceparent` is the authoritative carrier; `traceID`/`spanID` are for the envelope columns of RFC §6.4. A missing or malformed `traceparent` is not an error: the next span starts a fresh trace (even when `ctx` holds an unrelated active span). `TraceIDsFromContext` returns the ids for log lines (RFC §12.4).
 
@@ -71,8 +73,7 @@ _ = telemetry.RegisterDBStats(reg, sqlDB)    // db_connections_*
 |---|---|---|---|
 | `http_requests_total` | counter | `route`, `method`, `status` | `HTTPMetrics` |
 | `http_request_duration_seconds` | histogram | `route`, `method` | `HTTPMetrics` |
-| `outbox_backlog` | gauge | | `OutboxGauges` poller |
-| `outbox_oldest_unpublished_seconds` | gauge | | `OutboxGauges` poller |
+| `event_publish_total` | counter | `event_type`, `outcome` | `Metrics.EventPublished`, fed by the publish activity in `libs/eventflow` (outcomes `sent`, `retry`, `parked`, `failed`) |
 | `kafka_consumer_lag` | gauge | `group`, `topic` | `ConsumerLagGauges` poller |
 | `asynq_queue_depth` | gauge | `queue` | `QueueGauges` poller |
 | `asynq_retry_count` | gauge | `queue` | `QueueGauges` poller |
@@ -92,7 +93,6 @@ Gauges that come from a query implement `GaugeCollector`. The adapters take a fu
 
 ```go
 stop := telemetry.StartPoller(ctx, 15*time.Second,
-    telemetry.OutboxGauges(m, func(ctx context.Context) (telemetry.OutboxStats, error) { /* SELECT count, age */ }),
     telemetry.ConsumerLagGauges(m, lagQuery),
     telemetry.QueueGauges(m, inspectorQuery),
 )
@@ -125,7 +125,7 @@ The OTLP/HTTP exporter links `google.golang.org/grpc` and protobuf (for status c
 
 ## Testing
 
-`GOWORK=off go test -race ./...`. Tracing tests use the SDK's in-memory exporter and prove one trace id across a simulated HTTP, outbox, relay, consumer and Asynq job chain, the fresh-trace behaviour for malformed input, error promotion and the no-op disabled mode. `goleak` guards the whole package.
+`GOWORK=off go test -race ./...`. Tracing tests use the SDK's in-memory exporter and prove one trace id across a simulated HTTP, produce, consumer and Asynq job chain, the fresh-trace behaviour for malformed input, error promotion and the no-op disabled mode. `goleak` guards the whole package.
 
 ## Wiring (Phase 7)
 
@@ -134,11 +134,11 @@ The OTLP/HTTP exporter links `google.golang.org/grpc` and protobuf (for status c
 | Concern | Behaviour |
 |---|---|
 | Tracing on | `OTEL_EXPORTER_OTLP_ENDPOINT` set and `OTEL_SDK_DISABLED` not true. Off means no provider, no hooks, no goroutine. |
-| DB / Redis spans | GORM callbacks and a go-redis hook, registered only when tracing is on, and a span only for a call made under a request span (no root trace per relay poll). Redis spans carry the command name, never the key. |
+| DB / Redis spans | GORM callbacks and a go-redis hook, registered only when tracing is on, and a span only for a call made under a request span (no root trace per background poll). Redis spans carry the command name, never the key. |
 | Temporal | `libs/temporal.Observe`: the `go.temporal.io/sdk/contrib/opentelemetry` interceptor (v0.8.1, MIT) and the `workflow_*` counters. |
 | Probes | `/metrics`, `/health/live`, `/health/ready` are not traced (a scrape every 15 s would bury real traces). They still count in RED. |
-| Metrics a binary never feeds | Not exported (analytics has no `outbox_backlog`; only `course-worker` has `workflow_*`), so a constant 0 never reads as "nothing waiting". |
-| Outbox gauges | One aggregate query over the partial index of unpublished rows, run by a 15 s poller (never by a scrape, so scrape rate cannot load Postgres). Exposed (`runtime.WithOutbox()`) by `identity-api`, `identity-worker`, `course-api` and `course-worker`, each over its own service's `outbox` table (unqualified, resolved by `search_path`), so there is no shared table to aggregate across services; with several replicas of one service aggregate with `max()`. |
+| Metrics a binary never feeds | Not exported (only `course-worker` and `identity-worker` have `workflow_*`), so a constant 0 never reads as "nothing waiting". |
+| Event publishing | `event_publish_total{event_type,outcome}` counts every attempt of the publish step (ADR-0037). A steady `retry` rate means Kafka is unreachable and Temporal is retrying without limit; the alerts `EventPublishRetrying` and `EventPublishFailed` watch it. It replaces the outbox gauges (`outbox_backlog`, `outbox_oldest_unpublished_seconds`), which no longer exist. |
 | Asynq | `Inspector.Gauges` in the workers that run Asynq (`course-worker`, `identity-worker`): `asynq_queue_depth` = pending + scheduled, `asynq_retry_count` = retry set. Asynq jobs also get a span and a `job_id` logger (`libs/asynqx`). |
 | Cardinality | `CheckLabels(registry)` fails on any label outside `route, method, status, queue, group, topic, consumer, outcome`; every service integration test runs it. |
 
@@ -146,4 +146,4 @@ The OTLP/HTTP exporter links `google.golang.org/grpc` and protobuf (for status c
 
 `/metrics` is unauthenticated by design (Prometheus scrapes it). It exposes route templates, counters and process statistics, never request data, but it is not for the internet: compose publishes it on `127.0.0.1` only, every binary serves it on its own `METRICS_HTTP_ADDR` listener (not the public API port), and a real deployment must keep it on the internal network or filter it at the ingress.
 
-Since the events step the relay, Kafka produce/consume and Asynq enqueue/job spans continue the same trace (`libs/relay` observer, `libs/eventbus`, `libs/asynqx`). This module's tests prove the chain on a simulated pipeline; the end-to-end scenario across the real binaries (`TestE2E_E02_OneTraceAcrossPipeline`) is a skipped stub in `test/e2e`, pending a port to the nine-process harness (the old body is in `test/e2e/legacy`), so the cross-binary trace is not currently verified in CI. Not verified: tail sampling (not built) and any load or overhead measurement. Verified live on 2026-11-24 in a disposable compose project: a `POST /api/v1/courses` and an archive request through course-api each produced a Jaeger trace with the HTTP server span and Redis and Postgres child spans (the archive trace includes `INSERT outbox`), and the outbox row carried that trace id and the actor.
+Kafka produce/consume and Asynq enqueue/job spans continue the same trace (`libs/eventbus`, `libs/asynqx`), and since ADR-0037 the request-to-publish part of the chain is Temporal client, workflow and activity spans (`libs/temporal`) instead of an outbox insert and a relay span. This module's tests prove the chain on a simulated pipeline; the end-to-end scenario across the real binaries (`TestE2E_E02_OneTraceAcrossPipeline`) is a skipped stub in `test/e2e`, pending a port to the nine-process harness (the old body is in `test/e2e/legacy`), so the cross-binary trace is not currently verified in CI. Not verified: tail sampling (not built) and any load or overhead measurement. Verified live on 2026-11-24 in a disposable compose project: a `POST /api/v1/courses` and an archive request through course-api each produced a Jaeger trace with the HTTP server span and Redis and Postgres child spans (the archive trace then included `INSERT outbox`, and the outbox row carried that trace id and the actor; that was the outbox design, replaced by ADR-0037, and the new span chain is not verified live).

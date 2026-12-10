@@ -353,7 +353,7 @@ func TestReadiness_FatalNonFatalAndShutdown(t *testing.T) {
 		t.Fatalf("healthy: %d %v", code, m)
 	}
 
-	kafka.Store(true) // an outage the outbox buffers: degraded, still ready
+	kafka.Store(true) // a Kafka outage: degraded, still ready
 	code, m = h.ready()
 	if code != 200 || m["status"] != "degraded" || m["checks"].(map[string]any)["kafka"] != "failed" {
 		t.Fatalf("non-fatal failure: %d %v, want 200 degraded", code, m)

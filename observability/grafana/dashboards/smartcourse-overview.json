@@ -167,14 +167,47 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Outbox backlog (unpublished rows)",
-      "description": "Rows not yet published, per service. Each service owns its outbox (identity.outbox, course.outbox); the api and the worker of a service both report it, so max() within the service. Source: identity and course (outbox gauges, refreshed every 15s).",
+      "title": "Event publish attempts (per second, by outcome)",
+      "description": "Attempts of the workflow step that publishes an event to Kafka, per service and outcome: sent, retry (Kafka unreachable; Temporal retries without limit), parked (permanent failure stored for replay), failed (permanent and not parked). Source: identity and course workers (event_publish_total). Alert: EventPublishRetrying, EventPublishFailed.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
       },
       "gridPos": {
         "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service, outcome) (rate(event_publish_total[5m]))",
+          "legendFormat": "{{service}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Events delayed or lost (last 15 minutes)",
+      "description": "Publish attempts that were retried (events delayed while Kafka is unreachable) and that failed for good (not delivered and not parked), per service, over the last 15 minutes. Zero when everything is flowing.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
         "y": 16,
         "w": 12,
         "h": 8
@@ -192,41 +225,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (service) (outbox_backlog)",
-          "legendFormat": "{{service}}"
-        }
-      ]
-    },
-    {
-      "id": 6,
-      "type": "timeseries",
-      "title": "Outbox oldest unpublished age",
-      "description": "Age of the oldest unpublished row per service, 0 when empty. A row the relay gave up on stays unpublished and keeps this high until it is handled.",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 16,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "s"
-        },
-        "overrides": []
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "max by (service) (outbox_oldest_unpublished_seconds)",
-          "legendFormat": "{{service}}"
+          "expr": "sum by (service, outcome) (increase(event_publish_total{outcome=~\"retry|failed\"}[15m]))",
+          "legendFormat": "{{service}} {{outcome}}"
         }
       ]
     },
