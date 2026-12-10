@@ -45,15 +45,10 @@ func wire(p *runtime.Process) error {
 		logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
 	}
 
-	// Kafka: topics, schema ids, producer.
-	schemas, err := eventbus.Prepare(p.Context(), k.Brokers, k.SchemaRegistryURL)
-	if err != nil {
-		return fmt.Errorf("kafka: %w", err)
-	}
-	pub, err := eventbus.NewPublisherFor(k, schemas, obs.TracingEnabled())
-	if err != nil {
-		return fmt.Errorf("kafka publisher: %w", err)
-	}
+	// Kafka: topics, schema ids and the producer are set up on the first publish
+	// and retried, so a worker starts while Kafka or the schema registry is down
+	// and events flow once they are back (a failed publish step is retried).
+	pub := &eventbus.LazyPublisher{New: eventbus.KafkaPublisherFactory(k, obs.TracingEnabled())}
 	p.OnShutdown("kafka-producer", func(context.Context) error { pub.Close(); return nil })
 	p.Ready("kafka", kafka.HealthCheck(k.Brokers), runtime.NonFatal())
 

@@ -89,7 +89,7 @@ func TestE2E_F1_EventsKeepTheirActor(t *testing.T) {
 //
 // Assertions:
 //   - With the Temporal container stopped, POST /enrollments answers 503 within
-//     about 10 seconds (the workflow start is bounded at 5 s), not a hang.
+//     about 5 seconds (the workflow start is bounded at 5 s; measured 2.5 s), not a hang.
 //   - Nothing was committed: no enrollment row, no event on any topic.
 //   - Reads still work (GET /courses 200).
 //   - When Temporal is back the same request succeeds (201), and its event is
@@ -112,11 +112,12 @@ func TestE2E_F2_TemporalDown(t *testing.T) {
 	began := time.Now()
 	resp, err := enrollRaw(s, student, course, nil)
 	took := time.Since(began)
+	t.Logf("F2: enroll answered after %s (err %v)", took.Round(time.Millisecond), err)
 	if err != nil || resp.Status != http.StatusServiceUnavailable {
 		t.Fatalf("enroll with Temporal down: %+v (err %v), want 503", resp, err)
 	}
-	if took > 12*time.Second {
-		t.Errorf("the refusal took %s, want about 10 s at most", took.Round(time.Second))
+	if took > 7*time.Second {
+		t.Errorf("the refusal took %s, want 5 s plus margin at most", took.Round(time.Second))
 	}
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != 0 {
 		t.Errorf("%d enrollment rows committed while the flow could not start, want 0", n)
@@ -177,8 +178,6 @@ func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 	})
 	s.Kill(harness.CourseWorker)
 	s.StartKafka(t)
-	// A worker refuses to start until it can provision its topics (a worker cannot
-	// start while Kafka is down), so wait until the broker answers.
 	harness.Eventually(t, time.Minute, "the broker to answer again", func() error {
 		_, err := s.ReadTopic("course.events")
 		return err
@@ -211,6 +210,68 @@ func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 	})
 	if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != 1 {
 		t.Errorf("course stats %+v, want one enrollment", cs)
+	}
+}
+
+// TestE2E_F6_WorkerStartsWhileKafkaIsDown: a restart during a Kafka outage must
+// not stop the publish workflows. course-worker builds its Kafka producer on the
+// first publish (eventbus.LazyPublisher), so it starts, keeps polling Temporal
+// and retries the publish; the event goes out once Kafka is back.
+//
+// Steps: stop Kafka, enroll (201: committed, publish pending), kill -9
+// course-worker, start it again while Kafka is still down, wait, start Kafka.
+//
+// Assertions: the restarted worker stays up with Kafka down; the publish is still
+// pending; after Kafka returns the event is on the topic exactly once and the
+// workflow backlog drains.
+func TestE2E_F6_WorkerStartsWhileKafkaIsDown(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	inst := s.NewInstructor(t)
+	student := s.NewStudent(t)
+	course := s.PublishedCourse(t, inst, 1)
+	s.WaitSettled(t, time.Minute)
+
+	s.StopKafka(t)
+	restarted := false
+	t.Cleanup(func() { // the broker is shared with later scenarios
+		if !restarted {
+			s.StartKafka(t)
+		}
+	})
+	enrollment := s.Enroll(t, student, course)
+	harness.Eventually(t, time.Minute, "the publish to be pending in Temporal", func() error {
+		if n, err := s.PublishesPending(t); err != nil || n < 1 {
+			return harness.Errf("%d publishes pending (err %v)", n, err)
+		}
+		return nil
+	})
+	s.Kill(harness.CourseWorker)
+	if err := s.Proc(harness.CourseWorker).Start(); err != nil {
+		t.Fatalf("course-worker did not start with Kafka down: %v", err)
+	}
+	time.Sleep(20 * time.Second) // longer than any start-up step it used to fail on
+	if !s.Proc(harness.CourseWorker).Running() {
+		t.Fatal("course-worker exited while Kafka was down; see its output")
+	}
+	if n, err := s.PublishesPending(t); err != nil || n < 1 {
+		t.Errorf("%d publishes pending with Kafka still down (err %v), want the event still waiting", n, err)
+	}
+
+	s.StartKafka(t)
+	restarted = true
+	s.WaitEventsSent(t, 3*time.Minute)
+	s.WaitSettled(t, 3*time.Minute)
+
+	eventID, err := s.EventIDFor("enrollment.student_enrolled", "enrollment_id", enrollment.String())
+	if err != nil {
+		t.Fatalf("the event of the committed enrollment never reached the topic: %v", err)
+	}
+	recs, err := s.ReadTopic("enrollment.events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countEvent(recs, eventID); n != 1 {
+		t.Errorf("%d records of the event on its topic, want 1", n)
 	}
 }
 

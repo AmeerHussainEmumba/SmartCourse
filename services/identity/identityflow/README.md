@@ -34,7 +34,7 @@ Temporal stores every workflow input, activity argument and result in its databa
 
 Not stored: the plaintext password, the raw verification token, refresh tokens, JWTs.
 
-This is a known gap, not a control: nothing encrypts these payloads at rest in Temporal. A Temporal payload codec (encrypting `Payload.Data` with a key held by the services, with a codec server for the UI) is a follow-up; until then restrict access to the Temporal UI and its database like the identity database, and keep the namespace retention short. Do not add a field to an input without adding it to this table.
+This is a known gap, not a control: nothing encrypts these payloads at rest in Temporal. A Temporal payload codec (encrypting `Payload.Data` with a key held by the services, with a codec server for the UI) is a goal for future work, to be done before real users or production use (ADR-0037); until then restrict access to the Temporal UI and its database like the identity database, and keep the namespace retention short. Do not add a field to an input without adding it to this table.
 
 ## Wire format
 

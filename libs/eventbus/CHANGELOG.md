@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `LazyPublisher`, `PublisherFactory`, `KafkaPublisherFactory`: the producer is built on the first publish (`Prepare` included), so a worker starts while Kafka or the Schema Registry is down. A failed build is `eventing.Transient`, so the publish step retries it. Moved here from `identity-worker`; `course-worker` uses it too (ADR-0037, E2E scenario F6).
+
 - ADR-0037: follows `libs/relay` becoming `libs/eventing` (imports, `DecodedEvent.Seq`, `PublishConsumer`). The record header `outbox_id` is now `event_seq` (`HeaderEventSeq`) and the consumer's `event handled` log field is `event_seq`. `RelayObserver` is removed with the relay engine; the publisher is called by the publish activity of `libs/eventflow` instead of a relay. The relay-driven integration tests were rewritten to publish through `Publisher.Publish`. README updated.
 - Logs (B-6.2): one INFO line `event handled` per event and consumer on the success path (`consumer`, `event_type`, `event_id`, `outbox_id`, `duration_ms`, plus `trace_id` and `span_id` through `logging.Correlated`); a duplicate skip logs at DEBUG; no payloads. `RelayObserver` and the consumer set `event_id` through `logging.ContextWithEventID`, and the stream-mode panic line no longer repeats `event_id` (it was logged twice). The consumer's context logger is now the `WithLogger` logger. Tests: `TestHandle_LogsOneLinePerHandledEvent`, `TestHandle_PanicLineCarriesEventIDOnce`.
 

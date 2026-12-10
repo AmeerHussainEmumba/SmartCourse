@@ -101,6 +101,10 @@
     "TestE2E_F5_ConcurrentEnrollAndWithdrawConverge": {
       "services": ["identity", "course", "analytics"],
       "note": "mirrors converge under concurrent enroll and withdraw"
+    },
+    "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
+      "services": ["identity", "course"],
+      "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"
     }
   }
 }
