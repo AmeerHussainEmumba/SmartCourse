@@ -16,7 +16,7 @@
 //
 // The retry counts below mirror workflow.go (RFC §7.4); a change there changes
 // this table on purpose.
-package publish
+package publishflow
 
 import (
 	"errors"
@@ -25,8 +25,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	"go.temporal.io/sdk/testsuite"
-
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 )
 
 // stage is the activity's position in the graph; an activity of a later stage
@@ -40,13 +38,13 @@ type faultCase struct {
 }
 
 var faultCases = []faultCase{
-	{publishing.ActivityValidateMetadata, 1, 0, 1},
-	{publishing.ActivityVerifyAssets, 3, 1, 1},
-	{publishing.ActivityComputeMetadata, 3, 1, 1},
-	{publishing.ActivityBuildOutline, 3, 2, 2},
-	{publishing.ActivityIndexSearch, 5, 3, 1},
-	{publishing.ActivityWarmCache, 3, 3, 1},
-	{publishing.ActivityPromoteAndPublish, 5, 4, 4},
+	{ActivityValidateMetadata, 1, 0, 1},
+	{ActivityVerifyAssets, 3, 1, 1},
+	{ActivityComputeMetadata, 3, 1, 1},
+	{ActivityBuildOutline, 3, 2, 2},
+	{ActivityIndexSearch, 5, 3, 1},
+	{ActivityWarmCache, 3, 3, 1},
+	{ActivityPromoteAndPublish, 5, 4, 4},
 }
 
 func anyArgs(extra int) []any {
@@ -60,12 +58,12 @@ func anyArgs(extra int) []any {
 // faultEnv is a workflow test environment where every activity except the
 // scripted ones (and MarkPublishFailed, which each test scripts) is a mock that
 // succeeds, so AssertNumberOfCalls sees every call.
-func faultEnv(t *testing.T, scripted ...string) (*testsuite.TestWorkflowEnvironment, publishing.PublishWorkflowInput) {
+func faultEnv(t *testing.T, scripted ...string) (*testsuite.TestWorkflowEnvironment, PublishWorkflowInput) {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	outline := publishing.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
+	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
 	registerStubs(env, outline)
 	skip := map[string]bool{}
 	for _, n := range scripted {
@@ -75,7 +73,7 @@ func faultEnv(t *testing.T, scripted ...string) (*testsuite.TestWorkflowEnvironm
 		if skip[c.name] {
 			continue
 		}
-		if c.name == publishing.ActivityBuildOutline {
+		if c.name == ActivityBuildOutline {
 			env.OnActivity(c.name, anyArgs(c.extra)...).Return(&outline, nil)
 		} else {
 			env.OnActivity(c.name, anyArgs(c.extra)...).Return(nil)
@@ -86,9 +84,9 @@ func faultEnv(t *testing.T, scripted ...string) (*testsuite.TestWorkflowEnvironm
 
 // failTimes scripts name to return err on its first n calls and succeed after
 // (BuildOutline returns an outline, as the real one does).
-func failTimes(env *testsuite.TestWorkflowEnvironment, c faultCase, n int, err error, outline *publishing.PublishOutline) {
+func failTimes(env *testsuite.TestWorkflowEnvironment, c faultCase, n int, err error, outline *PublishOutline) {
 	call := env.OnActivity(c.name, anyArgs(c.extra)...)
-	if c.name == publishing.ActivityBuildOutline {
+	if c.name == ActivityBuildOutline {
 		call.Return(nil, err).Times(n)
 		env.OnActivity(c.name, anyArgs(c.extra)...).Return(outline, nil)
 		return
@@ -105,9 +103,9 @@ func TestPublishCourseWorkflow_FlappingActivity_RecoversWithinItsRetryBudget(t *
 		}
 		t.Run(c.name, func(t *testing.T) {
 			env, in := faultEnv(t, c.name)
-			outline := publishing.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
+			outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
 			failTimes(env, c, c.attempts-1, errors.New("connection reset by peer"), &outline)
-			env.OnActivity(publishing.ActivityMarkPublishFailed, anyArgs(3)...).Return(nil).Maybe()
+			env.OnActivity(ActivityMarkPublishFailed, anyArgs(3)...).Return(nil).Maybe()
 
 			env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -119,11 +117,11 @@ func TestPublishCourseWorkflow_FlappingActivity_RecoversWithinItsRetryBudget(t *
 			}
 			env.AssertNumberOfCalls(t, c.name, c.attempts)
 			wantPromote := 1
-			if c.name == publishing.ActivityPromoteAndPublish {
+			if c.name == ActivityPromoteAndPublish {
 				wantPromote = c.attempts
 			}
-			env.AssertNumberOfCalls(t, publishing.ActivityPromoteAndPublish, wantPromote)
-			env.AssertNumberOfCalls(t, publishing.ActivityMarkPublishFailed, 0)
+			env.AssertNumberOfCalls(t, ActivityPromoteAndPublish, wantPromote)
+			env.AssertNumberOfCalls(t, ActivityMarkPublishFailed, 0)
 		})
 	}
 }
@@ -138,7 +136,7 @@ func TestPublishCourseWorkflow_PermanentFailure_StopsAfterTheRetryBudget(t *test
 			cause := publishFailure("asset_invalid: asset not found")
 			// Failing more often than the budget allows: every attempt fails.
 			failTimes(env, c, c.attempts+10, cause, nil)
-			env.OnActivity(publishing.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), c.name).Return(nil).Once()
+			env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), c.name).Return(nil).Once()
 
 			env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -149,14 +147,14 @@ func TestPublishCourseWorkflow_PermanentFailure_StopsAfterTheRetryBudget(t *test
 				t.Fatalf("%s failing permanently must fail the publish", c.name)
 			}
 			env.AssertNumberOfCalls(t, c.name, c.attempts)
-			env.AssertNumberOfCalls(t, publishing.ActivityMarkPublishFailed, 1)
+			env.AssertNumberOfCalls(t, ActivityMarkPublishFailed, 1)
 			for _, later := range faultCases {
 				if later.stage > c.stage {
 					env.AssertNumberOfCalls(t, later.name, 0)
 				}
 			}
 			// MarkPublishFailed got this activity's name and the fixed reason.
-			env.AssertCalled(t, publishing.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), c.name)
+			env.AssertCalled(t, ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), c.name)
 		})
 	}
 }
@@ -166,24 +164,24 @@ func TestPublishCourseWorkflow_PermanentFailure_StopsAfterTheRetryBudget(t *test
 // effect). Temporal retries it with the SAME arguments, the publish finishes,
 // and the failure path is never taken.
 func TestPublishCourseWorkflow_LostAckOnPromote_IsRetriedWithTheSameArguments(t *testing.T) {
-	env, in := faultEnv(t, publishing.ActivityPromoteAndPublish)
+	env, in := faultEnv(t, ActivityPromoteAndPublish)
 	type call struct {
 		course, version uuid.UUID
 		old             *uuid.UUID
 		title           string
 	}
 	var seen []call
-	env.OnActivity(publishing.ActivityPromoteAndPublish, anyArgs(4)...).
+	env.OnActivity(ActivityPromoteAndPublish, anyArgs(4)...).
 		Run(func(args mock.Arguments) {
 			seen = append(seen, call{args.Get(1).(uuid.UUID), args.Get(2).(uuid.UUID), args.Get(3).(*uuid.UUID), args.Get(4).(string)})
 		}).
 		Return(errors.New("rpc error: ack lost")).Times(2)
-	env.OnActivity(publishing.ActivityPromoteAndPublish, anyArgs(4)...).
+	env.OnActivity(ActivityPromoteAndPublish, anyArgs(4)...).
 		Run(func(args mock.Arguments) {
 			seen = append(seen, call{args.Get(1).(uuid.UUID), args.Get(2).(uuid.UUID), args.Get(3).(*uuid.UUID), args.Get(4).(string)})
 		}).
 		Return(nil)
-	env.OnActivity(publishing.ActivityMarkPublishFailed, anyArgs(3)...).Return(nil).Maybe()
+	env.OnActivity(ActivityMarkPublishFailed, anyArgs(3)...).Return(nil).Maybe()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -198,24 +196,24 @@ func TestPublishCourseWorkflow_LostAckOnPromote_IsRetriedWithTheSameArguments(t 
 			t.Errorf("attempt %d got different arguments: %+v", i, s)
 		}
 	}
-	env.AssertNumberOfCalls(t, publishing.ActivityMarkPublishFailed, 0)
+	env.AssertNumberOfCalls(t, ActivityMarkPublishFailed, 0)
 }
 
 // A transient failure of the failure path itself must not change the outcome:
 // MarkPublishFailed is retried (retry5x) and the workflow still returns the
 // original error, not MarkPublishFailed's.
 func TestPublishCourseWorkflow_MarkPublishFailedFlapping_StillReturnsTheOriginalError(t *testing.T) {
-	env, in := faultEnv(t, publishing.ActivityValidateMetadata)
+	env, in := faultEnv(t, ActivityValidateMetadata)
 	cause := publishFailure("validation_failed: title is required")
-	env.OnActivity(publishing.ActivityValidateMetadata, anyArgs(1)...).Return(cause)
-	env.OnActivity(publishing.ActivityMarkPublishFailed, anyArgs(3)...).Return(errors.New("connection refused")).Times(2)
-	env.OnActivity(publishing.ActivityMarkPublishFailed, anyArgs(3)...).Return(nil)
+	env.OnActivity(ActivityValidateMetadata, anyArgs(1)...).Return(cause)
+	env.OnActivity(ActivityMarkPublishFailed, anyArgs(3)...).Return(errors.New("connection refused")).Times(2)
+	env.OnActivity(ActivityMarkPublishFailed, anyArgs(3)...).Return(nil)
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
 	if env.GetWorkflowError() == nil {
 		t.Fatal("the publish must fail with ValidateMetadata's error")
 	}
-	env.AssertNumberOfCalls(t, publishing.ActivityMarkPublishFailed, 3)
-	env.AssertNumberOfCalls(t, publishing.ActivityPromoteAndPublish, 0)
+	env.AssertNumberOfCalls(t, ActivityMarkPublishFailed, 3)
+	env.AssertNumberOfCalls(t, ActivityPromoteAndPublish, 0)
 }

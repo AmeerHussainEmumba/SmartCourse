@@ -375,7 +375,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Workflows started / completed / failed (rate)",
-      "description": "Source: the Temporal workers (publishing-worker; course-worker for the activities). Counts runs first executed live on a worker process; replays after a restart are not counted.",
+      "description": "Source: the Temporal worker (course-worker, which runs the publish workflow and its activities). Counts runs first executed live on a worker process; replays after a restart are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -468,7 +468,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Scrape targets up (1 = scraped)",
-      "description": "Prometheus up for each of the ten binaries' internal listeners (label binary; the service label names the owning service). publishing-worker only runs under the workflow profile. Alert: ScrapeTargetDown.",
+      "description": "Prometheus up for each of the nine binaries' internal listeners (label binary; the service label names the owning service). Alert: ScrapeTargetDown.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

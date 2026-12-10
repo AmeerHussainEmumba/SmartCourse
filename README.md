@@ -8,7 +8,7 @@ This README is the fast path to running the system and finding your way around. 
 
 ```bash
 cp env.example .env          # for native `make run-*` and the Makefile; docker compose does not need it
-make dev-workflow            # the whole stack: infrastructure + the ten long-running binaries + Temporal (see Profiles below)
+make dev-workflow            # the whole stack: infrastructure + the nine long-running binaries + Temporal (see Profiles below)
 make migrate-up              # apply the schema (six migration sets) and create the per-service Postgres roles
 make seed                    # optional — creates the first admin (identity-admin), then a realistic dataset over the HTTP APIs; safe to re-run
 ```
@@ -24,14 +24,14 @@ curl localhost:8090/health/ready    # identity-api   (internal listener :9101)
 curl localhost:8091/health/ready    # course-api     (:9102)
 curl localhost:8092/health/ready    # analytics-api  (:9103)
 curl localhost:8093/health/ready    # audit-api      (:9104)
-curl localhost:9111/health/ready    # identity-worker; course-worker 9112, analytics-worker 9113, notification-worker 9114, publishing-worker 9115, audit-worker 9116
+curl localhost:9111/health/ready    # identity-worker; course-worker 9112, analytics-worker 9113, notification-worker 9114, audit-worker 9116
 ```
 
 Browse and run every endpoint without writing curl by hand: **http://localhost:8089** (a Swagger UI reading `api/openapi.yaml` live, also started by `make dev-core`) — or `File → Import` that same file into Postman. See `docs/for-the-devs/GETTING_STARTED.md`, "Where to look while it runs".
 
 ### Services and binaries
 
-Six services, eleven binaries (ten long-running processes and the `identity-admin` CLI). Each service is its own Go module and imports only `libs/*`.
+Five services, ten binaries (nine long-running processes and the `identity-admin` CLI). Each service is its own Go module and imports only `libs/*`.
 
 | Service | Binary | Host port (public / internal) | What it does |
 |---|---|---|---|
@@ -43,7 +43,6 @@ Six services, eleven binaries (ten long-running processes and the `identity-admi
 | analytics | `analytics-api` | 8092 / 9103 | read-only analytics (`/analytics/*`) |
 | analytics | `analytics-worker` | internal 9113 | event consumers and the reconciler |
 | notification | `notification-worker` | internal 9114 | consumers, Asynq pools, SMTP delivery (no API) |
-| publishing | `publishing-worker` | internal 9115 | the Temporal `PublishCourseWorkflow` (no database; `workflow` profile) |
 | audit | `audit-api` | 8093 / 9104 | failed-event list, inspect and replay (admin only) |
 | audit | `audit-worker` | internal 9116 | archives every event into MongoDB |
 
@@ -52,7 +51,7 @@ Six services, eleven binaries (ten long-running processes and the `identity-admi
 | Command | Starts |
 |---|---|
 | `make dev-core` | Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry (+ schema bootstrap), MongoDB, Swagger UI and nine binaries: identity-api/-worker, course-api/-worker, analytics-api/-worker, notification-worker, audit-api/-worker |
-| `make dev-workflow` | `core` + Temporal, Temporal UI and `publishing-worker`. **Course publishing needs this profile**: on plain `core` there is no `publishing-worker`, so `POST /courses/{id}/publish` starts a workflow that nothing executes |
+| `make dev-workflow` | `core` + Temporal and Temporal UI. **Course publishing needs this profile**: on plain `core` there is no Temporal, so `course-worker` cannot run the publish workflow and `POST /courses/{id}/publish` starts a workflow that nothing executes |
 | `make dev-observability` | `workflow` + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander, Mongo Express |
 | `make dev-full` | everything |
 
@@ -61,7 +60,7 @@ Six services, eleven binaries (ten long-running processes and the `identity-admi
 | Host port | What |
 |---|---|
 | 8090 / 8091 / 8092 / 8093 | identity-api / course-api / analytics-api / audit-api |
-| 9101-9104 / 9111-9116 | internal listeners (`/metrics`, `/health/*`) of the APIs / of the workers (identity, course, analytics, notification, publishing, audit) |
+| 9101-9104 / 9111-9116 | internal listeners (`/metrics`, `/health/*`) of the APIs / of the workers (identity, course, analytics, notification, audit) |
 | 8089 / 8025 / 8088 | Swagger UI / Mailpit web / Temporal UI |
 | 8094 | Kafka UI (read-only; `observability` profile) |
 | 8095 | pgAdmin (Postgres browser; `observability` profile) |
@@ -77,7 +76,7 @@ The S3-compatible object store is `pgsty/minio` (a community fork of MinIO with 
 
 ## Architecture, in one paragraph
 
-PostgreSQL is the system of record (everything a user can assert as fact about their own account — enrolled, completed, certified — is strongly consistent, enforced by database constraints, not application code that can race). Redis and MongoDB hold only derived, rebuildable data. State changes are recorded and their side effects (search indexing, analytics, notifications, caching) happen asynchronously via a transactional outbox, so a crash mid-request never silently loses work or desyncs a dashboard from reality. The system is split into services that share no code but the libraries in `libs/*` (the plan is `docs/plans/microservices-split.md`): `identity`, `course`, `analytics`, `notification`, `publishing` and `audit`, built as eleven binaries (an `-api` and a `-worker` per service where it has both; `publishing-worker` runs the Temporal publish workflow, `notification-worker` has no API, and `identity-admin` is a CLI). Each service owns its Postgres schema, its own outbox (where it produces events) and its own idempotency tables, and connects with its own Postgres role (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`; `publishing` has no database and `audit` uses MongoDB only), so a query across a service boundary fails with `permission denied` instead of silently working ([ADR-0024](docs/adr/smartcourse-adr.md#adr-0024--schema-per-service-within-one-shared-database), [ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles); the shared `platform` schema no longer exists). Services talk through Kafka events (Protobuf, Schema Registry); where one needs another's data it keeps an event-fed copy rather than reaching across. Each service's worker relays its own outbox to Kafka; consumers are idempotent through a `processed_events` marker written in the same transaction as the effect. The audit service archives every event in MongoDB and replays failed ones by republishing to a per-consumer retry topic ([ADR-0034](docs/adr/smartcourse-adr.md#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish)); the publish workflow lives in `publishing`, its activities in `course-worker` ([ADR-0035](docs/adr/smartcourse-adr.md#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues)). Every binary serves `/metrics` and `/health/*` on an internal listener that is never on a public port. The RFC was revised to this topology on 2026-11-29; where any document disagrees with the code, the code wins.
+PostgreSQL is the system of record (everything a user can assert as fact about their own account — enrolled, completed, certified — is strongly consistent, enforced by database constraints, not application code that can race). Redis and MongoDB hold only derived, rebuildable data. State changes are recorded and their side effects (search indexing, analytics, notifications, caching) happen asynchronously via a transactional outbox, so a crash mid-request never silently loses work or desyncs a dashboard from reality. The system is split into services that share no code but the libraries in `libs/*` (the plan is `docs/plans/microservices-split.md`): `identity`, `course`, `analytics`, `notification` and `audit`, built as ten binaries (an `-api` and a `-worker` per service where it has both; `notification-worker` has no API, and `identity-admin` is a CLI). Each service owns its Postgres schema, its own outbox (where it produces events) and its own idempotency tables, and connects with its own Postgres role (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`; `audit` uses MongoDB only), so a query across a service boundary fails with `permission denied` instead of silently working ([ADR-0024](docs/adr/smartcourse-adr.md#adr-0024--schema-per-service-within-one-shared-database), [ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles); the shared `platform` schema no longer exists). Services talk through Kafka events (Protobuf, Schema Registry); where one needs another's data it keeps an event-fed copy rather than reaching across. Each service's worker relays its own outbox to Kafka; consumers are idempotent through a `processed_events` marker written in the same transaction as the effect. The audit service archives every event in MongoDB and replays failed ones by republishing to a per-consumer retry topic ([ADR-0034](docs/adr/smartcourse-adr.md#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish)); the publish workflow (`services/course/publishflow`, no database access of its own) and its activities both run in `course-worker` on one Temporal task queue (ADR-0036, which supersedes ADR-0035). Every binary serves `/metrics` and `/health/*` on an internal listener that is never on a public port. The RFC was revised to this topology on 2026-11-29; where any document disagrees with the code, the code wins.
 
 
 ```mermaid
@@ -91,8 +90,7 @@ flowchart LR
     capi --> redis[(Redis<br/>cache, rate limits, Asynq)]
     capi --> minio[(MinIO)]
     capi -- starts publish workflow --> temporal[Temporal]
-    temporal --> pub[publishing-worker<br/>workflow]
-    pub -- activities --> cw[course-worker]
+    temporal -- workflow and activities --> cw[course-worker]
     idw[identity-worker<br/>outbox relay] --> kafka{{Kafka<br/>Protobuf, Schema Registry}}
     cw -- outbox relay --> kafka
     pg -. per-service outbox .-> idw
@@ -108,19 +106,18 @@ flowchart LR
     aapi --> pg
 ```
 
-The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger, Kafka UI and the pgAdmin, Redis Commander and Mongo Express data browsers run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0035) and `docs/plans/microservices-split.md`.
+The diagram shows the main paths only. Every binary also serves `/metrics` and `/health/*` on an internal port (Prometheus, Grafana, Jaeger, Kafka UI and the pgAdmin, Redis Commander and Mongo Express data browsers run in the `observability` profile). The authoritative description is the ADRs ([ADR-0033](docs/adr/smartcourse-adr.md#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) to ADR-0036) and `docs/plans/microservices-split.md`.
 
 ## Repository layout
 
 ```
 services/              One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
   identity/            identity-api, identity-worker, identity-admin (CLI: first admin)
-  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012)
+  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); `publishflow/` holds the Temporal publish workflow, which `course-worker` runs (ADR-0036)
   analytics/           analytics-api, analytics-worker
   notification/        notification-worker
-  publishing/          publishing-worker (the Temporal publish workflow)
   audit/               audit-api, audit-worker (MongoDB archive, failed-event replay)
-libs/                  Shared kernel and contracts, one Go module per package (24): auth cache config contracts/publishing db errors eventbus events httpx idempotency infra jobs kafka logging mongostore outbox ratelimit relay router runtime telemetry temporal asynqx testenv (see libs/README.md)
+libs/                  Shared kernel and contracts, one Go module per package (23): auth cache config db errors eventbus events httpx idempotency infra jobs kafka logging mongostore outbox ratelimit relay router runtime telemetry temporal asynqx testenv (see libs/README.md)
 tools/seed/            `make seed` — populates a running stack by calling the HTTP APIs (after identity-admin creates the first admin); tools/guardcheck is the compose/source policy checker used by the guard scripts
 migrations/          Versioned SQL schema (golang-migrate) — see migrations/README.md
 docs/
@@ -131,7 +128,7 @@ docs/
   guides/            How-to docs, including testing.md
 api/                 openapi.yaml — the public HTTP API contract of the four API services (one spec, per-path servers)
 proto/               Pointer only; the Protobuf event contracts live in libs/events (see proto/README.md)
-observability/       Prometheus config and rules, Grafana provisioning and dashboard (`make dev-observability`; placeholder alert thresholds; scrapes all ten binaries)
+observability/       Prometheus config and rules, Grafana provisioning and dashboard (`make dev-observability`; placeholder alert thresholds; scrapes all nine binaries)
 scripts/             Guards and helpers: check-link-graph.sh, check-module-graph.sh, check-module-hygiene.sh, check-dockerfile-modules.sh, check-dev-defaults.sh, check-http-hardening.sh, check-required-env.sh, test-guards.sh, verify-deliverables.sh, for-each-module.sh
 test/e2e/            Container-tier end-to-end scenarios: builds the binaries and runs them against testcontainers (its own Go module, requires no service module; `make test-e2e`; see test/README.md)
 go.work              Lists every Go module for local development; CI and Docker build with GOWORK=off

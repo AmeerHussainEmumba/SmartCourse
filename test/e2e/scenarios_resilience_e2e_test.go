@@ -15,7 +15,7 @@ import (
 )
 
 // Failure-mode scenarios: E4 to E7, on the full stack of test/e2e/harness
-// (ten binaries). See the header of scenarios_pipeline_e2e_test.go.
+// (nine binaries). See the header of scenarios_pipeline_e2e_test.go.
 
 // TestE2E_E04_PoisonMessage is E4, matrix row E04 (Phase 4).
 //

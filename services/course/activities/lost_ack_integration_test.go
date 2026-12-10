@@ -3,9 +3,9 @@
 // What this file checks, against real Postgres and Redis: the lost-ack case of
 // the publish workflow's fault injection. Temporal re-runs an activity whose
 // effect committed but whose reply never reached the workflow (retry policy in
-// services/publishing/publish/workflow.go); the workflow-level half of that
+// services/course/publishflow/workflow.go); the workflow-level half of that
 // (the retry happens, with the same arguments, and the publish finishes) is
-// services/publishing/publish/faults_test.go. This is the data-side half: the
+// services/course/publishflow/faults_test.go. This is the data-side half: the
 // real activities run a second time over their own committed effect and
 // change nothing. It restores a scenario of the retired in-service workflow's
 // tests, on the split topology: no Temporal here, the activities are called
@@ -19,10 +19,10 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 func count(t *testing.T, db *gorm.DB, query string, args ...any) int {
@@ -44,7 +44,7 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 	acts := activities.NewActivities(svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-lost-ack")
 	ctx := context.Background()
-	in := publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
+	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
 
 	// Run each activity twice, in graph order, as a retry after a lost ack does.
 	twice := func(name string, f func() error) {
@@ -55,14 +55,14 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 			}
 		}
 	}
-	twice(publishing.ActivityValidateMetadata, func() error { return acts.ValidateMetadata(ctx, versionID) })
-	twice(publishing.ActivityVerifyAssets, func() error { return acts.VerifyAssets(ctx, versionID) })
-	twice(publishing.ActivityComputeMetadata, func() error { return acts.ComputeMetadata(ctx, versionID) })
-	var outline *publishing.PublishOutline
-	twice(publishing.ActivityBuildOutline, func() (err error) { outline, err = acts.BuildOutline(ctx, courseID, versionID); return })
-	twice(publishing.ActivityIndexSearch, func() error { return acts.IndexSearch(ctx, *outline) })
-	twice(publishing.ActivityWarmCache, func() error { return acts.WarmCache(ctx, *outline) })
-	twice(publishing.ActivityPromoteAndPublish, func() error {
+	twice(publishflow.ActivityValidateMetadata, func() error { return acts.ValidateMetadata(ctx, versionID) })
+	twice(publishflow.ActivityVerifyAssets, func() error { return acts.VerifyAssets(ctx, versionID) })
+	twice(publishflow.ActivityComputeMetadata, func() error { return acts.ComputeMetadata(ctx, versionID) })
+	var outline *publishflow.PublishOutline
+	twice(publishflow.ActivityBuildOutline, func() (err error) { outline, err = acts.BuildOutline(ctx, courseID, versionID); return })
+	twice(publishflow.ActivityIndexSearch, func() error { return acts.IndexSearch(ctx, *outline) })
+	twice(publishflow.ActivityWarmCache, func() error { return acts.WarmCache(ctx, *outline) })
+	twice(publishflow.ActivityPromoteAndPublish, func() error {
 		return acts.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
 	})
 
@@ -98,7 +98,7 @@ func TestActivities_LostAck_MarkPublishFailedRepeatedWritesOneEvent(t *testing.T
 	courseID, versionID := uuid.MustParse(cResp.ID), uuid.MustParse(vResp.ID)
 
 	for attempt := 1; attempt <= 3; attempt++ {
-		if err := acts.MarkPublishFailed(ctx, versionID, "asset_invalid: asset not found", publishing.ActivityVerifyAssets); err != nil {
+		if err := acts.MarkPublishFailed(ctx, versionID, "asset_invalid: asset not found", publishflow.ActivityVerifyAssets); err != nil {
 			t.Fatalf("MarkPublishFailed attempt %d: %v", attempt, err)
 		}
 	}

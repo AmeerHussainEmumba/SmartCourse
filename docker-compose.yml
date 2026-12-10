@@ -2,11 +2,12 @@ name: smartcourse
 
 # Compose profiles (ADR-0018, docs/plans/microservices-split.md section 6):
 #   core          Postgres, Redis, MinIO (+init), Mailpit, Kafka (+init), Schema
-#                 Registry (+schema-init), MongoDB, Swagger UI and nine of the ten
+#                 Registry (+schema-init), MongoDB, Swagger UI and all nine
 #                 binaries: identity-api/-worker, course-api/-worker,
 #                 analytics-api/-worker, notification-worker, audit-api/-worker.
-#                 Course publishing needs the `workflow` profile (below).
-#   workflow      core + Temporal, Temporal UI and publishing-worker.
+#                 Course publishing needs the `workflow` profile (below): the
+#                 publish workflow runs in course-worker, which waits for Temporal.
+#   workflow      core + Temporal and Temporal UI.
 #   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin,
 #                 Redis Commander, Mongo Express.
 #   full          everything.
@@ -14,8 +15,9 @@ name: smartcourse
 # `core`, `make dev-full` starts everything. See README.md, docs/guides/local-stack.md
 # and docs/rfc/smartcourse-rfc.md section 17.1.
 #
-# `observability` includes `workflow` on purpose: the ten binaries all export
-# traces and metrics, and publishing-worker is one of the ten Prometheus targets.
+# `observability` includes `workflow` on purpose: the workflow_* metrics and the
+# publish traces come from course-worker, which only does its Temporal work when
+# Temporal is up.
 
 x-profiles-core: &profiles-core [core, workflow, observability, full]
 x-profiles-workflow: &profiles-workflow [workflow, observability, full]
@@ -69,8 +71,7 @@ x-env-mongo: &env-mongo
 x-env-temporal: &env-temporal
   TEMPORAL_HOST_PORT: temporal:7233
   TEMPORAL_NAMESPACE: default
-  TEMPORAL_TASK_QUEUE: publish-workflows
-  TEMPORAL_ACTIVITY_QUEUE: course-activities
+  TEMPORAL_TASK_QUEUE: course-publish
 
 # Readiness probe: the internal listener's /health/ready answers 200 when the
 # binary's fatal dependencies are up (200 "degraded" when only an optional one,
@@ -306,7 +307,7 @@ services:
     ports: ["127.0.0.1:8089:8080"]
 
   # -------------------------------------------------------------------------
-  # The ten binaries (docs/plans/microservices-split.md sections 2 and 6).
+  # The nine long-running binaries (docs/plans/microservices-split.md sections 2 and 6).
   # Each connects to Postgres with its OWN role (svc_<service>, created by
   # scripts/db-roles.sh) and a search_path of `<schema>,public` (ADR-0024).
   # API host ports: identity 8090, course 8091, analytics 8092, audit 8093
@@ -394,9 +395,9 @@ services:
         condition: service_completed_successfully
 
   # course-worker: the course relay, consumers (instructor mirror, enrollment
-  # archival, certificate issuer), jobs, and the Temporal activities worker
-  # (it registers on TEMPORAL_ACTIVITY_QUEUE; publishing itself needs the
-  # `workflow` profile).
+  # archival, certificate issuer), jobs, and the Temporal worker that runs the
+  # publish workflow and its activities on TEMPORAL_TASK_QUEUE (publishing itself
+  # needs the `workflow` profile).
   course-worker:
     build:
       context: .
@@ -572,24 +573,6 @@ services:
       TEMPORAL_CORS_ORIGINS: http://localhost:3000
     ports: ["127.0.0.1:8088:8080"]
     depends_on: [temporal]
-
-  # publishing-worker: the deterministic publish workflow on the workflow queue.
-  # No Postgres, Redis or Kafka; it only talks to Temporal (dialled with retry,
-  # an unreachable Temporal shows as degraded readiness). It is NOT in `core`:
-  # without the `workflow` profile a course cannot be published.
-  publishing-worker:
-    build:
-      context: .
-      dockerfile: Dockerfile.publishing-worker
-    profiles: *profiles-workflow
-    restart: *restart-dev
-    environment:
-      <<: [*env-base, *env-temporal]
-    ports: ["127.0.0.1:9115:9100"]
-    healthcheck: *healthcheck-internal
-    depends_on:
-      temporal:
-        condition: service_started
 
   # --- observability profile ---------------------------------------------------
 

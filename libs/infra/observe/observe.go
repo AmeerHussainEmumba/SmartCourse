@@ -1,7 +1,7 @@
 // Package observe is the tracing and metrics runtime every binary shares
 // (ADR-0032). It knows nothing about Postgres or Redis: a binary that has them
 // passes the pieces it owns (Options.SQLDB, Options.OnTracing), so a binary with
-// no database (the publishing worker, the audit binaries) links the telemetry
+// no database (the audit binaries) links the telemetry
 // SDK but no database driver. libs/infra re-exports these names and adds the
 // database wiring (infra.Dependencies.Observe).
 package observe
@@ -39,7 +39,7 @@ type Options struct {
 	// owns an outbox (identity and course); analytics has none.
 	Outbox bool
 	// Workflows keeps workflow_started/completed/failed_total, which only the
-	// binary running the Temporal workflow worker feeds (publishing-worker). Without it the
+	// binary running the Temporal workflow worker feeds (course-worker). Without it the
 	// three counters are left out of /metrics instead of reading a permanent
 	// zero that looks like "no workflows ran".
 	Workflows bool

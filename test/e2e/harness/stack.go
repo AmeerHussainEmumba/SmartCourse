@@ -32,7 +32,7 @@ type Options struct {
 	Tracing bool
 }
 
-// Stack is a running system: containers, the ten binaries, and the handles a
+// Stack is a running system: containers, the nine binaries, and the handles a
 // scenario asserts through. Start builds one; its cleanup stops everything,
 // and on a failed test dumps each process's output into the test log.
 type Stack struct {
@@ -61,10 +61,9 @@ type Stack struct {
 	serviceDSN map[string]string // schema -> DSN of that service's role
 	redisAddr  string
 	jwtKey     string
-	// Temporal queues are per stack, so scenarios running one after another
+	// The Temporal queue is per stack, so scenarios running one after another
 	// against the shared Temporal never see each other's tasks.
-	workflowQ   string
-	activityQ   string
+	taskQueue   string
 	adminEmail  string
 	procs       map[string]*Proc
 	httpPorts   map[string]int
@@ -78,7 +77,7 @@ type Stack struct {
 // the built register-schemas tool, and Temporal: once per test binary), this
 // scenario's own Postgres (real roles script and every migration), Redis,
 // Kafka, MongoDB and Mailpit, the first admin through the identity-admin CLI,
-// then the ten binaries, each as a subprocess with exactly the environment of
+// then the nine binaries, each as a subprocess with exactly the environment of
 // its configuration table.
 func Start(t *testing.T, opts Options) *Stack {
 	t.Helper()
@@ -107,7 +106,7 @@ func Start(t *testing.T, opts Options) *Stack {
 	s.redisAddr = s.Env.RDB.Options().Addr
 	s.jwtKey = "e2e-signing-key-" + strings.ReplaceAll(uuid.NewString(), "-", "") // 48 bytes
 	suffix := uuid.NewString()[:8]
-	s.workflowQ, s.activityQ = "e2e-publish-"+suffix, "e2e-activities-"+suffix
+	s.taskQueue = "e2e-publish-" + suffix
 
 	for _, name := range Binaries {
 		s.metricPorts[name] = mustPort(t)
@@ -259,9 +258,6 @@ func (s *Stack) waitReady(t testing.TB, name string, consumersBefore int) {
 		code, body, err := s.Health(name)
 		if err != nil || code != 200 {
 			return Errf("/health/ready: %d %s (err %v)", code, body, err)
-		}
-		if sp.strictReady && !strings.Contains(body, `"ready"`) {
-			return Errf("/health/ready: %s", body)
 		}
 		if got := p.LogCount("kafka consumer started") - consumersBefore; got < sp.groups {
 			return Errf("%d of %d kafka consumer groups started", got, sp.groups)

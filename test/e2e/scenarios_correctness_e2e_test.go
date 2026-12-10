@@ -17,7 +17,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// Correctness scenarios E08 and E09 on the ten-binary harness. E08's jobs run
+// Correctness scenarios E08 and E09 on the nine-binary harness. E08's jobs run
 // in analytics-worker (platform and course-stats reconcile, popular ranking)
 // and course-worker (enrollment_count); both read the JOBS_* variables, which
 // WorkerEnv gives to every worker.
@@ -203,7 +203,7 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //     201 (Idempotent-Replayed: true) and takes no second seat; a loser's retry
 //     is refused again (4xx responses are not stored).
 //
-// Ported to the ten-binary harness: Kafka only (the in-process transport and
+// Ported to the nine-binary harness: Kafka only (the in-process transport and
 // its subtest are gone); the outbox is course.outbox; the delivery-queue and
 // lag gauges are read from notification-worker and the consumer workers.
 func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {

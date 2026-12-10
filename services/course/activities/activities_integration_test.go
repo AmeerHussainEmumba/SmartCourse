@@ -12,15 +12,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // The real Activities against real Postgres and Redis, called directly in the
 // order of the publish graph. The workflow that sequences them lives in
-// services/publishing; the combined path is proven by the container E2E tests.
+// services/course/publishflow; the combined path is proven by the container E2E tests.
 
 func draftWithOneLesson(t *testing.T, env *testenv.Env, svc *course.Service, slug string) (courseID, versionID, instr uuid.UUID) {
 	t.Helper()
@@ -48,7 +48,7 @@ func TestActivities_FullGraph_PromotesIndexesAndCachesTheCourse(t *testing.T) {
 	acts := activities.NewActivities(svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-happy")
 
-	in := publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
+	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
 	if err := runPublish(t, acts, in); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
@@ -79,7 +79,7 @@ func TestActivities_PromoteAndPublish_RetryIsANoOp(t *testing.T) {
 	acts := activities.NewActivities(svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-retry")
 
-	in := publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
+	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
 	if err := runPublish(t, acts, in); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,7 @@ func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testi
 
 	// runPublish asserts the error is an ApplicationError of the contract's
 	// FailureType and records it with MarkPublishFailed.
-	if err := runPublish(t, acts, publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Empty"}); err == nil {
+	if err := runPublish(t, acts, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Empty"}); err == nil {
 		t.Fatal("publishing a draft with no modules succeeded")
 	}
 	var state string
@@ -140,7 +140,7 @@ func TestActivities_Publish_WarmsTheVersionScopedRedisKey(t *testing.T) {
 	if n := env.RDB.Exists(ctx, key).Val(); n != 0 {
 		t.Fatalf("%s exists before the publish", key)
 	}
-	in := publishing.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
+	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
 	if err := runPublish(t, acts, in); err != nil {
 		t.Fatalf("publish: %v", err)
 	}

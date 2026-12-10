@@ -15,7 +15,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// TestE2E_E02_OneTraceAcrossPipeline is E2, matrix row E02 (Phase 7, ADR-0032; ported to the ten-binary harness in Wave C3b).
+// TestE2E_E02_OneTraceAcrossPipeline is E2, matrix row E02 (Phase 7, ADR-0032; ported to the nine-binary harness in Wave C3b).
 //
 // Steps:
 //  1. Same stack as E01 plus Jaeger (OTLP) with tracing enabled and sampling 1.0

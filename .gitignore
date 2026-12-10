@@ -46,7 +46,6 @@ profile.cov
 /services/*/cmd/*/analytics-api
 /services/*/cmd/*/analytics-worker
 /services/*/cmd/*/notification-worker
-/services/*/cmd/*/publishing-worker
 /services/*/cmd/*/audit-api
 /services/*/cmd/*/audit-worker
 /bin/

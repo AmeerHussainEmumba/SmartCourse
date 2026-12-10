@@ -1,13 +1,13 @@
 {
-  "_comment": "Scenario to services map for the E2E suite. Read by scripts/ci-select.sh (which scenarios a service-only PR runs); checked by scripts/check-e2e-map.sh (every e2e-tagged Test function has an entry, no entry names a missing function). A service is listed when the scenario drives or asserts on any of its binaries; when in doubt, list it. Services: identity, course, analytics, notification, publishing, audit. See docs/guides/ci.md.",
-  "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+  "_comment": "Scenario to services map for the E2E suite. Read by scripts/ci-select.sh (which scenarios a service-only PR runs); checked by scripts/check-e2e-map.sh (every e2e-tagged Test function has an entry, no entry names a missing function). A service is listed when the scenario drives or asserts on any of its binaries; when in doubt, list it. Services: identity, course, analytics, notification, audit. See docs/guides/ci.md.",
+  "services": ["identity", "course", "analytics", "notification", "audit"],
   "tests": {
     "TestE2E_E01_HappyPath": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "whole pipeline: register, publish, enroll, complete, certificate, mail, audit"
     },
     "TestE2E_E02_OneTraceAcrossPipeline": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "one trace id across every binary"
     },
     "TestE2E_E03_DuplicateDelivery": {
@@ -19,7 +19,7 @@
       "note": "poison event parked by analytics-worker, failed_events in the audit store"
     },
     "TestE2E_E05_KafkaDownThenUp": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "broker outage while publishes and enrollments flow"
     },
     "TestE2E_E06_ConsumerKilledMidFlow": {
@@ -35,7 +35,7 @@
       "note": "scheduled jobs repair drifted counters"
     },
     "TestE2E_E09_EnrollmentUnderLoad": {
-      "services": ["identity", "course", "analytics", "publishing"],
+      "services": ["identity", "course", "analytics"],
       "note": "seat limit under concurrent enrollments"
     },
     "TestE2E_E10_RedisFlushWithNewServices": {
@@ -43,15 +43,15 @@
       "note": "FLUSHALL: token versions re-seeded across the APIs"
     },
     "TestE2E_E11_SchemaIncompatibility": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "schema registry bootstrap and incompatible schema; every binary registers subjects"
     },
     "TestE2E_E12_PublishUnderFault": {
-      "services": ["identity", "course", "publishing"],
+      "services": ["identity", "course"],
       "note": "publish workflow under Temporal and worker faults"
     },
     "TestE2E_E13_ArchiveAndAudit": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "audit archive of every event, replay, graceful restart"
     },
     "TestE2E_E14_AuthAndAccessOnNewSurface": {
@@ -63,11 +63,11 @@
       "note": "F-38: token version re-seed after a Redis restart"
     },
     "TestE2E_DataIndependence_RolesAndOutboxes": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "per-service roles and outboxes through the real stack"
     },
     "TestE2E_Adversarial_Surface": {
-      "services": ["identity", "course", "analytics", "notification", "publishing", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit"],
       "note": "security pass over every binary's surface"
     },
     "TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall": {

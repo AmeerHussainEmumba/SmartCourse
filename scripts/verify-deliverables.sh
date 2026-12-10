@@ -592,15 +592,15 @@ check_B_6_3() {
   grep -q '^asynq_retry_count' <<<"$out" || bad="$bad course-worker:asynq_retry_count"
   out=$(curl -sS --max-time 10 http://localhost:9114/metrics 2>/dev/null)
   grep -q '^asynq_retry_count' <<<"$out" || bad="$bad notification-worker:asynq_retry_count"
-  out=$(curl -sS --max-time 10 http://localhost:9115/metrics 2>/dev/null)
-  grep -q '^workflow_started_total' <<<"$out" || bad="$bad publishing-worker:workflow_started_total"
-  grep -q '^workflow_failed_total' <<<"$out" || bad="$bad publishing-worker:workflow_failed_total"
+  out=$(curl -sS --max-time 10 http://localhost:9112/metrics 2>/dev/null)
+  grep -q '^workflow_started_total' <<<"$out" || bad="$bad course-worker:workflow_started_total"
+  grep -q '^workflow_failed_total' <<<"$out" || bad="$bad course-worker:workflow_failed_total"
   grep -q 'dead_letter_total\|dead_letter_held_records' <<<"$(curl -sS --max-time 10 http://localhost:9116/metrics 2>/dev/null; curl -sS --max-time 10 http://localhost:9113/metrics 2>/dev/null)" || true
-  if [ -z "$bad" ]; then pass "failed-events endpoint 200; asynq_retry_count on course and notification workers; workflow_started/failed on publishing-worker (parking and retry behaviour are E04, E07, E12)"; else fail "missing:$bad"; fi
+  if [ -z "$bad" ]; then pass "failed-events endpoint 200; asynq_retry_count on course and notification workers; workflow_started/failed on course-worker (parking and retry behaviour are E04, E07, E12)"; else fail "missing:$bad"; fi
 }
 check_TS_PROM() {
   local port name bad="" body
-  for pair in 9101:identity-api 9102:course-api 9103:analytics-api 9111:identity-worker 9112:course-worker 9113:analytics-worker 9114:notification-worker 9115:publishing-worker 9104:audit-api 9116:audit-worker; do
+  for pair in 9101:identity-api 9102:course-api 9103:analytics-api 9111:identity-worker 9112:course-worker 9113:analytics-worker 9114:notification-worker 9104:audit-api 9116:audit-worker; do
     port=${pair%%:*}; name=${pair#*:}
     body=$(curl -sS --max-time 10 "http://localhost:$port/metrics" 2>/dev/null)
     grep -q '^go_goroutines' <<<"$body" || { bad="$bad $name:no-/metrics"; continue; }

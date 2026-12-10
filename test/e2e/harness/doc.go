@@ -2,9 +2,9 @@
 // scenarios (docs/plans/week-3.md section 5, test/README.md): real Postgres
 // (the real roles script and every migration), Redis, Kafka, a Confluent
 // Schema Registry, MongoDB, Mailpit and Temporal through testcontainers, and
-// the ten service binaries (identity-api, identity-worker, course-api,
+// the nine service binaries (identity-api, identity-worker, course-api,
 // course-worker, analytics-api, analytics-worker, notification-worker,
-// publishing-worker, audit-api, audit-worker) run as subprocesses, each with
+// audit-api, audit-worker) run as subprocesses, each with
 // exactly the environment of its configuration table and its own Postgres
 // role. The first admin is made by the built identity-admin CLI.
 //

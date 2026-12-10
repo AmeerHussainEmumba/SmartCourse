@@ -99,14 +99,11 @@ type MinIOConfig struct {
 type TemporalConfig struct {
 	HostPort  string
 	Namespace string
-	// TaskQueue is TEMPORAL_TASK_QUEUE, the WORKFLOW queue (default
-	// "publish-workflows"): the queue the publish workflow is started on and
-	// the orchestrating worker polls.
+	// TaskQueue is TEMPORAL_TASK_QUEUE (default "course-publish"): the one queue
+	// the publish workflow is started on and that course-worker polls for the
+	// workflow and its activities. The default equals
+	// services/course/publishflow.TaskQueue.
 	TaskQueue string
-	// ActivityQueue is TEMPORAL_ACTIVITY_QUEUE (default "course-activities"): the
-	// queue the workflow schedules its activities on and the activity worker
-	// polls. Both defaults equal libs/contracts/publishing's constants.
-	ActivityQueue string
 }
 
 type JWTConfig struct {
@@ -316,10 +313,9 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublicEndpoint:  os.Getenv("MINIO_PUBLIC_ENDPOINT"),
 		},
 		Temporal: TemporalConfig{
-			HostPort:      envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
-			Namespace:     envOr("TEMPORAL_NAMESPACE", "default"),
-			TaskQueue:     envOr("TEMPORAL_TASK_QUEUE", "publish-workflows"),
-			ActivityQueue: envOr("TEMPORAL_ACTIVITY_QUEUE", "course-activities"),
+			HostPort:  envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
+			Namespace: envOr("TEMPORAL_NAMESPACE", "default"),
+			TaskQueue: envOr("TEMPORAL_TASK_QUEUE", "course-publish"),
 		},
 		JWT: JWTConfig{
 			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),

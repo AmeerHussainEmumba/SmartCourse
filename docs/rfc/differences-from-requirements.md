@@ -224,7 +224,7 @@ Not applicable — this is a deployment-artifact change with no architectural do
 
 ### Update 2026-11-26 — the single worker is superseded by per-service workers
 
-Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service.
+Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service. *Update 2026-12-09 (ADR-0036): `publishing-worker` was folded into `course-worker`, so the count is now nine long-running binaries, ten with the `identity-admin` CLI.*
 
 ---
 
@@ -280,7 +280,7 @@ If a five-image split (splitting `enrollment` out of `course-api` too) turns out
 
 ### Update 2026-11-26 — four images became eleven binaries
 
-Superseded in part by the microservices split (ADR-0033 to ADR-0035): the "four deployable images" (three APIs plus `cmd/worker`) became eleven binaries in six services, each with its own `Dockerfile.<binary>`, and the shared `cmd/worker` no longer exists. `course-api` still bundles `course`, `enrollment`, `progress` and `certificate` in one process for ADR-0012; the "shared database, shared transactions" framing of this entry now means one database with per-service schemas and roles, and shared transactions only within a service.
+Superseded in part by the microservices split (ADR-0033 to ADR-0035): the "four deployable images" (three APIs plus `cmd/worker`) became eleven binaries in six services, each with its own `Dockerfile.<binary>`, and the shared `cmd/worker` no longer exists (ten binaries in five services since 2026-12-09, when ADR-0036 folded `publishing-worker` into `course-worker`). `course-api` still bundles `course`, `enrollment`, `progress` and `certificate` in one process for ADR-0012; the "shared database, shared transactions" framing of this entry now means one database with per-service schemas and roles, and shared transactions only within a service.
 
 ---
 
@@ -378,7 +378,7 @@ RFC §21.0 already states this plainly in its own status prose: "`sync.RWMutex` 
 
 ### Update (2026-11-26)
 
-The statement above that `sync.RWMutex` has zero production uses was true when written and is no longer. It now guards read-heavy, write-rare shared state in three places: the producer in `libs/kafka` (`producer.go`), the process-wide observability settings in `libs/temporal` (`observability.go`) and the connected-client state in `publishing-worker` (`cmd/publishing-worker/wire.go`). The original text is left as written.
+The statement above that `sync.RWMutex` has zero production uses was true when written and is no longer. It now guards read-heavy, write-rare shared state in three places: the producer in `libs/kafka` (`producer.go`), the process-wide observability settings in `libs/temporal` (`observability.go`) and the connected-client state of the Temporal worker (written in `publishing-worker`, `cmd/publishing-worker/wire.go`; since ADR-0036 in `course-worker`, `cmd/course-worker/temporal.go`). The original text is left as written.
 
 ### If this turns out to be wrong
 
@@ -477,7 +477,7 @@ If the per-package library split proves to be overhead without a second owner, c
 
 ### Update 2026-11-26 — module counts and the worker's imports
 
-The counts in this entry are historical (13 library modules, 19 `go.mod` files, `identity-api` at 388 packages). The repository now has 33 Go modules: six services, 24 libraries (`libs/*`, including `libs/eventbus`, `libs/runtime` and `libs/contracts/publishing`), `test/e2e`, `tools/seed` and `tools/guardcheck`. The "not yet confirmed" point about the worker importing the `course` and `analytics` handler packages is moot: `services/worker` was deleted, and no service imports another service (ADR-0033; `scripts/check-module-graph.sh` enforces it). The seed tool now drives the HTTP APIs and requires no service module.
+The counts in this entry are historical (13 library modules, 19 `go.mod` files, `identity-api` at 388 packages). The repository now has 31 Go modules: five services, 23 libraries (`libs/*`, including `libs/eventbus` and `libs/runtime`), `test/e2e`, `tools/seed` and `tools/guardcheck`. The "not yet confirmed" point about the worker importing the `course` and `analytics` handler packages is moot: `services/worker` was deleted, and no service imports another service (ADR-0033; `scripts/check-module-graph.sh` enforces it). The seed tool now drives the HTTP APIs and requires no service module.
 
 ---
 
@@ -642,11 +642,11 @@ The count's definition is one query in `analytics/workflow_issues.go`; the event
 
 ## DR-027 — Publishing does not initialise analytics; the analytics consumer creates the row
 
-**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD UC-1 and FR-2, RFC §7.4, ADR-0025, ADR-0035
+**Category:** Correction · **Date:** 2026-11-30 · **Related:** PRD UC-1 and FR-2, RFC §7.4, ADR-0025, ADR-0035, ADR-0036
 
 ### What differs
 
-The PRD says publishing "initializes analytics" (UC-1, FR-2). The original workflow design had a seventh activity, `InitAnalytics`, that created the `course_stats` row. It was not built as a workflow step (RFC §7.4, ADR-0025 and ADR-0035 record this): the publishing service does not touch analytics tables. The analytics service creates the `course_stats` row when it consumes `course.course_published`.
+The PRD says publishing "initializes analytics" (UC-1, FR-2). The original workflow design had a seventh activity, `InitAnalytics`, that created the `course_stats` row. It was not built as a workflow step (RFC §7.4, ADR-0025 and ADR-0035 record this): the publish workflow (a separate service under ADR-0035, part of `course` since ADR-0036) does not touch analytics tables. The analytics service creates the `course_stats` row when it consumes `course.course_published`.
 
 ### Why
 

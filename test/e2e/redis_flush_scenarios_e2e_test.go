@@ -21,7 +21,7 @@ import (
 //
 // The existing test TestE2E_InstructorAfterRedisRestart_LoginReseedsAndCourseAPIWorks
 // (redis_flush_e2e_test.go, tag integration) stays as it is and keeps running.
-// This scenario re-runs its steps against the ten real binaries with the Week
+// This scenario re-runs its steps against the nine real binaries with the Week
 // 3 pipeline (Kafka, consumers, Asynq, Temporal) running over the same Redis.
 //
 // Steps:

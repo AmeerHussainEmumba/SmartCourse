@@ -7,7 +7,7 @@
 #
 # Suggested grouping when ownership splits (see docs/guides/versioning.md):
 #   services/identity, services/course, services/analytics,
-#   services/notification, services/publishing, services/audit -> one owner each
+#   services/notification, services/audit -> one owner each
 #                                                              (no service imports another:
 #                                                              ADR-0033)
 #   libs/*                                                 -> a platform owner;
@@ -19,7 +19,6 @@
 /services/course/         @AmeerHussainEmumba
 /services/analytics/      @AmeerHussainEmumba
 /services/notification/   @AmeerHussainEmumba
-/services/publishing/     @AmeerHussainEmumba
 /services/audit/          @AmeerHussainEmumba
 /tools/seed/              @AmeerHussainEmumba
 /test/e2e/                @AmeerHussainEmumba

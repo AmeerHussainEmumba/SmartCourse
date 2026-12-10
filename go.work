@@ -5,7 +5,6 @@ use (
 	./libs/auth
 	./libs/cache
 	./libs/config
-	./libs/contracts/publishing
 	./libs/db
 	./libs/eventbus
 	./libs/errors
@@ -29,7 +28,6 @@ use (
 	./services/audit
 	./services/course
 	./services/identity
-	./services/publishing
 	./services/notification
 	./test/e2e
 	./tools/guardcheck

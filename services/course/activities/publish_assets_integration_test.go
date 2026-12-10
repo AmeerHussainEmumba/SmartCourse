@@ -11,12 +11,12 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // The real VerifyAssets, against a real MinIO, through the Activities:
@@ -25,18 +25,18 @@ import (
 // course_published event), and a draft whose asset was uploaded publishes.
 
 // runPublish drives the activities in the order of the publish graph
-// (libs/contracts/publishing.ActivityNames), the way the publishing worker's
+// (libs/contracts/publishflow.ActivityNames), the way the publishing worker's
 // workflow does, and on the first failure records it with MarkPublishFailed.
 // It calls the Activities methods directly: the workflow itself lives in
-// services/publishing, and the combined workflow+activities path is proven by
+// services/course/publishflow, and the combined workflow+activities path is proven by
 // the container E2E tests (E01, E12).
-func runPublish(t *testing.T, a *activities.Activities, in publishing.PublishWorkflowInput) error {
+func runPublish(t *testing.T, a *activities.Activities, in publishflow.PublishWorkflowInput) error {
 	t.Helper()
 	ctx := context.Background()
 	fail := func(name string, err error) error {
 		var appErr *temporal.ApplicationError
-		if !errors.As(err, &appErr) || appErr.Type() != publishing.FailureType {
-			t.Fatalf("%s failed with %v, want an ApplicationError of type %s", name, err, publishing.FailureType)
+		if !errors.As(err, &appErr) || appErr.Type() != publishflow.FailureType {
+			t.Fatalf("%s failed with %v, want an ApplicationError of type %s", name, err, publishflow.FailureType)
 		}
 		if mErr := a.MarkPublishFailed(ctx, in.VersionID, appErr.Message(), name); mErr != nil {
 			t.Fatalf("MarkPublishFailed: %v", mErr)
@@ -44,26 +44,26 @@ func runPublish(t *testing.T, a *activities.Activities, in publishing.PublishWor
 		return err
 	}
 	if err := a.ValidateMetadata(ctx, in.VersionID); err != nil {
-		return fail(publishing.ActivityValidateMetadata, err)
+		return fail(publishflow.ActivityValidateMetadata, err)
 	}
 	if err := a.VerifyAssets(ctx, in.VersionID); err != nil {
-		return fail(publishing.ActivityVerifyAssets, err)
+		return fail(publishflow.ActivityVerifyAssets, err)
 	}
 	if err := a.ComputeMetadata(ctx, in.VersionID); err != nil {
-		return fail(publishing.ActivityComputeMetadata, err)
+		return fail(publishflow.ActivityComputeMetadata, err)
 	}
 	outline, err := a.BuildOutline(ctx, in.CourseID, in.VersionID)
 	if err != nil {
-		return fail(publishing.ActivityBuildOutline, err)
+		return fail(publishflow.ActivityBuildOutline, err)
 	}
 	if err := a.IndexSearch(ctx, *outline); err != nil {
-		return fail(publishing.ActivityIndexSearch, err)
+		return fail(publishflow.ActivityIndexSearch, err)
 	}
 	if err := a.WarmCache(ctx, *outline); err != nil {
-		return fail(publishing.ActivityWarmCache, err)
+		return fail(publishflow.ActivityWarmCache, err)
 	}
 	if err := a.PromoteAndPublish(ctx, in.CourseID, in.VersionID, in.OldVersionID, in.Title); err != nil {
-		return fail(publishing.ActivityPromoteAndPublish, err)
+		return fail(publishflow.ActivityPromoteAndPublish, err)
 	}
 	return nil
 }
@@ -102,7 +102,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 	if _, err := svc.AddLesson(ctx, courseID, instr, uuid.MustParse(mod.ID), course.CreateLessonRequest{Title: "L", Position: 1, ContentType: "text", Content: map[string]any{"b": "x"}, DurationS: 5}); err != nil {
 		t.Fatal(err)
 	}
-	if err := runPublish(t, acts, publishing.PublishWorkflowInput{CourseID: courseID, VersionID: v1, Title: "Live Title"}); err != nil {
+	if err := runPublish(t, acts, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: v1, Title: "Live Title"}); err != nil {
 		t.Fatalf("first publish: %v", err)
 	}
 
@@ -125,7 +125,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 		t.Fatal(err)
 	}
 
-	err = runPublish(t, acts, publishing.PublishWorkflowInput{CourseID: courseID, VersionID: v2, OldVersionID: &v1, Title: "Draft Title"})
+	err = runPublish(t, acts, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: v2, OldVersionID: &v1, Title: "Draft Title"})
 	if err == nil {
 		t.Fatal("publish succeeded although a lesson references a missing asset")
 	}
@@ -167,7 +167,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 	if err := env.DB.Exec(`UPDATE lessons SET asset_key = ? WHERE asset_key = ?`, resp.AssetKey, missing).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := runPublish(t, acts, publishing.PublishWorkflowInput{CourseID: courseID, VersionID: v2, OldVersionID: &v1, Title: "Draft Title"}); err != nil {
+	if err := runPublish(t, acts, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: v2, OldVersionID: &v1, Title: "Draft Title"}); err != nil {
 		t.Fatalf("publish after uploading the asset: %v", err)
 	}
 	env.DB.Raw(`SELECT published_version_id FROM courses WHERE id = ?`, courseID).Row().Scan(&published)

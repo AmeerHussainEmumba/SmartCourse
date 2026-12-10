@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Doc: README no longer mentions `publishing-worker` (folded into `course-worker`, ADR-0036). No code change.
 - README: states which service binaries use the module (microservices split). No code change.
 
 - Added `EnableTracing(*redis.Client)`: a go-redis hook that records each command run under a request span (command name only, never the key or arguments; `redis.Nil` is not an error). Not called means no hook.

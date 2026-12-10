@@ -12,15 +12,17 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/activity"
+	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -57,8 +59,8 @@ func TestBuildConsumers_OneSetWithAllThreeGroupsAndTheirRetryTopics(t *testing.T
 func TestRegisterActivities_UsesTheContractNames(t *testing.T) {
 	rec := &recorder{}
 	registerActivities(rec, activities.NewActivities(nil))
-	if !reflect.DeepEqual(rec.names, publishing.ActivityNames()) {
-		t.Fatalf("registered %v, want the contract's %v", rec.names, publishing.ActivityNames())
+	if !reflect.DeepEqual(rec.names, publishflow.ActivityNames()) {
+		t.Fatalf("registered %v, want the contract's %v", rec.names, publishflow.ActivityNames())
 	}
 	for i, fn := range rec.fns {
 		if reflect.TypeOf(fn).Kind() != reflect.Func {
@@ -180,5 +182,62 @@ func TestRepairDerivedData_JobResults(t *testing.T) {
 				t.Fatalf("err = %v, want %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+// flowRecorder is a worker that notes what is registered on it.
+type flowRecorder struct {
+	recorder
+	workflows []string
+}
+
+func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOptions) {
+	r.workflows = append(r.workflows, o.Name)
+}
+
+// The one worker answers to the workflow and to every activity: they share a
+// task queue, so a missing registration would strand a task on it.
+func TestRegisterPublishFlow_WorkflowAndAllActivitiesOnOneWorker(t *testing.T) {
+	rec := &flowRecorder{}
+	registerPublishFlow(rec, activities.NewActivities(nil))
+	if !reflect.DeepEqual(rec.workflows, []string{publishflow.WorkflowName}) {
+		t.Fatalf("workflows = %v, want [%s]", rec.workflows, publishflow.WorkflowName)
+	}
+	if !reflect.DeepEqual(rec.names, publishflow.ActivityNames()) {
+		t.Fatalf("activities = %v, want %v", rec.names, publishflow.ActivityNames())
+	}
+}
+
+// fakeTemporal answers only CheckHealth; any other call panics on the nil
+// embedded client, which would mean the check does more than it should.
+type fakeTemporal struct {
+	temporalclient.Client
+	err error
+}
+
+func (f fakeTemporal) CheckHealth(context.Context, *temporalclient.CheckHealthRequest) (*temporalclient.CheckHealthResponse, error) {
+	return &temporalclient.CheckHealthResponse{}, f.err
+}
+
+// The "temporal" readiness check: failing before the worker has started, passing
+// while Temporal answers, failing when it does not, failing again after the
+// worker stops (the state is cleared on shutdown).
+func TestTemporalState_Check(t *testing.T) {
+	ctx := context.Background()
+	s := &temporalState{}
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed before the worker started")
+	}
+	s.set(fakeTemporal{})
+	if err := s.check(ctx); err != nil {
+		t.Fatalf("check with a healthy Temporal: %v", err)
+	}
+	s.set(fakeTemporal{err: errors.New("unavailable")})
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed while Temporal reports unhealthy")
+	}
+	s.set(nil)
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed after the worker stopped")
 	}
 }
