@@ -22,7 +22,12 @@ func RegisterRoutes(r *gin.RouterGroup, svc *Service, jwtCfg config.JWTConfig, p
 
 	g := r.Group("/enrollments")
 	g.Use(auth.RequireAuth(jwtCfg))
-	g.POST("", append(append([]gin.HandlerFunc{}, postMW...), h.enroll)...)
+	// Students only: an instructor or admin is refused here (403), before the
+	// Idempotency-Key middleware stores anything. The instructor of the course is
+	// refused again in DoEnroll, which can see the course. GET and DELETE stay as
+	// they are: both act on the caller's own enrollments (ownership is checked in
+	// the service), so a role check would add nothing.
+	g.POST("", append(append([]gin.HandlerFunc{auth.RequireRole("student")}, postMW...), h.enroll)...)
 	g.GET("", h.listMine)
 	g.GET("/:id", h.getByID)
 	g.DELETE("/:id", h.withdraw)

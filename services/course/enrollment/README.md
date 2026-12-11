@@ -35,6 +35,10 @@ All in `service_integration_test.go` / `handlers_integration_test.go` (build tag
 
 A real `gin.Engine`, booted through the actual `RegisterRoutes` (`TestEnrollmentRoutes_RegisterRoutesBootsCleanly` — this is the one tier of coverage nothing else in this repo provided until recently: routing, binding, and middleware wiring were previously untested anywhere, for any module). `TestEnrollmentRoutes_PostEnroll_NoAuthHeader_Returns401` and `TestEnrollmentRoutes_PostEnroll_MissingCourseID_Returns400` exercise `RequireAuth` and `httpx.BindJSON`'s validation as actually wired into this module's routes, not the middleware or the binder in isolation. `TestEnrollmentRoutes_FullAuthenticatedRoundTrip` proves the whole chain — routing, binding, auth, service, response serialization — works together over a real HTTP request at least once.
 
+## Who may enroll
+
+`POST /enrollments` admits students only: the route runs `auth.RequireRole("student")`, so an instructor or an admin gets the standard 403 `forbidden` before the Idempotency-Key middleware stores anything. `DoEnroll` also refuses the instructor of the course (403 `instructor_cannot_enroll`, a rejection: nothing is committed or published and the workflow does not retry), because only the step can see the course. `GET /enrollments`, `GET /enrollments/{id}`, `DELETE /enrollments/{id}` and the progress routes act on the caller's own enrollments and check ownership in the service (`not_your_enrollment`), so a role check there would add nothing.
+
 ## Idempotency and known scope limits
 
 `POST /enrollments` honours `Idempotency-Key` (RFC §15.1, §8.1 step 2) through `libs/idempotency`, which `cmd/course-api/wire.go` passes to `RegisterRoutes` (DR-023). A retry with the same key gets the stored 201 back with `Idempotent-Replayed: true`; a different key for the same course is a genuine duplicate and still gets 409 from the partial unique index (`idx_one_active_enrollment`), which remains the real guarantee. `enrollment_idempotency_http_test.go` covers both, including ten concurrent requests with one key. Withdraw is idempotent by construction and is not wrapped.
