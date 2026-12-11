@@ -136,6 +136,14 @@ func readDotenv(path string) map[string]string {
 
 const signingKeyVar = "JWT_SIGNING_KEY"
 
+// payloadKeyVar is the Temporal payload codec key (ADR-0038). It is a published
+// dev placeholder exactly like the signing key, so the same two checks cover it.
+const payloadKeyVar = "TEMPORAL_PAYLOAD_KEY"
+
+// secretKeyVars are the variables whose published values must be refused outside
+// development (check B) and whose services must be pinned to development (check A).
+var secretKeyVars = []string{signingKeyVar, payloadKeyVar}
+
 // checkA: every compose service that carries a JWT_SIGNING_KEY pins
 // APP_ENV to the literal "development". A value that is not a literal
 // (${APP_ENV:-production}, an empty value) cannot be shown to be development,
@@ -143,7 +151,13 @@ const signingKeyVar = "JWT_SIGNING_KEY"
 func checkA(cf *composeFile) Finding {
 	var bad []string
 	for _, s := range cf.services {
-		if _, has := s.env[signingKeyVar]; !has {
+		has := false
+		for _, v := range secretKeyVars {
+			if _, ok := s.env[v]; ok {
+				has = true
+			}
+		}
+		if !has {
 			continue
 		}
 		if env, set := s.env["APP_ENV"]; !set || strings.TrimSpace(env) != "development" {
@@ -151,18 +165,21 @@ func checkA(cf *composeFile) Finding {
 		}
 	}
 	if len(bad) > 0 {
-		return fail("A", "compose service(s) with a %s but without APP_ENV: development: %s", signingKeyVar, strings.Join(bad, " "))
+		return fail("A", "compose service(s) with a %s but without APP_ENV: development: %s", strings.Join(secretKeyVars, " or "), strings.Join(bad, " "))
 	}
 	return ok("A", "every compose service with a signing key is pinned to APP_ENV=development")
 }
 
-// publishedKeys are the JWT_SIGNING_KEY values published in docker-compose.yml
-// (check B needs them to prove the production rejection covers them).
+// publishedKeys are the JWT_SIGNING_KEY and TEMPORAL_PAYLOAD_KEY values published
+// in docker-compose.yml (check B needs them to prove the production rejection
+// covers them).
 func (cf *composeFile) publishedKeys() []string {
 	var out []string
 	for _, s := range cf.services {
-		if v := strings.TrimSpace(s.env[signingKeyVar]); v != "" && !strings.Contains(v, "${") {
-			out = append(out, v)
+		for _, name := range secretKeyVars {
+			if v := strings.TrimSpace(s.env[name]); v != "" && !strings.Contains(v, "${") {
+				out = append(out, v)
+			}
 		}
 	}
 	return out
