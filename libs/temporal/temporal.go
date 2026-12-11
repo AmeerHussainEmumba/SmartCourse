@@ -22,19 +22,27 @@ import (
 // connection to the first actual publish, matching ADR-0009's own stated
 // consequence — "Temporal down means publishing unavailable — though
 // nothing else is affected."
+//
+// Every payload and failure message the client (and the worker built on it)
+// sends is encrypted by the payload codec when the configuration carries a key
+// (ADR-0038 (c), codec.go). This is the one place a production client is built.
 func Connect(cfg *config.Config) (temporalclient.Client, error) {
 	ints, err := interceptors() // none unless Observe was called (observability.go)
 	if err != nil {
 		return nil, err
 	}
-	c, err := temporalclient.NewLazyClient(temporalclient.Options{
+	codec, err := CodecFromConfig(cfg.Temporal)
+	if err != nil {
+		return nil, fmt.Errorf("build temporal payload codec: %w", err)
+	}
+	c, err := temporalclient.NewLazyClient(WithCodec(temporalclient.Options{
 		HostPort:     cfg.Temporal.HostPort,
 		Namespace:    cfg.Temporal.Namespace,
 		Interceptors: ints,
 		// Carries the authenticated user from the request that starts a flow to
 		// its activities, so events keep their actor_id (libs/eventflow).
 		ContextPropagators: []workflow.ContextPropagator{eventflow.ActorPropagator{}},
-	})
+	}, codec))
 	if err != nil {
 		return nil, fmt.Errorf("build temporal client: %w", err)
 	}
