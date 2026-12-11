@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/eventing
 
-go 1.26.11
+go 1.26.12
 
 require (
 	github.com/google/uuid v1.6.0
@@ -13,7 +13,7 @@ require (
 	github.com/jinzhu/now v1.1.5 // indirect
 	go.opentelemetry.io/otel v1.47.0 // indirect
 	go.opentelemetry.io/otel/trace v1.47.0 // indirect
-	golang.org/x/text v0.42.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )
 
 require github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0

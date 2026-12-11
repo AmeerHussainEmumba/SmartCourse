@@ -6,7 +6,7 @@ This page takes you from a fresh laptop to a running system and your first passi
 
 ## 1. Install
 
-- **Go 1.26 or newer.** Check with `go version`. The modules ask for 1.26.11; an older Go downloads that version by itself.
+- **Go 1.26 or newer.** Check with `go version`. The modules ask for 1.26.12; an older Go downloads that version by itself.
 - **Docker with Compose v2.** Check with `docker compose version`. Give Docker Desktop about 8 GB of memory.
 - **make** and **git**.
 

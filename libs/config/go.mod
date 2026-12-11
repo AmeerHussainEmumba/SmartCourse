@@ -1,3 +1,3 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/config
 
-go 1.26.11
+go 1.26.12

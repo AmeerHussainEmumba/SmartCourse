@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/cache
 
-go 1.26.11
+go 1.26.12
 
 require github.com/redis/go-redis/v9 v9.22.0
 
@@ -13,7 +13,7 @@ require (
 	go.opentelemetry.io/otel/log v1.47.0 // indirect
 	go.opentelemetry.io/otel/metric v1.47.0 // indirect
 	go.uber.org/atomic v1.11.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
 )
 
 require (

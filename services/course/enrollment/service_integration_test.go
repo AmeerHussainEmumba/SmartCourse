@@ -29,9 +29,13 @@ import (
 // paths).
 func seedCourse(t *testing.T, env *testenv.Env, limit *int) uuid.UUID {
 	t.Helper()
-	ctx := context.Background()
+	return seedCourseOf(t, env, limit, uuid.Must(uuid.NewV7()))
+}
 
-	instructorID := uuid.Must(uuid.NewV7())
+// seedCourseOf is seedCourse for a course owned by instructorID.
+func seedCourseOf(t *testing.T, env *testenv.Env, limit *int, instructorID uuid.UUID) uuid.UUID {
+	t.Helper()
+	ctx := context.Background()
 
 	courseID := uuid.Must(uuid.NewV7())
 	versionID := uuid.Must(uuid.NewV7())
