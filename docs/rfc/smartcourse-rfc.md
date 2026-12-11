@@ -1457,6 +1457,8 @@ Uploads use pre-signed S3 `PUT` URLs (`POST /assets/upload-url`, course-api), ex
 
 Configuration from environment variables, validated at startup with fail-fast. No secret has a default value — a missing JWT signing key must prevent boot, not silently fall back to a development constant. Secrets never enter logs, traces, or error messages. `env.example` documents required variables with placeholder values only; each service connects with its own Postgres DSN and role (§4.2).
 
+**Temporal payloads are encrypted.** Everything Temporal stores about a flow (workflow and activity inputs and results, failure messages and stack traces) is encrypted with AES-256-GCM by a payload codec in `libs/temporal`, on every client and worker, so access to the Temporal database or UI shows ciphertext, not an email address or a name (ADR-0038). The key is `TEMPORAL_PAYLOAD_KEY` (base64 of 32 random bytes, `openssl rand -base64 32`), required by every binary that connects to Temporal; `TEMPORAL_PAYLOAD_KEY_ID` names it and is written into each payload so keys can rotate (the old key moves to `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` and keeps decrypting). The published development placeholder is refused outside `APP_ENV=development`, like the JWT key. A payload written before the codec existed still decodes. Not protected: workflow ids, search attributes, memos, workflow and activity type names, and the call headers (the actor id). There is no codec server, so the Temporal UI shows ciphertext on purpose; a lost key makes the history of running workflows unreadable.
+
 TLS terminates at the load balancer, outside this system's boundary. The API assumes it is not directly internet-facing and validates `X-Forwarded-For` only from trusted proxies.
 
 ### 11.9 CSRF and CORS
