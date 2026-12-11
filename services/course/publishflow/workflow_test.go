@@ -188,8 +188,8 @@ func TestPublishCourseWorkflow_ValidateMetadataFails_StopsBeforePromote(t *testi
 }
 
 // VerifyAssets and ComputeMetadata run concurrently (RFC §7.4): both start
-// before either's result is awaited, so ComputeMetadata is still called when
-// VerifyAssets is the one that fails.
+// before either's result is awaited, so ComputeMetadata is still called (and then
+// cancelled, see cancel_test.go) when VerifyAssets is the one that fails.
 func TestPublishCourseWorkflow_VerifyAssetsFails_StillWaitsOnComputeMetadata(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
