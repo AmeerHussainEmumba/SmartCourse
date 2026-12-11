@@ -132,7 +132,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 	}
 
 	// enrollment + progress
-	e, err := esvc.Enroll(ctx, uuid.NewString(), student, courseID)
+	e, err := flowtest.Enroll(ctx, esvc, student, courseID)
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 		t.Fatalf("GetProgress: %v %+v", err, items)
 	}
 	s2 := uuid.New()
-	e2, err := esvc.Enroll(ctx, uuid.NewString(), s2, courseID)
+	e2, err := flowtest.Enroll(ctx, esvc, s2, courseID)
 	if err != nil {
 		t.Fatalf("Enroll #2: %v", err)
 	}

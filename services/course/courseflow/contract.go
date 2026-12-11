@@ -36,22 +36,31 @@ const (
 	ActivityIssueCertificate     = "IssueCertificate"
 )
 
-// EnrollInput is what EnrollWorkflow needs: the student and the course.
+// EnrollInput is what EnrollWorkflow needs: the student, the course and the id the
+// enrollment gets. The API generates the id so its 202 can name the enrollment
+// before the workflow has created it (ADR-0038). A run started before this field
+// existed carries the zero id, and the database step picks one.
 type EnrollInput struct {
-	StudentID uuid.UUID
-	CourseID  uuid.UUID
+	EnrollmentID uuid.UUID
+	StudentID    uuid.UUID
+	CourseID     uuid.UUID
 }
 
-// EnrollWorkflowID names one enrollment request, not the enrollment: the same
-// request retried (a client that repeats its Idempotency-Key, a handler that
-// crashed after starting the workflow) attaches to the run already in flight,
-// while a later request, even for the same student and course, is a new run.
-// That matters because the same student may enroll again after withdrawing; the
-// business rule "at most one active enrollment" is the database's unique index,
-// never the workflow id. requestKey is the Idempotency-Key, or a fresh uuid when
-// the client sent none.
-func EnrollWorkflowID(studentID, courseID uuid.UUID, requestKey string) string {
-	return "enroll-" + studentID.String() + "-" + courseID.String() + "-" + shortHash(requestKey)
+// The memo keys of an enroll run. The status read of the API takes the owner and
+// the course from the memo while the enrollment row does not exist yet.
+const (
+	MemoStudentID = "student_id"
+	MemoCourseID  = "course_id"
+)
+
+// EnrollWorkflowID names the run that creates one enrollment: the id the API
+// generated for the request. A retried request (the same Idempotency-Key) never
+// reaches the workflow, because the API replays its stored 202; a later request,
+// even for the same student and course, is a new enrollment id and so a new run
+// (the same student may enroll again after withdrawing: the one-active-enrollment
+// rule is the database's unique index, never the workflow id).
+func EnrollWorkflowID(enrollmentID uuid.UUID) string {
+	return "enroll-" + enrollmentID.String()
 }
 
 // WithdrawInput is what WithdrawWorkflow needs: who asks and which enrollment.

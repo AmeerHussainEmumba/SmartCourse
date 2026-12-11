@@ -37,7 +37,7 @@ func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 	studentA, studentB, studentC := seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)
 
 	for _, sid := range []uuid.UUID{studentA, studentB, studentC} {
-		if _, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID); err != nil {
+		if _, err := flowtest.Enroll(ctx, svc, sid, courseID); err != nil {
 			t.Fatalf("Enroll %s: %v", sid, err)
 		}
 	}

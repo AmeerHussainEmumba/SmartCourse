@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Enrolling answers 202 (ADR-0038): the seed polls `GET /enrollments/{id}` until the enrollment is no longer pending (60 s limit) before it marks lessons complete, and treats `rejected` with `course_full` like the old 409.
+
 - Behaviour change (breaking for anyone running it by hand): the seed is now a plain HTTP client of identity-api, course-api and analytics-api (health). It no longer imports any service module or `libs/*`, no longer talks to Postgres, Redis, MinIO or Temporal, and `go.mod` has no requirements. It registers users, promotes instructors through `PATCH /admin/users/{id}/role`, creates courses, modules and lessons, publishes through the real endpoint and waits for `ready`, enrolls and marks progress over HTTP. Configuration is `IDENTITY_URL`, `COURSE_URL`, `ANALYTICS_URL`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_ALLOW`, `SEED_SKIP_PUBLISH`, `SEED_READY_WAIT_S`, `SEED_PUBLISH_TIMEOUT_S`; `POSTGRES_DSN`, `REDIS_ADDR`, `MINIO_ENDPOINT`, `TEMPORAL_HOST_PORT` are no longer read.
 - The first admin is now `SEED_ADMIN_EMAIL` (default `admin@smartcourse.local`, the `env.example` value), created beforehand by `identity-admin` (the Makefile `seed` target runs it through `docker compose run`); the seed logs in as it. The old `admin@smartcourse.dev` / `SeedPass123!` admin is gone; instructors and students keep `SeedPass123!`.
 - Adds an archived course (publish, then archive) to the dataset, so every lifecycle state is present. Idempotency now logs in to detect accounts, uses the 409 on a taken slug for courses and lists the student's own enrollments, so an interrupted run is topped up instead of being a no-op.

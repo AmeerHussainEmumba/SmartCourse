@@ -47,7 +47,7 @@ func enrollmentCount(t *testing.T, env *testenv.Env, courseID uuid.UUID) int64 {
 	return n
 }
 
-// Over real HTTP: a student enrolls (201); an instructor and an admin are refused
+// Over real HTTP: a student enrolls (202); an instructor and an admin are refused
 // with the standard 403; no token is 401. A refused request creates nothing.
 func TestEnrollRoute_StudentsOnly(t *testing.T) {
 	env, svc, runner := roleFixture(t)
@@ -82,8 +82,8 @@ func TestEnrollRoute_StudentsOnly(t *testing.T) {
 	}
 
 	rec := doRequest(t, r, http.MethodPost, "/api/v1/enrollments", tokenFor("student"), body)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("student: POST /enrollments = %d %s, want 201", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("student: POST /enrollments = %d %s, want 202", rec.Code, rec.Body.String())
 	}
 	if n := courseEnrollmentRows(t, env, courseID); n != 1 {
 		t.Fatalf("%d enrollment row(s) after the student's request, want 1", n)
@@ -101,7 +101,7 @@ func TestEnroll_CourseInstructorIsRejected_OthersStillEnroll(t *testing.T) {
 	limit := 5
 	courseID := seedCourseOf(t, env, &limit, instructorID)
 
-	_, err := svc.Enroll(ctx, uuid.NewString(), instructorID, courseID)
+	_, err := flowtest.Enroll(ctx, svc, instructorID, courseID)
 	var appErr *apperrors.AppError
 	if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusForbidden || appErr.Code != "instructor_cannot_enroll" {
 		t.Fatalf("Enroll by the course's instructor = %v, want 403 instructor_cannot_enroll", err)
@@ -116,7 +116,7 @@ func TestEnroll_CourseInstructorIsRejected_OthersStillEnroll(t *testing.T) {
 		t.Errorf("%d event(s) after the rejection, want none", len(runner.Events()))
 	}
 
-	if _, err := svc.Enroll(ctx, uuid.NewString(), seedStudent(t, env), courseID); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, seedStudent(t, env), courseID); err != nil {
 		t.Fatalf("another student's Enroll: %v", err)
 	}
 	if n := courseEnrollmentRows(t, env, courseID); n != 1 || enrollmentCount(t, env, courseID) != 1 {
@@ -131,7 +131,7 @@ func TestEnroll_InstructorCheckIsPerCourse(t *testing.T) {
 	env, svc, _ := roleFixture(t)
 	other := uuid.Must(uuid.NewV7())
 	courseID := seedCourseOf(t, env, nil, uuid.Must(uuid.NewV7()))
-	if _, err := svc.Enroll(t.Context(), uuid.NewString(), other, courseID); err != nil {
+	if _, err := flowtest.Enroll(t.Context(), svc, other, courseID); err != nil {
 		t.Fatalf("a user who is not this course's instructor: %v", err)
 	}
 }

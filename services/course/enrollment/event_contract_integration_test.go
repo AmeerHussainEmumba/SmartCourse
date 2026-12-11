@@ -9,7 +9,6 @@ package enrollment_test
 
 import (
 	"context"
-	"github.com/google/uuid"
 	"testing"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
@@ -27,7 +26,7 @@ func TestEventContract_EnrollmentEventsConformToLibsEvents(t *testing.T) {
 	courseID := seedCourse(t, env, nil)
 	studentID := seedStudent(t, env)
 
-	e, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
+	e, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err != nil {
 		t.Fatal(err)
 	}

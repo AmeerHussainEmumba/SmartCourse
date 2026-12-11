@@ -329,3 +329,22 @@ func TestLoadConfig_Defaults(t *testing.T) {
 		t.Errorf("config: %+v", cfg)
 	}
 }
+
+// Enrolling answers 202: the seed must read the enrollment until it settles
+// before it marks lessons complete, not assume the seat is taken.
+func TestRun_WaitsForEveryEnrollmentToSettle(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	if len(h.f.enrollments) == 0 {
+		t.Fatal("no enrollments were made")
+	}
+	for _, e := range h.f.enrollments {
+		if e.polls <= enrollPendingPolls {
+			t.Errorf("enrollment %s was read %d time(s); the seed must poll until it is no longer pending (more than %d reads)", e.id, e.polls, enrollPendingPolls)
+		}
+	}
+}
