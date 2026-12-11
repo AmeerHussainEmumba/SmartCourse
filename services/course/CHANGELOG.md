@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `PublishCourseWorkflow`: when one activity of a parallel pair (`VerifyAssets` and `ComputeMetadata`, `IndexSearch` and `WarmCache`) fails, the other is cancelled and the workflow waits for it to end before `MarkPublishFailed` and `CleanupFailedPublish` run (before, the sibling kept running and could write after the cleanup). The recorded cause is the first failure. Behind `workflow.GetVersion` (`cancel-parallel-siblings`); old histories replay the old path.
+
 - `CleanupFailedPublish` (activity and `Service.CleanupFailedPublish`): a failed publish, and a stale claim released to `publish_failed`, now remove the failed version's search-index row and cache key, so nothing is left behind. Runs after `MarkPublishFailed`, only while the version is `publish_failed`, never on the promoted version, idempotent and best-effort; added behind `workflow.GetVersion`. `Repository.DeleteSearchIndexForVersion`. RFC §7.4 and the publishflow README no longer say no compensation of any kind.
 
 - **Breaking, ADR-0037:** the course service no longer has an outbox. Its state changes are Temporal workflows that end by publishing the event (`libs/eventflow`): `PublishCourseWorkflow` (`course_published`, `publish_failed`), the new `ReleaseStalePublishWorkflow` (the stale-publish reconciler's release, `publish_failed`) and, in the new `courseflow` package, `EnrollWorkflow`, `WithdrawWorkflow`, `CompleteLessonWorkflow`, `ArchiveCourseWorkflow` and `IssueCertificateWorkflow`.

@@ -1306,7 +1306,7 @@ Go's concurrency primitives are applied where the workload demands them. Concurr
 
 ### 10.1 Parallel publishing activities
 
-The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow` (`VerifyAssets` with `ComputeMetadata`, then `IndexSearch` with `WarmCache`): the workflow starts both futures and waits for each, and a failure of either fails the publish. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
+The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow` (`VerifyAssets` with `ComputeMetadata`, then `IndexSearch` with `WarmCache`): the workflow starts both futures, and the first failure of either fails the publish: the other is cancelled and the workflow waits for it to end before it records the failure and runs the cleanup (`WaitForCancellation`), so a cancelled step can never write after the cleanup. Activities are cancelled at their next heartbeat and these do not heartbeat, so a sibling already running ends when it finishes (at most its 30 s `StartToCloseTimeout`); one that has not started is cancelled at once. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
 
 Within the `VerifyAssets` activity, per-asset object-store checks run through `errgroup.WithContext`, which propagates the first error and cancels siblings, bounded by `g.SetLimit(8)` (`services/course/course/assets.go`):
 
