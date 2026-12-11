@@ -245,7 +245,7 @@ Nine parallel agents, each in an isolated worktree with separate file ownership,
 | Course | Publish-lease reconciliation, `POST /assets/upload-url` with a real `VerifyAssets`, `instructor_id` on `course_published` |
 | Hygiene | Argon2 concurrency bound, Redis-flush token reseeder, `make seed` host fix, relay pool check, `govulncheck` in CI plus dependency bumps |
 
-**Merge results:** the lead resolved four conflicts (three CHANGELOGs and one `go.mod`), re-tidied all 24 modules, and aligned every skewed dependency to its highest version so the hygiene guard passes. Dockerfiles and the release workflow moved to Go 1.26.11 (the stdlib advisories `govulncheck` found are reachable on 1.26.5).
+**Merge results:** the lead resolved four conflicts (three CHANGELOGs and one `go.mod`), re-tidied all 24 modules, and aligned every skewed dependency to its highest version so the hygiene guard passes. Dockerfiles and the release workflow moved to Go 1.26.12 (the stdlib advisories `govulncheck` found are reachable on 1.26.5).
 
 ### Deviations from the plan, and open items created by this tier
 
@@ -275,7 +275,7 @@ Nine parallel agents, each in an isolated worktree with separate file ownership,
 | `golangci-lint` v2.14.0 in all 24 modules | 0 issues |
 | `go vet -tags=integration`, `gofmt` | clean |
 | Standalone `GOWORK=off` build of all 24 modules | pass |
-| Docker build of identity-api, course-api, analytics-api, worker on Go 1.26.11 | built |
+| Docker build of identity-api, course-api, analytics-api, worker on Go 1.26.12 | built |
 | Guards: module graph, link graph, Dockerfile closure, module hygiene, dev defaults, HTTP hardening | pass |
 | `scripts/test-guards.sh` | 18 passed, 0 failed |
 

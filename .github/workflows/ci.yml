@@ -76,12 +76,13 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          # 1.26.11, which is also the go.mod floor (raised from 1.26.5 on
-          # 2026-11-29): govulncheck reports reachable standard-library
+          # 1.26.12, which is also the go.mod floor (raised from 1.26.5 on
+          # 2026-11-29, to 1.26.11 after that and to 1.26.12 on 2026-12-11 for
+          # GO-2026-7052 in net/http): govulncheck reports reachable standard-library
           # vulnerabilities in net/http, crypto/tls, crypto/x509 and others for
-          # every release below 1.26.11, so the govulncheck step cannot pass on
+          # every release below 1.26.12, so the govulncheck step cannot pass on
           # an older toolchain.
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
           cache-dependency-path: "**/go.sum"
 
@@ -151,7 +152,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
           cache-dependency-path: "**/go.sum"
 
@@ -224,7 +225,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
           cache-dependency-path: "**/go.sum"
 
@@ -357,7 +358,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
           cache-dependency-path: "**/go.sum"
 
@@ -389,7 +390,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26.11"
+          go-version: "1.26.12"
           cache: true
           cache-dependency-path: "**/go.sum"
 
