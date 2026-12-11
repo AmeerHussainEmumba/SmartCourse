@@ -41,7 +41,7 @@ Changes after the first version of this document, 2026-11-29 (documentation batc
 ## What the evidence supports
 
 - The Week 3 deliverables (event-driven flows, analytics pipeline, monitoring and tracing) are met: E01 to E14 passed in one full `make test-e2e` run on commit fdac50c (773 s, 14 PASS, 0 FAIL), and the live checks of `scripts/verify-deliverables.sh` passed against a cold-start stack on f7e9927.
-- The platform is six services, eleven binaries, 33 Go modules, with per-service schema, outbox, idempotency tables and Postgres role. Guards enforce the module and link graph. Lint (0 issues in 33 modules) and `govulncheck` (none found with the Go 1.26.11 toolchain) were clean again on 2026-11-29.
+- The platform is six services, eleven binaries, 33 Go modules, with per-service schema, outbox, idempotency tables and Postgres role. Guards enforce the module and link graph. Lint (0 issues in 33 modules) and `govulncheck` (none found with the Go 1.26.12 toolchain) were clean again on 2026-11-29.
 - The search-index and cache repair job (AD-4, added 2026-11-29) is met, verified with testcontainers only.
 - TS-ASYNQ is met against its corrected expected result: production runs one Asynq server per queue (pools 10/5/3), not 6:3:1 weights; jobs run on `critical` and `low`, and no job uses `default`.
 

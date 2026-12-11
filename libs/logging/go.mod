@@ -1,6 +1,6 @@
 module github.com/AmeerHussainEmumba/SmartCourse/libs/logging
 
-go 1.26.11
+go 1.26.12
 
 require go.opentelemetry.io/otel/trace v1.47.0
 
