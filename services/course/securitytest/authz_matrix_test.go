@@ -98,10 +98,10 @@ func courseMatrix() []matrixCase {
 			return "POST", "/api/v1/assets/upload-url", map[string]any{"course_id": fx.CourseID.String(), "content_type": "application/pdf", "size_bytes": 1024}, fx.Title
 		}, [6]string{"401", "403", "403", allow200, "D", "403"}},
 		// Enrollment / progress: "owner" is studentA (the enrolled student). instructors and admin have no override.
-		{"POST /enrollments (any authenticated user may enroll)", func(w *world) (string, string, any, string) {
+		{"POST /enrollments (students only: instructors and admin are refused)", func(w *world) (string, string, any, string) {
 			fx := pub(w)
 			return "POST", "/api/v1/enrollments", map[string]any{"course_id": fx.CourseID.String()}, ""
-		}, [6]string{"401", allow200, allow200, allow200, allow200, allow200}},
+		}, [6]string{"401", allow200, allow200, "403", "403", "403"}},
 		{"POST /enrollments into a DRAFT-only course is refused", func(w *world) (string, string, any, string) {
 			fx := w.newDraft(instrA)
 			return "POST", "/api/v1/enrollments", map[string]any{"course_id": fx.CourseID.String()}, fx.Title

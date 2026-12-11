@@ -23,7 +23,11 @@ var (
 	errCourseFull         = apperrors.New(409, "course_full", "This course has reached its enrollment limit.")
 	errPrerequisiteNotMet = apperrors.New(409, "prerequisite_not_met", "A prerequisite course has not been completed.")
 	errAlreadyEnrolled    = apperrors.New(409, "already_enrolled", "You are already enrolled in this course.")
-	errNotYourEnrollment  = apperrors.New(403, "not_your_enrollment", "This enrollment does not belong to you.")
+	// errInstructorCannotEnroll rejects the instructor of a course who tries to
+	// enroll in it. The route already admits students only (RequireRole); this is
+	// the check the route cannot make, because the course is not loaded yet.
+	errInstructorCannotEnroll = apperrors.New(403, "instructor_cannot_enroll", "An instructor cannot enroll in their own course.")
+	errNotYourEnrollment      = apperrors.New(403, "not_your_enrollment", "This enrollment does not belong to you.")
 )
 
 type Service struct {
@@ -85,6 +89,9 @@ func (s *Service) DoEnroll(ctx context.Context, f eventflow.Flow, studentID, cou
 			return enrolled{}, apperrors.ErrInternal.Wrap(err)
 		}
 
+		if course.InstructorID == studentID {
+			return enrolled{}, errInstructorCannotEnroll
+		}
 		if course.PublishedVersionID == nil || course.ArchivedAt != nil {
 			return enrolled{}, errCourseNotPublished
 		}

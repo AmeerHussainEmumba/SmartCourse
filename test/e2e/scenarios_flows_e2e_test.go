@@ -675,3 +675,49 @@ func TestE2E_F9_FailedPublishLeavesNothingBehind(t *testing.T) {
 		t.Errorf("courses.published_version_id of A is not version 1 any more")
 	}
 }
+
+// TestE2E_F10_OnlyStudentsEnroll: POST /enrollments admits students only. An
+// instructor (here the course's own instructor) and an admin are refused with
+// 403, nothing is committed and nothing is published; a student still enrolls.
+//
+// Assertions: the instructor's and the admin's requests answer 403 forbidden;
+// afterwards the course has no enrollment row, enrollment_count is 0 and no
+// student_enrolled event of the course exists on any topic; a student's request
+// answers 201, leaving one row and exactly one event.
+func TestE2E_F10_OnlyStudentsEnroll(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	inst := s.NewInstructor(t)
+	student := s.NewStudent(t)
+	admin := &harness.User{Token: s.AdminToken(t)}
+	course := s.PublishedCourse(t, inst, 5)
+	s.WaitSettled(t, time.Minute)
+
+	for name, u := range map[string]*harness.User{"the course's own instructor": inst, "an admin": admin} {
+		resp, err := enrollRaw(s, u, course, nil)
+		if err != nil || resp.Status != http.StatusForbidden || resp.ErrorCode() != "forbidden" {
+			t.Errorf("%s: POST /enrollments = %+v (err %v), want 403 forbidden", name, resp, err)
+		}
+	}
+	s.WaitSettled(t, time.Minute)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != 0 {
+		t.Errorf("%d enrollment rows after the refused requests, want 0", n)
+	}
+	if n := s.MustCount(t, `SELECT enrollment_count FROM course.courses WHERE id = ?`, course.ID); n != 0 {
+		t.Errorf("enrollment_count = %d after the refused requests, want 0", n)
+	}
+	if rows := eventsOf(t, s, "enrollment.student_enrolled", "course_id", course.ID.String()); len(rows) != 0 {
+		t.Errorf("%d student_enrolled events for the course after the refused requests, want 0", len(rows))
+	}
+
+	resp, err := enrollRaw(s, student, course, nil)
+	if err != nil || resp.Status != http.StatusCreated {
+		t.Fatalf("a student's POST /enrollments = %+v (err %v), want 201", resp, err)
+	}
+	s.WaitSettled(t, time.Minute)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != 1 {
+		t.Errorf("%d enrollment rows after the student's request, want 1", n)
+	}
+	if rows := eventsOf(t, s, "enrollment.student_enrolled", "course_id", course.ID.String()); len(rows) != 1 {
+		t.Errorf("%d student_enrolled events after the student's request, want 1", len(rows))
+	}
+}

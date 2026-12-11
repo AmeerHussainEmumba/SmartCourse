@@ -114,6 +114,10 @@
       "services": ["identity", "course"],
       "note": "a failed publish removes its search-index row and cache key and leaves the live version intact"
     },
+    "TestE2E_F10_OnlyStudentsEnroll": {
+      "services": ["identity", "course"],
+      "note": "an instructor or an admin cannot enroll; a student can"
+    },
     "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
       "services": ["identity", "course"],
       "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"

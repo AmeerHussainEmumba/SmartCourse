@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `POST /enrollments` is students only (`RequireRole("student")`): an instructor or an admin gets 403 `forbidden`. `DoEnroll` refuses the instructor of the course with 403 `instructor_cannot_enroll` (`lockCourseForEnrollment` now reads `instructor_id`). Before, any logged-in user could enroll, including in their own course. OpenAPI, RFC §8.1 and the README follow.
+
 - `CleanupFailedPublish` (activity and `Service.CleanupFailedPublish`): a failed publish, and a stale claim released to `publish_failed`, now remove the failed version's search-index row and cache key, so nothing is left behind. Runs after `MarkPublishFailed`, only while the version is `publish_failed`, never on the promoted version, idempotent and best-effort; added behind `workflow.GetVersion`. `Repository.DeleteSearchIndexForVersion`. RFC §7.4 and the publishflow README no longer say no compensation of any kind.
 
 - **Breaking, ADR-0037:** the course service no longer has an outbox. Its state changes are Temporal workflows that end by publishing the event (`libs/eventflow`): `PublishCourseWorkflow` (`course_published`, `publish_failed`), the new `ReleaseStalePublishWorkflow` (the stale-publish reconciler's release, `publish_failed`) and, in the new `courseflow` package, `EnrollWorkflow`, `WithdrawWorkflow`, `CompleteLessonWorkflow`, `ArchiveCourseWorkflow` and `IssueCertificateWorkflow`.

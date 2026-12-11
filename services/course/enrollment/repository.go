@@ -40,6 +40,7 @@ var ErrAlreadyEnrolled = errors.New("enrollment: student is already enrolled")
 // — not course.Course, so this file has no dependency on services/course/course.
 type courseLockRow struct {
 	ID                 uuid.UUID
+	InstructorID       uuid.UUID
 	PublishedVersionID *uuid.UUID
 	ArchivedAt         *time.Time
 	EnrollmentLimit    *int
@@ -52,9 +53,9 @@ type courseLockRow struct {
 func lockCourseForEnrollment(ctx context.Context, tx *gorm.DB, courseID uuid.UUID) (*courseLockRow, error) {
 	var row courseLockRow
 	err := tx.WithContext(ctx).Raw(
-		`SELECT id, published_version_id, archived_at, enrollment_limit, enrollment_count
+		`SELECT id, instructor_id, published_version_id, archived_at, enrollment_limit, enrollment_count
 		 FROM courses WHERE id = ? FOR UPDATE`, courseID,
-	).Row().Scan(&row.ID, &row.PublishedVersionID, &row.ArchivedAt, &row.EnrollmentLimit, &row.EnrollmentCount)
+	).Row().Scan(&row.ID, &row.InstructorID, &row.PublishedVersionID, &row.ArchivedAt, &row.EnrollmentLimit, &row.EnrollmentCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrCourseNotFound
 	}

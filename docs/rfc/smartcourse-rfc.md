@@ -1186,12 +1186,13 @@ The workflow and its activities run in one process, `course-worker`, on one task
 Synchronous from the caller's point of view: `course-api` starts `EnrollWorkflow` and waits for its first step, which is one transaction (p95 target 200 ms for the request, workflow start included; not measured since ADR-0037):
 
 ```
-1. Authenticate; extract user
+1. Authenticate; extract user; the role must be student (instructors and admins: 403 forbidden)
 2. Idempotency-Key present? → check; replay stored response if completed
 2b. Start EnrollWorkflow (id from the Idempotency-Key); the steps below are its first activity,
     run inside eventflow.Run (the result is stored in flow_results with the change)
 3. BEGIN
 4.   SELECT * FROM courses WHERE id = ? FOR UPDATE
+4b.  Assert: the caller is not the course's instructor (403 instructor_cannot_enroll)
 5.   Assert: published, not archived
 6.   Assert: enrollment_count < enrollment_limit (if set)
 7.   Assert: prerequisites satisfied

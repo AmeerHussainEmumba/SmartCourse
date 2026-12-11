@@ -666,13 +666,15 @@ paths:
     post:
       parameters:
       - { $ref: '#/components/parameters/IdempotencyKey' }
-      summary: Enroll in a course (RFC §8.1, ADR-0012)
+      summary: Enroll in a course (RFC §8.1, ADR-0012). Students only.
+      description: Students only. An instructor or an admin is refused with 403 forbidden, and the instructor of the course is refused with 403 instructor_cannot_enroll; nothing is committed or published.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [course_id], properties: { course_id: { type: string, format: uuid } } } } }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } } }
+        '403': { description: "forbidden (the caller is not a student) | instructor_cannot_enroll (the caller teaches this course)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '409': { description: "already_enrolled | course_full | course_not_published | prerequisite_not_met", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /enrollments/{id}:
