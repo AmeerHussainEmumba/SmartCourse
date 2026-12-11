@@ -7,7 +7,7 @@
 # copied in. GOWORK=off means a new dependency fails this build instead of being
 # papered over by go.work (scripts/check-dockerfile-modules.sh checks the list).
 # Build context is the repo root: docker build -f Dockerfile.schema-init .
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
 COPY libs/events ./libs/events

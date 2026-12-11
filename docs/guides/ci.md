@@ -52,7 +52,7 @@ To change who may skip: edit `.github/e2e-skip-owners` (one GitHub login per lin
 
 ## Pinned tools
 
-`golang-migrate` is installed at `v4.20.1` (the version every `go.mod` already resolves; `libs/testenv` requires it directly), in CI and in the Makefile (`MIGRATE_VERSION`). Bump the Makefile variable, the `migrations` job's `go install` line and `libs/testenv/go.mod` together. golangci-lint `v2.14.0`, govulncheck `v1.10.0`, Go `1.26.11`.
+`golang-migrate` is installed at `v4.20.1` (the version every `go.mod` already resolves; `libs/testenv` requires it directly), in CI and in the Makefile (`MIGRATE_VERSION`). Bump the Makefile variable, the `migrations` job's `go install` line and `libs/testenv/go.mod` together. golangci-lint `v2.14.0`, govulncheck `v1.10.0`, Go `1.26.12`.
 
 ## Decisions to confirm
 
