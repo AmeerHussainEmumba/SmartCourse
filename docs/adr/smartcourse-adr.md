@@ -83,8 +83,8 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
 | [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted | §6, §7 |
-| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Proposed (2026-12-11) | §7, §8, §11 |
-| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Proposed (2026-12-11) | §4, §7 |
+| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted (not yet implemented) (2026-12-11) | §7, §8, §11 |
+| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted (not yet implemented) (2026-12-11) | §4, §7 |
 
 ### Index: LEGACY OR NOT ACCEPTED
 
@@ -1629,7 +1629,7 @@ If Temporal capacity or availability becomes the limiting factor for the write p
 
 ## ADR-0038 — API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec
 
-**Status:** Proposed (the owner accepts it after reading) · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
+**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
 
 ### Context
 
@@ -1693,7 +1693,7 @@ If clients cannot live with polling, or the status lookup through Temporal prove
 
 ## ADR-0039 — Workflow activities call each service's internal API; one thin orchestrator worker
 
-**Status:** Proposed (the owner accepts it after reading) · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (when accepted):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (once implemented):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
 
 ### Context
 
