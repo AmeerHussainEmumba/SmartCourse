@@ -443,7 +443,7 @@ Each technology must satisfy a requirement no already-present technology satisfi
 
 | Technology | Role | Requirement that forces it |
 |---|---|---|
-| Go 1.26 (`go 1.26.11` in every `go.mod`, raised from 1.26.5 on 2026-11-29 because older standard libraries carry reachable vulnerabilities), Gin | API and workers | Specified; concurrency primitives suit the workload |
+| Go 1.26 (`go 1.26.12` in every `go.mod`, raised from 1.26.5 on 2026-11-29 because older standard libraries carry reachable vulnerabilities), Gin | API and workers | Specified; concurrency primitives suit the workload |
 | PostgreSQL | System of record | Multi-row transactional integrity; constraints that enforce invariants |
 | GORM | Data access | Specified. Used for CRUD; raw SQL for complex reads (§5.9) |
 | Redis | Course detail cache, popularity ranking, rate limiting, token-version cache, Asynq queues | Sub-millisecond shared state across API replicas; one Redis database shared by the services, with Asynq queues namespaced per service (§6.7) |

@@ -7,7 +7,7 @@
 # missing module fails this build instead of being papered over by go.work.
 # The image shares the module with Dockerfile.audit-worker.
 # Build context is the repo root: docker build -f Dockerfile.audit-api .
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
 COPY libs/auth ./libs/auth

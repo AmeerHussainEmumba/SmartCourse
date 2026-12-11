@@ -7,7 +7,7 @@
 # go.work. What each binary actually links is budgeted per binary in
 # scripts/check-link-graph.sh (analytics-api links no Kafka, Asynq or Temporal).
 # Build context is the repo root: docker build -f Dockerfile.analytics-api .
-FROM golang:1.26.11-alpine AS build
+FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
 COPY libs/asynqx ./libs/asynqx
