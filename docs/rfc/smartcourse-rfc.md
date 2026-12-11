@@ -1225,6 +1225,8 @@ Duplicate enrollment is caught by the partial unique index (§5.3.4) and mapped 
 
 Status change to `withdrawn`, never a delete. Enrollment history is required (FR-1), and deletion would destroy the analytics and audit record. Seat count decrements; the partial unique index permits later re-enrollment.
 
+`DELETE /enrollments/{id}` answers `202 Accepted` (ADR-0038): `course-api` checks from its own schema that the enrollment exists and is the caller's (404, 403) and starts `WithdrawWorkflow` without waiting; the client reads `GET /enrollments/{id}` until the status is `withdrawn`. An enrollment that is already withdrawn or completed has nothing to withdraw, and the call is accepted without starting anything. The transaction below runs in the workflow's first step, which re-checks ownership and status under the course row lock.
+
 Withdrawal locks the course row first, exactly like enrollment (§8.1 step 4), even though a single `UPDATE courses SET enrollment_count = enrollment_count - 1` would be safe on its own from a lost-update standpoint — a bare `UPDATE` still takes a row-level lock implicitly, just later and less visibly than an explicit `SELECT … FOR UPDATE`. The explicit lock is taken anyway, for the reason in §8.5: the safety of "which lock, in which order" has to be a rule every transaction visibly follows, not a fact that happens to be true today because of how each transaction is currently written.
 
 ```
@@ -1238,7 +1240,7 @@ Withdrawal locks the course row first, exactly like enrollment (§8.1 step 4), e
 
 ### 8.3 Progress and completion
 
-`PUT /enrollments/{id}/lessons/{lesson_key}/complete` is idempotent by construction — setting `completed_at` on an already-completed lesson is a no-op returning the same state.
+`PUT /enrollments/{id}/lessons/{lesson_key}/complete` is idempotent by construction — setting `completed_at` on an already-completed lesson is a no-op returning the same state. It answers `202 Accepted` (ADR-0038): `course-api` checks from its own schema that the enrollment exists, is the caller's and can still progress, and that the lesson belongs to the published version (404, 403, 409 `enrollment_not_active`, 404 `lesson_not_found`), starts `CompleteLessonWorkflow` without waiting, and the client reads `GET /enrollments/{id}/progress` (the `Location`) for the lesson's `completed_at`, and the enrollment for `completed`. A repeat for a completed enrollment is accepted and starts nothing.
 
 Completion is evaluated in the same transaction: if every lesson in the current published version is complete, the enrollment transitions to `completed`, `completed_at` is set, and `CourseCompleted` is returned with `LessonCompleted` for the workflow to publish (`CompleteLessonWorkflow`).
 

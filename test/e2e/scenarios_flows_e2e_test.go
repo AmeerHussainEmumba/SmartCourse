@@ -531,8 +531,13 @@ func TestE2E_F5_ConcurrentEnrollAndWithdrawConverge(t *testing.T) {
 		go func() {
 			defer wg2.Done()
 			code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/enrollments/"+results[i].id.String(), u.Token, nil)
-			if err != nil || code/100 != 2 {
-				fail(fmt.Errorf("withdraw %d: HTTP %d %s (err %v)", i, code, body, err))
+			if err != nil || code != http.StatusAccepted {
+				fail(fmt.Errorf("withdraw %d: HTTP %d %s (err %v), want 202", i, code, body, err))
+				return
+			}
+			// Accepted is not withdrawn: wait for the seat to be freed before enrolling again.
+			if st, err := s.AwaitEnrollment(u, results[i].id, "withdrawn", 2*time.Minute); err != nil {
+				fail(fmt.Errorf("withdrawal %d settled as %+v (err %v), want withdrawn", i, st, err))
 				return
 			}
 			if i%4 == 0 {

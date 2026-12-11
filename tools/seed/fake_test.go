@@ -36,6 +36,8 @@ type moduleRef struct {
 type fakeEnrollment struct {
 	id, student, course string
 	done                map[string]bool
+	queued              map[string]bool // completions accepted (202) but not yet recorded by the "workflow"
+	progressReads       int
 	// polls counts the status reads of the enrollment: it is pending for the first
 	// enrollPendingPolls of them, as a workflow that has not run yet would be.
 	polls int
@@ -269,10 +271,42 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 7 && parts[2] == "enrollments" && parts[4] == "lessons":
 		for _, e := range f.enrollments {
 			if e.id == parts[3] && e.student == caller.id {
-				e.done[parts[5]] = true
-				w.WriteHeader(204)
+				// Accepted: the workflow records the completion later, on a progress read.
+				if e.queued == nil {
+					e.queued = map[string]bool{}
+				}
+				e.queued[parts[5]] = true
+				w.Header().Set("Location", "/api/v1/enrollments/"+e.id+"/progress")
+				writeJSON(w, 202, map[string]string{"enrollment_id": e.id, "lesson_key": parts[5]})
 				return
 			}
+		}
+		apiErr(w, 404, "not_found")
+	case len(parts) == 5 && parts[2] == "enrollments" && parts[4] == "progress" && r.Method == http.MethodGet:
+		for _, e := range f.enrollments {
+			if e.id != parts[3] || e.student != caller.id {
+				continue
+			}
+			e.progressReads++
+			if e.progressReads > 1 { // the first read still sees the completions as not yet recorded
+				for k := range e.queued {
+					e.done[k] = true
+				}
+			}
+			var items []map[string]string
+			if c := f.byID[e.course]; c != nil {
+				for _, m := range c.modules {
+					for _, k := range m {
+						it := map[string]string{"lesson_key": k}
+						if e.done[k] {
+							it["completed_at"] = "2026-01-01T00:00:00Z"
+						}
+						items = append(items, it)
+					}
+				}
+			}
+			writeJSON(w, 200, map[string]any{"items": items})
+			return
 		}
 		apiErr(w, 404, "not_found")
 	default:
