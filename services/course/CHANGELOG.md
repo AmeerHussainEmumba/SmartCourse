@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Breaking (deployment), ADR-0039 phase O2:** `course-worker` runs no Temporal worker and publishes no events any more: the course flows (enroll, withdraw, complete lesson, archive, issue certificate) run in `orchestrator-worker`, whose activities call new internal routes in `internalapi/internal_api.go` (`/internal/v1/course/{enroll,withdraw,complete-lesson,archive,issue-certificate}`, types in `libs/contracts/courseflow`, `internalapi.Services`). The `activities` package and its registration are deleted, with its Kafka producer, the `temporal` component and its critical flag, `runtime.WithWorkflows` and the Schema Registry requirement (`config.Requirements{KafkaBrokers}`); `course-worker` keeps the consumers and jobs and starts workflows through a lazily dialled Temporal client (readiness `temporal` = client `CheckHealth`). The activity integration tests moved to `internalapi/flows_integration_test.go` (over HTTP, through the real token middleware and client). depguard now keeps `course`, `enrollment` and `progress` from importing `internalapi`.
+
 - The publish flow's steps are served on `course-api`'s internal listener (`internalapi/internal_api.go`, ADR-0039); the publish activities, their tests (moved to the internal API) and the MinIO settings leave `course-worker`; the workflow packages moved to `libs/contracts`.
 
 - Every binary that connects to Temporal (`course-api`, `course-worker`) now requires `TEMPORAL_PAYLOAD_KEY` (the payload codec, ADR-0038): what Temporal stores about a flow is encrypted. See `libs/temporal` and `env.example`.
