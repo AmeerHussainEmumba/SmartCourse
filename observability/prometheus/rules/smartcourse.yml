@@ -104,6 +104,20 @@ groups:
         annotations:
           summary: "Workflow failures in the last 15m ({{ $labels.service }}); rejected requests are not counted"
 
+      # A user the API saved as pending is activated by a workflow a moment later;
+      # identity-worker's sweeper starts it again when the API could not. A user
+      # still pending past the grace period on every tick for 10m means activation
+      # is not starting or not finishing (Temporal or identity-worker down, or a
+      # workflow failing): those users cannot log in. PLACEHOLDER 10m: no budget
+      # has been agreed.
+      - alert: IdentityPendingUsersStale
+        expr: max by (service) (identity_pending_users_stale) > 0
+        for: 10m
+        labels: {severity: warn}
+        annotations:
+          summary: "Users stuck pending after the activation grace period ({{ $labels.service }})"
+          description: "They cannot log in. Check identity-worker and Temporal; see the registration runbook entry in ADR-0038."
+
   - name: smartcourse-http-and-db
     rules:
       # PLACEHOLDER 5%: no error budget has been agreed.

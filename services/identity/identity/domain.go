@@ -23,6 +23,9 @@ const (
 type UserStatus string
 
 const (
+	// StatusPending is a user the API has saved and the registration workflow has
+	// not activated yet (ADR-0038). A pending user cannot log in.
+	StatusPending   UserStatus = "pending"
 	StatusActive    UserStatus = "active"
 	StatusSuspended UserStatus = "suspended"
 	StatusDeleted   UserStatus = "deleted"

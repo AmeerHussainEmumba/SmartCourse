@@ -96,6 +96,12 @@ func (i *Inline) Accept(ctx context.Context, workflowName, workflowID string, in
 	return err
 }
 
+// StartRetrying implements eventflow.RetryStarter the same way: the flow runs to
+// completion in process, and a repeat of the same id returns the stored result.
+func (i *Inline) StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error {
+	return i.Start(ctx, workflowName, workflowID, in)
+}
+
 // Record adds ev to the recorded events, for a step that runs several database
 // changes under one workflow and so produces more than the one event its Outcome
 // can carry. Events recorded by the step come before the one it returns.

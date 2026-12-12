@@ -22,14 +22,16 @@ type Activities struct {
 // New returns the activities over svc.
 func New(svc *identity.Service) *Activities { return &Activities{svc: svc} }
 
-// RegisterUser is the database step of identityflow.RegisterUserWorkflow. A taken
-// email ends the workflow without retry (eventflow.Fail).
-func (a *Activities) RegisterUser(ctx context.Context, in identityflow.RegisterInput) (eventflow.Outcome, error) {
-	u, ev, err := a.svc.DoRegister(ctx, eventflow.FlowOf(ctx), in)
+// ActivateUser is the database step of identityflow.ActivateUserWorkflow (and the
+// first step of BootstrapAdminWorkflow): it activates a pending user and returns
+// the event it described. An unknown user ends the workflow without retry
+// (eventflow.Fail).
+func (a *Activities) ActivateUser(ctx context.Context, in identityflow.ActivateInput) (eventflow.Outcome, error) {
+	ev, err := a.svc.DoActivateUser(ctx, eventflow.FlowOf(ctx), in.UserID)
 	if err != nil {
 		return eventflow.Outcome{}, eventflow.Fail(err)
 	}
-	return eventflow.NewOutcome(u, ev)
+	return eventflow.NewOutcome(map[string]string{"user_id": in.UserID.String()}, ev)
 }
 
 // ChangeRole is the database step of identityflow.ChangeRoleWorkflow. An unknown

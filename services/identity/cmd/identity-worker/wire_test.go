@@ -150,11 +150,11 @@ func TestRegisterFlows_IdentityWorkflowsActivitiesAndPublishOnOneWorker(t *testi
 	sort.Strings(rec.activities)
 	wantWF := []string{
 		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName, identityflow.ProfileWorkflowName,
-		identityflow.RegisterWorkflowName, identityflow.RoleChangeWorkflowName,
+		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName,
 	}
 	sort.Strings(wantWF)
 	wantAct := []string{
-		identityflow.ActivityChangeRole, eventflow.ActivityPublishEvent, identityflow.ActivityRegisterUser,
+		identityflow.ActivityChangeRole, eventflow.ActivityPublishEvent, identityflow.ActivityActivateUser,
 		identityflow.ActivitySetSessionVersion, identityflow.ActivityUpdateProfile,
 	}
 	sort.Strings(wantAct)
