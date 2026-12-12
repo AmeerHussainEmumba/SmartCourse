@@ -125,7 +125,7 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 	if err != nil {
 		return fmt.Errorf("internalapi: call %s: %w", path, err) // network, timeout: retryable
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, c.maxResp))
 	if err != nil {
 		return fmt.Errorf("internalapi: read answer of %s: %w", path, err)
