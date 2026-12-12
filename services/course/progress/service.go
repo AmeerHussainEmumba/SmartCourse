@@ -18,27 +18,51 @@ var errEnrollmentNotActive = apperrors.New(409, "enrollment_not_active", "This e
 
 type Service struct {
 	repo   *Repository
-	runner eventflow.Runner
+	runner eventflow.Dispatcher
 }
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
 // WithRunner sets how MarkComplete starts its workflow (eventflow.TemporalRunner
 // in the binaries). Returns s for chaining.
-func (s *Service) WithRunner(r eventflow.Runner) *Service {
+func (s *Service) WithRunner(r eventflow.Dispatcher) *Service {
 	s.runner = r
 	return s
 }
 
-// MarkComplete marks a lesson complete by running CompleteLessonWorkflow and
-// waiting for its database step. The answer is nil (also for a repeat) or the
-// rejection the transaction always returned; the events are published by the
-// workflow afterwards.
+// MarkComplete accepts a lesson completion (ADR-0038): it checks, from this
+// service's own schema, that the enrollment exists and is the caller's, that it can
+// still progress and that the lesson is part of the published version, and starts
+// CompleteLessonWorkflow WITHOUT waiting for it. The client polls the progress
+// resource (and the enrollment, which turns completed with the last lesson). A
+// repeat for a completed enrollment is accepted and starts nothing; a repeat for a
+// lesson already done starts a run whose step changes nothing (RFC §8.3). The
+// step repeats every check under the row lock, authoritative, and the events are
+// published by the workflow afterwards.
 func (s *Service) MarkComplete(ctx context.Context, studentID, enrollmentID, lessonKey uuid.UUID) error {
-	_, err := s.runner.Run(ctx, courseflow.CompleteLessonWorkflowName,
+	e, err := s.repo.getEnrollment(ctx, s.repo.DB(), enrollmentID)
+	if err != nil {
+		return apperrors.ErrNotFound
+	}
+	if e.StudentID != studentID {
+		return errNotYourEnrollment
+	}
+	if e.Status == "completed" {
+		return nil // re-confirming a lesson of a completed enrollment is a no-op
+	}
+	if e.Status != "active" || e.PublishedVersionID == nil {
+		return errEnrollmentNotActive
+	}
+	inVersion, err := s.repo.lessonInPublishedVersion(ctx, s.repo.DB(), *e.PublishedVersionID, lessonKey)
+	if err != nil {
+		return apperrors.ErrInternal.Wrap(err)
+	}
+	if !inVersion {
+		return errLessonNotFound
+	}
+	return s.runner.Accept(ctx, courseflow.CompleteLessonWorkflowName,
 		courseflow.CompleteLessonWorkflowID(enrollmentID, lessonKey, uuid.NewString()),
-		courseflow.CompleteLessonInput{StudentID: studentID, EnrollmentID: enrollmentID, LessonKey: lessonKey})
-	return err
+		courseflow.CompleteLessonInput{StudentID: studentID, EnrollmentID: enrollmentID, LessonKey: lessonKey}, nil)
 }
 
 // completed is what the completion step stores: the events its transaction

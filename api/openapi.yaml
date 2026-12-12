@@ -704,10 +704,20 @@ paths:
         '404': { description: Unknown id, or still pending and not yours, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { description: Temporal could not be asked and the enrollment has no row yet, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     delete:
-      summary: Withdraw (owner only)
+      summary: Withdraw (owner only). Answers 202; read GET /enrollments/{id} until the status is withdrawn (ADR-0038).
+      description: >-
+        The API checks that the enrollment exists and is yours (404, 403) and starts the withdrawal without waiting.
+        An enrollment that is already withdrawn or completed has nothing to withdraw: the call is accepted and nothing is started.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
-      responses: { '204': { description: No Content } }
+      responses:
+        '202':
+          description: Accepted. The seat is freed by the workflow; poll the enrollment (the Location header).
+          headers: { Location: { schema: { type: string }, description: "/api/v1/enrollments/{id}" } }
+          content: { application/json: { schema: { type: object, properties: { id: { type: string, format: uuid } } } } }
+        '403': { description: Not your enrollment, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: Unknown enrollment, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: The workflow could not be started (Temporal unreachable within 5 s); nothing changed, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /enrollments/{id}/progress:
     servers: [*srv-course]
@@ -726,8 +736,14 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
         - { name: lessonKey, in: path, required: true, schema: { type: string, format: uuid }, description: "lessons.lesson_key — NOT lessons.id (ADR-0011)" }
       responses:
-        '204': { description: No Content }
-        '404': { description: "Enrollment not found or not yours, or lessonKey is not a lesson of the published version (lesson_not_found). Previously 204 for an unknown key.", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '202':
+          description: Accepted. The workflow records the completion; read the progress (the Location header) for the lesson's completed_at, and the enrollment for completed. A completed enrollment re-confirming a lesson is accepted and starts nothing.
+          headers: { Location: { schema: { type: string }, description: "/api/v1/enrollments/{id}/progress" } }
+          content: { application/json: { schema: { type: object, properties: { enrollment_id: { type: string, format: uuid }, lesson_key: { type: string, format: uuid } } } } }
+        '403': { description: Not your enrollment (not_your_enrollment), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: "Enrollment not found, or lessonKey is not a lesson of the published version (lesson_not_found).", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "enrollment_not_active (the enrollment is withdrawn)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: The workflow could not be started (Temporal unreachable within 5 s); nothing changed, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /certificates:
     servers: [*srv-course]

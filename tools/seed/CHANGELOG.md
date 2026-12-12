@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Marking a lesson complete answers 202 (ADR-0038): the seed reads the progress of the enrollment until every completion it sent is recorded.
+
 - Enrolling answers 202 (ADR-0038): the seed polls `GET /enrollments/{id}` until the enrollment is no longer pending (60 s limit) before it marks lessons complete, and treats `rejected` with `course_full` like the old 409.
 
 - Behaviour change (breaking for anyone running it by hand): the seed is now a plain HTTP client of identity-api, course-api and analytics-api (health). It no longer imports any service module or `libs/*`, no longer talks to Postgres, Redis, MinIO or Temporal, and `go.mod` has no requirements. It registers users, promotes instructors through `PATCH /admin/users/{id}/role`, creates courses, modules and lessons, publishes through the real endpoint and waits for `ready`, enrolls and marks progress over HTTP. Configuration is `IDENTITY_URL`, `COURSE_URL`, `ANALYTICS_URL`, `SEED_ADMIN_EMAIL`, `SEED_ADMIN_PASSWORD`, `SEED_ALLOW`, `SEED_SKIP_PUBLISH`, `SEED_READY_WAIT_S`, `SEED_PUBLISH_TIMEOUT_S`; `POSTGRES_DSN`, `REDIS_ADDR`, `MINIO_ENDPOINT`, `TEMPORAL_HOST_PORT` are no longer read.

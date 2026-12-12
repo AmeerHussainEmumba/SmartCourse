@@ -3,6 +3,7 @@ package progress
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -40,7 +41,10 @@ func (h *Handler) markComplete(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	// Accepted (ADR-0038): the workflow records the completion in the background;
+	// the client reads the progress resource (Location) for it.
+	c.Header("Location", strings.TrimSuffix(c.Request.URL.Path, "/lessons/"+lessonKey.String()+"/complete")+"/progress")
+	c.JSON(http.StatusAccepted, gin.H{"enrollment_id": enrollmentID.String(), "lesson_key": lessonKey.String()})
 }
 
 func (h *Handler) getProgress(c *gin.Context) {
