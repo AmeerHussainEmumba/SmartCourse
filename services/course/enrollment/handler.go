@@ -68,7 +68,10 @@ func (h *Handler) withdraw(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	// Accepted (ADR-0038): the workflow frees the seat in the background; the
+	// client reads the enrollment (Location) until its status is withdrawn.
+	c.Header("Location", c.Request.URL.Path)
+	c.JSON(http.StatusAccepted, gin.H{"id": enrollmentID.String()})
 }
 
 func (h *Handler) getByID(c *gin.Context) {

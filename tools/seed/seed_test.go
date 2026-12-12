@@ -348,3 +348,26 @@ func TestRun_WaitsForEveryEnrollmentToSettle(t *testing.T) {
 		}
 	}
 }
+
+// Marking a lesson complete answers 202: the seed must read the progress until
+// every completion it sent is recorded, not assume the 202 recorded it.
+func TestRun_WaitsForEveryLessonCompletionToBeRecorded(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	sent := 0
+	for _, e := range h.f.enrollments {
+		sent += len(e.queued)
+		for k := range e.queued {
+			if !e.done[k] {
+				t.Errorf("enrollment %s: completion of %s was sent but the seed finished before it was recorded", e.id, k)
+			}
+		}
+	}
+	if sent == 0 {
+		t.Fatal("no lesson completions were sent")
+	}
+}

@@ -199,14 +199,30 @@ func (s *Service) DoEnroll(ctx context.Context, f eventflow.Flow, enrollmentID, 
 	return out.Enrollment, out.Event, nil
 }
 
-// Withdraw withdraws studentID's enrollment by running WithdrawWorkflow and
-// waiting for its database step; the answer is nil (also for an enrollment that
-// is already withdrawn) or the rejection the transaction always returned. The
-// event is published by the workflow afterwards.
+// Withdraw accepts a withdrawal (ADR-0038): it checks, from this service's own
+// schema, that the enrollment exists and is the caller's, and starts
+// WithdrawWorkflow WITHOUT waiting for it. The client polls the enrollment until
+// it reads withdrawn. An enrollment that is already withdrawn or completed has
+// nothing to withdraw: nil, and nothing is started (withdrawing is idempotent, as
+// the database step always was). The step re-checks ownership and the status
+// under the course row lock, authoritative. The event is published by the
+// workflow afterwards.
 func (s *Service) Withdraw(ctx context.Context, studentID, enrollmentID uuid.UUID) error {
-	_, err := s.runner.Run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(enrollmentID, uuid.NewString()),
-		courseflow.WithdrawInput{StudentID: studentID, EnrollmentID: enrollmentID})
-	return err
+	e, err := s.repo.GetByID(ctx, enrollmentID)
+	if errors.Is(err, ErrNotFound) {
+		return apperrors.ErrNotFound
+	}
+	if err != nil {
+		return apperrors.ErrInternal.Wrap(err)
+	}
+	if e.StudentID != studentID {
+		return errNotYourEnrollment
+	}
+	if e.Status != StatusActive {
+		return nil
+	}
+	return s.runner.Accept(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(enrollmentID, uuid.NewString()),
+		courseflow.WithdrawInput{StudentID: studentID, EnrollmentID: enrollmentID}, nil)
 }
 
 // DoWithdraw is the database step of WithdrawWorkflow. It locks the course row
