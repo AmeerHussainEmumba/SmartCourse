@@ -1,0 +1,120 @@
+package server_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
+)
+
+var key = []byte("0123456789abcdef0123456789abcdef")
+
+type in struct {
+	Name string `json:"name" binding:"required"`
+}
+type out struct {
+	Key, Workflow, Actor string
+}
+
+func router(t *testing.T, fn func(context.Context, eventflow.Flow, in) (out, error)) (*gin.Engine, *internalapi.Signer) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
+	v, err := internalapi.NewVerifier("course", ring)
+	require.NoError(t, err)
+	s, err := internalapi.NewSigner("orchestrator", ring, 0)
+	require.NoError(t, err)
+	r := gin.New()
+	g := r.Group("/internal/v1", server.RequireToken(v))
+	g.POST("/step", server.Handle(fn))
+	return r, s
+}
+
+func do(r *gin.Engine, token string, headers map[string]string, body any) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/step", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3"}
+
+func ok(_ context.Context, f eventflow.Flow, i in) (out, error) {
+	return out{Key: f.Key, Workflow: f.WorkflowID}, nil
+}
+
+func TestRequireToken_NoTokenAndBadTokenAre401_AndTheStepDoesNotRun(t *testing.T) {
+	ran := false
+	r, s := router(t, func(context.Context, eventflow.Flow, in) (out, error) { ran = true; return out{}, nil })
+	require.Equal(t, 401, do(r, "", ids, in{Name: "x"}).Code)
+	require.Equal(t, 401, do(r, "not-a-token", ids, in{Name: "x"}).Code)
+	require.Equal(t, 401, do(r, s.Token("identity"), ids, in{Name: "x"}).Code, "a token for another service")
+	require.False(t, ran)
+}
+
+func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
+	var gotActor uuid.UUID
+	r, s := router(t, func(ctx context.Context, f eventflow.Flow, i in) (out, error) {
+		gotActor, _ = eventflow.ActorFrom(ctx)
+		return out{Key: f.Key, Workflow: f.WorkflowID, Actor: gotActor.String()}, nil
+	})
+	actor := uuid.New()
+	h := map[string]string{internalapi.HeaderActor: actor.String()}
+	for k, v := range ids {
+		h[k] = v
+	}
+
+	w := do(r, s.Token("course"), h, in{Name: "x"})
+
+	require.Equal(t, 200, w.Code, w.Body.String())
+	var o out
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &o))
+	require.Equal(t, "wf/run/3", o.Key, "eventflow.Run keys its stored result on the activity's identity")
+	require.Equal(t, "wf", o.Workflow)
+	require.Equal(t, actor, gotActor)
+}
+
+func TestHandle_MissingIdentityHeadersAndBadBodyAre400(t *testing.T) {
+	r, s := router(t, ok)
+	require.Equal(t, 400, do(r, s.Token("course"), nil, in{Name: "x"}).Code)
+	require.Equal(t, 400, do(r, s.Token("course"), ids, map[string]string{}).Code)
+}
+
+func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
+	cases := map[string]struct {
+		err    error
+		status int
+		code   string
+	}{
+		"rejection keeps status and code": {apperrors.New(409, "course_full", "full"), 409, "course_full"},
+		"step failure is 422":             {&server.StepFailed{Reason: "validation_failed: x", FailureType: "PublishFailure"}, 422, internalapi.CodeStepFailed},
+		"anything else is 500":            {errors.New("pq: password authentication failed for user svc_course"), 500, "internal"},
+	}
+	for name, c := range cases {
+		r, s := router(t, func(context.Context, eventflow.Flow, in) (out, error) { return out{}, c.err })
+		w := do(r, s.Token("course"), ids, in{Name: "x"})
+		require.Equal(t, c.status, w.Code, name)
+		require.Contains(t, w.Body.String(), c.code, name)
+		require.NotContains(t, w.Body.String(), "password", name+": the text of an unexpected error must not leak")
+	}
+}
