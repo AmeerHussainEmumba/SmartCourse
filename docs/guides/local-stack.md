@@ -8,7 +8,7 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 
 | Profile / target | Contains |
 |---|---|
-| `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, temporal, swagger-ui, and nine binaries: identity-api, identity-worker, course-api, course-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
+| `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, temporal, swagger-ui, and ten binaries: identity-api, identity-worker, course-api, course-worker, orchestrator-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
 | `workflow` / `make dev-workflow` | `core` + temporal-ui (Temporal itself is in `core`) |
 | `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger, kafka-ui, pgadmin, redis-commander, mongo-express (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running; Kafka UI is a read-only browser for topics, events and consumer lag on port 8094; pgAdmin, Redis Commander and Mongo Express are local browsers for Postgres, Redis and MongoDB on 8095 to 8097; nothing depends on any of them) |
 | `full` / `make dev-full` | everything |

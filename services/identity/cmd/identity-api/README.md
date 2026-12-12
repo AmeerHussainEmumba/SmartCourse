@@ -9,7 +9,7 @@ docker compose --profile core up -d   # or containerized
 
 ## What's here
 
-`main.go` is one line: `runtime.Main("identity-api", wire, runtime.WithOutbox())`. `wire.go` builds the Gin router (`newRouter`: identity's routes from `services/identity/identity`, the public health routes, tracing and request metrics) and registers the HTTP server as a critical component.
+`main.go` is one line: `runtime.Main("identity-api", wire, options()...)` (`options` sets `runtime.WithDependencies(infra.Connect)` and the config loader). `wire.go` builds the Gin router (`newRouter`: identity's routes from `services/identity/identity`, the public health routes, tracing and request metrics) and registers the HTTP server as a critical component.
 
 - **`/metrics` is not on the public port.** It is served by the internal listener (`METRICS_HTTP_ADDR`, default `:9100`) together with `/health/live` and `/health/ready`. `TestIdentityAPI_MetricsOnlyOnTheInternalListener` pins it.
 - **The token-version re-seeder is not here.** It runs in `identity-worker` (`TestIdentityAPI_DoesNotRunTheTokenVersionReseeder`).
