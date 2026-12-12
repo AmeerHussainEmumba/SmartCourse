@@ -1681,7 +1681,7 @@ The owner decided the first two on 2026-12-11 and asked for the codec as the ans
 
 ### Implementation order
 
-1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change.
+1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change. *PR 1 done: enroll (`POST /enrollments` answers 202, `GET /enrollments/{id}` reads the row or Temporal, OpenAPI, seed, E2E). Withdraw and complete lesson follow in PR 2.*
 2. Pending-user signup, the sweeper, bootstrap admin, and the migration.
 3. The codec, enabled everywhere in one change with the key configured in compose and CI.
 

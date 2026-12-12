@@ -391,11 +391,26 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			}
 		}
 		enrollKey := map[string]string{"Idempotency-Key": "e14-enroll-" + uuid.NewString()}
+		var enrollmentID string
 		for i, wantReplay := range []bool{false, true} {
 			r, err := harness.DoFull("POST", C+"/enrollments", outsider.Token, map[string]string{"course_id": course.ID.String()}, enrollKey)
-			if err != nil || r.Status != 201 || (r.Header.Get("Idempotent-Replayed") == "true") != wantReplay {
-				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 201 (replayed: %v)", i+1, r, err, wantReplay)
+			if err != nil || r.Status != 202 || (r.Header.Get("Idempotent-Replayed") == "true") != wantReplay {
+				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 202 (replayed: %v)", i+1, r, err, wantReplay)
+				continue
 			}
+			var body struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(r.Body, &body)
+			if i == 0 {
+				enrollmentID = body.ID
+			} else if body.ID != enrollmentID {
+				t.Errorf("the replayed 202 names enrollment %s, the first named %s", body.ID, enrollmentID)
+			}
+		}
+		// Accepted is not enrolled: wait for the workflow before counting rows.
+		if id, err := uuid.Parse(enrollmentID); err == nil {
+			s.WaitEnrollment(t, outsider, id, "active")
 		}
 		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, outsider.ID); n != 1 {
 			t.Errorf("%d enrollment rows for the student after a replayed enroll, want 1", n)
