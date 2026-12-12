@@ -271,7 +271,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	// commit at once and leave identity.user_registered events pending.
 	outageUsers := []*harness.User{s.NewStudentNamed(t, "OutageOne"), s.NewStudentNamed(t, "OutageTwo")}
 	for i := range students {
-		s.Enroll(t, students[i], courses[i]) // 201 or the test fails
+		s.Enroll(t, students[i], courses[i]) // accepted and active, or the test fails
 		for _, read := range []struct{ url, token string }{
 			{s.CourseURL + "/api/v1/courses", ""},
 			{s.CourseURL + "/api/v1/enrollments", students[i].Token},

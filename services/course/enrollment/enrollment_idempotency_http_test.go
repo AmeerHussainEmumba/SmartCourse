@@ -67,11 +67,17 @@ func TestPostEnroll_SameKeyTwice_ReplaysFirstResponse(t *testing.T) {
 
 	first := postEnroll(r, token, "enroll-1", courseID.String())
 	second := postEnroll(r, token, "enroll-1", courseID.String())
-	if first.Code != http.StatusCreated {
+	if first.Code != http.StatusAccepted {
 		t.Fatalf("first: %d %s", first.Code, first.Body.String())
 	}
-	if second.Code != http.StatusCreated || second.Header().Get(idempotency.ReplayedHeader) != "true" {
-		t.Fatalf("retry: %d replayed=%q body=%s; want the stored 201", second.Code, second.Header().Get(idempotency.ReplayedHeader), second.Body.String())
+	if second.Code != http.StatusAccepted || second.Header().Get(idempotency.ReplayedHeader) != "true" {
+		t.Fatalf("retry: %d replayed=%q body=%s; want the stored 202", second.Code, second.Header().Get(idempotency.ReplayedHeader), second.Body.String())
+	}
+	if second.Body.String() != first.Body.String() {
+		t.Fatalf("the retry's body %s differs from the first %s: a retried key must return the same enrollment id", second.Body.String(), first.Body.String())
+	}
+	if first.Header().Get("Location") == "" || second.Header().Get("Location") != first.Header().Get("Location") {
+		t.Fatalf("Location: first %q, retry %q, want the same status URL", first.Header().Get("Location"), second.Header().Get("Location"))
 	}
 	if n := enrollmentRows(t, env, studentID); n != 1 {
 		t.Fatalf("%d enrollment rows, want 1", n)
@@ -104,7 +110,7 @@ func TestPostEnroll_TenConcurrentSameKey_OneRow(t *testing.T) {
 	created := 0
 	for _, c := range codes {
 		switch c {
-		case http.StatusCreated:
+		case http.StatusAccepted:
 			created++
 		case http.StatusConflict:
 		default:
@@ -166,8 +172,8 @@ func TestPostEnroll_TenConcurrentSameKeySameBody_OneExecutionOneStoredResponse(t
 	}
 	owner := -1
 	for i, rec := range final {
-		if rec == nil || rec.Code != http.StatusCreated {
-			t.Fatalf("worker %d ended with %v, want the stored 201", i, rec)
+		if rec == nil || rec.Code != http.StatusAccepted {
+			t.Fatalf("worker %d ended with %v, want the stored 202", i, rec)
 		}
 		if rec.Header().Get(idempotency.ReplayedHeader) != "true" {
 			if owner >= 0 {
@@ -202,7 +208,7 @@ func TestPostEnroll_SameKeyDifferentBody_Refused(t *testing.T) {
 	studentID := seedStudent(t, env)
 	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 
-	if rec := postEnroll(r, token, "enroll-reuse", courseA.String()); rec.Code != http.StatusCreated {
+	if rec := postEnroll(r, token, "enroll-reuse", courseA.String()); rec.Code != http.StatusAccepted {
 		t.Fatalf("first: %d %s", rec.Code, rec.Body.String())
 	}
 	rec := postEnroll(r, token, "enroll-reuse", courseB.String())

@@ -257,14 +257,33 @@ check_B_2_3() {
   fi
 }
 
+# wait_enrollment <id> <token>: polls GET /enrollments/<id> until it is no longer
+# pending (enrolling answers 202; the workflow takes the seat in the background).
+# Sets ENROLL_STATUS and returns 0 when it settled within 60 s.
+wait_enrollment() {
+  local deadline=$((SECONDS + 60))
+  ENROLL_STATUS=""
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    req GET "$COURSE_URL/api/v1/enrollments/$1" "$2" ''
+    if [ "$HTTP_CODE" = 200 ]; then
+      ENROLL_STATUS=$(jqr .status)
+      [ "$ENROLL_STATUS" != pending ] && return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 enroll_student() {
   [ -n "$ENROLL_ID" ] && return 0
   publish_course || return 1
   [ "$PUBLISH_FINAL_STATE" = ready ] || { FIX_ERR="course not ready (state '$PUBLISH_FINAL_STATE')"; return 1; }
   ensure_student || return 1
   req POST "$COURSE_URL/api/v1/enrollments" "$STUDENT_TOKEN" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
-  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="enroll: want 201, got $HTTP_CODE $HTTP_BODY"; return 1; }
+  [ "$HTTP_CODE" = 202 ] || { FIX_ERR="enroll: want 202, got $HTTP_CODE $HTTP_BODY"; return 1; }
   ENROLL_ID=$(jqr .id)
+  wait_enrollment "$ENROLL_ID" "$STUDENT_TOKEN" && [ "$ENROLL_STATUS" = active ] \
+    || { FIX_ERR="enrollment $ENROLL_ID did not become active (status '$ENROLL_STATUS')"; ENROLL_ID=""; return 1; }
 }
 
 check_B_1_4() {
@@ -273,7 +292,7 @@ check_B_1_4() {
   [ "$HTTP_CODE" = 409 ] || { fail "duplicate enrollment: want 409, got $HTTP_CODE $HTTP_BODY"; return; }
   req POST "$COURSE_URL/api/v1/enrollments" "$STUDENT_TOKEN" '{"course_id":"00000000-0000-4000-8000-000000000000"}'
   case "$HTTP_CODE" in
-    404|409|422) pass "first enroll 201, duplicate 409, unknown course $HTTP_CODE" ;;
+    404|409|422) pass "first enroll 202 then active, duplicate 409, unknown course $HTTP_CODE" ;;
     *) fail "unknown course: want a 4xx refusal (404), got $HTTP_CODE $HTTP_BODY" ;;
   esac
 }
@@ -282,7 +301,7 @@ check_B_3_1() {
   enroll_student || { fixture_fail; return; }
   req GET "$COURSE_URL/api/v1/enrollments/$ENROLL_ID/progress" "$STUDENT_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] || { fail "GET progress: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
-  pass "enrollment 201 and progress initialised (200)"
+  pass "enrollment accepted (202), active, and progress initialised (200)"
 }
 
 check_B_5a() {
@@ -501,7 +520,7 @@ probe_enrollment() {
   register_user "$PROBE_EMAIL" && login_user "$PROBE_EMAIL" "$USER_PASSWORD" || { PROBE_ERR=$FIX_ERR; return 1; }
   tok=$LOGIN_TOKEN
   req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
-  [ "$HTTP_CODE" = 201 ] || { PROBE_ERR="probe enrollment: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  [ "$HTTP_CODE" = 202 ] || { PROBE_ERR="probe enrollment: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
   PROBE_COURSE=$COURSE_ID
   local deadline=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -660,10 +679,12 @@ check_P1_3() {
   req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1"
   local c1=$HTTP_CODE b1=$HTTP_BODY
   req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1"
-  [ "$c1" = 201 ] || { fail "first enroll: HTTP $c1 $b1"; return; }
-  [ "$HTTP_CODE" = 201 ] && [ "$(jq -S . <<<"$HTTP_BODY")" = "$(jq -S . <<<"$b1")" ] \
-    || { fail "retry with the same key: HTTP $HTTP_CODE, expected the stored 201 and body"; return; }
+  [ "$c1" = 202 ] || { fail "first enroll: HTTP $c1 $b1"; return; }
+  [ "$HTTP_CODE" = 202 ] && [ "$(jq -S . <<<"$HTTP_BODY")" = "$(jq -S . <<<"$b1")" ] \
+    || { fail "retry with the same key: HTTP $HTTP_CODE, expected the stored 202 and body (the same enrollment id)"; return; }
   case "$HTTP_HDRS" in *"idempotent-replayed: true"*) ;; *) fail "retry not marked Idempotent-Replayed"; return ;; esac
+  wait_enrollment "$(jq -r .id <<<"$b1")" "$tok" && [ "$ENROLL_STATUS" = active ] \
+    || { fail "the accepted enrollment did not become active (status '$ENROLL_STATUS')"; return; }
   req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1-other"
   [ "$HTTP_CODE" = 409 ] || { fail "a new key for the same course should be a genuine duplicate (409), got $HTTP_CODE"; return; }
   # Ten concurrent requests, one key, a second fresh student: exactly one enrollment.
@@ -675,11 +696,18 @@ check_P1_3() {
       -H "Idempotency-Key: $key-race" --data-binary "$body" "$COURSE_URL/api/v1/enrollments" >"$TMPDIR_V/race.$i" 2>/dev/null &
   done
   wait
-  n=$(cat "$TMPDIR_V"/race.* | grep -c '^201$' || true)
-  [ "$n" -ge 1 ] || { fail "no concurrent request got the 201"; return; }
-  if cat "$TMPDIR_V"/race.* | grep -qvE '^(201|409)$'; then fail "unexpected status among concurrent requests: $(sort "$TMPDIR_V"/race.* | uniq -c | tr '\n' ' ')"; return; fi
-  req GET "$COURSE_URL/api/v1/enrollments" "$tok" ''
-  n=$(jq --arg c "$COURSE_ID" '[(.items // .data // .)[] | select(.course_id == $c)] | length' <<<"$HTTP_BODY" 2>/dev/null || echo "?")
+  n=$(cat "$TMPDIR_V"/race.* | grep -c '^202$' || true)
+  [ "$n" -ge 1 ] || { fail "no concurrent request was accepted (202)"; return; }
+  if cat "$TMPDIR_V"/race.* | grep -qvE '^(202|409)$'; then fail "unexpected status among concurrent requests: $(sort "$TMPDIR_V"/race.* | uniq -c | tr '\n' ' ')"; return; fi
+  # The accepted request is an enrollment in progress: wait until it shows up.
+  local deadline=$((SECONDS + 60))
+  while :; do
+    req GET "$COURSE_URL/api/v1/enrollments" "$tok" ''
+    n=$(jq --arg c "$COURSE_ID" '[(.items // .data // .)[] | select(.course_id == $c)] | length' <<<"$HTTP_BODY" 2>/dev/null || echo "?")
+    [ "$n" != 0 ] && break
+    [ "$SECONDS" -ge "$deadline" ] && break
+    sleep 1
+  done
   [ "$n" = 1 ] && pass "replay returns the stored response; 10 concurrent requests with one key left $n enrollment" \
     || fail "10 concurrent requests with one key left $n enrollments, want 1"
 }

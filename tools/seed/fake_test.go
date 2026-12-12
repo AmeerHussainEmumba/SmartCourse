@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
@@ -35,7 +36,14 @@ type moduleRef struct {
 type fakeEnrollment struct {
 	id, student, course string
 	done                map[string]bool
+	// polls counts the status reads of the enrollment: it is pending for the first
+	// enrollPendingPolls of them, as a workflow that has not run yet would be.
+	polls int
 }
+
+// enrollPendingPolls is how many status reads answer pending before the
+// enrollment settles (active, or rejected when the course was full).
+const enrollPendingPolls = 2
 
 // fake is an in-memory stand-in for identity-api, course-api and analytics-api.
 type fake struct {
@@ -47,6 +55,7 @@ type fake struct {
 	courses     map[string]*fakeCourse // by slug
 	byID        map[string]*fakeCourse
 	enrollments []*fakeEnrollment
+	rejected    map[string]string // enrollment id -> the code of its rejection (course_full)
 	moduleOf    map[string]moduleRef
 	seq         int
 
@@ -59,6 +68,8 @@ type fake struct {
 
 	identity, course, analytics *httptest.Server
 }
+
+func init() { enrollPoll = time.Millisecond }
 
 func newFake(t *testing.T) *fake {
 	f := &fake{t: t, users: map[string]*fakeUser{}, tokens: map[string]*fakeUser{}, courses: map[string]*fakeCourse{},
@@ -245,6 +256,8 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"course": map[string]string{"id": c.id}, "modules": mods})
 	case p == "/api/v1/enrollments" && r.Method == http.MethodPost:
 		f.enroll(w, r, caller)
+	case len(parts) == 4 && parts[2] == "enrollments" && r.Method == http.MethodGet:
+		f.enrollmentStatus(w, parts[3], caller)
 	case p == "/api/v1/enrollments" && r.Method == http.MethodGet:
 		var items []map[string]string
 		for _, e := range f.enrollments {
@@ -284,11 +297,39 @@ func (f *fake) enroll(w http.ResponseWriter, r *http.Request, caller *fakeUser) 
 			}
 		}
 	}
+	id := f.id("e")
 	if c.limit > 0 && n >= c.limit {
-		apiErr(w, 409, "course_full")
+		// The API cannot see the seat limit: the workflow refuses later, and the
+		// status read reports it.
+		if f.rejected == nil {
+			f.rejected = map[string]string{}
+		}
+		f.rejected[id] = "course_full"
+		f.enrollments = append(f.enrollments, &fakeEnrollment{id: id, student: caller.id, course: "rejected:" + cid, done: map[string]bool{}})
+	} else {
+		f.enrollments = append(f.enrollments, &fakeEnrollment{id: id, student: caller.id, course: cid, done: map[string]bool{}})
+	}
+	w.Header().Set("Location", "/api/v1/enrollments/"+id)
+	writeJSON(w, 202, map[string]string{"id": id, "status": "pending"})
+}
+
+// enrollmentStatus answers GET /enrollments/{id}: pending for the first reads, then
+// active (or rejected with the code of the refusal).
+func (f *fake) enrollmentStatus(w http.ResponseWriter, id string, caller *fakeUser) {
+	for _, e := range f.enrollments {
+		if e.id != id || e.student != caller.id {
+			continue
+		}
+		e.polls++
+		switch {
+		case e.polls <= enrollPendingPolls:
+			writeJSON(w, 200, map[string]string{"id": id, "status": "pending"})
+		case f.rejected[id] != "":
+			writeJSON(w, 200, map[string]string{"id": id, "status": "rejected", "code": f.rejected[id]})
+		default:
+			writeJSON(w, 200, map[string]string{"id": id, "status": "active", "course_id": e.course})
+		}
 		return
 	}
-	e := &fakeEnrollment{id: f.id("e"), student: caller.id, course: cid, done: map[string]bool{}}
-	f.enrollments = append(f.enrollments, e)
-	writeJSON(w, 201, map[string]string{"id": e.id})
+	apiErr(w, 404, "not_found")
 }

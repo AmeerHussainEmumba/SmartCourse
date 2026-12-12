@@ -102,13 +102,17 @@
       "services": ["identity", "course", "analytics"],
       "note": "mirrors converge under concurrent enroll and withdraw"
     },
-    "TestE2E_F7_DeadWorkerIs503NotAHangAndTheRetryGetsTheOriginalAnswer": {
+    "TestE2E_F7_DeadWorkerNeverHangsARequest": {
       "services": ["identity", "course"],
-      "note": "a dead worker answers 503 within the result bound, and the same key then returns the original enrollment"
+      "note": "with no worker, enroll is accepted (202) and completes later; archive answers 503 within the result bound and still runs"
     },
     "TestE2E_F8_RejectedRequestIsNotAWorkflowFailure": {
       "services": ["identity", "course"],
       "note": "a rejected request counts as workflow_rejected_total, not workflow_failed_total"
+    },
+    "TestE2E_F11_EnrollmentStatusLifecycle": {
+      "services": ["identity", "course"],
+      "note": "the 202 names an enrollment: pending while queued (404 for another student), active, or rejected with course_full"
     },
     "TestE2E_F9_FailedPublishLeavesNothingBehind": {
       "services": ["identity", "course"],

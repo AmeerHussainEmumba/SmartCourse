@@ -299,15 +299,102 @@ func (s *Stack) PublishedCourse(t testing.TB, inst *User, lessons int) *Course {
 
 // ---- enrollment and progress ----
 
-// Enroll enrolls student in c (201) and returns the enrollment id.
-func (s *Stack) Enroll(t testing.TB, student *User, c *Course) uuid.UUID {
+// EnrollAccepted posts the enrollment request and returns the id of the 202,
+// without waiting for the workflow: the enrollment is pending until it runs.
+func (s *Stack) EnrollAccepted(t testing.TB, student *User, c *Course) uuid.UUID {
 	t.Helper()
-	raw := call(t, http.StatusCreated, "POST", s.CourseURL+"/api/v1/enrollments", student.Token, map[string]string{"course_id": c.ID.String()})
+	raw := call(t, http.StatusAccepted, "POST", s.CourseURL+"/api/v1/enrollments", student.Token, map[string]string{"course_id": c.ID.String()})
 	var r struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Status string `json:"status"`
 	}
 	decode(t, raw, &r)
+	if r.Status != "pending" {
+		t.Fatalf("enroll answered %s, want status pending", raw)
+	}
 	return mustUUID(t, r.ID)
+}
+
+// EnrollmentStatus is one read of GET /enrollments/{id}.
+type EnrollmentStatus struct {
+	HTTP    int
+	Status  string
+	Code    string
+	Message string
+}
+
+// EnrollmentStatus reads the enrollment as student. A transport error is returned.
+func (s *Stack) EnrollmentStatus(student *User, id uuid.UUID) (EnrollmentStatus, error) {
+	code, raw, err := Do("GET", s.CourseURL+"/api/v1/enrollments/"+id.String(), student.Token, nil)
+	if err != nil {
+		return EnrollmentStatus{}, err
+	}
+	st := EnrollmentStatus{HTTP: code}
+	var r struct {
+		Status  string `json:"status"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if code == http.StatusOK {
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return st, err
+		}
+		st.Status, st.Code, st.Message = r.Status, r.Code, r.Message
+	}
+	return st, nil
+}
+
+// SettleEnrollment polls the enrollment until it is no longer pending and returns
+// its final status. It never fails the test, so goroutines can call it; the error
+// is a timeout or a transport error.
+func (s *Stack) SettleEnrollment(student *User, id uuid.UUID, timeout time.Duration) (EnrollmentStatus, error) {
+	var last EnrollmentStatus
+	err := WaitFor(timeout, func() error {
+		st, err := s.EnrollmentStatus(student, id)
+		if err != nil {
+			return err
+		}
+		last = st
+		if st.HTTP != http.StatusOK || st.Status == "pending" {
+			return Errf("HTTP %d status %q", st.HTTP, st.Status)
+		}
+		return nil
+	})
+	return last, err
+}
+
+// WaitEnrollment waits until the enrollment's status is want and returns it. It
+// fails at once when the enrollment settles as something else (a rejection or a
+// failure while waiting for active, say), and after two minutes otherwise.
+func (s *Stack) WaitEnrollment(t testing.TB, student *User, id uuid.UUID, want string) EnrollmentStatus {
+	t.Helper()
+	var last EnrollmentStatus
+	Eventually(t, 2*time.Minute, "enrollment "+id.String()+" to become "+want, func() error {
+		st, err := s.EnrollmentStatus(student, id)
+		if err != nil {
+			return err
+		}
+		last = st
+		switch {
+		case st.HTTP != http.StatusOK:
+			return Errf("GET enrollment: HTTP %d", st.HTTP)
+		case st.Status == want:
+			return nil
+		case st.Status == "rejected" || st.Status == "failed":
+			t.Fatalf("enrollment %s settled as %s (%s %s) while waiting for %s", id, st.Status, st.Code, st.Message, want)
+		}
+		return Errf("status %q, want %q", st.Status, want)
+	})
+	return last
+}
+
+// Enroll enrolls student in c: the request is accepted (202), and Enroll returns
+// the enrollment id once the enrollment is active.
+func (s *Stack) Enroll(t testing.TB, student *User, c *Course) uuid.UUID {
+	t.Helper()
+	id := s.EnrollAccepted(t, student, c)
+	s.WaitEnrollment(t, student, id, "active")
+	return id
 }
 
 // Withdraw withdraws an enrollment (DELETE /enrollments/{id}, 2xx).

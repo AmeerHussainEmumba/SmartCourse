@@ -666,26 +666,43 @@ paths:
     post:
       parameters:
       - { $ref: '#/components/parameters/IdempotencyKey' }
-      summary: Enroll in a course (RFC §8.1, ADR-0012). Students only.
-      description: Students only. An instructor or an admin is refused with 403 forbidden, and the instructor of the course is refused with 403 instructor_cannot_enroll; nothing is committed or published.
+      summary: Enroll in a course (RFC §8.1, ADR-0012, ADR-0038). Students only. Answers 202; read the outcome from GET /enrollments/{id}.
+      description: >-
+        Students only. An instructor or an admin is refused with 403 forbidden, and the instructor of the course is refused with 403 instructor_cannot_enroll; nothing is committed or published.
+        The API checks only what it can see on its own (the course exists, is published and not archived, you are not already enrolled) and answers those refusals at once (404, 409).
+        Otherwise it starts the enrollment and answers 202 with the enrollment's id and a Location header, without waiting: the seat limit and the prerequisites are decided by the workflow,
+        so a full course or an unmet prerequisite is not an error of this call but the status rejected (with its code) of the enrollment you read next.
+        A repeated Idempotency-Key replays the stored 202 with the same id (Idempotent-Replayed: true).
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
         content: { application/json: { schema: { type: object, required: [course_id], properties: { course_id: { type: string, format: uuid } } } } }
       responses:
-        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } } }
+        '202':
+          description: Accepted. The enrollment is pending; poll GET /enrollments/{id} (the Location header) for active, rejected or failed.
+          headers: { Location: { schema: { type: string }, description: "/api/v1/enrollments/{id}" } }
+          content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } }
         '403': { description: "forbidden (the caller is not a student) | instructor_cannot_enroll (the caller teaches this course)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '409': { description: "already_enrolled | course_full | course_not_published | prerequisite_not_met", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: "course_not_found", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "already_enrolled | course_not_published (seen at once). course_full and prerequisite_not_met are not answered here: they appear as the status rejected of the enrollment.", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: "temporarily_unavailable: the workflow could not be started (Temporal unreachable within 5 s); nothing was committed", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 
   /enrollments/{id}:
     servers: [*srv-course]
     get:
-      summary: Get an enrollment (owner only)
+      summary: Get an enrollment, or the outcome of an enrollment in progress (owner only, ADR-0038)
+      description: >-
+        When the enrollment exists, its row. Before that, the status of the enrollment workflow:
+        pending (still running), rejected (refused: code and message say why, for example course_full or prerequisite_not_met)
+        or failed (ended any other way). An id that is unknown, or that belongs to another student while it is still pending, is 404.
+        With Temporal unreachable and no row yet the answer is 503.
       security: [{ bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } } }
-        '403': { description: Not your enrollment, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { description: Not your enrollment (it exists and belongs to another student), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { description: Unknown id, or still pending and not yours, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: Temporal could not be asked and the enrollment has no row yet, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
     delete:
       summary: Withdraw (owner only)
       security: [{ bearerAuth: [] }]
@@ -1004,9 +1021,11 @@ components:
       properties:
         id: { type: string, format: uuid }
         course_id: { type: string, format: uuid }
-        status: { type: string, enum: [active, completed, withdrawn] }
+        status: { type: string, enum: [pending, active, completed, withdrawn, rejected, failed], description: "pending, rejected and failed describe an enrollment workflow that has no row (ADR-0038); the other three are the stored status" }
         enrolled_at: { type: string, format: date-time }
         withdrawn_at: { type: string, format: date-time, nullable: true }
+        code: { type: string, description: "for status rejected: the stable error code of the refusal (course_full, prerequisite_not_met, ...)" }
+        message: { type: string, description: "for status rejected: the refusal's message" }
 
     Certificate:
       type: object

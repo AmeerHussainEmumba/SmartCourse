@@ -39,7 +39,7 @@ func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *
 			sid := newStudentID()
 			for i := 0; i < 25; i++ {
 				ctx, cancel := context.WithTimeout(context.Background(), time.Duration(rng.Intn(4000))*time.Microsecond)
-				e, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID)
+				e, err := flowtest.Enroll(ctx, svc, sid, courseID)
 				cancel()
 				if err == nil && rng.Intn(2) == 0 {
 					wctx, wcancel := context.WithTimeout(context.Background(), time.Duration(rng.Intn(4000))*time.Microsecond)
@@ -70,7 +70,7 @@ func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *
 	var free int64
 	env.DB.Raw(`SELECT enrollment_limit - enrollment_count FROM courses WHERE id = ?`, courseID).Row().Scan(&free)
 	if free > 0 {
-		if _, err := svc.Enroll(context.Background(), uuid.NewString(), uuid.Must(uuid.NewV7()), courseID); err != nil {
+		if _, err := flowtest.Enroll(context.Background(), svc, uuid.Must(uuid.NewV7()), courseID); err != nil {
 			t.Fatalf("enrollment after the storm: %v", err)
 		}
 	}
