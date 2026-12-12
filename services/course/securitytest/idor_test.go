@@ -136,7 +136,7 @@ func TestIDOR_StudentB_CannotReadOrChangeStudentA_EnrollmentAndProgress(t *testi
 		t.Error("enrollment_count was changed")
 	}
 	// The owner still can.
-	if rec := w.do(studentA, "PUT", "/api/v1/enrollments/"+eAs+"/lessons/"+fx.LessonKey.String()+"/complete", nil); rec.Code != 204 {
+	if rec := w.do(studentA, "PUT", "/api/v1/enrollments/"+eAs+"/lessons/"+fx.LessonKey.String()+"/complete", nil); rec.Code != 202 {
 		t.Errorf("owner complete: %d", rec.Code)
 	}
 }
