@@ -106,5 +106,5 @@ func temporalReachable(tc temporalclient.Client) func(context.Context) error {
 // release workflow. It needs no object storage (the publish steps that read it run
 // behind course-api's internal API, ADR-0039).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
+	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 }

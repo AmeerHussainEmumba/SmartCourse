@@ -149,7 +149,12 @@ func TestBootstrapAdmin_ConcurrentRunsCreateExactlyOneAdmin(t *testing.T) {
 	}
 	var users int
 	h.env.DB.Raw(`SELECT count(*) FROM users`).Row().Scan(&users)
-	if events := len(flowsOf(h.svc).Events()); created != 1 || users != 1 || events != 2 {
-		t.Errorf("created=%d users=%d events=%d, want 1/1/2", created, users, events)
+	evs := flowsOf(h.svc).Events()
+	if created != 1 || users != 1 || len(evs) != 2 {
+		var seen []string
+		for _, e := range evs {
+			seen = append(seen, e.EventType+"/"+e.AggregateID.String())
+		}
+		t.Errorf("created=%d users=%d events=%d (%v), want 1/1/2", created, users, len(evs), seen)
 	}
 }
