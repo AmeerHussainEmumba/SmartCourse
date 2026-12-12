@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
@@ -33,14 +32,11 @@ func (f *fakeParker) ParkFailedEvent(_ context.Context, in mongostore.ParkInput)
 	return &mongostore.FailedEvent{}, nil
 }
 
-func sampleEvent() eventing.DecodedEvent {
-	return eventing.DecodedEvent{
-		EventID: uuid.New(), AggregateID: uuid.New(), AggregateType: "user", EventType: "identity.user_registered",
-		Payload: []byte(`{}`), OccurredAt: time.Now(), Seq: 7, SchemaVersion: 1,
-	}
+func sampleJob() asynqx.FailedTask {
+	return asynqx.FailedTask{Queue: "identity:low", ID: "task-1", Type: typeActivatePending, Payload: []byte(`{}`), Retried: 4, Err: errors.New("boom")}
 }
 
-func TestParkSink_MapsTheEventAndCountsOnlyWhatWasParked(t *testing.T) {
+func TestParkSink_ParksTheJobAndCountsOnlyWhatWasParked(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := telemetry.NewMetrics(reg)
 	if err != nil {
@@ -48,49 +44,40 @@ func TestParkSink_MapsTheEventAndCountsOnlyWhatWasParked(t *testing.T) {
 	}
 	store := &fakeParker{}
 	s := newParkSink(store, m)
-	evt := sampleEvent()
-	err = s.Park(context.Background(), eventing.DeadLetter{
-		Event: evt, Consumer: "relay", Err: errors.New("boom"), Attempts: 8,
-		History: []error{errors.New("a"), errors.New("b")},
-	})
-	if err != nil {
+	if err := s.ParkJob(context.Background(), sampleJob()); err != nil {
 		t.Fatal(err)
 	}
 	in := store.got[0]
-	if in.EventID != evt.EventID.String() || in.Consumer != "relay" || in.EventType != evt.EventType ||
-		in.Attempts != 8 || in.Seq != 7 || in.Err != "boom" || len(in.History) != 2 {
+	if in.Attempts != 5 || in.Err != "boom" {
 		t.Fatalf("parked %+v", in)
 	}
-	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("relay")); got != 1 {
+	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues(in.Consumer)); got != 1 {
 		t.Errorf("dead_letter_total = %v, want 1", got)
 	}
 
-	// A failed park is an error ("not parked": the transport keeps the event) and
-	// is not counted as a dead letter.
+	// A failed park is an error ("not parked") and is not counted as a dead letter.
 	store.err = errors.New("mongo down")
-	if err := s.Park(context.Background(), eventing.DeadLetter{Event: evt, Consumer: "relay", Err: errors.New("x")}); err == nil {
-		t.Fatal("a failed park returned nil: the event would be dropped unparked")
+	if err := s.ParkJob(context.Background(), sampleJob()); err == nil {
+		t.Fatal("a failed park returned nil: the job would be dropped unparked")
 	}
-	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("relay")); got != 1 {
+	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues(in.Consumer)); got != 1 {
 		t.Errorf("dead_letter_total = %v after a failed park, want still 1", got)
 	}
 }
 
-func TestParkSink_NeverPanicsAndRejectsBadInput(t *testing.T) {
+func TestParkSink_NeverPanicsAndBoundsTheError(t *testing.T) {
 	s := newParkSink(&fakeParker{do: func() { panic("driver bug") }}, nil)
-	if err := s.Park(context.Background(), eventing.DeadLetter{Event: sampleEvent(), Consumer: "c", Err: errors.New("x")}); err == nil || !strings.Contains(err.Error(), "panic") {
+	if err := s.ParkJob(context.Background(), sampleJob()); err == nil || !strings.Contains(err.Error(), "panic") {
 		t.Errorf("panic in the store: %v", err)
 	}
-	if err := newParkSink(&fakeParker{}, nil).Park(context.Background(), eventing.DeadLetter{Event: sampleEvent()}); err == nil {
-		t.Error("an empty consumer name was accepted")
-	}
-	if err := (*parkSink)(nil).Park(context.Background(), eventing.DeadLetter{}); !errors.Is(err, errMongoNotReady) {
+	if err := (*parkSink)(nil).ParkJob(context.Background(), sampleJob()); !errors.Is(err, errMongoNotReady) {
 		t.Errorf("nil sink: %v", err)
 	}
 	// A long and non-UTF-8 error is bounded and valid.
 	store := &fakeParker{}
-	long := errors.New(strings.Repeat("x", 5000) + "\xff")
-	if err := newParkSink(store, nil).Park(context.Background(), eventing.DeadLetter{Event: sampleEvent(), Consumer: "c", Err: long}); err != nil {
+	f := sampleJob()
+	f.Err = errors.New(strings.Repeat("x", 5000) + "\xff")
+	if err := newParkSink(store, nil).ParkJob(context.Background(), f); err != nil {
 		t.Fatal(err)
 	}
 	if n := len(store.got[0].Err); n > maxErrorLen {
@@ -98,8 +85,7 @@ func TestParkSink_NeverPanicsAndRejectsBadInput(t *testing.T) {
 	}
 }
 
-// A store that hangs is cut off by the park timeout and reported as not parked,
-// so the relay keeps the row instead of blocking or dropping it.
+// A store that hangs is cut off by the park timeout and reported as not parked.
 func TestParkSink_TimesOutAHangingStore(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := telemetry.NewMetrics(reg)
@@ -109,15 +95,12 @@ func TestParkSink_TimesOutAHangingStore(t *testing.T) {
 	s := newParkSink(blockingParker{}, m)
 	s.timeout = 50 * time.Millisecond
 	start := time.Now()
-	err = s.Park(context.Background(), eventing.DeadLetter{Event: sampleEvent(), Consumer: eventing.PublishConsumer, Err: errors.New("x")})
+	err = s.ParkJob(context.Background(), sampleJob())
 	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Park = %v, want a deadline error", err)
+		t.Fatalf("ParkJob = %v, want a deadline error", err)
 	}
 	if time.Since(start) > 2*time.Second {
-		t.Errorf("Park took %v, the timeout was ignored", time.Since(start))
-	}
-	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues(eventing.PublishConsumer)); got != 0 {
-		t.Errorf("dead_letter_total = %v after a timed-out park, want 0", got)
+		t.Errorf("ParkJob took %v, the timeout was ignored", time.Since(start))
 	}
 }
 
@@ -128,13 +111,11 @@ func (blockingParker) ParkFailedEvent(ctx context.Context, _ mongostore.ParkInpu
 	return nil, ctx.Err()
 }
 
-// Until MongoDB is connected the sink reports "not parked", so the transport
-// keeps the event retryable.
+// Until MongoDB is connected the sink reports "not parked".
 func TestMongoConn_NotConnectedMeansNotParked(t *testing.T) {
 	mc := &mongoConn{}
-	err := newParkSink(mc, nil).Park(context.Background(), eventing.DeadLetter{Event: sampleEvent(), Consumer: "c", Err: errors.New("x")})
-	if !errors.Is(err, errMongoNotReady) {
-		t.Errorf("Park before connect = %v, want errMongoNotReady", err)
+	if err := newParkSink(mc, nil).ParkJob(context.Background(), sampleJob()); !errors.Is(err, errMongoNotReady) {
+		t.Errorf("ParkJob before connect = %v, want errMongoNotReady", err)
 	}
 	if mc.Ping(context.Background()) == nil {
 		t.Error("Ping succeeded without a connection")

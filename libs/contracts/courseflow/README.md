@@ -1,6 +1,6 @@
 # libs/contracts/courseflow
 
-> Moved here from the service module (ADR-0039) so the orchestrator can host workflows without importing a service. In phase O1 these flows still run in `course-worker` / `identity-worker`; later phases move them.
+> Moved here from the service module (ADR-0039) so the orchestrator can host workflows without importing a service. The workflows run in the orchestrator; their steps are served by `course-api`'s internal listener (`services/course/internalapi`).
 
 The course service's request-driven Temporal workflows other than publishing (ADR-0037): enrollment, withdrawal, lesson progress, archiving and certificates. Publishing keeps its own package, `publishflow`; both run on `course-worker`'s one queue (`TEMPORAL_COURSE_TASK_QUEUE`, default `course-flows`).
 

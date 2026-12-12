@@ -36,7 +36,7 @@ Six modules, eleven binaries (ten long-running processes and the `identity-admin
 | Service | Binary | Host port (public / internal) | What it does |
 |---|---|---|---|
 | identity | `identity-api` | 8090 / 9101 | register, login, tokens, profile, roles (`/auth/*`, `/me`, `/admin/users/*`) |
-| identity | `identity-worker` | internal 9111 | Temporal worker for the identity workflows (registration, role change, profile, bootstrap admin) and their event publishing; token-version re-seeder |
+| identity | `identity-worker` | internal 9111 | token-version re-seeder, housekeeping jobs and the pending-user sweeper (it starts workflows as a client; no Temporal worker, no Kafka, ADR-0039) |
 | identity | `identity-admin` | none (CLI) | creates the first admin (`make seed`, `make stack-up`) |
 | course | `course-api` | 8091 / 9102 | courses, modules, lessons, assets, publish, enrollments, progress, certificates |
 | course | `course-worker` | internal 9112 | consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs; runs no Temporal worker and publishes no events (it only starts workflows) |
@@ -93,7 +93,7 @@ flowchart LR
     idapi -- starts workflows --> temporal[Temporal]
     capi -- starts workflows --> temporal
     cw[course-worker] -- starts workflows --> temporal
-    temporal -- workflows and activities --> idw[identity-worker]
+    temporal -- identity workflows and activities --> orch
     temporal -- workflows and activities --> ow[orchestrator-worker]
     ow -- internal API --> capi
     idw --> pg
@@ -117,7 +117,7 @@ The diagram shows the main paths only. Every binary also serves `/metrics` and `
 
 ```
 services/              One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
-  identity/            identity-api, identity-worker, identity-admin (CLI: first admin); `identityflow/` holds the identity Temporal workflows (ADR-0037)
+  identity/            identity-api (public API + internal listener `internalapi/`), identity-worker (jobs), identity-admin (CLI: first admin); the identity workflows are in `libs/contracts/identityflow` and run in the orchestrator (ADR-0037, ADR-0039)
   course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); the Temporal workflows and their contracts are in `libs/contracts` (`publishflow`, `courseflow`) and run in the orchestrator; the steps they call are in `internalapi/internal_api.go` (ADR-0039)
   analytics/           analytics-api, analytics-worker
   notification/        notification-worker

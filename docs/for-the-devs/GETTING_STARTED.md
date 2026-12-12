@@ -170,7 +170,7 @@ make run-course-api
 | A port is already in use | Find the program with `lsof -nP -iTCP:<port> -sTCP:LISTEN`, stop it, or change the port in `docker-compose.yml` and `env.example` together |
 | `make seed` waits a long time | The register endpoint allows 5 requests a minute per address and the seed waits and retries. The first run can take a few minutes |
 | A program exits at start-up naming a variable | A required setting is missing; check `.env` against `env.example` |
-| Registering, enrolling or publishing answers 503 or does nothing | Temporal is not reachable: every write that publishes an event is a Temporal workflow (it is in the `core` profile). Check `docker compose ps temporal` and that `course-worker` / `identity-worker` report `temporal` ready on their internal `/health/ready`; the Temporal UI (`make dev-workflow`) shows stuck workflows |
+| Registering, enrolling or publishing answers 503 or does nothing | Temporal is not reachable: every write that publishes an event is a Temporal workflow (it is in the `core` profile). Check `docker compose ps temporal` and that `orchestrator-worker` (which runs the workflows) reports `temporal` ready on its internal `/health/ready` (port 9117); the Temporal UI (`make dev-workflow`) shows stuck workflows |
 | An integration test fails with `context deadline exceeded` or `mapped port` | Docker was slow to start a container; run that test alone |
 
 ## 8. What to read next

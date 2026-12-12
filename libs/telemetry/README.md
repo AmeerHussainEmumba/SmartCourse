@@ -137,7 +137,7 @@ The OTLP/HTTP exporter links `google.golang.org/grpc` and protobuf (for status c
 | DB / Redis spans | GORM callbacks and a go-redis hook, registered only when tracing is on, and a span only for a call made under a request span (no root trace per background poll). Redis spans carry the command name, never the key. |
 | Temporal | `libs/temporal.Observe`: the `go.temporal.io/sdk/contrib/opentelemetry` interceptor (v0.8.1, MIT) and the `workflow_*` counters. |
 | Probes | `/metrics`, `/health/live`, `/health/ready` are not traced (a scrape every 15 s would bury real traces). They still count in RED. |
-| Metrics a binary never feeds | Not exported (only `course-worker` and `identity-worker` have `workflow_*`), so a constant 0 never reads as "nothing waiting". |
+| Metrics a binary never feeds | Not exported (only `orchestrator-worker` has `workflow_*`), so a constant 0 never reads as "nothing waiting". |
 | Event publishing | `event_publish_total{event_type,outcome}` counts every attempt of the publish step (ADR-0037). A steady `retry` rate means Kafka is unreachable and Temporal is retrying without limit; the alerts `EventPublishRetrying` and `EventPublishFailed` watch it. It replaces the outbox gauges (`outbox_backlog`, `outbox_oldest_unpublished_seconds`), which no longer exist. |
 | Asynq | `Inspector.Gauges` in the workers that run Asynq (`course-worker`, `identity-worker`): `asynq_queue_depth` = pending + scheduled, `asynq_retry_count` = retry set. Asynq jobs also get a span and a `job_id` logger (`libs/asynqx`). |
 | Cardinality | `CheckLabels(registry)` fails on any label outside `route, method, status, queue, group, topic, consumer, outcome`; every service integration test runs it. |
