@@ -4,9 +4,18 @@
 
 Its own package, apart from `libs/infra`, so that binaries that never touch Temporal (`analytics-api`, `analytics-worker`, `notification-worker`, `audit-*`) don't link the Temporal SDK. Importers: `services/course/cmd/course-api` and `services/identity/cmd/identity-api` (to start flows), `services/identity/cmd/identity-admin` (the bootstrap flow), and `services/course/cmd/course-worker` and `services/identity/cmd/identity-worker` (the workers that run the workflows and their activities); `test/e2e` imports it in tests. `tools/seed` does not (it drives the HTTP APIs). `scripts/check-link-graph.sh` enforces the no-Temporal rule for the other binaries.
 
+## Payload codec (ADR-0038)
+
+`codec.go` is a `converter.PayloadCodec`: AES-256-GCM with a random nonce per payload. The whole original payload (data and metadata) is encrypted as one unit; what is stored keeps two metadata entries, `encoding: binary/encrypted` and `encryption-key-id`, and the key id is also the GCM additional data. `Connect` builds it from `TEMPORAL_PAYLOAD_KEY`, `TEMPORAL_PAYLOAD_KEY_ID` and `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` (`libs/config`) and applies it through `WithCodec` to both the data converter and the failure converter, so error messages and stack traces are encrypted too (the failure type stays readable, it is matched by name). Anything else that builds a client must call `WithCodec` too.
+
+- **Rotation:** new payloads use the current key; the previous keys only decrypt. A payload without the codec's metadata decodes unchanged, so histories written before the codec stay readable.
+- **Errors:** an unknown key id or a failed authentication names the key id and never the key.
+- **Not protected:** workflow ids, search attributes, memos, type names and call headers (the actor id).
+- **No codec server:** the Temporal UI shows ciphertext, intended. Generate a key with `openssl rand -base64 32`.
+
 ## Testing
 
-No dedicated test file — nothing here beyond constructing the client.
+`codec_test.go`: round trip of arbitrary payloads, the stored metadata, nonce uniqueness, wrong and unknown keys, rotation, plaintext passthrough, tamper detection (data, nonce, tag, key id, truncation), the converters (the stored bytes hold no marker string, failure messages are encrypted) and a real workflow with an activity and a rejection under the codec in Temporal's test environment. `go test -race ./...`; no Docker.
 
 ## Observability
 

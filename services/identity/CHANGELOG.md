@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Every binary that connects to Temporal (`identity-api`, `identity-worker`, `identity-admin`) now requires `TEMPORAL_PAYLOAD_KEY` (the payload codec, ADR-0038): what Temporal stores about a flow is encrypted. See `libs/temporal` and `env.example`.
+
 - Changed (ADR-0037): `identity.user_registered`, `identity.user_role_changed` and `identity.user_profile_updated` are published by Temporal workflows (`identityflow`: `RegisterUserWorkflow`, `ChangeRoleWorkflow`, `UpdateProfileWorkflow`, `BootstrapAdminWorkflow`) instead of an outbox relay. HTTP behaviour is unchanged. `identity.Service` needs a runner (`WithRunner`); `Register`, `UpdateMe`, `UpdateUserRole` and `BootstrapAdmin` start a workflow and wait for its database step; the database steps are `DoRegister`, `DoUpdateProfile`, `DoChangeRole` and `SeedTokenVersion`. The role-change Redis write is its own retried activity and only ever raises the stored version.
 - Added `identityflow` (contract and workflows), `activities` (the Temporal activities), `identitytest` (an in-process runner for tests). `identity-worker` runs the Temporal worker and the `flow_results` prune; the outbox relay and the outbox prune are gone. `identity-api` and `identity-admin` start workflows through a lazy Temporal client, so `identity-admin` now needs `identity-worker` running to complete.
 - Tests: outbox-row assertions became assertions on the events the flows produce; workflow tests (Temporal test environment) and lost-acknowledgement activity tests added; the relay and outbox-prune tests were removed with the code they tested.

@@ -23,7 +23,7 @@ A role change must make the revocation visible right away. `SetTokenVersion` run
 
 ## Sensitive data in workflow history
 
-Temporal stores every workflow input, activity argument and result in its database (the event history) for the namespace's retention period, readable in the Temporal UI. These identity fields are stored there:
+Temporal stores every workflow input, activity argument and result in its database (the event history) for the namespace's retention period, These identity fields are stored there (encrypted, see below):
 
 | Field | Where | Note |
 |---|---|---|
@@ -34,7 +34,7 @@ Temporal stores every workflow input, activity argument and result in its databa
 
 Not stored: the plaintext password, the raw verification token, refresh tokens, JWTs.
 
-This is a known gap, not a control: nothing encrypts these payloads at rest in Temporal. A Temporal payload codec (encrypting `Payload.Data` with a key held by the services, with a codec server for the UI) is a goal for future work, to be done before real users or production use (ADR-0037); until then restrict access to the Temporal UI and its database like the identity database, and keep the namespace retention short. Do not add a field to an input without adding it to this table.
+**Encrypted at rest in Temporal (ADR-0038).** The Temporal client and every worker carry the payload codec (`libs/temporal`): inputs, results and failure messages are AES-256-GCM ciphertext in Temporal's database, so the fields above are not readable from the Temporal UI or the database without `TEMPORAL_PAYLOAD_KEY`. What the codec does not protect: workflow ids (they contain user ids), search attributes, memos, workflow and activity type names, and call headers (the actor id). There is no codec server, so the UI shows ciphertext on purpose; to read a payload an operator decodes it with the key. Do not put anything secret in a workflow id. Do not add a field to an input without adding it to this table.
 
 ## Wire format
 
