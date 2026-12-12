@@ -5,7 +5,7 @@ The course service: courses and their publish lifecycle, enrollment, progress an
 | Binary | What it is |
 |---|---|
 | `cmd/course-api` | The public HTTP API: `/courses`, `/enrollments`, `/progress`, `/certificates`, `POST /assets/upload-url`. Starts the course workflows (publish, enroll, withdraw, lesson complete, archive) and waits for their database step; never runs them. |
-| `cmd/course-worker` | The background half: the Temporal worker (every course workflow and its activities, and the event publishing), the Kafka consumers, the scheduled jobs. |
+| `cmd/course-worker` | The background half: the Kafka consumers and the scheduled jobs. It runs no Temporal worker and publishes no events (it only starts workflows); the workflows run in `orchestrator-worker` (ADR-0039). |
 
 Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/health/ready` on the INTERNAL listener (`METRICS_HTTP_ADDR`, default `:9100`). `course-api` additionally serves its public health routes on the API port, and never `/metrics`.
 
@@ -28,7 +28,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 
 ## Temporal
 
-`course-api` starts each workflow by name on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) through `eventflow.TemporalRunner`, and `course-worker` runs one Temporal worker on that queue (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES` caps its activities): `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`publishflow/README.md`), the request-driven flows (`courseflow/README.md`: enroll, withdraw, complete lesson, archive, issue certificate) and the activities for all of them (`activities/README.md`). Every change that publishes an event is a workflow: step 1 is the existing service transaction inside `eventflow.Run` (its result is stored in `course.flow_results`, so a Temporal retry returns the committed result instead of changing the data twice), step 2 is a detached publish with no attempt limit. A rejection ("course full") is returned to the handler with its original status and code; with Temporal unreachable a write answers 503 within 5 s. Costs: Temporal is now in the write path of enrollment and progress, and a long Kafka outage under load accumulates pending publishes in Temporal's database (not measured). ADR-0036 and ADR-0037.
+`course-api` starts each workflow by name through `eventflow.TemporalRunner` (the certificate-issuer consumer and the stale-publish reconciler start theirs from `course-worker`), and the orchestrator runs them: `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`libs/contracts/publishflow`), the request-driven flows (`libs/contracts/courseflow`: enroll, withdraw, complete lesson, archive, issue certificate). Their activities are HTTP calls to the steps in `internalapi/internal_api.go`, served by `course-api` on an internal listener that is never published to the host (ADR-0039); each step runs the service method in one transaction. Every change that publishes an event is a workflow: step 1 is the existing service transaction inside `eventflow.Run` (its result is stored in `course.flow_results`, so a Temporal retry returns the committed result instead of changing the data twice), step 2 is a detached publish with no attempt limit. A rejection ("course full") is returned to the handler with its original status and code; with Temporal unreachable a write answers 503 within 5 s. Costs: Temporal is now in the write path of enrollment and progress, and a long Kafka outage under load accumulates pending publishes in Temporal's database (not measured). ADR-0036 and ADR-0037.
 
 ## Jobs (course-worker, Asynq on the low queue)
 
@@ -45,7 +45,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 
 ## Packages
 
-`course`, `enrollment`, `progress`, `certificate` (domain modules, each with a README), `publishflow` and `courseflow` (the Temporal workflows: publishing, and everything else), `activities` (the Temporal activities), `flowtest` (the flows in process, for integration tests), `assets` (S3/MinIO store for upload URLs and `VerifyAssets`), `internal/miniotest` (MinIO test container), `securitytest` and `schemaisolation` (cross-cutting test suites).
+`course`, `enrollment`, `progress`, `certificate` (domain modules, each with a README), `internalapi` (the one file of internal routes the orchestrator calls; the Temporal workflows and their contracts are in `libs/contracts`), `flowtest` (the flows in process, for integration tests), `assets` (S3/MinIO store for upload URLs and `VerifyAssets`), `internal/miniotest` (MinIO test container), `securitytest` and `schemaisolation` (cross-cutting test suites).
 
 ## Run
 
@@ -56,7 +56,7 @@ docker build -f Dockerfile.course-api .
 docker build -f Dockerfile.course-worker .
 ```
 
-Config is `libs/config` (see `env.example`). The worker needs Postgres, Redis, Kafka and the Schema Registry at start-up (it exits with a message naming the missing piece), and optionally MongoDB (`MONGO_URI`, dead-letter parking), MinIO (`VerifyAssets`) and Temporal (the activities worker retries until it is up).
+Config is `libs/config` (see `env.example`). The worker needs Postgres, Redis and the Kafka brokers at start-up (it exits with a message naming the missing piece; it needs no Schema Registry, since it publishes nothing), and optionally MongoDB (`MONGO_URI`, dead-letter parking). Temporal is a lazily dialled client, so a Temporal outage fails only the handler or the tick that starts a workflow. MinIO (`VerifyAssets`) is `course-api`'s concern: the step runs there.
 
 ## Tests
 

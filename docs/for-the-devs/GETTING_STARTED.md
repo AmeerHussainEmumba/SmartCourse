@@ -107,7 +107,7 @@ The full rules are in `docs/guides/ci.md`.
 | Service | Programs | What it does |
 |---|---|---|
 | `identity` | `identity-api` (8090), `identity-worker`, `identity-admin` | Registration, login, tokens, roles. `identity-admin` is a command-line tool that creates the first admin, because the HTTP API cannot |
-| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing (`course-worker` runs the Temporal workflows for publishing, enrolment, progress, archiving and certificates), enrolment, progress, certificates, search |
+| `course` | `course-api` (8091), `course-worker` | Courses, modules, lessons, assets, publishing (the orchestrator runs the Temporal workflows for publishing, enrolment, progress, archiving and certificates and calls `course-api`'s internal API; `course-worker` runs the consumers and jobs), enrolment, progress, certificates, search |
 | `analytics` | `analytics-api` (8092), `analytics-worker` | Read-only statistics built from events |
 | `notification` | `notification-worker` | Sends mail when events arrive; it has no API |
 | `audit` | `audit-api` (8093), `audit-worker` | Archives every event; lists and replays events that failed processing (admin only) |

@@ -219,8 +219,8 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	if !ok {
 		return append(bad, "no RunWorkflow:EnrollWorkflow span under StartWorkflow")
 	}
-	if runWF.Service != harness.CourseWorker {
-		bad = append(bad, "RunWorkflow is exported by "+runWF.Service+", want course-worker")
+	if runWF.Service != harness.OrchestratorWorker {
+		bad = append(bad, "RunWorkflow is exported by "+runWF.Service+", want orchestrator-worker")
 	}
 	enrollAct, ok := find(func(sp harness.Span) bool {
 		return sp.Operation == "RunActivity:Enroll" && descends(sp, runWF.SpanID)
@@ -260,8 +260,8 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	if !ok {
 		return append(bad, "no Kafka produce span under the PublishEvent activity")
 	}
-	if produce.Service != harness.CourseWorker {
-		bad = append(bad, "the produce span is exported by "+produce.Service+", want course-worker")
+	if produce.Service != harness.OrchestratorWorker {
+		bad = append(bad, "the produce span is exported by "+produce.Service+", want orchestrator-worker")
 	}
 
 	var notifyConsume harness.Span

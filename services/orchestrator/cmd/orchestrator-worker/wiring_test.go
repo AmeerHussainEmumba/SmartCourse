@@ -12,6 +12,7 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
@@ -53,6 +54,30 @@ func TestRegisterPublishFlow_WorkflowsAndEveryStepOnTheFlowWorker(t *testing.T) 
 
 // The publish worker runs the Kafka publish activity and nothing else, so its
 // slots are only ever held by publish attempts.
+// The course flow worker answers to every course workflow and to the activity of
+// each: a queue must be served by a worker that registers all its workflow types,
+// or a task stranded on it fails. The detached publish workflow is on it too, since
+// a child workflow runs on its parent's queue.
+func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T) {
+	rec := &recorder{}
+	registerCourseFlows(rec, activities.NewCourse(nil))
+	wantWorkflows := []string{
+		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteLessonWorkflowName,
+		courseflow.ArchiveCourseWorkflowName, courseflow.IssueCertificateWorkflowName,
+		eventflow.PublishEventWorkflowName,
+	}
+	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
+	}
+	wantActivities := []string{
+		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteLesson,
+		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate,
+	}
+	if !reflect.DeepEqual(rec.activities, wantActivities) {
+		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)
+	}
+}
+
 func TestRegisterPublisher_OnlyThePublishActivity(t *testing.T) {
 	rec := &recorder{}
 	registerPublisher(rec, &eventflow.Activities{})

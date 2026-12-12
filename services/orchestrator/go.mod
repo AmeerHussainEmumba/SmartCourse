@@ -5,6 +5,7 @@ go 1.26.12
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
@@ -20,7 +21,6 @@ require (
 )
 
 require (
-	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect

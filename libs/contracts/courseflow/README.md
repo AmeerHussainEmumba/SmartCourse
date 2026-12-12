@@ -18,7 +18,7 @@ Every workflow has the same shape: a **database activity** (a course service met
 
 - `contract.go`: workflow and activity names, the input structs, and the workflow-id functions.
 - `workflows.go`: the workflows and `Register`. They call activities by name (`eventflow.Change` / `eventflow.ChangeAsync`).
-- The activities are in `services/course/activities`; the Temporal-backed `Runner` that starts a workflow and waits is `eventflow.TemporalRunner`, built in `cmd/course-api/wire.go`.
+- The activities are HTTP clients of the course internal API in `services/orchestrator/activities`; the steps they call are in `services/course/internalapi` (ADR-0039); the Temporal-backed `Runner` that starts a workflow and waits is `eventflow.TemporalRunner`, built in `cmd/course-api/wire.go`.
 
 ## Workflow ids
 

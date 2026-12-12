@@ -12,7 +12,7 @@
 //   - lost ack: an activity whose effect happened but whose reply was lost is
 //     retried with the same arguments and the publish still finishes. That the
 //     retried real activity is a no-op is proven where the data lives, in
-//     services/course/activities (TestActivities_LostAck_*).
+//     services/course/internalapi (TestActivities_LostAck_*, over the internal API).
 //
 // The retry counts below mirror workflow.go (RFC §7.4); a change there changes
 // this table on purpose.

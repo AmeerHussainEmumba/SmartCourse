@@ -29,6 +29,9 @@ type fakeCourse struct {
 	calls   []call
 	answers map[string]answer
 	v       *internalapi.Verifier
+	// fail5xx makes the first n calls of a path answer 500 before it answers as
+	// configured (a step that fails and then succeeds on retry).
+	fail5xx map[string]int
 }
 
 type call struct {
@@ -44,6 +47,14 @@ type answer struct {
 
 func newFakeCourse(t *testing.T, answers map[string]answer) (*fakeCourse, *activities.Publish) {
 	t.Helper()
+	f, c := newFakeCourseClient(t, answers)
+	return f, activities.NewPublish(c)
+}
+
+// newFakeCourseClient is a fake course internal API (it checks the service token)
+// and a client for it.
+func newFakeCourseClient(t *testing.T, answers map[string]answer) (*fakeCourse, *internalapi.Client) {
+	t.Helper()
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
 	v, err := internalapi.NewVerifier("course", ring)
 	require.NoError(t, err)
@@ -54,7 +65,7 @@ func newFakeCourse(t *testing.T, answers map[string]answer) (*fakeCourse, *activ
 	require.NoError(t, err)
 	c, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: srv.URL, Audience: "course", Signer: signer, Timeout: 5 * time.Second})
 	require.NoError(t, err)
-	return f, activities.NewPublish(c)
+	return f, c
 }
 
 func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +85,10 @@ func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		WorkflowID: r.Header.Get(internalapi.HeaderWorkflowID), RunID: r.Header.Get(internalapi.HeaderRunID), ActivityID: r.Header.Get(internalapi.HeaderActivityID),
 	}})
 	a, ok := f.answers[r.URL.Path]
+	if f.fail5xx[r.URL.Path] > 0 {
+		f.fail5xx[r.URL.Path]--
+		a, ok = answer{500, `{"code":"internal","message":"boom"}`}, true
+	}
 	f.mu.Unlock()
 	if !ok {
 		a = answer{200, `{}`}

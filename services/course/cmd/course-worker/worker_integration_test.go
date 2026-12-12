@@ -123,7 +123,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,
 		},
-		// An unreachable Temporal: the activities worker keeps retrying, the rest runs.
+		// An unreachable Temporal: the client is dialled lazily, so only a handler or a tick that starts a workflow fails; the rest runs.
 		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows"},
 		Telemetry: config.TelemetryConfig{MetricsAddr: internal, MetricsEnabled: true, SampleRatio: 1},
 	}
@@ -149,7 +149,7 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, "course-worker", wire,
-			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithWorkflows(),
+			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect),
 			runtime.WithLogger(quiet()))
 	}()
 	t.Cleanup(cancel)
@@ -170,8 +170,11 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 		t.Errorf("course.processed_events markers = %d, want 1", markers)
 	}
 	code, body := get("http://" + internal + "/metrics")
-	if code != 200 || !strings.Contains(body, "workflow_started_total") {
-		t.Errorf("internal /metrics = %d without the workflow counters", code)
+	if code != 200 {
+		t.Errorf("internal /metrics = %d, want 200", code)
+	}
+	if strings.Contains(body, "workflow_started_total") {
+		t.Error("internal /metrics exports the workflow counters: course-worker runs no workflow worker any more (the orchestrator does, ADR-0039)")
 	}
 	if strings.Contains(body, "outbox_backlog") {
 		t.Error("internal /metrics still exports the outbox gauges")
@@ -200,7 +203,7 @@ func TestBoot_UnreachableKafkaStillStarts(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- runtime.Run(ctx, "course-worker", wire,
-			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithWorkflows(),
+			runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect),
 			runtime.WithLogger(quiet()))
 	}()
 	t.Cleanup(cancel)

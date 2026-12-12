@@ -157,8 +157,8 @@ func TestE2E_F2_TemporalDown(t *testing.T) {
 // and the process dies.
 //
 // Steps: stop Kafka (so the publish is still pending when the worker dies),
-// enroll (201: the database step committed), kill -9 course-worker, start Kafka,
-// start course-worker.
+// enroll (201: the database step committed), kill -9 the orchestrator (it runs the workflow and
+// publishes the event), start Kafka, start the orchestrator.
 //
 // Assertions: the event is published exactly once (one record on the topic), and
 // each consumer applied it once (processed_events, one mail, one analytics
@@ -178,13 +178,13 @@ func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 		}
 		return nil
 	})
-	s.Kill(harness.CourseWorker)
+	s.Kill(harness.OrchestratorWorker) // the process that runs the workflow and publishes the event
 	s.StartKafka(t)
 	harness.Eventually(t, time.Minute, "the broker to answer again", func() error {
 		_, err := s.ReadTopic("course.events")
 		return err
 	})
-	s.Start(t, harness.CourseWorker)
+	s.Start(t, harness.OrchestratorWorker)
 	s.WaitEventsSent(t, 3*time.Minute)
 	s.WaitSettled(t, 3*time.Minute)
 
@@ -216,12 +216,12 @@ func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 }
 
 // TestE2E_F6_WorkerStartsWhileKafkaIsDown: a restart during a Kafka outage must
-// not stop the publish workflows. course-worker builds its Kafka producer on the
+// not stop the publish workflows. orchestrator-worker, the one publisher of events, builds its Kafka producer on the
 // first publish (eventbus.LazyPublisher), so it starts, keeps polling Temporal
 // and retries the publish; the event goes out once Kafka is back.
 //
 // Steps: stop Kafka, enroll (201: committed, publish pending), kill -9
-// course-worker, start it again while Kafka is still down, wait, start Kafka.
+// the orchestrator, start it again while Kafka is still down, wait, start Kafka.
 //
 // Assertions: the restarted worker stays up with Kafka down; the publish is still
 // pending; after Kafka returns the event is on the topic exactly once and the
@@ -247,13 +247,13 @@ func TestE2E_F6_WorkerStartsWhileKafkaIsDown(t *testing.T) {
 		}
 		return nil
 	})
-	s.Kill(harness.CourseWorker)
-	if err := s.Proc(harness.CourseWorker).Start(); err != nil {
-		t.Fatalf("course-worker did not start with Kafka down: %v", err)
+	s.Kill(harness.OrchestratorWorker) // the one publisher of events (ADR-0039)
+	if err := s.Proc(harness.OrchestratorWorker).Start(); err != nil {
+		t.Fatalf("orchestrator-worker did not start with Kafka down: %v", err)
 	}
 	time.Sleep(20 * time.Second) // longer than any start-up step it used to fail on
-	if !s.Proc(harness.CourseWorker).Running() {
-		t.Fatal("course-worker exited while Kafka was down; see its output")
+	if !s.Proc(harness.OrchestratorWorker).Running() {
+		t.Fatal("orchestrator-worker exited while Kafka was down; see its output")
 	}
 	if n, err := s.PublishesPending(t); err != nil || n < 1 {
 		t.Errorf("%d publishes pending with Kafka still down (err %v), want the event still waiting", n, err)
@@ -289,8 +289,8 @@ func TestE2E_F6_WorkerStartsWhileKafkaIsDown(t *testing.T) {
 // not a hang, and the queued workflow still archives the course when the worker is
 // back (ending the wait never cancels the workflow).
 //
-// Steps: kill -9 course-worker; POST /enrollments with a key twice; read the
-// status; POST /courses/{id}/archive; start course-worker.
+// Steps: kill -9 the orchestrator (no worker polls the course flow queue); POST /enrollments with a key twice; read the
+// status; POST /courses/{id}/archive; start the orchestrator.
 //
 // Assertions: both enroll requests answer 202 within a few seconds with the same
 // id, the status is pending and no enrollment row exists yet; the archive answers
@@ -304,11 +304,11 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	toArchive := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	s.Kill(harness.CourseWorker)
+	s.Kill(harness.OrchestratorWorker) // no worker polls the course flow queue now
 	restarted := false
 	t.Cleanup(func() { // the stack is shared with later scenarios
 		if !restarted {
-			s.Start(t, harness.CourseWorker)
+			s.Start(t, harness.OrchestratorWorker)
 		}
 	})
 
@@ -354,7 +354,7 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	}
 	t.Logf("F7: enroll accepted in %s, archive answered 503 after %s", acceptTook.Round(time.Millisecond), took.Round(time.Millisecond))
 
-	s.Start(t, harness.CourseWorker)
+	s.Start(t, harness.OrchestratorWorker)
 	restarted = true
 	s.WaitEnrollment(t, student, id, "active")
 	s.WaitSettled(t, 2*time.Minute)
@@ -386,7 +386,7 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 // student enrolling in a course with one seat is accepted and then rejected.
 //
 // Assertions: after one enrollment and one rejected enrollment (status rejected,
-// code course_full), on course-worker's /metrics workflow_failed_total did not
+// code course_full), on the orchestrator's /metrics workflow_failed_total did not
 // move and workflow_rejected_total rose by exactly one.
 func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -397,7 +397,7 @@ func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 	s.WaitPublished(t, inst, course)
 	s.WaitSettled(t, time.Minute)
 
-	before, err := s.Metrics(harness.CourseWorker)
+	before, err := s.Metrics(harness.OrchestratorWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 		t.Fatalf("the second student's enrollment settled as %+v (err %v), want rejected course_full", st, err)
 	}
 	s.WaitSettled(t, time.Minute)
-	after, err := s.Metrics(harness.CourseWorker)
+	after, err := s.Metrics(harness.OrchestratorWorker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -800,7 +800,7 @@ func TestE2E_F10_OnlyStudentsEnroll(t *testing.T) {
 // enrollment the client reads with GET /enrollments/{id} (ADR-0038). Before the
 // workflow has created the row the answer comes from Temporal.
 //
-// Steps: kill -9 course-worker so the workflow stays queued; enroll; read the
+// Steps: kill -9 the orchestrator so the workflow stays queued; enroll; read the
 // status as the student, as another student, and for an unknown id; start the
 // worker; read again. Separately a one-seat course: a second student's enrollment
 // is accepted and then rejected.
@@ -824,11 +824,11 @@ func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 	s.WaitPublished(t, inst, oneSeat)
 	s.WaitSettled(t, time.Minute)
 
-	s.Kill(harness.CourseWorker)
+	s.Kill(harness.OrchestratorWorker) // no worker polls the course flow queue now
 	restarted := false
 	t.Cleanup(func() { // the stack is shared with later scenarios
 		if !restarted {
-			s.Start(t, harness.CourseWorker)
+			s.Start(t, harness.OrchestratorWorker)
 		}
 	})
 
@@ -861,7 +861,7 @@ func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 		t.Errorf("an unknown id reads %+v (err %v), want 404", st, err)
 	}
 
-	s.Start(t, harness.CourseWorker)
+	s.Start(t, harness.OrchestratorWorker)
 	restarted = true
 	s.WaitEnrollment(t, owner, id, "active")
 	if st, err := s.EnrollmentStatus(other, id); err != nil || st.HTTP == http.StatusOK {

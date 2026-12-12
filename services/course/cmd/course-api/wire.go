@@ -101,6 +101,7 @@ const internalMaxBody = 4 << 20
 // public one, with the service token required on every route, and only the
 // service's internal routes on it.
 func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, error) {
+	db := infra.Of(p.Deps).DB
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
 	v, err := internalapi.NewVerifier("course", ring)
@@ -115,7 +116,14 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 	if err != nil {
 		return nil, fmt.Errorf("invalid internal router configuration: %w", err)
 	}
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)), svc)
+	// The steps run the services' own database steps: no runner (a step never starts
+	// a workflow), the same repositories the public routes use.
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)), courseia.Services{
+		Course:       svc,
+		Enrollment:   enrollment.NewService(enrollment.NewRepository(db)),
+		Progress:     progress.NewService(progress.NewRepository(db)),
+		Certificates: certificate.NewService(certificate.NewRepository(db)),
+	})
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
