@@ -81,25 +81,14 @@ func (i *Inline) Reset() {
 	i.events = nil
 }
 
-// Start implements eventflow.Starter by running the flow to completion in process.
-func (i *Inline) Start(ctx context.Context, workflowName, workflowID string, in any) error {
-	_, err := i.Run(ctx, workflowName, workflowID, in)
-	return err
-}
-
-// Accept implements eventflow.Dispatcher by running the flow to completion in
+// Start implements eventflow.Starter by running the flow to completion in
 // process, so a test sees at once what the real flow would end with: a rejection
 // comes back as the error, which the real API only shows later through the status
-// resource.
-func (i *Inline) Accept(ctx context.Context, workflowName, workflowID string, in any, _ map[string]any) error {
+// resource. A repeat of the same id returns the stored result. The options (memo,
+// retry of failed runs) have no effect in process.
+func (i *Inline) Start(ctx context.Context, workflowName, workflowID string, in any, _ ...eventflow.StartOption) error {
 	_, err := i.Run(ctx, workflowName, workflowID, in)
 	return err
-}
-
-// StartRetrying implements eventflow.RetryStarter the same way: the flow runs to
-// completion in process, and a repeat of the same id returns the stored result.
-func (i *Inline) StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error {
-	return i.Start(ctx, workflowName, workflowID, in)
 }
 
 // Record adds ev to the recorded events, for a step that runs several database

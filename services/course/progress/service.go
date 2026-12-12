@@ -18,14 +18,14 @@ var errEnrollmentNotActive = apperrors.New(409, "enrollment_not_active", "This e
 
 type Service struct {
 	repo   *Repository
-	runner eventflow.Dispatcher
+	runner eventflow.Flows
 }
 
 func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
 // WithRunner sets how MarkComplete starts its workflow (eventflow.TemporalRunner
 // in the binaries). Returns s for chaining.
-func (s *Service) WithRunner(r eventflow.Dispatcher) *Service {
+func (s *Service) WithRunner(r eventflow.Flows) *Service {
 	s.runner = r
 	return s
 }
@@ -60,9 +60,9 @@ func (s *Service) MarkComplete(ctx context.Context, studentID, enrollmentID, les
 	if !inVersion {
 		return errLessonNotFound
 	}
-	return s.runner.Accept(ctx, courseflow.CompleteLessonWorkflowName,
+	return s.runner.Start(ctx, courseflow.CompleteLessonWorkflowName,
 		courseflow.CompleteLessonWorkflowID(enrollmentID, lessonKey, uuid.NewString()),
-		courseflow.CompleteLessonInput{StudentID: studentID, EnrollmentID: enrollmentID, LessonKey: lessonKey}, nil)
+		courseflow.CompleteLessonInput{StudentID: studentID, EnrollmentID: enrollmentID, LessonKey: lessonKey})
 }
 
 // completed is what the completion step stores: the events its transaction
