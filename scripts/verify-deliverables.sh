@@ -639,22 +639,22 @@ check_B_6_3() {
 }
 check_TS_PROM() {
   local port name bad="" body
-  for pair in 9101:identity-api 9102:course-api 9103:analytics-api 9111:identity-worker 9112:course-worker 9113:analytics-worker 9114:notification-worker 9104:audit-api 9116:audit-worker; do
+  for pair in 9101:identity-api 9102:course-api 9103:analytics-api 9111:identity-worker 9112:course-worker 9113:analytics-worker 9114:notification-worker 9104:audit-api 9116:audit-worker 9117:orchestrator-worker; do
     port=${pair%%:*}; name=${pair#*:}
     body=$(curl -sS --max-time 10 "http://localhost:$port/metrics" 2>/dev/null)
     grep -q '^go_goroutines' <<<"$body" || { bad="$bad $name:no-/metrics"; continue; }
     case $name in
       *-api) [ "$name" = audit-api ] || grep -q '^http_request_duration_seconds_count' <<<"$body" || bad="$bad $name:no-RED" ;;
     esac
-    case $name in identity-worker|course-worker) grep -q '^workflow_started_total' <<<"$body" || bad="$bad $name:workflow_started_total" ;; esac
+    case $name in identity-worker|course-worker|orchestrator-worker) grep -q '^workflow_started_total' <<<"$body" || bad="$bad $name:workflow_started_total" ;; esac
     case $name in course-worker|analytics-worker|notification-worker) grep -q '^kafka_consumer_lag' <<<"$body" || bad="$bad $name:kafka_consumer_lag" ;; esac
     case $name in identity-worker|course-worker|notification-worker|analytics-worker) grep -q '^asynq_queue_depth' <<<"$body" || bad="$bad $name:asynq_queue_depth" ;; esac
   done
   [ -z "$bad" ] || { fail "$bad"; return; }
-  if ! curl -sS --max-time 5 -o /dev/null "$PROMETHEUS_URL/-/ready" 2>/dev/null; then skip "all ten /metrics are right, but Prometheus is not reachable at $PROMETHEUS_URL (make dev-observability)"; return; fi
+  if ! curl -sS --max-time 5 -o /dev/null "$PROMETHEUS_URL/-/ready" 2>/dev/null; then skip "all eleven /metrics are right, but Prometheus is not reachable at $PROMETHEUS_URL (make dev-observability)"; return; fi
   local down; down=$(curl -sS --max-time 10 "$PROMETHEUS_URL/api/v1/targets" | jq -r '[.data.activeTargets[] | select(.health != "up") | .labels.binary // .scrapeUrl] | join(",")' 2>/dev/null)
   local total; total=$(curl -sS --max-time 10 "$PROMETHEUS_URL/api/v1/targets" | jq -r '.data.activeTargets | length' 2>/dev/null)
-  if [ -z "$down" ] && [ "${total:-0}" -ge 10 ]; then pass "ten /metrics endpoints carry their series; Prometheus has $total targets, all up"; else fail "Prometheus targets: $total, not up: ${down:-none}"; fi
+  if [ -z "$down" ] && [ "${total:-0}" -ge 10 ]; then pass "eleven /metrics endpoints carry their series; Prometheus has $total targets, all up"; else fail "Prometheus targets: $total, not up: ${down:-none}"; fi
 }
 check_TS_GRAF() {
   curl -sS --max-time 5 -o /dev/null "$GRAFANA_URL/api/health" 2>/dev/null || { skip "Grafana is not reachable at $GRAFANA_URL (make dev-observability)"; return; }
