@@ -27,7 +27,7 @@ Multiple handlers can handle the same event type (the fan-out RFC §6.5's consum
 
 ## Who imports it
 
-Every binary with Kafka consumers (`course-worker`, `identity-worker` for its publisher, `analytics-worker`, `notification-worker`, `audit-worker`, `audit-api`) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
+Every binary with Kafka consumers (`course-worker`, `analytics-worker`, `notification-worker`, `audit-worker`, `audit-api`) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
 
 ## What was removed (ADR-0037)
 

@@ -10,11 +10,11 @@
 #
 #   http_*                                       the four APIs (identity, course, analytics, audit)
 #   db_connections_*                             every binary with Postgres (not audit)
-#   event_publish_total                          identity-worker and orchestrator-worker (the publish step)
+#   event_publish_total                          orchestrator-worker (the only publisher)
 #   kafka_consumer_lag, event_processed_total,   the workers' consumers (per consumer group)
 #   dead_letter_total
 #   asynq_*                                      the workers that run Asynq pools
-#   workflow_*                                   the Temporal workers (identity-worker, orchestrator-worker)
+#   workflow_*                                   the Temporal workers (orchestrator-worker)
 #
 # Events are published by Temporal workflows, not relayed from an outbox
 # (ADR-0037): there is no outbox backlog to watch, the publish step's own
@@ -107,7 +107,7 @@ groups:
       # A user the API saved as pending is activated by a workflow a moment later;
       # identity-worker's sweeper starts it again when the API could not. A user
       # still pending past the grace period on every tick for 10m means activation
-      # is not starting or not finishing (Temporal or identity-worker down, or a
+      # is not starting or not finishing (Temporal, the orchestrator or identity-api down, or a
       # workflow failing): those users cannot log in. PLACEHOLDER 10m: no budget
       # has been agreed.
       - alert: IdentityPendingUsersStale
@@ -116,7 +116,7 @@ groups:
         labels: {severity: warn}
         annotations:
           summary: "Users stuck pending after the activation grace period ({{ $labels.service }})"
-          description: "They cannot log in. Check identity-worker and Temporal; see the registration runbook entry in ADR-0038."
+          description: "They cannot log in. Check the orchestrator, identity-worker (its sweeper) and Temporal; see the registration runbook entry in ADR-0038."
 
   - name: smartcourse-http-and-db
     rules:

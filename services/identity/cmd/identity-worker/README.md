@@ -1,6 +1,6 @@
 # services/identity/cmd/identity-worker
 
-Identity's background process (`docs/plans/microservices-split.md` §6). `main.go` is `runtime.Main("identity-worker", wire, ...)` (with `runtime.WithWorkflows()`); `wire.go` registers independent components (see `services/identity/README.md`):
+Identity's background process (`docs/plans/microservices-split.md` §6). `main.go` is `runtime.Main("identity-worker", wire, ...)`; it hosts no Temporal worker and publishes no event (ADR-0039): the orchestrator runs the identity workflows and owns the Kafka producer. `wire.go` registers independent components (see `services/identity/README.md`):
 
 | Component | What | Notes |
 |---|---|---|

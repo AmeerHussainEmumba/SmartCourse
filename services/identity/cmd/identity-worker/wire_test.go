@@ -5,23 +5,14 @@ package main
 // would leave every other test green and the feature silently off.
 
 import (
-	"context"
-	"errors"
 	"reflect"
 	"sort"
 	"testing"
 	"time"
 
-	"go.temporal.io/sdk/activity"
-	temporalclient "go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/workflow"
-
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/activities"
 )
 
 func testConfig(redisAddr string) *config.Config {
@@ -123,79 +114,5 @@ func TestBuildAsynq_RejectsABrokenPoolConfig(t *testing.T) {
 	cfg.Asynq.LowConcurrency = 0
 	if _, _, err := buildAsynq(cfg, nil, nil, nil); err == nil {
 		t.Fatal("a zero-size pool must be refused")
-	}
-}
-
-// flowRecorder is a worker that notes what is registered on it.
-type flowRecorder struct {
-	workflows  []string
-	activities []string
-}
-
-func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOptions) {
-	r.workflows = append(r.workflows, o.Name)
-}
-
-func (r *flowRecorder) RegisterActivityWithOptions(_ any, o activity.RegisterOptions) {
-	r.activities = append(r.activities, o.Name)
-}
-
-// The one worker answers to every identity workflow, every identity activity and
-// the publish workflow and activity they hand events to: they share a task queue,
-// so a missing registration would strand a task on it.
-func TestRegisterFlows_IdentityWorkflowsActivitiesAndPublishOnOneWorker(t *testing.T) {
-	rec := &flowRecorder{}
-	registerFlows(rec, activities.New(nil), &eventflow.Activities{})
-	sort.Strings(rec.workflows)
-	sort.Strings(rec.activities)
-	wantWF := []string{
-		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName, identityflow.ProfileWorkflowName,
-		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName,
-	}
-	sort.Strings(wantWF)
-	wantAct := []string{
-		identityflow.ActivityChangeRole, eventflow.ActivityPublishEvent, identityflow.ActivityActivateUser,
-		identityflow.ActivitySetSessionVersion, identityflow.ActivityUpdateProfile,
-	}
-	sort.Strings(wantAct)
-	if !reflect.DeepEqual(rec.workflows, wantWF) {
-		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWF)
-	}
-	if !reflect.DeepEqual(rec.activities, wantAct) {
-		t.Fatalf("activities = %v, want %v", rec.activities, wantAct)
-	}
-}
-
-// fakeTemporal answers only CheckHealth; any other call panics on the nil
-// embedded client, which would mean the check does more than it should.
-type fakeTemporal struct {
-	temporalclient.Client
-	err error
-}
-
-func (f fakeTemporal) CheckHealth(context.Context, *temporalclient.CheckHealthRequest) (*temporalclient.CheckHealthResponse, error) {
-	return &temporalclient.CheckHealthResponse{}, f.err
-}
-
-// The "temporal" readiness check: failing before the worker has started, passing
-// while Temporal answers, failing when it does not, failing again after the
-// worker stops (the state is cleared on shutdown).
-func TestTemporalState_Check(t *testing.T) {
-	ctx := context.Background()
-	s := &temporalState{}
-	if err := s.check(ctx); err == nil {
-		t.Fatal("check passed before the worker started")
-	}
-	s.set(fakeTemporal{})
-	if err := s.check(ctx); err != nil {
-		t.Fatalf("check with a healthy Temporal: %v", err)
-	}
-	s.set(fakeTemporal{err: errors.New("unavailable")})
-	if err := s.check(ctx); err == nil {
-		t.Fatal("check passed while Temporal reports unhealthy")
-	}
-	s.set(nil)
-	if err := s.check(ctx); err == nil {
-		t.Fatal("check passed after the worker stopped")
 	}
 }

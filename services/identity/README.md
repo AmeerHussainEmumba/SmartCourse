@@ -5,7 +5,7 @@ SmartCourse's identity service: users, credentials, roles and every token type t
 | Binary | What it is | Image |
 |---|---|---|
 | `identity-api` (`cmd/identity-api`) | The public HTTP API (`/api/v1/auth/*`, `/me`, `/admin/users/{id}/role`, public health routes). | `Dockerfile.identity-api` |
-| `identity-worker` (`cmd/identity-worker`) | The Temporal worker that runs the identity workflows and publishes their events, the token-version re-seeder, housekeeping jobs. | `Dockerfile.identity-worker` |
+| `identity-worker` (`cmd/identity-worker`) | The token-version re-seeder, the housekeeping jobs (the `flow_results` prune) and the pending-user sweeper, which starts the activation workflow as a client. It hosts no Temporal worker and publishes no event (ADR-0039). | `Dockerfile.identity-worker` |
 | `identity-admin` (`cmd/identity-admin`) | CLI that creates the first admin. Built into the identity-api image (`/usr/local/bin/identity-admin`). | `Dockerfile.identity-api` |
 
 Every long-running binary is `libs/runtime.Main`: config, Postgres and Redis, telemetry, signals and graceful shutdown. `/metrics`, `/health/live` and `/health/ready` are on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`); `/metrics` is never on the public API port.
@@ -16,7 +16,7 @@ Schema `identity` (migrations `migrations/identity`): `users`, `refresh_tokens`,
 
 ## What it produces (Kafka, via Temporal workflows)
 
-`identity.user_registered`, `identity.user_role_changed`, `identity.user_profile_updated` (each a workflow, ADR-0037: `identity-api` starts it by a request-scoped id and waits for its database step, which makes the change and describes the event in one transaction; `identity-worker` runs the workflow, whose detached publish step sends the event to Kafka with no attempt limit; see `identity/identityflow/README.md`, including what enters Temporal's workflow history). With Temporal unreachable a registration, role change or profile update answers 503 within 5 s and commits nothing. Consumers (course's instructor mirror, for example) are other services' concern.
+`identity.user_registered`, `identity.user_role_changed`, `identity.user_profile_updated` (each a workflow, ADR-0037: `identity-api` starts it by a request-scoped id (registration without waiting, role change and profile update waiting for their database step); the orchestrator runs the workflow and calls `identity-api`'s internal listener (`internalapi/internal_api.go`) for each step, which makes the change and describes the event in one transaction, and its detached publish step sends the event to Kafka with no attempt limit (ADR-0039); see `identity/identityflow/README.md`, including what enters Temporal's workflow history). With Temporal unreachable a registration, role change or profile update answers 503 within 5 s and commits nothing. Consumers (course's instructor mirror, for example) are other services' concern.
 
 ## identity-worker components
 
@@ -35,13 +35,13 @@ IDENTITY_ADMIN_EMAIL=admin@example.com IDENTITY_ADMIN_PASSWORD='...' \
   docker compose run --rm -e IDENTITY_ADMIN_EMAIL -e IDENTITY_ADMIN_PASSWORD identity-api identity-admin
 ```
 
-Creates the first admin through `BootstrapAdminWorkflow` (the service layer's `Service.BootstrapAdmin`, ADR-0037), so it needs Temporal and `identity-worker` running (it waits for the worker, up to 2 minutes): the password is validated by the registration rules and hashed with the configured Argon2 settings; one transaction writes the user, `identity.user_registered`, the role change and `identity.user_role_changed`. Idempotent: an existing account with that email is left untouched and the command exits 0. Never prints the password or hash. Exit codes: 0 created or exists, 1 failure, 2 missing or invalid input. `tools/seed` and the E2E harness call it before they use the HTTP API.
+Creates the first admin through `BootstrapAdminWorkflow` (the service layer's `Service.BootstrapAdmin`, ADR-0037), so it needs Temporal, the orchestrator and `identity-api` (its internal listener) running (it waits for the workflow, up to 2 minutes): the password is validated by the registration rules and hashed with the configured Argon2 settings; one transaction writes the user, `identity.user_registered`, the role change and `identity.user_role_changed`. Idempotent: an existing account with that email is left untouched and the command exits 0. Never prints the password or hash. Exit codes: 0 created or exists, 1 failure, 2 missing or invalid input. `tools/seed` and the E2E harness call it before they use the HTTP API.
 
 ## Run and test
 
 ```
 go run ./services/identity/cmd/identity-api      # needs POSTGRES_DSN (svc_identity), REDIS_ADDR, JWT_SIGNING_KEY, ...
-go run ./services/identity/cmd/identity-worker   # also KAFKA_BROKERS, SCHEMA_REGISTRY_URL (optional MONGO_URI)
+go run ./services/identity/cmd/identity-worker   # no Kafka (optional MONGO_URI: parks a job that gave up)
 go test ./...                                    # unit
 go test -race -tags=integration -count=1 ./...   # Docker: Postgres, Redis and (worker dead-letter test) MongoDB containers, service-role connections
 ```

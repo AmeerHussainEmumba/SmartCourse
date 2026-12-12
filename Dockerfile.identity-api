@@ -27,6 +27,7 @@ COPY libs/eventflow ./libs/eventflow
 COPY libs/httpx ./libs/httpx
 COPY libs/idempotency ./libs/idempotency
 COPY libs/infra ./libs/infra
+COPY libs/internalapi ./libs/internalapi
 COPY libs/jobs ./libs/jobs
 COPY libs/kafka ./libs/kafka
 COPY libs/logging ./libs/logging

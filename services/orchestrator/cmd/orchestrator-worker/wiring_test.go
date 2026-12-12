@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
@@ -78,6 +79,28 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 	}
 }
 
+// The identity flow worker answers to every identity workflow and to the activity of
+// each (and to the detached publish workflow a child runs on its parent's queue): a
+// queue must be served by a worker that registers all its workflow types.
+func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testing.T) {
+	rec := &recorder{}
+	registerIdentityFlows(rec, activities.NewIdentity(nil))
+	wantWorkflows := []string{
+		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName, identityflow.ProfileWorkflowName,
+		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName,
+	}
+	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
+	}
+	wantActivities := []string{
+		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivityUpdateProfile,
+		identityflow.ActivitySetSessionVersion,
+	}
+	if !reflect.DeepEqual(rec.activities, wantActivities) {
+		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)
+	}
+}
+
 func TestRegisterPublisher_OnlyThePublishActivity(t *testing.T) {
 	rec := &recorder{}
 	registerPublisher(rec, &eventflow.Activities{})
@@ -119,12 +142,12 @@ func TestTemporalState_Check(t *testing.T) {
 // listener answers 404 to a path it does not serve) and fails when nothing does.
 func TestReachable(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
-	if err := reachable(srv.URL)(context.Background()); err != nil {
+	if err := reachable("course", srv.URL)(context.Background()); err != nil {
 		t.Fatalf("a listener that answers 404 is reachable: %v", err)
 	}
 	url := srv.URL
 	srv.Close()
-	if err := reachable(url)(context.Background()); err == nil {
+	if err := reachable("course", url)(context.Background()); err == nil {
 		t.Fatal("a closed listener passed the probe")
 	}
 }

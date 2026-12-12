@@ -26,7 +26,7 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 | notification-worker | notification | `notification-worker:9100` | 9114 |
 | audit-worker | audit | `audit-worker:9100` | 9116 |
 
-All nine binaries and Temporal run under `core`. The `workflow_*` series come from `course-worker` (host port 9112) and `identity-worker` (9111), and `event_publish_total` from the same two workers; they appear once a flow has run. There is no `publishing` service label or port 9115 any more (ADR-0036).
+All nine binaries and Temporal run under `core`. The `workflow_*` series and `event_publish_total` come from `orchestrator-worker` (host port 9117), the only process that runs workflows and publishes events; they appear once a flow has run. There is no `publishing` service label or port 9115 any more (ADR-0036).
 
 ## Which series have data
 
@@ -36,11 +36,11 @@ Observed on 2026-11-25 against the live ten-process stack (before `publishing-wo
 |---|---|---|
 | `http_requests_total`, `http_request_duration_seconds` | the four APIs | yes: series for identity, course, analytics and audit (route templates; unmatched requests are `unmatched`) |
 | `db_connections_in_use`, `db_connections_max` | every binary with Postgres (not audit) | yes: 7 binaries |
-| `event_publish_total{event_type,outcome}` | the publish step in `course-worker` and `identity-worker` (outcomes `sent`, `retry`, `parked`, `failed`; replaces the outbox gauges, which no longer exist, ADR-0037) | not observed yet: added with the Temporal move |
+| `event_publish_total{event_type,outcome}` | the publish step in `orchestrator-worker` (outcomes `sent`, `retry`, `parked`, `failed`; replaces the outbox gauges, which no longer exist, ADR-0037) | not observed yet: added with the Temporal move |
 | `kafka_consumer_lag{group,topic}` | the workers that own a consumer group (group id = consumer name) | yes: 16 series across analytics, course and others |
 | `event_processed_total{consumer,outcome}` | the workers' consumers | yes: analytics-aggregator, audit-archiver, course-instructor-mirror, notification-dispatcher |
 | `asynq_queue_depth`, `asynq_retry_count` | the workers that run Asynq | yes: course and identity queues seen (queue labels critical, default, low) |
-| `workflow_started/completed/failed_total` | the Temporal workers in `course-worker` and `identity-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="course"` and `service="identity"` (not re-observed) |
+| `workflow_started/completed/failed_total` | the Temporal workers in `orchestrator-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="orchestrator"` (not re-observed) |
 | `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | the consumers, while the dead-letter sink (MongoDB) refuses a record | zero until the sink fails; alert `DeadLetterRecordHeld` |
 | `dead_letter_total{consumer}` | the consumers' dead-letter sinks, and the workers' parking of an Asynq job that used its retries (`consumer="job:<task type>"`) | no series until an event is parked (none was) |
 

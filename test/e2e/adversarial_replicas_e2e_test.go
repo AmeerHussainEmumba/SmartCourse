@@ -165,7 +165,7 @@ func TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant(t *testin
 
 // replicaWorkers are the binaries that have a second replica in this scenario.
 var replicaWorkers = []string{
-	harness.IdentityWorker, harness.CourseWorker, harness.AnalyticsWorker,
+	harness.IdentityWorker, harness.CourseWorker, harness.OrchestratorWorker, harness.AnalyticsWorker,
 	harness.NotificationWorker, harness.AuditWorker,
 }
 

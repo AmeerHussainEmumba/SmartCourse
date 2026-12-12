@@ -11,18 +11,16 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// The dead-letter path (RFC §6.9, ADR-0031). When the publish step cannot
-// publish an identity event (an unencodable event, or a record the broker rejects), the event is parked in
-// MongoDB `failed_events` before it is dropped; audit-api lists and replays
-// those records (by republishing to retry.<consumer>, never by re-invoking a
-// handler here). The identity-worker only WRITES. With MONGO_URI unset there is
-// no sink at all: the publish step logs the event and fails without retry
-// (ADR-0031's documented gap), rather than retrying a poison event forever.
+// The dead-letter path of the jobs (RFC §6.9, ADR-0031). An Asynq task that used
+// its whole retry budget is parked in MongoDB `failed_events`; audit-api lists it.
+// A job record is not replayable: the jobs recur on their next scheduled run.
+// Events are not parked here any more: identity-worker publishes none (the
+// orchestrator owns the Kafka producer and parks an unpublishable event, ADR-0039).
+// With MONGO_URI unset a job that gave up is logged and dropped.
 
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.
@@ -106,9 +104,8 @@ func (m *mongoConn) run(ctx context.Context, logger *slog.Logger) error {
 	}
 }
 
-// parkSink is the eventing.DeadLetterSink over a parker. A non-nil error from Park
-// means "not parked": the relay keeps the row unpublished
-// and retries rather than dropping the event.
+// parkSink parks the jobs that gave up, over a parker. A non-nil error from ParkJob
+// means "not parked".
 type parkSink struct {
 	store   parker
 	metrics *telemetry.Metrics // counts dead_letter_total{consumer}; nil when metrics are off
@@ -119,59 +116,9 @@ func newParkSink(store parker, m *telemetry.Metrics) *parkSink {
 	return &parkSink{store: store, metrics: m, timeout: parkTimeout}
 }
 
-// Park records that d.Consumer gave up on d.Event, idempotently per
-// (event_id, consumer). It is detached from ctx's cancellation (a process shutting
-// down should still record what it was parking) but bounded by the timeout, and
-// it never panics.
-func (s *parkSink) Park(ctx context.Context, d eventing.DeadLetter) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("deadletter: panic parking event: %v", r)
-		}
-	}()
-	if s == nil || s.store == nil {
-		return errMongoNotReady
-	}
-	if d.Consumer == "" {
-		return errors.New("deadletter: park: consumer is required")
-	}
-	e := d.Event
-	in := mongostore.ParkInput{
-		EventID:       e.EventID.String(),
-		Consumer:      d.Consumer,
-		EventType:     e.EventType,
-		AggregateType: e.AggregateType,
-		AggregateID:   e.AggregateID.String(),
-		Payload:       []byte(e.Payload),
-		Seq:           e.Seq,
-		SchemaVersion: int32(e.SchemaVersion),
-		OccurredAt:    e.OccurredAt.UTC(),
-		TraceID:       e.TraceID,
-		SpanID:        e.SpanID,
-		Attempts:      d.Attempts,
-		Err:           errMessage(d.Err),
-	}
-	for _, h := range d.History {
-		in.History = append(in.History, errMessage(h))
-	}
-	if e.ActorID != nil {
-		in.ActorID = e.ActorID.String()
-	}
-	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
-	defer cancel()
-	if _, err := s.store.ParkFailedEvent(pctx, in); err != nil {
-		return fmt.Errorf("deadletter: park event %s for %s: %w", in.EventID, d.Consumer, err)
-	}
-	// Counted only for an event that was really parked.
-	if s.metrics != nil {
-		s.metrics.DeadLettered(d.Consumer)
-	}
-	return nil
-}
-
 // ParkJob records an Asynq task that used its whole retry budget in failed_events
 // (RFC §6.9). It is detached from ctx's cancellation and bounded by the timeout,
-// like Park. A job record is visible to audit-api but is not replayable: the
+// bounded by parkTimeout. A job record is visible to audit-api but is not replayable: the
 // jobs recur on their next scheduled run.
 func (s *parkSink) ParkJob(ctx context.Context, f asynqx.FailedTask) (err error) {
 	defer func() {

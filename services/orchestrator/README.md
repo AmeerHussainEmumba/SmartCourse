@@ -1,6 +1,6 @@
 # services/orchestrator
 
-`orchestrator-worker` hosts the Temporal workflows and activities of the **publish flow** and the **course flows** (enroll, withdraw, complete lesson, archive, issue certificate) (ADR-0039). The identity flows are the last phase and still run in `identity-worker`. It owns no data and has **no database access**: its activities are HTTP calls to the steps the course service exposes on its internal API, and it publishes the events those steps describe to Kafka.
+`orchestrator-worker` hosts every Temporal workflow and activity of the system (ADR-0039): the **publish flow**, the **course flows** (enroll, withdraw, complete lesson, archive, issue certificate) and the **identity flows** (activate user, change role, update profile, bootstrap admin). It owns no data and has **no database access**: its activities are HTTP calls to the steps the course and identity services expose on their internal APIs (`services/course/internalapi`, `services/identity/internalapi`), and it is the only process that publishes the events those steps describe to Kafka (`scripts/check-orchestrator-only.sh`).
 
 ## What runs here
 

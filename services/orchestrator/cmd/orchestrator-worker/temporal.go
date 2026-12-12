@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -86,6 +87,27 @@ func registerCourseFlows(r interface {
 	}
 }
 
+// registerIdentityFlows puts the identity service's workflows and their activities
+// (HTTP clients of the identity internal API) on a worker.
+func registerIdentityFlows(r interface {
+	identityflow.Registry
+	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
+}, a *activities.Identity) {
+	identityflow.Register(r)
+	registerPublishEventWorkflow(r)
+	for _, e := range []struct {
+		name string
+		fn   any
+	}{
+		{identityflow.ActivityActivateUser, a.ActivateUser},
+		{identityflow.ActivityChangeRole, a.ChangeRole},
+		{identityflow.ActivityUpdateProfile, a.UpdateProfile},
+		{identityflow.ActivitySetSessionVersion, a.SetTokenVersion},
+	} {
+		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
+	}
+}
+
 // registerPublisher puts the Kafka publish activity on the publish worker. It is
 // the only thing that worker runs.
 func registerPublisher(r interface {
@@ -114,14 +136,15 @@ func (s *temporalState) check(ctx context.Context) error {
 	return err
 }
 
-// runTemporal runs the three Temporal workers until ctx is cancelled: the publish
+// runTemporal runs the four Temporal workers until ctx is cancelled: the publish
 // flow on cfg.Temporal.PublishFlowTaskQueue, the course flows on
-// cfg.Temporal.CourseTaskQueue and the Kafka publish activity on
-// cfg.Temporal.PublishTaskQueue, each with its own concurrency cap. It builds a
+// cfg.Temporal.CourseTaskQueue, the identity flows on cfg.Temporal.IdentityTaskQueue
+// and the Kafka publish activity on cfg.Temporal.PublishTaskQueue, each with its
+// own concurrency cap. It builds a
 // fresh client and workers on every attempt and retries with capped exponential
 // backoff (Start can fail on Temporal being reachable before its namespace
 // exists). It returns an error only for a configuration that can never work.
-func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, ev *eventflow.Activities) error {
+func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, identityActs *activities.Identity, ev *eventflow.Activities) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -133,6 +156,8 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		registerPublishFlow(flows, acts)
 		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerCourseFlows(courseFlows, courseActs)
+		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		registerIdentityFlows(identityFlows, identityActs)
 		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
 		registerPublisher(publisher, ev)
 
@@ -140,7 +165,11 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		if err == nil {
 			if err = courseFlows.Start(); err != nil {
 				flows.Stop()
+			} else if err = identityFlows.Start(); err != nil {
+				courseFlows.Stop()
+				flows.Stop()
 			} else if err = publisher.Start(); err != nil {
+				identityFlows.Stop()
 				courseFlows.Stop()
 				flows.Stop()
 			}
@@ -161,9 +190,10 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		ts.set(tc)
 		logger.Info("temporal workers started",
 			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("course_flow_queue", cfg.Temporal.CourseTaskQueue),
-			slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
+			slog.String("identity_flow_queue", cfg.Temporal.IdentityTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
 		<-ctx.Done()
 		publisher.Stop()
+		identityFlows.Stop()
 		courseFlows.Stop()
 		flows.Stop()
 		ts.set(nil)

@@ -140,12 +140,9 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router v0.0.0
@@ -157,6 +154,13 @@ require (
 )
 
 require (
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0 // indirect
+)
+
+require (
+	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi v0.0.0
 	github.com/facebookgo/clock v0.0.0-20150410010913-600d898af40a // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
 	github.com/golang/mock v1.6.0 // indirect
@@ -200,3 +204,5 @@ replace (
 )
 
 replace github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../../libs/telemetry
+
+replace github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi => ../../libs/internalapi

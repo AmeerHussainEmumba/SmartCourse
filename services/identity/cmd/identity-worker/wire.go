@@ -2,21 +2,18 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -38,53 +35,25 @@ const (
 	queueGaugeInterval = 15 * time.Second
 )
 
-// publisherFactory builds the events' publisher (topics, schemas, producer) and
-// the function that releases it. Tests replace it; production uses
-// eventbus.KafkaPublisherFactory.
-type publisherFactory = eventbus.PublisherFactory
-
-// wire registers the worker's components and readiness checks.
+// wire registers the worker's components and readiness checks. identity-worker
+// runs no workflow and publishes no event (ADR-0039): the orchestrator hosts the
+// identity workflows and owns the Kafka producer. What is left is the token-version
+// re-seeder, the housekeeping jobs and the pending-user sweeper.
 func wire(p *runtime.Process) error {
-	return wireWith(p, eventbus.KafkaPublisherFactory(p.Config.Kafka, p.Obs.TracingEnabled()))
-}
-
-func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 	cfg := p.Config
-	if len(cfg.Kafka.Brokers) == 0 {
-		return errors.New("KAFKA_BROKERS is required: identity-worker publishes identity events to Kafka")
-	}
-	// A Kafka outage delays events (the publish step retries) and never stops the
-	// identity workflows, so Kafka degrades readiness and never fails it.
-	p.Ready("kafka", kafka.HealthCheck(cfg.Kafka.Brokers), runtime.NonFatal())
 
-	// Dead letters: parked in MongoDB only when it is configured (ADR-0031). Without
-	// a store a sink would keep a poison event unpublished forever; with none the
-	// publish step fails it without retry (the documented gap).
-	var sink eventing.DeadLetterSink
-	var park func(context.Context, asynqx.FailedTask) error // Asynq give-ups go to failed_events too
+	// Dead letters: an Asynq job that used its whole retry budget is parked in
+	// MongoDB only when it is configured (ADR-0031); otherwise it is logged and
+	// dropped, and the job recurs on its next scheduled run.
+	var park func(context.Context, asynqx.FailedTask) error
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}
-		ps := newParkSink(mc, p.Obs.Metrics)
-		sink, park = ps, ps.ParkJob
+		park = newParkSink(mc, p.Obs.Metrics).ParkJob
 		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, p.Logger) })
 	} else {
-		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event that cannot be published is logged and fails its workflow step")
+		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; a job that gives up is logged and dropped")
 	}
 
-	// Temporal: the identity workflows' worker. Its publisher is built on first use
-	// and retried, so a Kafka outage at start-up delays events, not the process.
-	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled(), Metrics: p.Obs.Metrics})
-	ts := &temporalState{}
-	p.Ready("temporal", ts.check, runtime.NonFatal())
-	pub := &eventbus.LazyPublisher{New: newPublisher}
-	p.OnShutdown("kafka-producer", func(context.Context) error { pub.Close(); return nil })
-
-	// Independent components: one failing is logged and shown degraded in
-	// /health/ready, the others keep running (libs/runtime). The Temporal worker is
-	// critical only for a configuration that can never work (see runTemporal).
-	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, p.Logger, infra.Of(p.Deps), cfg, ts, &eventflow.Activities{Pub: pub, Sink: sink, Metrics: p.Obs.Metrics, Logger: p.Logger})
-	}, runtime.Critical())
 	p.Go("token-version-reseeder", func(ctx context.Context) error {
 		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
 		return nil
@@ -92,12 +61,19 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 
 	// The pending-user sweeper starts the activation workflow for users the API
 	// saved and could not start one for. It reaches Temporal through its own lazily
-	// dialled client: a Temporal outage fails a tick, never the process.
+	// dialled client: a Temporal outage fails a tick, never the process. The client
+	// only starts workflows; the orchestrator runs them. The tracing interceptor
+	// makes the start a span the workflow run continues in the orchestrator.
+	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
 	tc, err := libtemporal.Connect(cfg)
 	if err != nil {
 		return fmt.Errorf("build temporal client for the pending-user sweeper: %w", err)
 	}
 	p.OnShutdown("temporal-sweeper-client", func(context.Context) error { tc.Close(); return nil })
+	p.Ready("temporal", func(ctx context.Context) error {
+		_, err := tc.CheckHealth(ctx, &temporalclient.CheckHealthRequest{})
+		return err
+	}, runtime.NonFatal())
 	sweeper := newService(infra.Of(p.Deps), cfg).WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
 	var setStale func(float64)
 	if p.Obs.Metrics != nil {

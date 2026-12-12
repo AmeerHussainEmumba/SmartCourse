@@ -234,7 +234,11 @@ type Requirements struct {
 	// the payload key) and validates INTERNAL_API_ADDR: a service that exposes the
 	// steps the orchestrator calls (ADR-0039).
 	InternalAPIServer bool
-	// InternalAPIClient requires INTERNAL_API_SIGNING_KEY and INTERNAL_API_COURSE_URL
+	// InternalAPIAddr is the default INTERNAL_API_ADDR of a binary that sets
+	// InternalAPIServer (":8191" when empty): each service has its own, so two
+	// services started on one machine do not collide.
+	InternalAPIAddr string
+	// InternalAPIClient requires INTERNAL_API_SIGNING_KEY, INTERNAL_API_COURSE_URL and INTERNAL_API_IDENTITY_URL
 	// and validates the other INTERNAL_API_* settings: the orchestrator.
 	InternalAPIClient bool
 }
@@ -444,7 +448,7 @@ func LoadWith(need Requirements) (*Config, error) {
 		errs = append(errs, loadPayloadKeys(cfg)...)
 	}
 	if need.InternalAPIServer || need.InternalAPIClient {
-		errs = append(errs, loadInternalAPI(cfg, need.InternalAPIServer, need.InternalAPIClient)...)
+		errs = append(errs, loadInternalAPI(cfg, need.InternalAPIServer, need.InternalAPIClient, need.InternalAPIAddr)...)
 	}
 
 	if len(errs) > 0 {

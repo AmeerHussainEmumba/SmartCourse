@@ -17,7 +17,8 @@ const (
 	NotificationWorker = "notification-worker"
 	AuditAPI           = "audit-api"
 	AuditWorker        = "audit-worker"
-	// OrchestratorWorker hosts the publish flow and calls course-api's internal API.
+	// OrchestratorWorker hosts every workflow (publish, course, identity) and calls the
+	// services' internal APIs.
 	OrchestratorWorker = "orchestrator-worker"
 )
 
@@ -51,8 +52,8 @@ type spec struct {
 	// workflow and its activities from it).
 	temporal bool
 	// internalServer exposes the steps the orchestrator calls on INTERNAL_API_ADDR
-	// (course-api), internalClient calls them (the orchestrator); both carry the
-	// signing key.
+	// (course-api and identity-api, each on its own address), internalClient calls
+	// them (the orchestrator); both carry the signing key.
 	internalServer bool
 	internalClient bool
 	// groups is how many Kafka consumer groups the process starts: its
@@ -64,8 +65,8 @@ type spec struct {
 }
 
 var specs = map[string]spec{
-	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, pgConns: 8},
-	IdentityWorker:     {schema: "identity", redis: true, kafka: true, registry: true, mongo: true, temporal: true, pgConns: 20},
+	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, internalServer: true, pgConns: 8},
+	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, pgConns: 20},
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
 	CourseWorker:       {schema: "course", redis: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
 	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
@@ -160,10 +161,14 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 			"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue)
 	}
 	if sp.internalServer {
-		env = append(env, "INTERNAL_API_ADDR="+s.internalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		addr := s.internalAddr
+		if name == IdentityAPI {
+			addr = s.identityInternalAddr
+		}
+		env = append(env, "INTERNAL_API_ADDR="+addr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.internalClient {
-		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_IDENTITY_URL=http://"+s.identityInternalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

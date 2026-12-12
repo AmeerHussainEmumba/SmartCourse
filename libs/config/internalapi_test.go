@@ -43,11 +43,15 @@ func TestInternalAPI_ServerNeedsTheKey_ClientNeedsTheKeyAndTheCourseURL(t *testi
 		t.Fatalf("client without the course URL: %v", err)
 	}
 	t.Setenv("INTERNAL_API_COURSE_URL", "http://course-api:8191")
+	if _, err := LoadWith(Requirements{InternalAPIClient: true}); err == nil || !strings.Contains(err.Error(), "INTERNAL_API_IDENTITY_URL is required") {
+		t.Fatalf("client without the identity URL: %v", err)
+	}
+	t.Setenv("INTERNAL_API_IDENTITY_URL", "http://identity-api:8190")
 	cfg, err := LoadWith(Requirements{InternalAPIClient: true})
 	if err != nil {
 		t.Fatalf("valid client config: %v", err)
 	}
-	if cfg.InternalAPI.CourseURL != "http://course-api:8191" || len(cfg.InternalAPI.SigningKey) != 32 || cfg.InternalAPI.KeyID != "k1" {
+	if cfg.InternalAPI.CourseURL != "http://course-api:8191" || cfg.InternalAPI.IdentityURL != "http://identity-api:8190" || len(cfg.InternalAPI.SigningKey) != 32 || cfg.InternalAPI.KeyID != "k1" {
 		t.Errorf("config = %+v", cfg.InternalAPI)
 	}
 }

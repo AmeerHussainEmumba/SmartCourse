@@ -1,6 +1,6 @@
 # libs/contracts/identityflow
 
-> Moved here from the service module (ADR-0039) so the orchestrator can host workflows without importing a service. In phase O1 these flows still run in `course-worker` / `identity-worker`; later phases move them.
+> Moved here from the service module (ADR-0039) so the orchestrator can host workflows without importing a service. The workflows run in the orchestrator; their steps are served by `identity-api`'s internal listener (`services/identity/internalapi`, paths in `internal.go`).
 
 The identity service's request-driven Temporal workflows (ADR-0037): registration, role and status change, profile update and the first-admin bootstrap. Each follows the shape of `libs/eventflow`: a database activity (an `identity.Service` method, one transaction, returns the event it produced), then a detached publish of that event. There is no outbox.
 
@@ -11,7 +11,7 @@ The identity service's request-driven Temporal workflows (ADR-0037): registratio
 | `UpdateProfileWorkflow` | `PATCH /users/me` | `UpdateProfile` (`identity.user_profile_updated`) |
 | `BootstrapAdminWorkflow` | the `identity-admin` command | `RegisterUser` (verified), `ChangeRole` (admin), `SetTokenVersion` |
 
-`identity-api` and `identity-admin` start them (`eventflow.TemporalRunner` on `TEMPORAL_IDENTITY_TASK_QUEUE`, default `identity-flows`) and wait for the database step; `identity-worker` runs them, with the publish workflow and activity of `libs/eventflow`, on one worker capped at `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`. The workflows call their activities by name and import no database or service code (`imports_test.go`).
+`identity-api` and `identity-admin` start them (`eventflow.TemporalRunner` on `TEMPORAL_IDENTITY_TASK_QUEUE`, default `identity-flows`) and wait for the database step; the orchestrator runs them (with the detached publish workflow of `libs/eventflow`) on its identity worker, capped at `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, and the steps are HTTP calls to `identity-api`'s internal API. The workflows call their activities by name and import no database or service code (`imports_test.go`).
 
 ## How the HTTP behaviour is kept
 

@@ -55,15 +55,22 @@ func newFakeCourse(t *testing.T, answers map[string]answer) (*fakeCourse, *activ
 // and a client for it.
 func newFakeCourseClient(t *testing.T, answers map[string]answer) (*fakeCourse, *internalapi.Client) {
 	t.Helper()
+	return newFakeClient(t, "course", answers)
+}
+
+// newFakeClient is a fake internal API of the service named audience (it checks
+// the service token for that audience) and a client for it.
+func newFakeClient(t *testing.T, audience string, answers map[string]answer) (*fakeCourse, *internalapi.Client) {
+	t.Helper()
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
-	v, err := internalapi.NewVerifier("course", ring)
+	v, err := internalapi.NewVerifier(audience, ring)
 	require.NoError(t, err)
 	f := &fakeCourse{answers: answers, v: v}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 	signer, err := internalapi.NewSigner("orchestrator", ring, 0)
 	require.NoError(t, err)
-	c, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: srv.URL, Audience: "course", Signer: signer, Timeout: 5 * time.Second})
+	c, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: srv.URL, Audience: audience, Signer: signer, Timeout: 5 * time.Second})
 	require.NoError(t, err)
 	return f, c
 }

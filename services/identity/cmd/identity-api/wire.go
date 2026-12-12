@@ -15,23 +15,27 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
+	iaserver "github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/services/identity/internalapi"
 )
 
 // shutdownGrace bounds the drain of in-flight requests (inside runtime's shutdown timeout).
 const shutdownGrace = 15 * time.Second
 
-// wire registers the one component identity-api runs: the public HTTP server.
-// Its failure is critical (an API that is not serving must not look alive). The
-// token-version re-seeder is NOT here: it runs in identity-worker.
+// wire registers the two components identity-api runs: the public HTTP server and
+// the internal listener the orchestrator calls (ADR-0039). Both are critical (an
+// API that is not serving must not look alive). The token-version re-seeder is NOT
+// here: it runs in identity-worker.
 func wire(p *runtime.Process) error {
 	// A lazy Temporal client: building it never fails because Temporal is down. A
 	// request that needs a workflow answers 503 until it is reachable. The tracing
 	// interceptor makes StartWorkflow a span the workflow run continues in
-	// identity-worker; added only when tracing is on.
+	// orchestrator; added only when tracing is on.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
 	tc, err := libtemporal.Connect(p.Config)
 	if err != nil {
@@ -48,7 +52,53 @@ func wire(p *runtime.Process) error {
 		IdleTimeout:  p.Config.HTTPIdleTimeout,
 	})
 	p.Go("http", func(ctx context.Context) error { return serve(ctx, p.Logger, srv) }, runtime.Critical())
+
+	// The internal listener: the steps the orchestrator calls to run the identity
+	// flows. A separate address, never published to the host, behind the service
+	// token; a bind failure is a configuration error, so it is critical.
+	isrv, err := newInternalServer(p, newService(infra.Of(p.Deps), p.Config))
+	if err != nil {
+		return err
+	}
+	p.Go("internal-api", func(ctx context.Context) error { return serve(ctx, p.Logger, isrv) }, runtime.Critical())
 	return nil
+}
+
+// internalMaxBody caps a request to the internal API: its bodies are a few ids.
+const internalMaxBody = 1 << 20
+
+// newInternalServer builds the internal listener: the same hardened router as the
+// public one, with the service token required on every route, and only the
+// service's internal routes on it.
+func newInternalServer(p *runtime.Process, svc *identity.Service) (*http.Server, error) {
+	cfg := p.Config
+	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
+	v, err := internalapi.NewVerifier("identity", ring)
+	if err != nil {
+		return nil, fmt.Errorf("internal API: %w", err)
+	}
+	r, err := router.NewWithOptions(router.Options{
+		Env:          cfg.Env,
+		MaxBodyBytes: internalMaxBody,
+		Observe:      p.Obs.Middleware(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("invalid internal router configuration: %w", err)
+	}
+	// The steps run the service's own database steps: no runner (a step never starts
+	// a workflow), the same repository the public routes use.
+	identityia.Register(r.Group("/", iaserver.RequireToken(v)), svc)
+	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
+		IdleTimeout:  60 * time.Second,
+	}), nil
+}
+
+// newService is the identity service the internal steps run on: the database and
+// Redis, built the way the public routes build it, without a workflow runner.
+func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service {
+	return identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
 }
 
 // serve runs srv until ctx is cancelled, then drains in-flight requests.

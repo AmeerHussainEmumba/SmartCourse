@@ -58,7 +58,7 @@ group_vars() {
     Mongo)        echo MONGO_URI ;;
     TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
     InternalAPIServer) echo INTERNAL_API_SIGNING_KEY ;;
-    InternalAPIClient) echo INTERNAL_API_SIGNING_KEY INTERNAL_API_COURSE_URL ;;
+    InternalAPIClient) echo INTERNAL_API_SIGNING_KEY INTERNAL_API_COURSE_URL INTERNAL_API_IDENTITY_URL ;;
     Argon|Relay)  ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac

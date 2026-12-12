@@ -34,7 +34,7 @@ MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity pl
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
@@ -180,6 +180,11 @@ check-link-graph:
 # another service, a library importing a service) — scripts/check-module-graph.sh.
 check-module-graph:
 	scripts/check-module-graph.sh
+
+# Only the orchestrator hosts a Temporal worker or builds the Kafka event producer
+# (ADR-0039) — scripts/check-orchestrator-only.sh.
+check-orchestrator-only:
+	scripts/check-orchestrator-only.sh
 
 # Each Dockerfile's COPY list must equal its module's replace and require
 # closure; a mismatch breaks the image build or couples it to extra modules.

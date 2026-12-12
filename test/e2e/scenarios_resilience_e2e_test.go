@@ -228,9 +228,10 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 //     detached workflow that retries without limit; /health/ready for course-api
 //     stays 200). The 20 enrollments are committed, their events are not on
 //     any topic, the publish step's retry counter
-//     (event_publish_total{outcome="retry"}) rises on course-worker and on
-//     identity-worker (two accounts registered during the outage), and at least
-//     22 publish workflows are pending in Temporal.
+//     (event_publish_total{outcome="retry"}) rises on the orchestrator, the only
+//     publisher (it publishes the identity events of the two accounts registered
+//     during the outage too), and at least 22 publish workflows are pending in
+//     Temporal.
 //   - After Kafka returns: the pending publishes drain within a bounded time;
 //     every event is on its topic exactly once (key preserved, per-aggregate
 //     event_seq order preserved); analytics counters moved by exactly 20, not 40
@@ -299,8 +300,8 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 			}
 		}
 	}
-	harness.Eventually(t, time.Minute, "event_publish_total{outcome=retry} on orchestrator-worker and identity-worker", func() error {
-		for _, w := range []string{harness.OrchestratorWorker, harness.IdentityWorker} {
+	harness.Eventually(t, time.Minute, "event_publish_total{outcome=retry} on orchestrator-worker", func() error {
+		for _, w := range []string{harness.OrchestratorWorker} {
 			m, err := s.Metrics(w)
 			if err != nil {
 				return err
