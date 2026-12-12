@@ -207,7 +207,7 @@ Five independent services, ten binaries, one repository, one database (ADR-0022,
 | Service (Go module) | Binaries | Runs |
 |---|---|---|
 | `services/identity` | `identity-api`, `identity-worker`, `identity-admin` (CLI: creates the first admin) | `identity-api`: HTTP for `identity` only. `identity-worker`: the Temporal worker for the identity workflows and the publish step (queue `TEMPORAL_IDENTITY_TASK_QUEUE`), the token-version re-seeder, `flow_results` pruning |
-| `services/course` | `course-api`, `course-worker` | `course-api`: HTTP for `course`, `enrollment`, `progress` and `certificate`, in one process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012); it starts the course workflows (publish, enroll, withdraw, lesson completion, archive) by name. `course-worker`: the Temporal worker for the course workflows and their activities (queue `TEMPORAL_COURSE_TASK_QUEUE`) and the publish step, the consumers (instructor mirror, enrollment archival, certificate issuer, which starts the certificate workflow), and the Asynq jobs (stale-publish reconciliation, enrollment counters, pruning of `flow_results`, `processed_events` and idempotency keys) |
+| `services/course` | `course-api`, `course-worker` | `course-api`: HTTP for `course`, `enrollment`, `progress` and `certificate`, in one process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012); it starts the course workflows (publish, enroll, withdraw, lesson completion, archive) by name. it also serves the course service's internal API (the steps the orchestrator calls, ADR-0039) on a separate listener that is never published to the host. `course-worker`: the consumers (instructor mirror, enrollment archival, certificate issuer, which starts the certificate workflow) and the Asynq jobs (stale-publish reconciliation, enrollment counters, pruning of `flow_results`, `processed_events` and idempotency keys) |
 | `services/analytics` | `analytics-api`, `analytics-worker` | `analytics-api`: read-only HTTP. `analytics-worker`: the `analytics-aggregator` consumer and the reconciler job. No Temporal, no event production |
 | `services/notification` | `notification-worker` | The `notification-dispatcher` consumer, the Asynq pools, the delivery sweeper and the SMTP provider. No HTTP API |
 | `services/audit` | `audit-api`, `audit-worker` | `audit-worker`: the `audit-archiver` consumer over every topic (MongoDB archive, audit log). `audit-api`: failed-event list, inspect and replay by republish to `retry.<consumer>` (ADR-0034) |
@@ -241,7 +241,7 @@ Not every module has every file: the layout is a convention, and a module has th
 | Module | Owns | Sync surface | Async surface |
 |---|---|---|---|
 | `identity` | Users, credentials, roles, refresh tokens | Register, login, refresh, logout, profile | — |
-| `course` | Courses, versions, modules, lessons, lifecycle, search index, course detail cache | Catalogue, detail, search (`GET /courses/search`), CRUD, publish | Publishing activities (run in `course-worker`), instructor-mirror consumer |
+| `course` | Courses, versions, modules, lessons, lifecycle, search index, course detail cache | Catalogue, detail, search (`GET /courses/search`), CRUD, publish | Internal API of the flows' steps (`services/course/internalapi`), instructor-mirror consumer |
 | `enrollment` | Enrollments, seat limits, prerequisites | Enroll, withdraw, my-courses | Enrollment archival consumer |
 | `progress` | Lesson progress, completion | Mark complete, progress | — |
 | `certificate` | Certificates | Own certificates, public verification | Certificate issuer consumer |
@@ -294,7 +294,7 @@ flowchart TB
 
     subgraph CS["course service (schema course, role svc_course)"]
         CAPI["course-api<br/>course, enrollment, progress, certificate"]
-        CW["course-worker<br/>Temporal worker + publish step, consumers, Asynq jobs"]
+        CW["course-worker<br/>consumers, Asynq jobs (starts workflows)"]
         CPG[("course schema<br/>courses, enrollments, certificates,<br/>flow_results, processed_events, idempotency_keys")]
     end
 
@@ -364,7 +364,7 @@ sequenceDiagram
     participant A as course-api
     participant P as PostgreSQL
     participant T as Temporal
-    participant W as course-worker (workflow)
+    participant W as orchestrator-worker (workflow)
     participant K as Kafka
     participant X as Consumers
     participant Q as Asynq
@@ -398,7 +398,7 @@ POST /courses/{id}/publish  (course-api)
   └─> claim the draft version (conditional UPDATE to `publishing`, ADR-0028)
   └─> start workflow publish-{course}-{version} by name on course-flows  ──> 202 Accepted + workflow ID
 
-course-worker runs PublishCourseWorkflow and every activity, all on course-flows:
+The orchestrator runs PublishCourseWorkflow on publish-flows; every activity is an HTTP call to a step of course-api's internal API (ADR-0039):
         ValidateMetadata
         ├─ VerifyAssets   (object-store check per asset, bounded to 8 concurrent)
         └─ ComputeMetadata
@@ -993,7 +993,7 @@ handler ── start workflow (5 s bound; 503 if Temporal is unreachable) ──
 
 - **Retry policy.** No attempt limit; first delay 1 s, doubling to a 30 s ceiling, 30 s per attempt (above `KAFKA_PRODUCE_TIMEOUT`, default 20 s, at most 25 s, so Kafka gives up before Temporal cuts the attempt off). After a Kafka outage ends, the backlog drains within about the ceiling. Temporal's documentation says failed attempts of one activity add no history event, so a long outage does not grow a workflow's history. The worker caps concurrent activities (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16, to stay below the default Postgres pool of 20) so that the burst after recovery cannot exhaust connections.
 - **Permanent failures.** A broker problem is `eventing.Transient` and is retried. Any other failure (an event the codec cannot encode, a record the broker rejects) is parked in MongoDB `failed_events` under the consumer name `relay` (kept so already-parked records stay valid), and counts as done; `audit-api` lists and replays it (§6.9). With no MongoDB the activity fails without retry: the event is not delivered and not stored, the workflow shows failed in the Temporal UI, and `event_publish_total{outcome="failed"}` and the `EventPublishFailed` alert report it. A refused park is retried, so an event is never dropped unparked.
-- **Per-service queues.** The identity workflows run in `identity-worker` on `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`), the course workflows in `course-worker` on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`); each worker registers `PublishEventWorkflow` and the `PublishEvent` activity too.
+- **Per-service queues.** The identity workflows run in `identity-worker` on `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`), the course workflows in the orchestrator on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and the publish workflows on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`); every queue that hosts flows registers `PublishEventWorkflow`, and the `PublishEvent` activity runs on its own queue (`TEMPORAL_PUBLISH_TASK_QUEUE`, default `publish-events`) with its own worker pool. The identity workflows stay in `identity-worker` until the last phase of ADR-0039.
 - **Why not CDC or polling.** Polling an outbox at 200 ms and logical decoding were the earlier alternatives (§19.13). The reversal trigger for this design is Temporal capacity or availability becoming the limit for the write path (ADR-0037): the hottest flows would return to an outbox.
 
 ### 6.4 Event envelope
@@ -1174,14 +1174,14 @@ The workflow ID is deterministic — `publish-{course_id}-{version_number}`. The
 
 ### 7.6 Where the workflow and the activities run (ADR-0036)
 
-The workflow and its activities run in one process, `course-worker`, on one task queue, so there is no separate orchestrating service:
+The workflow runs in the orchestrator (`orchestrator-worker`, ADR-0039); its activities are HTTP calls to steps the course service owns, so the orchestrator holds no database access and each service stays the only writer of its data:
 
 - **`orchestrator-worker`** (`services/orchestrator`, ADR-0039) runs two Temporal workers and has no database access. The publish-flow worker, on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`, `publishflow.TaskQueue`), registers `PublishCourseWorkflow`, `ReleaseStalePublishWorkflow` (package `libs/contracts/publishflow`) and the detached `PublishEventWorkflow`, and its steps are HTTP calls to the steps `course-api` exposes on its internal listener (`INTERNAL_API_ADDR`, never published to the host, signed service token; `services/course/internalapi/internal_api.go`). The publish worker, on `TEMPORAL_PUBLISH_TASK_QUEUE` (default `publish-events`) with its own concurrency cap, runs only the `PublishEvent` activity, so a Kafka outage cannot take the slots of the steps that call the services. Phase O1 of ADR-0039 moved the publish flow only.
-- **`course-worker`** runs one Temporal worker (the `temporal` component) on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`). It registers the other course workflows (package `libs/contracts/courseflow`, §6.2), `PublishEventWorkflow` and the `PublishEvent` activity (`libs/eventflow`) and every activity (package `services/course/activities`). The workflow holds only the deterministic orchestration (the activity graph, retry policies, failure handling) and calls every activity **by name**; the activities run through the course service, which owns the data, the object store, the search index and the cache.
-- **`course-api`** starts the workflow by name on the same queue. Failure handling (`publish_failed` with a bounded generic reason, stale-publish reconciliation) stays in the course service.
+- **`orchestrator-worker`** runs the Temporal workers: the publish flow on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, the course flows (`libs/contracts/courseflow`, §6.2) on `TEMPORAL_COURSE_TASK_QUEUE`, and the Kafka publish activity (`libs/eventflow`) on `TEMPORAL_PUBLISH_TASK_QUEUE`. The workflow holds only the deterministic orchestration (the activity graph, retry policies, failure handling) and calls every activity **by name**; each activity calls the matching step in `services/course/internalapi` over HTTP with the activity's identity in headers, and the step runs the course service method in one transaction (the service owns the data, the object store, the search index and the cache).
+- **`course-api`** starts the workflow by name on its queue and serves the internal API on a separate listener. Failure handling (`publish_failed` with a bounded generic reason, stale-publish reconciliation) stays in the course service.
 - **`publishflow/contract.go`** (and `courseflow/contract.go` for the other course workflows) holds the workflow names, the task queue name, the activity names and the DTOs. It is wire format (Temporal history stores the names and JSON field names), pinned by tests; a test requires the activities the workflow schedules to equal the contract's list.
 - The workflow packages import no database or service code, only the Temporal SDK, `uuid`, the standard library and `libs/eventflow`. Since ADR-0036 this is a package boundary inside one process, not a deployment boundary, and `imports_test.go` in `publishflow` and `courseflow` fails if their direct imports grow a service or data-access package.
-- A Temporal outage degrades `course-worker`'s readiness (the `temporal` check, non-fatal) instead of crashing it; the consumers and jobs keep running. The `workflow_*` metrics come from `course-worker` and `identity-worker`. Since ADR-0037 the same worker also runs the enrollment, withdrawal, lesson-completion, archive and certificate workflows and the stale-publish release workflow (§6.2), which `course-api` starts by name on the same queue; with Temporal unreachable those routes answer 503. The combined workflow-and-activities path is proven by the container end-to-end tests (E01, E12).
+- A Temporal outage degrades `course-worker`'s and the orchestrator's readiness (the `temporal` check, non-fatal) instead of crashing them; `course-worker`'s consumers and jobs keep running. The `workflow_*` metrics come from `orchestrator-worker` and `identity-worker`. The orchestrator also runs the enrollment, withdrawal, lesson-completion, archive and certificate workflows and the stale-publish release workflow (§6.2), which `course-api`, the certificate-issuer consumer and the reconciler start by name; with Temporal unreachable those routes answer 503. The combined workflow-and-activities path is proven by the container end-to-end tests (E01, E12).
 ---
 
 ## 8. Enrollment, progress, and certificates
@@ -1201,7 +1201,7 @@ In the API (course-api):
    the start is bounded at 5 s and answers 503 when Temporal cannot be reached
 5. Return 202 {id, course_id, status: pending} with Location: /api/v1/enrollments/{id}
 
-In the workflow's first activity (course-worker), inside eventflow.Run (the result is stored in
+In the workflow's first activity (a call to the course service's internal step), inside eventflow.Run (the result is stored in
 flow_results with the change); these are authoritative:
 6. BEGIN
 7.   SELECT * FROM courses WHERE id = ? FOR UPDATE
@@ -1346,7 +1346,7 @@ Fixed-size pools. Each worker process sizes its own pools (`ASYNQ_*`, `TEMPORAL_
 | Asynq `default` | 5 (`ASYNQ_DEFAULT_CONCURRENCY`) | the same three workers | — |
 | Asynq `low` | 3 (`ASYNQ_LOW_CONCURRENCY`) | the same three workers, and `course-worker`, which runs only this pool (scheduled jobs) | Database connection budget |
 | Kafka consumers | One goroutine per assigned partition, in order; at most `KAFKA_CONSUMER_MAX_IN_FLIGHT` (default 4 in the binaries; `libs/kafka`'s own library default is 10, see its README) handlers at once per consumer group | every worker with a consumer | Partition count, in-flight cap |
-| Temporal activities | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16), one activity slot each: a database step holds a connection, a publish step a Kafka produce | `identity-worker`, `course-worker` | Postgres connections and the Kafka producer. The default stays below `POSTGRES_MAX_OPEN_CONNS` (default 20) by convention; it is **not** checked at startup. It also bounds the burst when a backlog of publishes retries at once after an outage |
+| Temporal activities | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16), one activity slot each: a database step holds a connection of the owning service (a call to its internal API), a publish step a Kafka produce on its own queue and pool (`TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES`) | `identity-worker`, `orchestrator-worker` | Postgres connections and the Kafka producer. The default stays below `POSTGRES_MAX_OPEN_CONNS` (default 20) by convention; it is **not** checked at startup. It also bounds the burst when a backlog of publishes retries at once after an outage |
 
 Pool sizes are bounded by the **database connection pool**, not by CPU. Total concurrent workers across all pools must stay below `MaxOpenConns`, or workers block waiting for connections and queue depth grows while CPU sits idle — a failure that looks like a Postgres problem and is not. No pool's share of that rule is checked at startup; the pools are sized by convention (§20 D4).
 

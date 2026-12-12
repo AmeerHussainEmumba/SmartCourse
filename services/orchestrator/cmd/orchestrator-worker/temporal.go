@@ -14,6 +14,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -33,7 +34,7 @@ type flowRegistry interface {
 // by those strings.
 func registerPublishFlow(r flowRegistry, a *activities.Publish) {
 	publishflow.Register(r)
-	r.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
+	registerPublishEventWorkflow(r)
 	for _, e := range []struct {
 		name string
 		fn   any
@@ -48,6 +49,38 @@ func registerPublishFlow(r flowRegistry, a *activities.Publish) {
 		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
 		{publishflow.ActivityCleanupFailedPublish, a.CleanupFailedPublish},
 		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
+	} {
+		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
+	}
+}
+
+// registerPublishEventWorkflow registers the detached publish workflow every flow
+// hands its events to. A child workflow runs on its parent's queue, so every queue
+// that hosts flows registers it; its Kafka activity runs on the publish queue
+// (eventflow.SetPublishActivityQueue), served by the publish worker.
+func registerPublishEventWorkflow(r interface {
+	RegisterWorkflowWithOptions(w any, options workflow.RegisterOptions)
+}) {
+	r.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
+}
+
+// registerCourseFlows puts the course service's request-driven workflows and their
+// activities (HTTP clients of the course internal API) on a worker.
+func registerCourseFlows(r interface {
+	courseflow.Registry
+	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
+}, a *activities.Course) {
+	courseflow.Register(r)
+	registerPublishEventWorkflow(r)
+	for _, e := range []struct {
+		name string
+		fn   any
+	}{
+		{courseflow.ActivityEnroll, a.Enroll},
+		{courseflow.ActivityWithdraw, a.Withdraw},
+		{courseflow.ActivityCompleteLesson, a.CompleteLesson},
+		{courseflow.ActivityArchiveCourse, a.ArchiveCourse},
+		{courseflow.ActivityIssueCertificate, a.IssueCertificate},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}
@@ -81,13 +114,14 @@ func (s *temporalState) check(ctx context.Context) error {
 	return err
 }
 
-// runTemporal runs the two Temporal workers until ctx is cancelled: the publish
-// flow on cfg.Temporal.PublishFlowTaskQueue and the Kafka publish activity on
+// runTemporal runs the three Temporal workers until ctx is cancelled: the publish
+// flow on cfg.Temporal.PublishFlowTaskQueue, the course flows on
+// cfg.Temporal.CourseTaskQueue and the Kafka publish activity on
 // cfg.Temporal.PublishTaskQueue, each with its own concurrency cap. It builds a
 // fresh client and workers on every attempt and retries with capped exponential
 // backoff (Start can fail on Temporal being reachable before its namespace
 // exists). It returns an error only for a configuration that can never work.
-func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, ev *eventflow.Activities) error {
+func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, ev *eventflow.Activities) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -97,12 +131,17 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		}
 		flows := temporalworker.New(tc, cfg.Temporal.PublishFlowTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerPublishFlow(flows, acts)
+		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		registerCourseFlows(courseFlows, courseActs)
 		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
 		registerPublisher(publisher, ev)
 
 		err = flows.Start()
 		if err == nil {
-			if err = publisher.Start(); err != nil {
+			if err = courseFlows.Start(); err != nil {
+				flows.Stop()
+			} else if err = publisher.Start(); err != nil {
+				courseFlows.Stop()
 				flows.Stop()
 			}
 		}
@@ -121,9 +160,11 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		}
 		ts.set(tc)
 		logger.Info("temporal workers started",
-			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
+			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("course_flow_queue", cfg.Temporal.CourseTaskQueue),
+			slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
 		<-ctx.Done()
 		publisher.Stop()
+		courseFlows.Stop()
 		flows.Stop()
 		ts.set(nil)
 		tc.Close()

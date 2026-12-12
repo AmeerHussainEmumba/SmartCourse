@@ -5,7 +5,7 @@
 // every other test in this package deliberately bypasses (see
 // runPublishPipeline's doc comment in service_integration_test.go). A fake
 // client.Client stands in for Temporal here (not a real server — that's
-// services/course/publishflow (the workflow) and services/course/activities, and
+// libs/contracts/publishflow (the workflow) and services/course/internalapi, and
 // tools/seed's make-seed smoke test for the full live wire-up): this file is
 // about Publish's own logic — the workflow ID it constructs, that it calls
 // ExecuteWorkflow with the right options, that it writes workflow_id/state

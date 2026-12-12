@@ -16,7 +16,6 @@ var ownEnv = map[string]string{
 	"POSTGRES_SEARCH_PATH": "x,public",
 	"REDIS_ADDR":           "127.0.0.1:1",
 	"KAFKA_BROKERS":        "127.0.0.1:1",
-	"SCHEMA_REGISTRY_URL":  "http://127.0.0.1:2",
 }
 
 // allGroupVars are the variables of every group some binary requires.
@@ -38,6 +37,16 @@ func TestLoadConfig_OnlyOwnVariables(t *testing.T) {
 	setOnly(t, ownEnv, "")
 	if _, err := loadConfig(); err != nil {
 		t.Fatalf("course-worker must start with only its own variables set: %v", err)
+	}
+}
+
+// course-worker publishes nothing (the orchestrator is the one publisher of events,
+// ADR-0039), so it needs no Schema Registry: it starts without SCHEMA_REGISTRY_URL.
+func TestLoadConfig_NeedsNoSchemaRegistry(t *testing.T) {
+	setOnly(t, ownEnv, "")
+	t.Setenv("SCHEMA_REGISTRY_URL", "")
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("course-worker must start without SCHEMA_REGISTRY_URL: %v", err)
 	}
 }
 

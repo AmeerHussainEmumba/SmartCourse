@@ -61,7 +61,7 @@ func wire(p *runtime.Process) error {
 	p.Ready("temporal", ts.check, runtime.NonFatal())
 	ev := &eventflow.Activities{Pub: pub, Sink: sink, Metrics: p.Obs.Metrics, Logger: p.Logger}
 	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), ev)
+		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), activities.NewCourse(courseClient), ev)
 	}, runtime.Critical())
 	return nil
 }

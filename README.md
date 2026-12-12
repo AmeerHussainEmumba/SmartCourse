@@ -39,8 +39,8 @@ Six modules, eleven binaries (ten long-running processes and the `identity-admin
 | identity | `identity-worker` | internal 9111 | Temporal worker for the identity workflows (registration, role change, profile, bootstrap admin) and their event publishing; token-version re-seeder |
 | identity | `identity-admin` | none (CLI) | creates the first admin (`make seed`, `make stack-up`) |
 | course | `course-api` | 8091 / 9102 | courses, modules, lessons, assets, publish, enrollments, progress, certificates |
-| course | `course-worker` | internal 9112 | Temporal worker for the course workflows (enroll, withdraw, progress, archive, certificates) and their event publishing, consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs |
-| orchestrator | `orchestrator-worker` | internal 9117 | hosts the publish flow (ADR-0039): its workflows and steps, which call course-api's internal API (no database access), and the Kafka publish activity on a queue of its own |
+| course | `course-worker` | internal 9112 | consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs; runs no Temporal worker and publishes no events (it only starts workflows) |
+| orchestrator | `orchestrator-worker` | internal 9117 | hosts the course flows (enroll, withdraw, complete lesson, archive, certificate) and the publish flow (ADR-0039): its activities are HTTP calls to course-api's internal API (no database access), and the Kafka publish activity runs on a queue of its own; the identity flows still run in `identity-worker` |
 | analytics | `analytics-api` | 8092 / 9103 | read-only analytics (`/analytics/*`) |
 | analytics | `analytics-worker` | internal 9113 | event consumers and the reconciler |
 | notification | `notification-worker` | internal 9114 | consumers, Asynq pools, SMTP delivery (no API) |
@@ -92,12 +92,14 @@ flowchart LR
     capi --> minio[(MinIO)]
     idapi -- starts workflows --> temporal[Temporal]
     capi -- starts workflows --> temporal
+    cw[course-worker] -- starts workflows --> temporal
     temporal -- workflows and activities --> idw[identity-worker]
-    temporal -- workflows and activities --> cw[course-worker]
+    temporal -- workflows and activities --> ow[orchestrator-worker]
+    ow -- internal API --> capi
     idw --> pg
     cw --> pg
     idw -- publish step --> kafka{{Kafka<br/>Protobuf, Schema Registry}}
-    cw -- publish step --> kafka
+    ow -- publish step --> kafka
     kafka --> aw[analytics-worker]
     kafka --> nw[notification-worker<br/>Asynq to SMTP]
     kafka --> cw
@@ -116,7 +118,7 @@ The diagram shows the main paths only. Every binary also serves `/metrics` and `
 ```
 services/              One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
   identity/            identity-api, identity-worker, identity-admin (CLI: first admin); `identityflow/` holds the identity Temporal workflows (ADR-0037)
-  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); `publishflow/` and `courseflow/` hold the Temporal workflows, which `course-worker` runs (ADR-0036, ADR-0037)
+  course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); the Temporal workflows and their contracts are in `libs/contracts` (`publishflow`, `courseflow`) and run in the orchestrator; the steps they call are in `internalapi/internal_api.go` (ADR-0039)
   analytics/           analytics-api, analytics-worker
   notification/        notification-worker
   audit/               audit-api, audit-worker (MongoDB archive, failed-event replay)

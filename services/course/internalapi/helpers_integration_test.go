@@ -38,7 +38,7 @@ func newRouter(t *testing.T, svc *course.Service) (*gin.Engine, *internalapi.Ver
 		t.Fatal(err)
 	}
 	r := gin.New()
-	courseia.Register(r.Group("/", server.RequireToken(v)), svc)
+	courseia.Register(r.Group("/", server.RequireToken(v)), courseia.Services{Course: svc})
 	return r, v
 }
 

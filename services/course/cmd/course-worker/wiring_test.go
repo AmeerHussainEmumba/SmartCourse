@@ -11,18 +11,13 @@ import (
 	"testing"
 	"time"
 
-	"go.temporal.io/sdk/activity"
 	temporalclient "go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/workflow"
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
 
@@ -54,40 +49,6 @@ func TestBuildConsumers_OneSetWithAllThreeGroupsAndTheirRetryTopics(t *testing.T
 			t.Errorf("%s topics = %v, want %v", group, gotTopics, wantTopics)
 		}
 	}
-}
-
-// The activities answer to the contract's names, all of them and no others.
-func TestRegisterActivities_UsesTheContractNames(t *testing.T) {
-	rec := &recorder{}
-	registerActivities(rec, activities.NewActivities(nil))
-	if want := courseActivityNames(); !reflect.DeepEqual(rec.names, want) {
-		t.Fatalf("registered %v, want the contracts' %v", rec.names, want)
-	}
-	for i, fn := range rec.fns {
-		if reflect.TypeOf(fn).Kind() != reflect.Func {
-			t.Errorf("%s: registered a %T, want a function", rec.names[i], fn)
-		}
-	}
-}
-
-// courseActivityNames is every activity course-worker registers: the request
-// flows of courseflow. The publish steps are not here: the orchestrator hosts the
-// publish flow and calls course-api's internal API (ADR-0039).
-func courseActivityNames() []string {
-	return []string{
-		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteLesson,
-		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate,
-	}
-}
-
-type recorder struct {
-	names []string
-	fns   []any
-}
-
-func (r *recorder) RegisterActivityWithOptions(a any, o activity.RegisterOptions) {
-	r.names = append(r.names, o.Name)
-	r.fns = append(r.fns, a)
 }
 
 func jobsConfig() *config.Config {
@@ -196,37 +157,6 @@ func TestRepairDerivedData_JobResults(t *testing.T) {
 	}
 }
 
-// flowRecorder is a worker that notes what is registered on it.
-type flowRecorder struct {
-	recorder
-	workflows []string
-}
-
-func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOptions) {
-	r.workflows = append(r.workflows, o.Name)
-}
-
-// The one worker answers to the course workflows and to every activity: they
-// share a task queue, so a missing registration would strand a task on it. The
-// publish workflows are not on it any more (they run in the orchestrator), and a
-// worker that registered them would take their tasks and fail them.
-func TestRegisterCourseFlows_WorkflowsAndAllActivitiesOnOneWorker(t *testing.T) {
-	rec := &flowRecorder{}
-	registerCourseFlows(rec, activities.NewActivities(nil), &eventflow.Activities{})
-	wantWorkflows := []string{
-		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteLessonWorkflowName,
-		courseflow.ArchiveCourseWorkflowName, courseflow.IssueCertificateWorkflowName,
-		eventflow.PublishEventWorkflowName,
-	}
-	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
-		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
-	}
-	wantActivities := append(courseActivityNames(), eventflow.ActivityPublishEvent)
-	if !reflect.DeepEqual(rec.names, wantActivities) {
-		t.Fatalf("activities = %v, want %v", rec.names, wantActivities)
-	}
-}
-
 // fakeTemporal answers only CheckHealth; any other call panics on the nil
 // embedded client, which would mean the check does more than it should.
 type fakeTemporal struct {
@@ -238,25 +168,15 @@ func (f fakeTemporal) CheckHealth(context.Context, *temporalclient.CheckHealthRe
 	return &temporalclient.CheckHealthResponse{}, f.err
 }
 
-// The "temporal" readiness check: failing before the worker has started, passing
-// while Temporal answers, failing when it does not, failing again after the
-// worker stops (the state is cleared on shutdown).
-func TestTemporalState_Check(t *testing.T) {
+// The "temporal" readiness check passes while the client this process starts
+// workflows with reaches Temporal, and fails when it does not. (This process runs
+// no Temporal worker: the workflows run in the orchestrator, ADR-0039.)
+func TestTemporalReachable(t *testing.T) {
 	ctx := context.Background()
-	s := &temporalState{}
-	if err := s.check(ctx); err == nil {
-		t.Fatal("check passed before the worker started")
-	}
-	s.set(fakeTemporal{})
-	if err := s.check(ctx); err != nil {
+	if err := temporalReachable(fakeTemporal{})(ctx); err != nil {
 		t.Fatalf("check with a healthy Temporal: %v", err)
 	}
-	s.set(fakeTemporal{err: errors.New("unavailable")})
-	if err := s.check(ctx); err == nil {
+	if err := temporalReachable(fakeTemporal{err: errors.New("unavailable")})(ctx); err == nil {
 		t.Fatal("check passed while Temporal reports unhealthy")
-	}
-	s.set(nil)
-	if err := s.check(ctx); err == nil {
-		t.Fatal("check passed after the worker stopped")
 	}
 }

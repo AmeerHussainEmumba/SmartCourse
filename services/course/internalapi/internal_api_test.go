@@ -9,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
@@ -28,6 +29,8 @@ var allPaths = []string{
 	publishflow.PathBuildOutline, publishflow.PathIndexSearch, publishflow.PathWarmCache,
 	publishflow.PathPromoteAndPublish, publishflow.PathMarkPublishFailed,
 	publishflow.PathCleanupFailedPublish, publishflow.PathReleaseStalePublish,
+	courseflow.PathEnroll, courseflow.PathWithdraw, courseflow.PathCompleteLesson,
+	courseflow.PathArchiveCourse, courseflow.PathIssueCertificate,
 }
 
 func router(t *testing.T) (*gin.Engine, *internalapi.Signer) {
@@ -41,7 +44,7 @@ func router(t *testing.T) (*gin.Engine, *internalapi.Signer) {
 	r := gin.New()
 	// A nil service: a request that reached a step would panic, so a passing test
 	// also proves nothing ran.
-	courseia.Register(r.Group("/", server.RequireToken(v)), nil)
+	courseia.Register(r.Group("/", server.RequireToken(v)), courseia.Services{})
 	return r, s
 }
 

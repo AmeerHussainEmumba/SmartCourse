@@ -299,8 +299,8 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 			}
 		}
 	}
-	harness.Eventually(t, time.Minute, "event_publish_total{outcome=retry} on course-worker and identity-worker", func() error {
-		for _, w := range []string{harness.CourseWorker, harness.IdentityWorker} {
+	harness.Eventually(t, time.Minute, "event_publish_total{outcome=retry} on orchestrator-worker and identity-worker", func() error {
+		for _, w := range []string{harness.OrchestratorWorker, harness.IdentityWorker} {
 			m, err := s.Metrics(w)
 			if err != nil {
 				return err

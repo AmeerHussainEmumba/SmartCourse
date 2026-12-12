@@ -65,6 +65,11 @@ x-env-kafka: &env-kafka
   KAFKA_BROKERS: kafka:9092
   SCHEMA_REGISTRY_URL: http://schema-registry:8081
 
+# The brokers only: for a binary that consumes records and never frames one
+# (course-worker, since the orchestrator is the one publisher, ADR-0039).
+x-env-kafka-brokers: &env-kafka-brokers
+  KAFKA_BROKERS: kafka:9092
+
 # The internal API between the orchestrator and the services (ADR-0039): the shared
 # signing key (a local-dev-only placeholder like the keys above, refused outside
 # APP_ENV=development; generate one with openssl rand -base64 32).
@@ -432,7 +437,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-temporal]
+      <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal]
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       FLOW_RESULTS_RETENTION: 168h
@@ -449,8 +454,6 @@ services:
       redis:
         condition: service_healthy
       kafka-init:
-        condition: service_completed_successfully
-      schema-init:
         condition: service_completed_successfully
 
   # analytics-api: read-only. MONGO_URI is optional (only GET /analytics/issues,

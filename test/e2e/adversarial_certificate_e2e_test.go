@@ -38,11 +38,12 @@ func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	// course-worker is down while the student registers (a registration is an
-	// identity flow, which identity-worker runs), so the mirror consumer has the
-	// student's event waiting for it when course-worker returns. Flows of the
-	// course service (enroll, complete) need course-worker too, so it starts again
-	// before the student acts; the mirror's insert is held back instead.
+	// course-worker (the consumers) is down while the student registers (a
+	// registration is an identity flow), so the mirror consumer has the student's
+	// event waiting for it when course-worker returns. The course flows (enroll,
+	// complete) run in the orchestrator and do not need course-worker, but the
+	// certificate issuer is one of its consumers, so it starts again before the
+	// student acts; the mirror's insert is held back instead.
 	s.Kill(harness.CourseWorker)
 	student := s.NewStudent(t)
 	// The mirror's insert for this student will wait on this uncommitted row.
