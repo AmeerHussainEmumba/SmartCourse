@@ -74,7 +74,7 @@ type Service struct {
 	temporal  temporalclient.Client
 	taskQueue string
 	// courseQueue is the task queue of the course flows the service starts and
-	// waits for (archive): served by the orchestrator, not the publish queue.
+	// waits for (archive): not the publish queue.
 	courseQueue string
 	assets      AssetStore // nil until WithAssetStore; see assets.go
 	runner      eventflow.Runner
@@ -107,8 +107,8 @@ func (s *Service) flows() eventflow.Runner {
 
 // WithCourseQueue sets the task queue of the course flows (archive) the service
 // runs through flows(). The publish workflow keeps using taskQueue: the two queues
-// are served by different workers of the orchestrator, and a workflow started on a
-// queue that does not register it never runs.
+// are served by different workers, and a workflow started on a queue that does not
+// register it never runs, so its caller times out with a 503.
 func (s *Service) WithCourseQueue(queue string) *Service {
 	s.courseQueue = queue
 	return s
