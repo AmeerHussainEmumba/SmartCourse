@@ -41,7 +41,7 @@ type Options struct {
 	Tracing bool
 }
 
-// Stack is a running system: containers, the nine binaries, and the handles a
+// Stack is a running system: containers, the ten binaries, and the handles a
 // scenario asserts through. Start builds one; its cleanup stops everything,
 // and on a failed test dumps each process's output into the test log.
 type Stack struct {
@@ -77,6 +77,14 @@ type Stack struct {
 	// against the shared Temporal never see each other's tasks.
 	courseQueue   string
 	identityQueue string
+	// publishFlowQueue and publishQueue are the orchestrator's two queues (the
+	// publish workflows and their steps; the Kafka publish activity).
+	publishFlowQueue string
+	publishQueue     string
+	// internalKey signs the service tokens of the internal API and internalAddr is
+	// course-api's internal listener (the orchestrator calls it).
+	internalKey  string
+	internalAddr string
 	// tc is the stack's own Temporal client, built on first use.
 	tcOnce      sync.Once
 	tc          temporalclient.Client
@@ -130,6 +138,13 @@ func Start(t *testing.T, opts Options) *Stack {
 	s.payloadKey = base64.StdEncoding.EncodeToString(pk)
 	suffix := uuid.NewString()[:8]
 	s.courseQueue, s.identityQueue = "e2e-course-"+suffix, "e2e-identity-"+suffix
+	s.publishFlowQueue, s.publishQueue = "e2e-publish-flows-"+suffix, "e2e-publish-events-"+suffix
+	ik := make([]byte, 32)
+	if _, err := rand.Read(ik); err != nil {
+		t.Fatal(err)
+	}
+	s.internalKey = base64.StdEncoding.EncodeToString(ik)
+	s.internalAddr = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
 
 	for _, name := range Binaries {
 		s.metricPorts[name] = mustPort(t)
@@ -220,6 +235,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default",
 		"TEMPORAL_PAYLOAD_KEY="+s.payloadKey, "TEMPORAL_PAYLOAD_KEY_ID=e2e",
 		"TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
+		"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("identity-admin: %v\n%s", err, out)
@@ -453,7 +469,7 @@ func (s *Stack) PublishesPending(t testing.TB) (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	resp, err := tc.CountWorkflow(ctx, &workflowservice.CountWorkflowExecutionsRequest{
-		Query: fmt.Sprintf("WorkflowType = 'PublishEventWorkflow' AND ExecutionStatus = 'Running' AND TaskQueue IN ('%s', '%s')", s.courseQueue, s.identityQueue),
+		Query: fmt.Sprintf("WorkflowType = 'PublishEventWorkflow' AND ExecutionStatus = 'Running' AND TaskQueue IN ('%s', '%s', '%s')", s.courseQueue, s.identityQueue, s.publishFlowQueue),
 	})
 	if err != nil {
 		return 0, err

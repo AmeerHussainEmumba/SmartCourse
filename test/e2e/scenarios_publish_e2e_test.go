@@ -414,14 +414,16 @@ func mustGet(t *testing.T, url, token string) []byte {
 	return raw
 }
 
-// killPublishWorkers is the death of "the worker" of a publish: course-worker,
-// which runs the workflow and its activities, with kill -9.
+// killPublishWorkers is the death of "the worker" of a publish: the orchestrator,
+// which hosts the publish workflow and its steps (ADR-0039), with kill -9. The
+// stale-publish reconciler runs in course-worker and keeps running; the release
+// workflow it starts waits for the orchestrator.
 func killPublishWorkers(s *harness.Stack) {
-	s.Kill(harness.CourseWorker)
+	s.Kill(harness.OrchestratorWorker)
 }
 
-// startPublishWorkers starts it again (the reconciler runs in course-worker too).
+// startPublishWorkers starts the orchestrator again.
 func startPublishWorkers(t *testing.T, s *harness.Stack) {
 	t.Helper()
-	s.Start(t, harness.CourseWorker)
+	s.Start(t, harness.OrchestratorWorker)
 }
