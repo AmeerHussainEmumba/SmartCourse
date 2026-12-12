@@ -98,6 +98,9 @@ jobs:
       - name: Module graph (which modules may depend on which)
         run: make check-module-graph
 
+      - name: Only the orchestrator hosts a Temporal worker or produces events
+        run: make check-orchestrator-only
+
       - name: Dockerfile COPY lists match each module's dependencies
         run: make check-dockerfile-modules
 

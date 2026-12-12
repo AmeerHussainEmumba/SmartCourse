@@ -75,6 +75,7 @@ echo
 echo "== clean tree: every guard must pass =="
 expect_pass "check-module-graph on the clean tree"      "$work/base" scripts/check-module-graph.sh
 expect_pass "check-link-graph on the clean tree"        "$work/base" scripts/check-link-graph.sh
+expect_pass "check-orchestrator-only on the clean tree" "$work/base" scripts/check-orchestrator-only.sh
 expect_pass "check-dockerfile-modules on the clean tree" "$work/base" scripts/check-dockerfile-modules.sh
 expect_pass "check-dev-defaults on the clean tree (S-12f: it used to exit 1 here)" "$work/base" scripts/check-dev-defaults.sh
 for m in services/identity services/course services/analytics services/notification services/audit services/orchestrator; do
@@ -109,6 +110,28 @@ tsdk=$(awk '$1=="go.temporal.io/sdk" {print $2; exit}' "$d/services/course/go.mo
 if tidy_offline "$d/services/analytics"; then
   expect_fail "link graph rejects analytics-api -> go.temporal.io" "FAIL analytics-api links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "analytics-api imports temporal (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
+
+echo
+echo "== inject: identity-worker hosts a Temporal worker again =="
+d=$(fresh c4b)
+cat >"$d/services/identity/cmd/identity-worker/zz_inject.go" <<'EOF2'
+package main
+
+import _ "go.temporal.io/sdk/worker"
+EOF2
+expect_fail "orchestrator-only rejects a Temporal worker outside the orchestrator" "FAIL a service other than the orchestrator imports go.temporal.io/sdk/worker" "$d" scripts/check-orchestrator-only.sh
+
+echo
+echo "== inject: analytics-worker builds an event publisher =="
+d=$(fresh c4c)
+cat >"$d/services/analytics/cmd/analytics-worker/zz_inject.go" <<'EOF2'
+package main
+
+import "github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+
+var _ = eventbus.NewPublisherFor
+EOF2
+expect_fail "orchestrator-only rejects a Kafka event producer outside the orchestrator" "FAIL a service other than the orchestrator builds a Kafka producer" "$d" scripts/check-orchestrator-only.sh
 
 echo
 echo "== inject: cmd/identity-api imports services/course =="

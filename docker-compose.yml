@@ -351,9 +351,13 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal, *env-internal-api]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
+      # The internal listener (the identity flows' steps, called by the
+      # orchestrator): reachable on the compose network only, never published to
+      # the host.
+      INTERNAL_API_ADDR: ":8190"
     ports:
       - "127.0.0.1:8090:8080"
       - "127.0.0.1:9101:9100"
@@ -373,7 +377,9 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-temporal]
+      # No Kafka and no Schema Registry: identity-worker hosts no workflow and
+      # publishes no event (ADR-0039); it runs jobs, the re-seeder and the sweeper.
+      <<: [*env-base, *env-redis, *env-mongo, *env-temporal]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
@@ -386,10 +392,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      kafka-init:
-        condition: service_completed_successfully
-      schema-init:
-        condition: service_completed_successfully
       temporal:
         condition: service_started
 
@@ -587,6 +589,7 @@ services:
     environment:
       <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api]
       INTERNAL_API_COURSE_URL: http://course-api:8191
+      INTERNAL_API_IDENTITY_URL: http://identity-api:8190
     ports: ["127.0.0.1:9117:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
@@ -597,6 +600,8 @@ services:
       schema-init:
         condition: service_completed_successfully
       course-api:
+        condition: service_healthy
+      identity-api:
         condition: service_healthy
 
   # --- Temporal (core) and its UI (workflow profile) --------------------------

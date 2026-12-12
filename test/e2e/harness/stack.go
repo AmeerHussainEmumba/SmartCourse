@@ -85,6 +85,9 @@ type Stack struct {
 	// course-api's internal listener (the orchestrator calls it).
 	internalKey  string
 	internalAddr string
+	// identityInternalAddr is identity-api's internal listener (the course one is
+	// internalAddr).
+	identityInternalAddr string
 	// tc is the stack's own Temporal client, built on first use.
 	tcOnce      sync.Once
 	tc          temporalclient.Client
@@ -101,9 +104,9 @@ type Stack struct {
 // Order: shared infrastructure (Schema Registry with the schemas registered by
 // the built register-schemas tool, and Temporal: once per test binary), this
 // scenario's own Postgres (real roles script and every migration), Redis,
-// Kafka, MongoDB and Mailpit, identity-worker, the first admin through the
-// identity-admin CLI (a workflow that identity-worker runs), then the other eight
-// binaries, each as a subprocess with exactly the environment of
+// Kafka, MongoDB and Mailpit, identity-api and orchestrator-worker, the first admin
+// through the identity-admin CLI (a workflow that the orchestrator runs against
+// identity-api's internal listener), then the other binaries, each as a subprocess with exactly the environment of
 // its configuration table.
 func Start(t *testing.T, opts Options) *Stack {
 	t.Helper()
@@ -145,6 +148,7 @@ func Start(t *testing.T, opts Options) *Stack {
 	}
 	s.internalKey = base64.StdEncoding.EncodeToString(ik)
 	s.internalAddr = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
+	s.identityInternalAddr = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
 
 	for _, name := range Binaries {
 		s.metricPorts[name] = mustPort(t)
@@ -177,15 +181,23 @@ func Start(t *testing.T, opts Options) *Stack {
 		wg.Wait()
 	})
 
-	// The first admin is a workflow too (ADR-0037): identity-worker must be up to
-	// run it, so it starts before the CLI and the rest of the stack.
-	if err := s.procs[IdentityWorker].Start(); err != nil {
-		t.Fatal(err)
+	// The first admin is a workflow too (ADR-0037): the orchestrator runs it and
+	// calls identity-api's internal listener for each step (ADR-0039), so both start
+	// before the CLI and the rest of the stack.
+	first := []string{IdentityAPI, OrchestratorWorker}
+	started := map[string]bool{}
+	for _, name := range first {
+		if err := s.procs[name].Start(); err != nil {
+			t.Fatal(err)
+		}
+		started[name] = true
 	}
-	s.waitReady(t, IdentityWorker, 0)
+	for _, name := range first {
+		s.waitReady(t, name, 0)
+	}
 	s.createFirstAdmin(t)
 	for _, name := range Binaries {
-		if name == IdentityWorker {
+		if started[name] {
 			continue
 		}
 		if err := s.procs[name].Start(); err != nil {
@@ -193,7 +205,7 @@ func Start(t *testing.T, opts Options) *Stack {
 		}
 	}
 	for _, name := range Binaries {
-		if name == IdentityWorker {
+		if started[name] {
 			continue
 		}
 		s.waitReady(t, name, 0)
