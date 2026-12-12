@@ -15,6 +15,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 )
@@ -49,13 +50,13 @@ type StepFailed struct {
 func (e *StepFailed) Error() string { return "step failed: " + e.Reason }
 
 // Handle adapts a business step to a handler: it decodes the JSON body into In,
-// builds the eventflow.Flow from the identity headers (so eventflow.Run's
+// builds the step.Flow from the identity headers (so step.Run's
 // transaction, stored result and lock stay inside the service), restores the
 // actor and the trace context, runs fn and writes its result as JSON (200). An
 // *apperrors.AppError below 500 is written as its status and code (the client
 // turns it into a non-retryable rejection); a *StepFailed as 422; anything else as
 // 500 without its text.
-func Handle[In, Out any](fn func(ctx context.Context, f eventflow.Flow, in In) (Out, error)) gin.HandlerFunc {
+func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := internalapi.Identity{
 			WorkflowID: c.GetHeader(internalapi.HeaderWorkflowID),
@@ -76,7 +77,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f eventflow.Flow, in In) (
 				ctx = eventflow.WithActor(ctx, actor)
 			}
 		}
-		out, err := fn(ctx, eventflow.Flow{Key: id.Key(), WorkflowID: id.WorkflowID}, in)
+		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID}, in)
 		if err != nil {
 			fail(c, err)
 			return

@@ -1,6 +1,6 @@
 // Relay handler registrations for the notification-dispatcher (RFC §6.5).
 // Same shape as services/analytics/analytics/handlers.go: each function has
-// the libs/eventing.HandlerFunc signature and runs in the transaction the
+// the libs/delivery.HandlerFunc signature and runs in the transaction the
 // processed_events marker commits in (RFC §6.6).
 //
 // A handler here only WRITES ROWS: mirrors and a delivery record. It does
@@ -35,21 +35,22 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 )
 
 const consumerName = "notification-dispatcher"
 
-// Handlers returns every eventing.Handler this module registers. The worker
+// Handlers returns every delivery.Handler this module registers. The worker
 // registers them with its relay at startup (services/notification/cmd/notification-worker).
-func Handlers() []eventing.Handler {
-	return []eventing.Handler{
-		eventing.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
-		eventing.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
-		eventing.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
-		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
-		eventing.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
-		eventing.NewHandler(consumerName, []string{"progress.certificate_issued"}, handleCertificateIssued),
-		eventing.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
+func Handlers() []delivery.Handler {
+	return []delivery.Handler{
+		delivery.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
+		delivery.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
+		delivery.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
+		delivery.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
+		delivery.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
+		delivery.NewHandler(consumerName, []string{"progress.certificate_issued"}, handleCertificateIssued),
+		delivery.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
 	}
 }
 

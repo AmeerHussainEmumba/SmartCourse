@@ -12,6 +12,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 // Outcome says what Issue did, so the relay handler and tests can tell a
@@ -41,7 +42,7 @@ type issued struct {
 }
 
 // DoIssue is the database step of IssueCertificateWorkflow: it issues the
-// certificate for one completed enrollment in one eventflow.Run and returns what
+// certificate for one completed enrollment in one step.Run and returns what
 // it did and, for a first issuance, certificate_issued for the workflow to
 // publish.
 //
@@ -56,15 +57,15 @@ type issued struct {
 // A `withdrawn` enrollment never completed (the status/timestamp CHECKs and
 // Withdraw's guard make completed -> withdrawn unreachable), so an event for
 // one is inconsistent and is skipped with a logged reason, not issued.
-func (s *Service) DoIssue(ctx context.Context, f eventflow.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
-	out, err := eventflow.Run(ctx, s.repo.db, f, func(tx *gorm.DB) (issued, error) {
+func (s *Service) DoIssue(ctx context.Context, f step.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
+	out, err := step.Run(ctx, s.repo.db, f, func(tx *gorm.DB) (issued, error) {
 		o, ev, err := s.issueForCompletion(ctx, tx, f, enrollmentID, studentID)
 		return issued{Outcome: o, Event: ev}, err
 	})
 	return out.Outcome, out.Event, err
 }
 
-func (s *Service) issueForCompletion(ctx context.Context, tx *gorm.DB, f eventflow.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
+func (s *Service) issueForCompletion(ctx context.Context, tx *gorm.DB, f step.Flow, enrollmentID, studentID uuid.UUID) (Outcome, *eventflow.EventInput, error) {
 	src, err := s.repo.loadEnrollmentSource(ctx, tx, enrollmentID)
 	if errors.Is(err, ErrEnrollmentNotFound) {
 		slog.Warn("certificate not issued: enrollment does not exist; event acknowledged",

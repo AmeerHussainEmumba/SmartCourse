@@ -21,6 +21,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 )
 
@@ -300,9 +301,9 @@ func (s *Service) ArchiveCourse(ctx context.Context, courseID, instructorID uuid
 
 // DoArchiveCourse is the database step of ArchiveCourseWorkflow: the ownership
 // check, then archived_at and the description of course.course_archived in one
-// eventflow.Run.
-func (s *Service) DoArchiveCourse(ctx context.Context, f eventflow.Flow, courseID, instructorID uuid.UUID) (*eventflow.EventInput, error) {
-	return eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+// step.Run.
+func (s *Service) DoArchiveCourse(ctx context.Context, f step.Flow, courseID, instructorID uuid.UUID) (*eventflow.EventInput, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		// Ownership is read on the step's own transaction (a second connection here
 		// could starve the pool when every activity slot holds one).
 		txRepo := s.repo.WithTx(tx)
@@ -837,18 +838,18 @@ func (s *Service) WarmCache(ctx context.Context, o *publishflow.PublishOutline) 
 // payload) happen in one transaction, so they either all happen or none does;
 // the workflow publishes the event afterwards. Temporal's at-least-once
 // activity execution means this method must be safe to run twice, including two
-// executions overlapping: eventflow.Run returns a retry of the same activity its
+// executions overlapping: step.Run returns a retry of the same activity its
 // own stored result, and the idempotency guard runs INSIDE the transaction,
 // after taking the course row lock, so exactly one execution promotes and
 // describes the event (F-23). An archived course is never promoted (F-21).
-func (s *Service) PromoteAndPublish(ctx context.Context, f eventflow.Flow, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) (*eventflow.EventInput, error) {
+func (s *Service) PromoteAndPublish(ctx context.Context, f step.Flow, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) (*eventflow.EventInput, error) {
 	// Read-only assembly of the index row (draft content does not change
 	// under us); the write happens inside the transaction below.
 	outline, err := s.BuildOutline(ctx, courseID, versionID)
 	if err != nil {
 		return nil, err
 	}
-	ev, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+	ev, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		txRepo := s.repo.WithTx(tx)
 		c, err := txRepo.GetCourseForUpdate(ctx, courseID)
 		if err != nil {
@@ -896,14 +897,14 @@ func (s *Service) PromoteAndPublish(ctx context.Context, f eventflow.Flow, cours
 // It returns course.publish_failed for the workflow to publish, only when this
 // call moved the version to publish_failed: a version already failed (by the
 // stale-publish reconciler) has had its event. Temporal retrying this activity
-// after a committed first attempt gets the stored result back (eventflow.Run),
+// after a committed first attempt gets the stored result back (step.Run),
 // so the event is described once. failedActivity names the workflow activity
 // whose final failure ended the publish.
-func (s *Service) MarkPublishFailed(ctx context.Context, f eventflow.Flow, versionID uuid.UUID, reason, failedActivity string) (*eventflow.EventInput, error) {
+func (s *Service) MarkPublishFailed(ctx context.Context, f step.Flow, versionID uuid.UUID, reason, failedActivity string) (*eventflow.EventInput, error) {
 	// Postgres text rejects invalid UTF-8 and NUL; an activity error that
 	// carried either would otherwise fail this step on every retry.
 	reason = strings.ReplaceAll(strings.ToValidUTF8(reason, ""), "\x00", "")
-	ev, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+	ev, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		changed, err := s.repo.WithTx(tx).FailVersion(ctx, versionID, reason)
 		if err != nil || !changed {
 			return nil, err
@@ -954,8 +955,8 @@ func (s *Service) CleanupFailedPublish(ctx context.Context, versionID uuid.UUID)
 // it. The release is one UPDATE guarded on the claim that was read, so a publish
 // that finished meanwhile, a failure the workflow recorded itself or a fresh
 // claim is never overwritten; nil means the guard failed and there is no event.
-func (s *Service) ReleaseStalePublish(ctx context.Context, f eventflow.Flow, sp StalePublish, reason string) (*eventflow.EventInput, error) {
-	ev, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+func (s *Service) ReleaseStalePublish(ctx context.Context, f step.Flow, sp StalePublish, reason string) (*eventflow.EventInput, error) {
+	ev, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		changed, err := s.repo.WithTx(tx).ReleaseStalePublish(ctx, sp, reason)
 		if err != nil || !changed {
 			return nil, err

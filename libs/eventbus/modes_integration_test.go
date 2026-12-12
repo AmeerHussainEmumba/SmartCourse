@@ -31,7 +31,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
@@ -94,7 +96,7 @@ func (m *modeStack) garbage(agg uuid.UUID) {
 	}
 }
 
-func (m *modeStack) run(cfg runnerCfg, handlers ...eventing.Handler) (*eventbus.Consumers, func()) {
+func (m *modeStack) run(cfg runnerCfg, handlers ...delivery.Handler) (*consume.Consumers, func()) {
 	cfg.Stream = m.stream
 	return m.startRunner(cfg, handlers...)
 }
@@ -122,8 +124,8 @@ type recorder struct {
 
 func newRecorder() *recorder { return &recorder{attempts: map[int]int{}} }
 
-func (r *recorder) handler(consumer string, hold time.Duration, behave func(seq int) error) eventing.Handler {
-	return eventing.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+func (r *recorder) handler(consumer string, hold time.Duration, behave func(seq int) error) delivery.Handler {
+	return delivery.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`

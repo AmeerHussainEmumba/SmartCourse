@@ -13,6 +13,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -64,9 +65,9 @@ func wire(p *runtime.Process) error {
 	if _, err := eventbus.Prepare(ctx, k.Brokers, k.SchemaRegistryURL); err != nil {
 		return fmt.Errorf("kafka: %w", err)
 	}
-	consumers, err := eventbus.NewConsumers(k, notification.Handlers(), db,
-		eventbus.WithSink(sink), eventbus.WithLogger(logger),
-		eventbus.WithTracing(p.Obs.TracingEnabled()), eventbus.WithMetrics(p.Obs.Metrics))
+	consumers, err := consume.NewConsumers(k, notification.Handlers(), db,
+		consume.WithSink(sink), consume.WithLogger(logger),
+		consume.WithTracing(p.Obs.TracingEnabled()), consume.WithMetrics(p.Obs.Metrics))
 	if err != nil {
 		return fmt.Errorf("kafka consumers: %w", err)
 	}
@@ -173,7 +174,7 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 // startLagGauges runs the kafka_consumer_lag poller for the consumers' groups
 // and returns the function that stops it. A reader that cannot be built is
 // logged: the consumers run without the gauge.
-func startLagGauges(ctx context.Context, logger *slog.Logger, c *eventbus.Consumers, m *telemetry.Metrics) (stop func()) {
+func startLagGauges(ctx context.Context, logger *slog.Logger, c *consume.Consumers, m *telemetry.Metrics) (stop func()) {
 	collector, closeReader, err := c.LagGauges(m)
 	if err != nil {
 		logger.Error("kafka_consumer_lag not exported", slog.Any("error", err))

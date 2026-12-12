@@ -15,7 +15,6 @@ require (
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bytedance/gopkg v0.1.3 // indirect

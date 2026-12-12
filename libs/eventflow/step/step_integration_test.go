@@ -1,6 +1,6 @@
 //go:build integration
 
-package eventflow_test
+package step_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -34,10 +35,10 @@ func courseDB(t *testing.T) *testenv.Env {
 func TestRun_ExecutesOncePerKeyAndReturnsTheStoredResult(t *testing.T) {
 	env := courseDB(t)
 	ctx := context.Background()
-	f := eventflow.NewFlow()
+	f := step.NewFlow()
 	var runs atomic.Int32
 
-	first, err := eventflow.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
+	first, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
 		runs.Add(1)
 		ev, err := f.Event(ctx, tx, "enrollment.student_enrolled", "enrollment", uuid.New(), map[string]any{"a": 1}, nil)
 		return result{N: 7, Event: ev}, err
@@ -47,7 +48,7 @@ func TestRun_ExecutesOncePerKeyAndReturnsTheStoredResult(t *testing.T) {
 	require.NotZero(t, first.Event.Seq)
 	require.Equal(t, eventflow.EventID(f.WorkflowID, "enrollment.student_enrolled"), first.Event.EventID)
 
-	second, err := eventflow.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
+	second, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
 		runs.Add(1)
 		return result{N: 99}, nil
 	})
@@ -60,15 +61,15 @@ func TestRun_ExecutesOncePerKeyAndReturnsTheStoredResult(t *testing.T) {
 func TestRun_AnErrorRollsBackAndStoresNothing(t *testing.T) {
 	env := courseDB(t)
 	ctx := context.Background()
-	f := eventflow.NewFlow()
+	f := step.NewFlow()
 	boom := errors.New("boom")
-	_, err := eventflow.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) { return result{}, boom })
+	_, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) { return result{}, boom })
 	require.ErrorIs(t, err, boom)
 	var n int64
 	require.NoError(t, env.DB.Raw(`SELECT count(*) FROM flow_results WHERE key = ?`, f.Key).Scan(&n).Error)
 	require.Zero(t, n)
 
-	got, err := eventflow.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) { return result{N: 1}, nil })
+	got, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) { return result{N: 1}, nil })
 	require.NoError(t, err)
 	require.Equal(t, 1, got.N)
 }
@@ -78,7 +79,7 @@ func TestRun_AnErrorRollsBackAndStoresNothing(t *testing.T) {
 func TestRun_RacingAttemptsRunFnOnce(t *testing.T) {
 	env := courseDB(t)
 	ctx := context.Background()
-	f := eventflow.NewFlow()
+	f := step.NewFlow()
 	var runs atomic.Int32
 	var wg sync.WaitGroup
 	results := make([]result, 8)
@@ -86,7 +87,7 @@ func TestRun_RacingAttemptsRunFnOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r, err := eventflow.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
+			r, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
 				runs.Add(1)
 				return result{N: 5}, nil
 			})
@@ -104,9 +105,9 @@ func TestRun_RacingAttemptsRunFnOnce(t *testing.T) {
 func TestNextSeq_IsMonotonicInTheSchema(t *testing.T) {
 	env := courseDB(t)
 	ctx := context.Background()
-	a, err := eventflow.NextSeq(ctx, env.DB)
+	a, err := step.NextSeq(ctx, env.DB)
 	require.NoError(t, err)
-	b, err := eventflow.NextSeq(ctx, env.DB)
+	b, err := step.NextSeq(ctx, env.DB)
 	require.NoError(t, err)
 	require.Greater(t, b, a)
 }

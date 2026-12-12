@@ -1,6 +1,6 @@
 // Relay handler registrations (RFC §6.5's consumer table). Same shape as
 // services/analytics/analytics/handlers.go and services/course/enrollment/handlers.go: each
-// function has the libs/eventing.HandlerFunc signature, receiving
+// function has the libs/delivery.HandlerFunc signature, receiving
 // the transaction the idempotency marker will commit in, so the effect and
 // "I've processed this" become atomic together (RFC §6.6).
 //
@@ -20,14 +20,15 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 )
 
 const consumerName = "course-instructor-mirror"
 
-func Handlers() []eventing.Handler {
-	return []eventing.Handler{
-		eventing.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
-		eventing.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
+func Handlers() []delivery.Handler {
+	return []delivery.Handler{
+		delivery.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
+		delivery.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
 	}
 }
 
