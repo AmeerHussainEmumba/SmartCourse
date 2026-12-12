@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 
 	"github.com/gin-gonic/gin/binding"
 	"github.com/google/uuid"
@@ -43,6 +44,29 @@ func (s *Service) BootstrapAdmin(ctx context.Context, email, password, fullName 
 		return nil, fmt.Errorf("invalid admin credentials: %w", err)
 	}
 
+	// One bootstrap per email at a time: a second run waits, then finds the admin
+	// the first one finished (or resumes what it left half done), so exactly one
+	// run ever reports Created and the flow of one user is never started twice
+	// concurrently from this command.
+	var res *BootstrapAdminResult
+	err := s.repo.DB().WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		const lock = `SELECT pg_advisory_lock(hashtext(?))`
+		if err := conn.Exec(lock, "identity.bootstrap:"+req.Email).Error; err != nil {
+			return err
+		}
+		defer conn.Exec(`SELECT pg_advisory_unlock(hashtext(?))`, "identity.bootstrap:"+req.Email)
+		var rerr error
+		res, rerr = s.bootstrapAdmin(ctx, req)
+		return rerr
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// bootstrapAdmin is BootstrapAdmin after validation, run under the per-email lock.
+func (s *Service) bootstrapAdmin(ctx context.Context, req RegisterRequest) (*BootstrapAdminResult, error) {
 	if existing, err := s.repo.GetUserByEmail(ctx, req.Email); err == nil {
 		if existing.Status == StatusPending && existing.EmailVerifiedAt != nil {
 			// Saved by an earlier run that did not finish: finish it (the workflow id
