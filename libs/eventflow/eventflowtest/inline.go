@@ -87,6 +87,12 @@ func (i *Inline) Start(ctx context.Context, workflowName, workflowID string, in 
 	return err
 }
 
+// StartRetrying implements eventflow.RetryStarter the same way: the flow runs to
+// completion in process, and a repeat of the same id returns the stored result.
+func (i *Inline) StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error {
+	return i.Start(ctx, workflowName, workflowID, in)
+}
+
 // Accept implements eventflow.Dispatcher by running the flow to completion in
 // process, so a test sees at once what the real flow would end with: a rejection
 // comes back as the error, which the real API only shows later through the status

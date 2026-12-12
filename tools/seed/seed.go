@@ -152,6 +152,42 @@ func (s *seeder) login(ctx context.Context, email, password string) (account, er
 	return account{email: email, id: resp.User.ID, token: resp.AccessToken, role: resp.User.Role}, nil
 }
 
+// activationWait bounds how long a registered account may stay pending: the API
+// answers 202 as soon as the user is saved and a workflow activates it a moment
+// later (ADR-0038), so the first logins can still be refused.
+const activationWait = 60 * time.Second
+
+// loginWhenActive logs in, waiting for a just-registered account to become active.
+// A pending account is refused like a wrong password (401) and every refusal
+// counts against the login budget, so the retries back off instead of hammering;
+// a 429 waits out the budget.
+func (s *seeder) loginWhenActive(ctx context.Context, email, password string) (account, error) {
+	deadline := time.Now().Add(activationWait)
+	pause := 250 * time.Millisecond
+	for {
+		a, err := s.login(ctx, email, password)
+		if err == nil {
+			return a, nil
+		}
+		st := statusOf(err)
+		if (st != http.StatusUnauthorized && st != http.StatusTooManyRequests) || time.Now().After(deadline) {
+			return account{}, err
+		}
+		wait := pause
+		if st == http.StatusTooManyRequests {
+			wait = 5 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return account{}, ctx.Err()
+		case <-time.After(wait):
+		}
+		if pause < 2*time.Second {
+			pause *= 2
+		}
+	}
+}
+
 // ensureUser logs in as the account and registers it first when the login is
 // refused (an existing account is thereby detected, not duplicated), then
 // promotes it to the wanted role through the admin endpoint and logs in again,
@@ -166,7 +202,7 @@ func (s *seeder) ensureUser(ctx context.Context, name, email, role string) (acco
 			map[string]string{"email": email, "password": seedPassword, "full_name": name}, nil); err != nil {
 			return account{}, fmt.Errorf("register: %w", err)
 		}
-		if a, err = s.login(ctx, email, seedPassword); err != nil {
+		if a, err = s.loginWhenActive(ctx, email, seedPassword); err != nil {
 			return account{}, fmt.Errorf("login after register: %w", err)
 		}
 		s.usersCreated++

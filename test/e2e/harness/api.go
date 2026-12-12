@@ -134,12 +134,45 @@ func decode(t testing.TB, raw []byte, into any) {
 
 // ---- identity ----
 
-// Register registers email (202) without logging in.
+// Register registers email (202) and waits until the account is active: the API
+// saves the user as pending and a workflow activates it a moment later
+// (ADR-0038), and a pending account cannot log in.
 func (s *Stack) Register(t testing.TB, email, name string) {
 	t.Helper()
 	call(t, http.StatusAccepted, "POST", s.IdentityURL+"/api/v1/auth/register", "", map[string]string{
 		"email": email, "password": Password, "full_name": name,
 	})
+	if code, body, err := s.waitActive(email); err != nil {
+		t.Fatalf("account %s did not become active: HTTP %d %s (err %v)", email, code, body, err)
+	}
+}
+
+// waitActive polls the login of a just-registered account until it succeeds. A
+// pending account is refused like a wrong password (401) and each refusal counts
+// against the login budget, so the polls back off and a 429 waits the budget out.
+func (s *Stack) waitActive(email string) (int, []byte, error) {
+	deadline := time.Now().Add(60 * time.Second)
+	pause := 250 * time.Millisecond
+	for {
+		code, raw, err := Do("POST", s.IdentityURL+"/api/v1/auth/login", "", map[string]string{"email": email, "password": Password})
+		if err == nil && code == http.StatusOK {
+			return code, raw, nil
+		}
+		if err == nil && code != http.StatusUnauthorized && code != http.StatusTooManyRequests {
+			return code, raw, fmt.Errorf("login answered %d", code)
+		}
+		if time.Now().After(deadline) {
+			return code, raw, fmt.Errorf("still not active after 60s (last answer %d, err %v)", code, err)
+		}
+		wait := pause
+		if code == http.StatusTooManyRequests {
+			wait = 5 * time.Second
+		}
+		time.Sleep(wait)
+		if pause < 2*time.Second {
+			pause *= 2
+		}
+	}
 }
 
 // Login logs email in (200) and returns the user with a fresh access token.

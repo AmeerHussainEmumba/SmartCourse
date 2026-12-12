@@ -360,6 +360,8 @@ services:
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
+      JOBS_PENDING_USERS_INTERVAL: 1m # the sweeper that activates users the API saved as pending (ADR-0038)
+      PENDING_USER_GRACE: 2m
     ports: ["127.0.0.1:9111:9100"]
     healthcheck: *healthcheck-internal
     depends_on:

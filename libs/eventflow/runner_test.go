@@ -127,3 +127,51 @@ func TestDefaultResultTimeout_IsBelowTheHTTPWriteTimeout(t *testing.T) {
 	require.Less(t, eventflow.DefaultResultTimeout, 30*time.Second)
 	require.Greater(t, eventflow.DefaultResultTimeout, eventflow.StartTimeout)
 }
+
+// StartRetrying asks for ALLOW_DUPLICATE_FAILED_ONLY: a run of the id that closed
+// without completing may start again, a running one is attached to (USE_EXISTING).
+func TestStartRetrying_AllowsARestartAfterAFailedRunOnly(t *testing.T) {
+	c := mocks.NewClient(t)
+	var opts client.StartWorkflowOptions
+	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).
+		Run(func(args mock.Arguments) { opts = args.Get(1).(client.StartWorkflowOptions) }).
+		Return(mocks.NewWorkflowRun(t), nil).Once() // Get is never called: nobody waits
+
+	err := eventflow.TemporalRunner{Client: c, Queue: "identity-flows"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{})
+
+	require.NoError(t, err)
+	require.Equal(t, enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY, opts.WorkflowIDReusePolicy)
+	require.Equal(t, enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING, opts.WorkflowIDConflictPolicy)
+	require.Equal(t, "activate-1", opts.ID)
+}
+
+// A completed run of the id is refused as already started; the work is done, so
+// that is not an error.
+func TestStartRetrying_ACompletedRunIsNotAnError(t *testing.T) {
+	c := mocks.NewClient(t)
+	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).Return(nil, alreadyStarted()).Once()
+
+	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{}))
+}
+
+// With Temporal unreachable the start is bounded and the error is a 503, so the
+// request that wanted the flow answers quickly.
+func TestStartRetrying_TemporalUnreachableIsA503Within_StartTimeout(t *testing.T) {
+	c := mocks.NewClient(t)
+	var deadline time.Time
+	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).
+		Run(func(args mock.Arguments) {
+			dl, ok := args.Get(0).(context.Context).Deadline()
+			require.True(t, ok, "the start must carry a deadline")
+			deadline = dl
+		}).
+		Return(nil, errors.New("connection refused")).Once()
+
+	before := time.Now()
+	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{})
+
+	var ae *apperrors.AppError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, http.StatusServiceUnavailable, ae.HTTPStatus)
+	require.LessOrEqual(t, deadline.Sub(before), eventflow.StartTimeout+time.Second)
+}
