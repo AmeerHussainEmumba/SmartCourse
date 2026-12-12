@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Payload codec (ADR-0038 (c)): `Codec` (`NewCodec`, AES-256-GCM, key id in the payload metadata, rotation through previous keys, plaintext payloads still decode), `CodecFromConfig` and `WithCodec` (data converter and failure converter). `Connect` applies it when the configuration carries `TEMPORAL_PAYLOAD_KEY`; every client and worker of course and identity therefore encrypts what Temporal stores.
+
 - Fix: a workflow that ends by rejecting the request (`eventflow.AppErrorType`, a 4xx such as "already enrolled") is counted in the new `workflow_rejected_total`, not in `workflow_failed_total`. A duplicate enrollment used to raise the `WorkflowFailures` alert.
 
 - ADR-0037: `Connect` registers `eventflow.ActorPropagator` (new dependency: `libs/eventflow`), so a flow's activities see the user who started it. Queue settings follow `libs/config` (one queue per service: `TEMPORAL_COURSE_TASK_QUEUE`, `TEMPORAL_IDENTITY_TASK_QUEUE`). The importers are now the course and identity binaries. README updated.

@@ -2,6 +2,8 @@ package harness
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -68,6 +70,9 @@ type Stack struct {
 	serviceDSN map[string]string // schema -> DSN of that service's role
 	redisAddr  string
 	jwtKey     string
+	// payloadKey is the Temporal payload codec key (base64, 32 random bytes) every
+	// binary of the stack is started with (ADR-0038).
+	payloadKey string
 	// The Temporal queue is per stack, so scenarios running one after another
 	// against the shared Temporal never see each other's tasks.
 	courseQueue   string
@@ -118,6 +123,11 @@ func Start(t *testing.T, opts Options) *Stack {
 	}
 	s.redisAddr = s.Env.RDB.Options().Addr
 	s.jwtKey = "e2e-signing-key-" + strings.ReplaceAll(uuid.NewString(), "-", "") // 48 bytes
+	pk := make([]byte, 32)                                                        // AES-256
+	if _, err := rand.Read(pk); err != nil {
+		t.Fatal(err)
+	}
+	s.payloadKey = base64.StdEncoding.EncodeToString(pk)
 	suffix := uuid.NewString()[:8]
 	s.courseQueue, s.identityQueue = "e2e-course-"+suffix, "e2e-identity-"+suffix
 
@@ -208,6 +218,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"IDENTITY_ADMIN_PASSWORD="+Password,
 		"IDENTITY_ADMIN_NAME=Admin E2E",
 		"TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default",
+		"TEMPORAL_PAYLOAD_KEY="+s.payloadKey, "TEMPORAL_PAYLOAD_KEY_ID=e2e",
 		"TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -454,6 +465,9 @@ func (s *Stack) PublishesPending(t testing.TB) (int64, error) {
 func (s *Stack) temporalClient(t testing.TB) temporalclient.Client {
 	t.Helper()
 	s.tcOnce.Do(func() {
+		// Without the payload codec the binaries run with: the harness only counts
+		// and lists workflows (visibility calls), it never decodes a payload. A
+		// scenario that needs to read one must build this client with the codec.
 		s.tc, s.tcErr = temporalclient.Dial(temporalclient.Options{HostPort: s.TemporalAddr})
 	})
 	if s.tcErr != nil {

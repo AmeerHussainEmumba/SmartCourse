@@ -346,7 +346,8 @@ func (p *pkgInfo) guardedLiterals() []string {
 	return out
 }
 
-// envExampleKeys reads JWT_SIGNING_KEY=value lines (not comments) of env.example.
+// envExampleKeys reads JWT_SIGNING_KEY=value and TEMPORAL_PAYLOAD_KEY=value lines
+// (not comments) of env.example.
 func envExampleKeys(root string) []string {
 	f, err := os.Open(filepath.Join(root, "env.example"))
 	if err != nil {
@@ -357,9 +358,11 @@ func envExampleKeys(root string) []string {
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if rest, ok := strings.CutPrefix(line, signingKeyVar+"="); ok {
-			if v := strings.Trim(strings.TrimSpace(rest), `"'`); v != "" {
-				out = append(out, v)
+		for _, name := range secretKeyVars {
+			if rest, ok := strings.CutPrefix(line, name+"="); ok {
+				if v := strings.Trim(strings.TrimSpace(rest), `"'`); v != "" {
+					out = append(out, v)
+				}
 			}
 		}
 	}
@@ -398,7 +401,7 @@ func checkB(root string, cf *composeFile) Finding {
 		}
 	}
 	if len(pkg.guarded) == 0 || len(lits) == 0 || len(uncovered) > 0 {
-		msg := "libs/config does not reject the published placeholder signing keys when APP_ENV is not development: no Env-conditional code in libs/config calls a check whose literals match them (comments and unused lists do not count). Not rejected:"
+		msg := "libs/config does not reject the published placeholder signing or payload keys when APP_ENV is not development: no Env-conditional code in libs/config calls a check whose literals match them (comments and unused lists do not count). Not rejected:"
 		if len(uncovered) == 0 {
 			uncovered = append(uncovered, "(no published key could be matched; no guarded check found)")
 		}
