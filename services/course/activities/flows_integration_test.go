@@ -62,11 +62,9 @@ func TestFlowActivities_LostAck_EveryStepChangesTheDataOnceAndReturnsTheSameEven
 		WithCertificates(certificate.NewService(certificate.NewRepository(env.DB)))
 	ctx := context.Background()
 
-	// A published course with one lesson, through the publish activities.
+	// A published course with one lesson.
 	courseID, versionID, instructor := draftWithOneLesson(t, env, svc, "flow-acts")
-	if err := runPublish(t, acts, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}); err != nil {
-		t.Fatalf("publish: %v", err)
-	}
+	publishViaService(t, svc, publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"})
 	var lessonKey uuid.UUID
 	if err := env.DB.Raw(`SELECT l.lesson_key FROM lessons l JOIN modules m ON m.id = l.module_id WHERE m.course_version_id = ?`, versionID).Row().Scan(&lessonKey); err != nil {
 		t.Fatal(err)

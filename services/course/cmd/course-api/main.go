@@ -22,7 +22,7 @@ func main() {
 
 // requirements are the configuration groups this binary needs; it starts without
 // the variables of any other group. It serves the HTTP API: it verifies JWTs and presigns object-store URLs; it hashes no password and reaches Kafka only through workflows (course-worker runs them).
-var requirements = config.Requirements{Postgres: true, Redis: true, MinIO: true, JWT: true, TemporalCodec: true}
+var requirements = config.Requirements{Postgres: true, Redis: true, MinIO: true, JWT: true, TemporalCodec: true, InternalAPIServer: true}
 
 // loadConfig is the runtime's configuration loader for this binary.
 func loadConfig() (*config.Config, error) { return config.LoadWith(requirements) }

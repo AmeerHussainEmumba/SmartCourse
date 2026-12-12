@@ -1,6 +1,6 @@
 //go:build integration
 
-package activities_test
+package internalapi_test
 
 import (
 	"context"
@@ -15,7 +15,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
@@ -32,10 +31,9 @@ import (
 // It calls the Activities methods directly: the workflow itself lives in
 // services/course/publishflow, and the combined workflow+activities path is proven by
 // the container E2E tests (E01, E12).
-func runPublish(t *testing.T, a *activities.Activities, in publishflow.PublishWorkflowInput) error {
+func runPublish(t *testing.T, a *steps, in publishflow.PublishWorkflowInput) error {
 	t.Helper()
 	ctx := context.Background()
-	a.WithFlow(func(context.Context) eventflow.Flow { return eventflow.NewFlow() })
 	fail := func(name string, err error) error {
 		var appErr *temporal.ApplicationError
 		if !errors.As(err, &appErr) || appErr.Type() != publishflow.FailureType {
@@ -79,7 +77,7 @@ func runPublish(t *testing.T, a *activities.Activities, in publishflow.PublishWo
 // the workflow would hand to the publish step.
 var recorded sync.Map
 
-func record(a *activities.Activities, ev *eventflow.EventInput) {
+func record(a *steps, ev *eventflow.EventInput) {
 	if ev == nil {
 		return
 	}
@@ -90,7 +88,7 @@ func record(a *activities.Activities, ev *eventflow.EventInput) {
 
 // countEvents is how many events of eventType for aggregateID the activities
 // returned.
-func countEvents(a *activities.Activities, eventType string, aggregateID uuid.UUID) int {
+func countEvents(a *steps, eventType string, aggregateID uuid.UUID) int {
 	v, ok := recorded.Load(a)
 	if !ok {
 		return 0
@@ -122,7 +120,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 		t.Fatal(err)
 	}
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "").WithAssetStore(store)
-	acts := activities.NewActivities(svc)
+	acts := newSteps(t, svc)
 	ctx := context.Background()
 	instr := seedInstructor(t, env)
 

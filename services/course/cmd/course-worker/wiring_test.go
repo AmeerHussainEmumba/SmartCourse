@@ -18,7 +18,6 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -71,13 +70,14 @@ func TestRegisterActivities_UsesTheContractNames(t *testing.T) {
 	}
 }
 
-// courseActivityNames is every activity course-worker registers: the publish
-// graph, the stale-publish release, then the request flows of courseflow.
+// courseActivityNames is every activity course-worker registers: the request
+// flows of courseflow. The publish steps are not here: the orchestrator hosts the
+// publish flow and calls course-api's internal API (ADR-0039).
 func courseActivityNames() []string {
-	return append(publishflow.ActivityNames(),
-		publishflow.ActivityReleaseStalePublish,
+	return []string{
 		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteLesson,
-		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate)
+		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate,
+	}
 }
 
 type recorder struct {
@@ -206,13 +206,14 @@ func (r *flowRecorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOpt
 	r.workflows = append(r.workflows, o.Name)
 }
 
-// The one worker answers to the workflow and to every activity: they share a
-// task queue, so a missing registration would strand a task on it.
-func TestRegisterPublishFlow_WorkflowAndAllActivitiesOnOneWorker(t *testing.T) {
+// The one worker answers to the course workflows and to every activity: they
+// share a task queue, so a missing registration would strand a task on it. The
+// publish workflows are not on it any more (they run in the orchestrator), and a
+// worker that registered them would take their tasks and fail them.
+func TestRegisterCourseFlows_WorkflowsAndAllActivitiesOnOneWorker(t *testing.T) {
 	rec := &flowRecorder{}
-	registerPublishFlow(rec, activities.NewActivities(nil), &eventflow.Activities{})
+	registerCourseFlows(rec, activities.NewActivities(nil), &eventflow.Activities{})
 	wantWorkflows := []string{
-		publishflow.WorkflowName, publishflow.ReleaseStaleWorkflowName,
 		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteLessonWorkflowName,
 		courseflow.ArchiveCourseWorkflowName, courseflow.IssueCertificateWorkflowName,
 		eventflow.PublishEventWorkflowName,

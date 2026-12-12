@@ -17,6 +17,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
+	iaserver "github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -25,6 +27,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
+	courseia "github.com/AmeerHussainEmumba/SmartCourse/services/course/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 )
 
@@ -55,10 +58,25 @@ func wire(p *runtime.Process) error {
 		WriteTimeout: cfg.HTTPWriteTimeout,
 		IdleTimeout:  cfg.HTTPIdleTimeout,
 	})
-	p.Go("http", func(ctx context.Context) error {
+	p.Go("http", serve(p, "course-api", srv), runtime.Critical())
+
+	// The internal listener: the steps the orchestrator calls to run the publish
+	// flow (ADR-0039). A separate address, never published to the host, behind the
+	// service token; a bind failure is a configuration error, so it is critical.
+	isrv, err := newInternalServer(p, newCourseService(infra.Of(p.Deps), cfg, tc))
+	if err != nil {
+		return err
+	}
+	p.Go("internal-api", serve(p, "course-api internal", isrv), runtime.Critical())
+	return nil
+}
+
+// serve runs srv until ctx is cancelled, then drains it for shutdownGrace.
+func serve(p *runtime.Process, name string, srv *http.Server) func(context.Context) error {
+	return func(ctx context.Context) error {
 		errc := make(chan error, 1)
 		go func() {
-			p.Logger.Info("course-api listening", slog.Int("port", cfg.HTTPPort))
+			p.Logger.Info(name+" listening", slog.String("addr", srv.Addr))
 			errc <- srv.ListenAndServe()
 		}()
 		select {
@@ -72,8 +90,51 @@ func wire(p *runtime.Process) error {
 		shutCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownGrace)
 		defer cancel()
 		return srv.Shutdown(shutCtx)
-	}, runtime.Critical())
-	return nil
+	}
+}
+
+// internalMaxBody caps a request to the internal API: a PublishOutline carries a
+// whole course detail, so it is larger than a public request, but still bounded.
+const internalMaxBody = 4 << 20
+
+// newInternalServer builds the internal listener: the same hardened router as the
+// public one, with the service token required on every route, and only the
+// service's internal routes on it.
+func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, error) {
+	cfg := p.Config
+	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
+	v, err := internalapi.NewVerifier("course", ring)
+	if err != nil {
+		return nil, fmt.Errorf("internal API: %w", err)
+	}
+	r, err := router.NewWithOptions(router.Options{
+		Env:          cfg.Env,
+		MaxBodyBytes: internalMaxBody,
+		Observe:      p.Obs.Middleware(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("invalid internal router configuration: %w", err)
+	}
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)), svc)
+	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
+		IdleTimeout:  60 * time.Second,
+	}), nil
+}
+
+// newCourseService builds the course service with object storage attached, the way
+// the public routes and the internal steps both use it. If storage cannot be
+// built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
+// publish whose lessons reference an asset (fail closed).
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
+	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
+	if store, err := assets.New(cfg.MinIO); err != nil {
+		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
+	} else {
+		svc.WithAssetStore(store)
+	}
+	return svc
 }
 
 // newRouter builds the public router: the same middleware stack and routes as
@@ -118,14 +179,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	})
 
 	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor}
-	courseSvc := course.NewService(course.NewRepository(deps.DB), deps.RDB, temporal, cfg.Temporal.CourseTaskQueue)
-	// Object storage backs POST /assets/upload-url. If it cannot be built
-	// (bad MinIO settings), upload-url answers 503; nothing else is affected.
-	if store, err := assets.New(cfg.MinIO); err != nil {
-		slog.Error("asset storage unavailable; POST /assets/upload-url will return 503", slog.Any("error", err))
-	} else {
-		courseSvc.WithAssetStore(store)
-	}
+	courseSvc := newCourseService(deps, cfg, temporal)
 	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 
 	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
