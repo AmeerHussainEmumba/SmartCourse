@@ -60,7 +60,8 @@ func startAPI(t *testing.T, env *testenv.Env) (public, internal string) {
 	t.Setenv("HTTP_PORT", port)
 	t.Setenv("METRICS_HTTP_ADDR", intAddr)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
-	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1") // nothing listens: the API must still boot
+	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1")                                    // nothing listens: the API must still boot
+	t.Setenv("TEMPORAL_PAYLOAD_KEY", "bW90LWEtcmVhbC1rZXktanVzdC0zMi1ieXRlcy0hISE=") // the payload codec key (ADR-0038)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

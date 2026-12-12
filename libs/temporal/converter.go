@@ -1,6 +1,8 @@
 package temporal
 
 import (
+	"fmt"
+
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 	sdktemporal "go.temporal.io/sdk/temporal"
@@ -35,4 +37,20 @@ func WithCodec(opts temporalclient.Options, c *Codec) temporalclient.Options {
 		EncodeCommonAttributes: true,
 	})
 	return opts
+}
+
+// DataConverter is the converter Connect gives its client: the default one, or
+// the default wrapped by the payload codec when the configuration carries a key.
+// Code that decodes payloads read outside the client (the memo a status read
+// gets from DescribeWorkflowExecution, eventflow.TemporalRunner.Converter) must
+// use it, or it cannot read what the client wrote.
+func DataConverter(cfg *config.Config) (converter.DataConverter, error) {
+	codec, err := CodecFromConfig(cfg.Temporal)
+	if err != nil {
+		return nil, fmt.Errorf("build temporal payload codec: %w", err)
+	}
+	if codec == nil {
+		return converter.GetDefaultDataConverter(), nil
+	}
+	return converter.NewCodecDataConverter(converter.GetDefaultDataConverter(), codec), nil
 }
