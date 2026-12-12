@@ -563,7 +563,7 @@ func (s *Service) DeleteLesson(ctx context.Context, courseID, instructorID, less
 // Every exported method below this comment up to PromoteAndPublish is one
 // node in that graph — plain, Temporal-agnostic Go methods on Service, each
 // independently retryable because Temporal calls them as separate
-// activities (services/course/activities.Activities just forwards to these; the
+// activities (the orchestrator's HTTP activities call these through services/course/internalapi; the
 // Temporal SDK import stays out of this package entirely, matching RFC
 // §4.4's module-boundary discipline extended to the new package). This
 // replaces M1's runPublishChecks/validateMetadata/validateLessonContent,
