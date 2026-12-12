@@ -43,7 +43,7 @@ func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registerRoutes(r, deps, cfg, nil)
+	registerRoutes(r, deps, cfg, nil, nil)
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/courses/no-such-course", nil)
