@@ -81,10 +81,10 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0032](#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) | Observability in Week 3: trace context through the event envelope | Accepted (project owner, 2026-11-26) | §12 |
 | [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted; the outbox points amended by ADR-0037 | §4.1, §4.2, §4.4, §5.3.5, §6 |
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
-| [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
-| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted | §6, §7 |
-| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted (not yet implemented) (2026-12-11) | §7, §8, §11 |
-| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted (not yet implemented) (2026-12-11) | §4, §7 |
+| [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted; where the workflows run superseded by ADR-0039 (legacy part below) | §7.4, §7.6 |
+| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted; queues, activity caps and the producer moved to the orchestrator by ADR-0039 (legacy part below) | §6, §7 |
+| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted, implemented (2026-12-12) | §7, §8, §11 |
+| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted, implemented (2026-12-12) | §4, §7 |
 
 ### Index: LEGACY OR NOT ACCEPTED
 
@@ -100,6 +100,8 @@ Entries keep their numbers and are at the end of the register. `(legacy part)` m
 | [0027](#adr-0027--the-relay-holds-each-rows-claim-through-handling) | The relay holds each row's claim through handling | Superseded by ADR-0037 | §6.3 |
 | [0029](#adr-0029-legacy-part--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam, in-process and Kafka (legacy part) | Superseded in substance by ADR-0033 and ADR-0037 | §6.2, §6.3 |
 | [0035](#adr-0035--the-publishing-service-workflows-and-activities-on-separate-task-queues) | The publishing service: workflows and activities on separate task queues | Superseded by ADR-0036 | §7.4, §7.6 |
+| [0036](#adr-0036-legacy-part--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue (legacy part) | Superseded in part by ADR-0039 | §7.4, §7.6 |
+| [0037](#adr-0037-legacy-part--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows (legacy part: queues, caps, producer in the service workers) | Superseded in part by ADR-0039 | §6, §7 |
 
 ---
 ## ADR-0001 — Modular monolith over microservices
@@ -945,7 +947,7 @@ If the deferred `go.mod`/`libs/common` split (tracked for a later record) turns 
 
 **Status:** Accepted (duplicate-request handling and state-write ordering amended by ADR-0028) · **Date:** 2026-11-05 · **RFC:** §7.4, §21
 
-> **Note (2026-12-10):** the implementation notes below name the activities as built at the time; the publish workflow now runs in `course-worker` (ADR-0036) and publishes `course.course_published` and `course.publish_failed` itself as its last step (ADR-0037). The graph, claim and retry decisions are unchanged.
+> **Note (2026-12-10):** the implementation notes below name the activities as built at the time; the publish workflow now runs in the orchestrator-worker, which calls `course-api`'s internal API for each step (ADR-0039; it ran in `course-worker` from ADR-0036 until 2026-12-12), and it hands `course.course_published` and `course.publish_failed` off to a detached publish as its last step (ADR-0037). The graph, claim and retry decisions are unchanged.
 
 ### Context
 
@@ -1510,7 +1512,7 @@ None stated when this record was written. ADR-0033's reversal trigger applies to
 
 ## ADR-0036 — Publish workflow runs in course-worker; one task queue
 
-**Status:** Accepted (implemented 2026-12-09) · **Date:** 2026-12-09 · **RFC:** §7 · **Related:** ADR-0009, ADR-0025, ADR-0033, ADR-0035 (superseded by this record)
+**Status:** Accepted (implemented 2026-12-09); its decision on where the workflows run is superseded by ADR-0039 (2026-12-12) and kept as [ADR-0036 (legacy part)](#adr-0036-legacy-part--publish-workflow-runs-in-course-worker-one-task-queue) · **Date:** 2026-12-09 · **RFC:** §7 · **Related:** ADR-0009, ADR-0025, ADR-0033, ADR-0035 (superseded by this record), ADR-0039
 
 ### Context
 
@@ -1518,36 +1520,35 @@ ADR-0035 moved `PublishCourseWorkflow` into its own service, `services/publishin
 
 ### Options
 
-- **A. Workflow in `course-worker`, one queue (chosen).** `course-worker` already ran the Temporal worker for the activities; it now registers the workflow as well.
+- **A. Workflow in `course-worker`, one queue (chosen on 2026-12-09; superseded by ADR-0039).** `course-worker` already ran the Temporal worker for the activities; it now registers the workflow as well.
 - **B. Workflow in `course-api`.** Rejected: a Temporal poller would share a process with public HTTP serving, so scaling API replicas would scale pollers, restarting the API would interrupt in-flight activities and readiness would couple to Temporal.
 - **C. Keep the separate orchestrator service (the state under ADR-0035).** Rejected for the cost above.
 
 ### Decision
 
-- The workflow, its registration and its contract (workflow name, task queue, activity names, `FailureType`, the DTOs) live in the package `services/course/publishflow`. `libs/contracts/publishing`, `services/publishing`, `publishing-worker` and `Dockerfile.publishing-worker` are removed.
-- `course-worker` runs one Temporal worker (component `temporal`) that serves the workflow and every activity on the single queue `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-api` starts the workflow by name on that queue. `TEMPORAL_ACTIVITY_QUEUE` and `PublishWorkflowInput.ActivityQueue` are removed; the activities take the workflow's own queue.
-- `course-worker` now reports a non-fatal `temporal` readiness check (a Temporal outage shows as degraded, it does not stop the consumers or jobs) and exports the `workflow_*` counters on its own metrics listener.
-- The workflow still calls every activity by name, and the activities still call the course service layer in process; no internal HTTP layer is introduced.
+- The separate publishing service stays removed: `libs/contracts/publishing`, `services/publishing`, `publishing-worker` and `Dockerfile.publishing-worker` are gone, and so are `TEMPORAL_ACTIVITY_QUEUE` and `PublishWorkflowInput.ActivityQueue`: the activities take the workflow's own queue. Where the workflow, its registration and its contract live, and which process runs them, is ADR-0039 (`libs/contracts/publishflow`, the orchestrator-worker).
 - Publish behaviour is unchanged: the claim, the activity graph, no compensation of the live version (RFC §7.4; the failed version's index row and cache key are removed afterwards by `CleanupFailedPublish`, added later), the failure vocabulary and the idempotent `PromoteAndPublish`.
-- The binaries are nine long-running processes (ten with the `identity-admin` CLI); host port 9115 is retired. The compose `workflow` profile is Temporal and Temporal UI only.
+- Host port 9115 stays retired. The compose `workflow` profile is the Temporal UI only (Temporal itself is in `core`).
 
 ### Consequences
 
-**Positive.** One module, image, compose service and queue fewer; no contract module; the queue split and its input field are gone.
+**Positive.** One module, image, compose service and queue fewer; no separate publishing contract module (`libs/contracts/publishing`; ADR-0039 later added `libs/contracts` for all flows); the queue split and its input field are gone.
 
 **Negative.**
-- The property "the process that runs the workflow has no database and imports no service code" held at deployment level under ADR-0035 and no longer does: the worker that runs the workflow also holds the database. It now rests on the package boundary only: `publishflow` imports `go.temporal.io/sdk`, `google/uuid` and the standard library and nothing from the course service. A test in the package (`services/course/publishflow/imports_test.go`) fails if it imports any other package of this repository or a database, Redis, Kafka, MongoDB or Asynq client; it replaces the old `services/publishing/independence_test.go`, which went with the module.
-- Orchestration and business logic no longer deploy or fail independently. A deploy of `course-worker` restarts the workflow runner with the consumers and jobs.
 - The `ActivityQueue` field is removed from the workflow input. Temporal ignores an unknown JSON field when decoding, and a test decodes an old-shaped input; but a workflow already running against the old two-queue layout would schedule its activities on a queue nobody polls. This is acceptable only because the system is pre-production with no running workflows to preserve. The project owner confirmed on 2026-12-09 that there are none; revisit this if an environment with live publishes ever takes the change.
-- The default queue name changed (`publish-workflows` and `course-activities` to `course-publish`), so any deployment that set `TEMPORAL_TASK_QUEUE` explicitly must be checked.
+- The default queue name changed (`publish-workflows` and `course-activities` to `course-publish`), so any deployment that set `TEMPORAL_TASK_QUEUE` explicitly had to be checked. The queues have since been replaced again (ADR-0037, ADR-0039).
 
 ### Amendment (2026-12-09, ADR-0037)
 
-The single `TEMPORAL_TASK_QUEUE` (default `course-publish`) described above was replaced when the other course flows and the identity flows moved to Temporal: the course queue is `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`, `publishflow.TaskQueue`) and the identity queue is `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`). `course-worker` still serves the publish workflow and every course activity from one queue. The compose `workflow` profile is now only the Temporal UI; Temporal itself is in `core`.
+The single `TEMPORAL_TASK_QUEUE` (default `course-publish`) described above was replaced when the other course flows and the identity flows moved to Temporal: the course queue is `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and the identity queue is `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`). The compose `workflow` profile is now only the Temporal UI; Temporal itself is in `core`.
+
+### Amendment (2026-12-12, ADR-0039)
+
+The decision on where the workflow runs no longer holds: the publish workflow, its activities and the rest of the flows run in the `orchestrator-worker`, which has no database access and reaches `course-api` through its unpublished internal API (ADR-0039). `course-worker` no longer runs a Temporal worker; it keeps its consumers and jobs and starts workflows as a client. The superseded text is kept as ADR-0036 (legacy part).
 
 ### Reversal trigger
 
-If the publish workflow needs to scale or deploy separately from the consumers and jobs, run a second `course-worker` replica set dedicated to the `temporal` component, or re-split the workflow into its own service. No numeric trigger has been recorded.
+If the publish workflow needs to scale or deploy separately from the consumers and jobs: since ADR-0039 it runs in the orchestrator-worker, which already deploys separately from them and scales by replicas; revisit per-queue scaling there. No numeric trigger has been recorded.
 
 ---
 
@@ -1579,8 +1580,8 @@ Option C for every event the services produce (`identity.user_registered`, `user
 - **Not rolled back.** An infrastructure failure after the database step committed is retried, never compensated: Kafka being down must not undo a student's enrollment. Rollback in reverse order is for flows with several writes where a later one can legitimately fail; none of these flows has that shape.
 - **Where each flow starts.** Handlers start workflows through `eventflow.Runner` with a request-scoped id (the `Idempotency-Key`, or a fresh uuid), so a retried request attaches to the run in flight while a new request is a new run; business uniqueness stays with the database's constraints, never the workflow id. The certificate issuer, a Kafka consumer, starts its workflow with an id derived from the incoming event id, so a redelivery is harmless. The stale-publish reconciler starts a release workflow per stale claim instead of committing first.
 - **The actor travels with the flow.** The outbox took `actor_id` from the request context; an activity does not run there, so `eventflow.ActorPropagator` (a Temporal context propagator registered by `libs/temporal.Connect`) carries the authenticated user from the API runner (`TemporalRunner.Actor`) into the workflow and its activities, and `Flow.Event` stamps it on the event. Consumer-started and system flows have no actor.
-- **Capacity and visibility.** Each worker caps concurrent activities (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16, below the default Postgres pool of 20). `event_publish_total{event_type,outcome}` counts every attempt; alerts `EventPublishRetrying` (retries for 10 minutes) and `EventPublishFailed` replace the outbox backlog and age alerts.
-- **One queue per service.** `TEMPORAL_COURSE_TASK_QUEUE` (`course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`). `identity-api` and `identity-worker` now use Temporal, so Temporal moves into the `core` compose profile.
+- **Capacity and visibility.** The activity caps belong to the orchestrator's worker pools (ADR-0039). `event_publish_total{event_type,outcome}` counts every attempt; alerts `EventPublishRetrying` (retries for 10 minutes) and `EventPublishFailed` replace the outbox backlog and age alerts.
+- **Queues.** The queues are owned by the orchestrator-worker (ADR-0039): `TEMPORAL_COURSE_TASK_QUEUE` (`course-flows`), `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`), `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (`publish-flows`) and `TEMPORAL_PUBLISH_TASK_QUEUE` (`publish-events`, the Kafka publish activity on its own pool). Temporal is in the `core` compose profile.
 - **Removed.** The `outbox` tables (migrations `course/000011` and `identity/000004` refuse to run while an unpublished row remains, so the previous version must drain first), the relay component and outbox pruning in both workers, `libs/outbox`, the relay engine (`libs/relay` is renamed `libs/eventing` and keeps only the event, handler, dead-letter and publisher types and `Deliver`), `RELAY_WORKERS`, `OUTBOX_RETENTION` (now `FLOW_RESULTS_RETENTION`), `JOBS_OUTBOX_PRUNE_INTERVAL` (now `JOBS_PRUNE_INTERVAL`), `runtime.WithOutbox`, the outbox gauges and alerts, and the single `TEMPORAL_TASK_QUEUE` of ADR-0036.
 - **Kept.** Kafka as the only integration between services, Protobuf and the Schema Registry (ADR-0008, ADR-0030), partition by aggregate id (ADR-0007), consumers with `processed_events` in one transaction and offset after commit, in-process consumer retry and MongoDB parking, Asynq for scheduled jobs.
 
@@ -1615,7 +1616,7 @@ The supervisor's review said a role change could be a plain API call. It stays `
 - **Order across workflows is not guaranteed.** The relay published one service's rows in id order; separate workflows for one aggregate can publish out of order. Consumers that depend on order must guard by the event's sequence number; the mirror handlers do (`last_event_id`), and aggregates are recomputed from mirrors. This was not re-audited for every consumer; the end-to-end ordering scenarios are the check.
 - **Sensitive data enters workflow history.** The identity flows carry an email address and an argon2id hash in their input, which Temporal stores for its retention period in its own database. No payload codec encrypts them yet. Encrypting them with a Temporal payload codec (and a key held outside the database) is a goal for future work, to be done before real users or production use; until then retention and access to Temporal and its UI must be treated like the identity database. A codec acts between the workers and Temporal only, so API clients (including manual Postman runs) are unaffected.
 - **Unlimited retries hide an outage unless something watches them.** The alerts above are part of the decision, not an extra.
-- **A worker starts while Kafka is down (resolved 2026-12-10).** Start-up used to provision the topics and check the Schema Registry, and failed when it could not, so restarting `course-worker` during a Kafka outage blocked every course write until Kafka returned. Both workers now build their producer on the first publish (`eventbus.LazyPublisher`): a failed build is a transient publish failure that the workflow retries, and the next attempt builds again. E2E scenario F6 restarts `course-worker` with Kafka stopped and shows it stays up, keeps the publish pending and delivers the event once, after Kafka is back. `identity-worker` already worked this way. `analytics-worker` and `notification-worker` still provision topics at start; they are pure consumers and no write path depends on them.
+- **The orchestrator starts while Kafka is down (resolved 2026-12-10, carried to the orchestrator 2026-12-12).** Provisioning topics and reading schema ids at start-up used to fail when Kafka or the Schema Registry was down, so a restart during an outage blocked writes until Kafka returned. The orchestrator builds its producer on the first publish (`eventbus.LazyPublisher`): a failed build is a transient publish failure that the workflow retries, and the next attempt builds again. E2E scenario F6 restarts the worker that publishes with Kafka stopped and shows it stays up, keeps the publish pending and delivers the event once after Kafka is back. `analytics-worker` and `notification-worker` (pure consumers) still provision topics at start; no write path depends on them.
 - **A dead worker is a 503 after 20 s, and a retry returns the first answer.** The wait for a workflow's result is bounded (`eventflow.DefaultResultTimeout`, 20 s, below the 30 s HTTP write timeout); with no worker polling, the request answers 503 and the workflow stays queued (E2E F7). A repeated Idempotency-Key whose run already finished returns that run's original result, the success or the rejection, because the run is started with REJECT_DUPLICATE and an existing id is read, not rerun; this holds for the Temporal namespace's retention period (the HTTP idempotency table stores only 2xx responses and is the other layer). A rejected request counts as `workflow_rejected_total`, not as a failure (E2E F8).
 - **Latency under burst is real.** In E09 (150 concurrent enroll requests against 25 seats) a request took p50 4.9 s and p95 8.3 s on one development machine, because the steps queue behind the activity cap (default 16) and the Postgres pool. The scenario passes and the seat limit holds; no tuning or production sizing has been done.
 - **More moving parts per request.** Starting a workflow adds a round trip to every write; the idempotency table adds a row per change.
@@ -1629,7 +1630,7 @@ If Temporal capacity or availability becomes the limiting factor for the write p
 
 ## ADR-0038 — API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec
 
-**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
+**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12 · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
 
 ### Context
 
@@ -1677,16 +1678,15 @@ The owner decided the first two on 2026-12-11 and asked for the codec as the ans
 - The enrollment status read depends on Temporal; with Temporal down, a status for an enrollment that has no row yet answers 503.
 - A pending-user sweeper and its alert (pending users older than the grace period) are new things to run.
 - Encrypted payloads cannot be read in the Temporal UI; a lost key makes the history of running workflows unreadable. Key storage and rotation are an operational duty (a secrets manager before production).
-- **Open:** the exact error codes of the rejected status, the memo name, the grace period, and whether complete lesson needs its own status resource beyond the progress read.
+- **Resolved by the implementation (2026-12-12).** The rejected status carries the error code and message of the workflow's refusal: `course_full`, `prerequisite_not_met`, `course_not_published`, `already_enrolled`, `instructor_cannot_enroll`, `course_not_found` (all of `services/course/enrollment`). The memo holds `student_id` and `course_id` (`courseflow.MemoStudentID`, `MemoCourseID`). The sweeper runs every `JOBS_PENDING_USERS_INTERVAL` (1 minute) and takes pending users older than `PENDING_USER_GRACE` (2 minutes). Complete lesson has no status resource of its own: the client polls the progress resource. The status read is served by `course-api`, which asks Temporal directly (`TemporalRunner.Lookup`, with the client's data converter).
+
+**Result (2026-12-12).** All three parts are built: the 202 flows with the status read, the pending-user signup with its sweeper, and the payload codec on every Temporal client and worker. A full local E2E run on the stack tip (`TestE2E_` and `TestAdversarial_`, 32 of 32 scenarios) passed on one machine; it was not run in CI, because CI's `e2e` job is skipped by its path gate on stacked pull requests and gates each one only after it is retargeted to `main`. That run found two interaction bugs that no single PR showed, both fixed on the stack tip: the enrollment status read decoded the workflow memo with the default converter, so with the codec on the memo was unreadable and the owner got 404 (an undecodable memo is now an error and `TemporalRunner.Converter` is the client's converter, `libs/temporal.DataConverter`), and the course service started the archive workflow on the publish queue instead of the course queue (`WithCourseQueue`). The lesson: two features that each pass alone can break together, so the whole stack needs one end-to-end run before merging. Still open: event order across workflows is not audited, there is no load test for a long Kafka outage, and the replay histories in the tests are hand-built, not recorded from a real server.
 
 ### Implementation order
 
-1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change. *PR 1 done: enroll (`POST /enrollments` answers 202, `GET /enrollments/{id}` reads the row or Temporal, OpenAPI, seed, E2E). Withdraw and complete lesson follow in PR 2.*
-2. Pending-user signup, the sweeper, bootstrap admin, and the migration.
-3. The codec, enabled everywhere in one change with the key configured in compose and CI. *(Codec PR: done, 2026-12-12; the status of this record stays "not yet implemented" until part (a) and (b) land.)*
-1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change.
-2. Pending-user signup, the sweeper, bootstrap admin, and the migration. *Built (signup PR, 2026-12-12; local E2E pending):* the workflow input is `{UserID}`, the old `RegisterUserWorkflow` and `RegisterUser` are removed rather than kept for draining (registrations last seconds), the sweeper skips pending accounts whose email is already verified (the bootstrap command's own, resumed by running the command again), and the workflow id is `activate-<userID>`.
-3. The codec, enabled everywhere in one change with the key configured in compose and CI.
+1. The 202 contract and the status read for enroll, then withdraw and complete lesson, with OpenAPI, seed, E2E and demo changes in the same change. *Done: PR 41 (enroll, `GET /enrollments/{id}`), PR 42 (withdraw and complete lesson).*
+2. Pending-user signup, the sweeper, bootstrap admin, and the migration. *Done: PR 43.* The workflow input is `{UserID}`, the old `RegisterUserWorkflow` and `RegisterUser` were removed rather than kept for draining (registrations last seconds), the sweeper skips pending accounts whose email is already verified (the bootstrap command's own, resumed by running the command again), and the workflow id is `activate-<userID>`.
+3. The codec, enabled everywhere in one change with the key configured in compose and CI. *Done: PR 40.*
 
 ### Reversal trigger
 
@@ -1696,7 +1696,7 @@ If clients cannot live with polling, or the status lookup through Temporal prove
 
 ## ADR-0039 — Workflow activities call each service's internal API; one thin orchestrator worker
 
-**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (once implemented):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12 · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (since 2026-12-12):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
 
 ### Context
 
@@ -1735,16 +1735,17 @@ A new `orchestrator-worker` binary, in one module, hosts every workflow and ever
 - One more hop per step (latency on top of the burst figures in ADR-0037), one more binary (the tenth long-running one), a new authenticated surface to secure and operate.
 - The orchestrator is one more thing whose outage stops writes (Temporal already is); `course-worker` and `identity-worker` shrink to consumers and jobs.
 - The activity integration tests (about 700 course and 220 identity lines) become tests of the internal endpoints, the E2E harness starts one more binary, and the worker-kill scenarios (F3, F6, F7) kill the orchestrator instead.
-- **Migration order:** (1) move the contracts to `libs/contracts` and add the orchestrator skeleton with the module and link-graph rules; (2) the publish flow; (3) the course flows; (4) the identity flows; (5) delete the old activities and their wiring. Estimate: about 60% of the Temporal move of ADR-0037.
+- **Migration order:** (1) move the contracts to `libs/contracts` and add the orchestrator skeleton with the module and link-graph rules; (2) the publish flow; (3) the course flows; (4) the identity flows; (5) delete the old activities and their wiring. Estimate: about 60% of the Temporal move of ADR-0037. *Done 2026-12-12: O1 (contracts, `libs/internalapi`, the orchestrator skeleton and the publish flow, PR 44), O2 (the course flows, PR 45), O3 (the identity flows, PR 46), O4 (the library split so the orchestrator links no gorm, the leak sweep and the guards, PR 47).*
 - **Progress:** O1 done (2026-12-11, on `feat/orchestrator-1`): contracts moved to `libs/contracts`, `libs/internalapi`, the orchestrator skeleton, the publish flow behind `services/course/internalapi/internal_api.go`, publish activities and MinIO settings gone from `course-worker`. Findings: the orchestrator links no Postgres driver, no `libs/db`, `libs/cache`, root `libs/infra` or Redis client (link-graph rule, `graph_test.go`, a guard self-test); `gorm`'s core types still reach it through `libs/eventing` and `libs/eventbus`, as they reach `audit-worker`, so guardrail 1 as written ("no database library in its module graph") holds for drivers and connectors, not for `gorm` types; splitting those two libraries is a follow-up. The status stays Accepted, not yet implemented, until O2 to O4 land.
 - **Progress:** O2 done (2026-12-12, on `feat/orchestrator-2`): the course flows moved behind five internal routes of `course-api` (one file, `services/course/internalapi/internal_api.go`) and run in the orchestrator on `TEMPORAL_COURSE_TASK_QUEUE`; `services/course/activities`, `course-worker`'s Temporal worker, its Kafka producer and its Schema Registry requirement are deleted. Not done yet: O3 (the identity flows and the last direct-database activities), after which `identity-worker` also drops its Temporal worker and producer and the two ADR-0036 and ADR-0037 sentences listed under Consequences become legacy. Until then there are two publishers of events (the orchestrator for course events, `identity-worker` for identity events).
 - **Progress:** O3 done (2026-12-12, on `feat/orchestrator-3`): the identity flows moved behind four internal routes of `identity-api` (one file, `services/identity/internalapi/internal_api.go`, listener `INTERNAL_API_ADDR` default `:8190`, never published, signed token required: ActivateUser, ChangeRole, UpdateProfile, SetTokenVersion) and run in the orchestrator on `TEMPORAL_IDENTITY_TASK_QUEUE`. `identity-worker` lost its Temporal worker, its Kafka producer and the Schema Registry and Kafka settings; it keeps the token-version re-seeder, the `flow_results` prune and the pending-user sweeper (a Temporal client only). The orchestrator is now the only publisher and the only process that hosts a Temporal worker, enforced by `scripts/check-orchestrator-only.sh` (audit-api's replay to the retry topics is its one listed exception). The status of this ADR stays as it is until the final cleanup (O4).
 - **Progress:** O4 done (2026-12-12, on `feat/orchestrator-4`): guardrail 1 is now true at link level. The handler and `Deliver` code moved to `libs/eventing/delivery`, the consumers and `PruneProcessed` to `libs/eventbus/consume`, and the database side of a step (`Flow`, `Run`, `NextSeq`, `NewEvent`) to `libs/eventflow/step`, so `orchestrator-worker` links no gorm package; the orchestrator guard (link-graph rule, Go test, injected-violation self-test) now forbids `gorm.io/` entirely. Also: guard H (no internal listener port is published to the host), a test that the four queue names are distinct and agree across code, `env.example` and compose, the live-check script reading workflow metrics from the orchestrator, and a sweep of stale statements. The status of this record is unchanged.
-- **What becomes legacy when this is accepted:**
+- **Result (2026-12-12).** Built as four stacked changes. The orchestrator links no Postgres driver, `libs/db`, `libs/infra` or gorm (a link-graph rule, a Go test and a guard self-test enforce it); `check-orchestrator-only` fails if any other service hosts a Temporal worker or builds an event producer (one listed exception: `audit-api`'s admin replay writes only to `retry.<consumer>` topics); a guard fails if compose publishes an internal listener. The full local E2E run on the stack tip passed 32 of 32 scenarios on one machine, not in CI (CI's `e2e` job is skipped on stacked pull requests), and found the two interaction bugs described in ADR-0038 (the memo read with the codec, and the archive queue). Still open: the orchestrator is one more single point whose outage stops all writes (Temporal already is), there is no load test of the new hop or of a long Kafka outage, the isolation of the publish pool is by design and not load-tested, event order across workflows is not audited, and the replay histories in the tests are hand-built.
+- **What became legacy (moved 2026-12-12, see [ADR-0036 (legacy part)](#adr-0036-legacy-part--publish-workflow-runs-in-course-worker-one-task-queue) and [ADR-0037 (legacy part)](#adr-0037-legacy-part--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed)):**
   - ADR-0036: Decision bullets 1 to 4 (workflow, registration and contract in `services/course/publishflow`; `course-worker` runs one Temporal worker for the workflow and every activity; the `temporal` readiness check and `workflow_*` counters on `course-worker`; "the activities still call the course service layer in process; no internal HTTP layer is introduced"), the first Negative consequence (the worker that runs the workflow also holds the database), and the queue amendment's statement that `course-worker` serves the queues.
   - ADR-0037: the "One queue per service" decision bullet (queues belong to the orchestrator), the "Capacity and visibility" sentence about each worker's activity cap (it becomes the orchestrator's pools), the consequence "A worker starts while Kafka is down" as written for `course-worker` and `identity-worker` (the orchestrator builds its producer lazily instead), and the sentences that place the database steps in those workers. The detached publish workflow, the idempotent step, event ids and ordering, and the alerts stay.
-  - This list is from reading the records today and is to be re-checked against the text when the record is accepted.
-- **Open:** the exact token claims and key rotation for the service token; whether the orchestrator scales per service queue; where the 202 status read of ADR-0038 (a Temporal lookup) is served.
+  - The list was re-checked against the text and the code when it was moved; a sentence that was still true stayed in the live record.
+- **Resolved by the implementation (2026-12-12).** The service token is an HMAC-SHA256 signed token (`libs/internalapi`) with the claims issuer (the calling service), audience (the service it is meant for), issued-at and expiry; the signer's default lifetime is one minute and the verifier refuses anything longer than five. Keys rotate through a key ring: `INTERNAL_API_SIGNING_KEY` with its id `INTERNAL_API_KEY_ID` signs and verifies, `INTERNAL_API_PREVIOUS_KEYS` only verify. The orchestrator is one binary with four workers (queues `course-flows`, `identity-flows`, `publish-flows` and `publish-events`), each with its own concurrency cap; replicas scale all four together, and per-queue scaling has not been needed. The 202 status read of ADR-0038 (a Temporal lookup) is served by `course-api`, not the orchestrator.
 
 ### Reversal trigger
 
@@ -2095,6 +2096,47 @@ The publish workflow's activities touch course data, the object store, the searc
 None stated when this record was written. ADR-0033's reversal trigger (merge API and worker per service if operating ten long-running binaries proves too costly) covers the extra process; no trigger specific to the workflow/activity queue split or the contract in `libs/contracts/publishing` has been recorded.
 
 Why it is legacy: the publish workflow runs in `course-worker` on one task queue, so the separate publishing service, its contract module and the second queue were removed (ADR-0036).
+
+---
+
+## ADR-0036 (legacy part) — Publish workflow runs in course-worker; one task queue
+
+**Status:** Legacy part. Superseded in part by ADR-0039 (2026-12-12): the workflows no longer run in `course-worker`; the orchestrator-worker hosts every workflow and activity and reaches the services through internal APIs. What still holds is the live ADR-0036 · **Date:** 2026-12-09 · **RFC:** §7
+
+### Decision (the superseded part)
+
+- The workflow, its registration and its contract (workflow name, task queue, activity names, `FailureType`, the DTOs) lived in the package `services/course/publishflow` (they now live in `libs/contracts/publishflow`).
+- `course-worker` runs one Temporal worker (component `temporal`) that serves the workflow and every activity on the single queue `TEMPORAL_TASK_QUEUE` (default `course-publish`). `course-api` starts the workflow by name on that queue. `TEMPORAL_ACTIVITY_QUEUE` and `PublishWorkflowInput.ActivityQueue` are removed; the activities take the workflow's own queue.
+- `course-worker` now reports a non-fatal `temporal` readiness check (a Temporal outage shows as degraded, it does not stop the consumers or jobs) and exports the `workflow_*` counters on its own metrics listener.
+- The workflow still calls every activity by name, and the activities still call the course service layer in process; no internal HTTP layer is introduced.
+
+### Consequences (the superseded part)
+
+- The property "the process that runs the workflow has no database and imports no service code" held at deployment level under ADR-0035 and no longer does: the worker that runs the workflow also holds the database. It now rests on the package boundary only: `publishflow` imports `go.temporal.io/sdk`, `google/uuid` and the standard library and nothing from the course service. A test in the package (`services/course/publishflow/imports_test.go`) fails if it imports any other package of this repository or a database, Redis, Kafka, MongoDB or Asynq client; it replaces the old `services/publishing/independence_test.go`, which went with the module.
+- Orchestration and business logic no longer deploy or fail independently. A deploy of `course-worker` restarts the workflow runner with the consumers and jobs.
+
+### Amendment of 2026-12-09, the sentence that no longer holds
+
+`course-worker` still serves the publish workflow and every course activity from one queue.
+
+Why it is legacy: the workflows and activities now run in the orchestrator-worker and reach the services through internal APIs, so `course-worker` runs no Temporal worker, no longer holds the workflow's database access by design, and no longer exports the workflow counters (ADR-0039).
+
+---
+
+## ADR-0037 (legacy part) — Events are published by Temporal workflows; the outbox and relay are removed
+
+**Status:** Legacy part. Superseded in part by ADR-0039 (2026-12-12): the queues, the activity caps and the worker that builds the Kafka producer moved from `course-worker` and `identity-worker` to the orchestrator-worker. What still holds is the live ADR-0037 · **Date:** 2026-12-09 · **RFC:** §6, §7
+
+### Decision (the superseded part)
+
+- **One queue per service.** `TEMPORAL_COURSE_TASK_QUEUE` (`course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`). `identity-api` and `identity-worker` now use Temporal, so Temporal moves into the `core` compose profile.
+- **Capacity.** Each worker caps concurrent activities (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16, below the default Postgres pool of 20).
+
+### Consequences (the superseded part)
+
+- **A worker starts while Kafka is down (resolved 2026-12-10).** Start-up used to provision the topics and check the Schema Registry, and failed when it could not, so restarting `course-worker` during a Kafka outage blocked every course write until Kafka returned. Both workers now build their producer on the first publish (`eventbus.LazyPublisher`): a failed build is a transient publish failure that the workflow retries, and the next attempt builds again. E2E scenario F6 restarts `course-worker` with Kafka stopped and shows it stays up, keeps the publish pending and delivers the event once, after Kafka is back. `identity-worker` already worked this way. `analytics-worker` and `notification-worker` still provision topics at start; they are pure consumers and no write path depends on them.
+
+Why it is legacy: the workflows, their activity pools and the Kafka producer are now in the orchestrator-worker (ADR-0039); `course-worker` and `identity-worker` run no Temporal worker and build no producer. The detached publish workflow, the idempotent step, event ids and ordering, and the alerts stay in the live ADR-0037.
 
 ---
 
