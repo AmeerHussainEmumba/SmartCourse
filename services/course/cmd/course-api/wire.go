@@ -11,6 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -136,7 +137,7 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
+	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 	if store, err := assets.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -161,7 +162,11 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, infra.Of(p.Deps).HealthCheckers())
-	registerRoutes(r, infra.Of(p.Deps), cfg, tc)
+	conv, err := libtemporal.DataConverter(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("temporal data converter: %w", err)
+	}
+	registerRoutes(r, infra.Of(p.Deps), cfg, tc, conv)
 	return r, nil
 }
 
@@ -175,7 +180,11 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 // temporal is passed in explicitly, not read off deps — see
 // libs/temporal for why identity-api/analytics-api never
 // acquire one.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, temporal temporalclient.Client) {
+// registerRoutes mounts the public routes. conv is the Temporal client's data
+// converter (libtemporal.DataConverter): the enrollment status read decodes the
+// memo of a run the same client wrote, so it needs the payload codec when a key is
+// configured.
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, temporal temporalclient.Client, conv converter.DataConverter) {
 	api := r.Group("/api/v1")
 
 	// Idempotency-Key (RFC §15.1) on the non-idempotent POST routes.
@@ -186,7 +195,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor}
+	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, Converter: conv}
 	courseSvc := newCourseService(deps, cfg, temporal)
 	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 

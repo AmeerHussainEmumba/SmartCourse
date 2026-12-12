@@ -32,7 +32,7 @@ func bootEngine(t *testing.T) *gin.Engine {
 		Issuer:         "smartcourse-test",
 		AccessTokenTTL: 15 * time.Minute,
 	}}
-	registerRoutes(r, &infra.Dependencies{DB: env.DB, RDB: env.RDB}, cfg, nil)
+	registerRoutes(r, &infra.Dependencies{DB: env.DB, RDB: env.RDB}, cfg, nil, nil)
 	return r
 }
 

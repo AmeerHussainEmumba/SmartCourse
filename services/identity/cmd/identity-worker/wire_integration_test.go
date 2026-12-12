@@ -103,7 +103,8 @@ func startWorker(t *testing.T, env *testenv.Env, newPublisher publisherFactory) 
 	t.Setenv("ARGON2_PARALLELISM", "1")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:1")
 	t.Setenv("SCHEMA_REGISTRY_URL", "http://127.0.0.1:1")
-	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1") // unreachable: must degrade readiness and nothing else
+	t.Setenv("TEMPORAL_HOST_PORT", "127.0.0.1:1")                                    // unreachable: must degrade readiness and nothing else
+	t.Setenv("TEMPORAL_PAYLOAD_KEY", "bW90LWEtcmVhbC1rZXktanVzdC0zMi1ieXRlcy0hISE=") // the payload codec key (ADR-0038)
 	t.Setenv("METRICS_HTTP_ADDR", intAddr)
 	t.Setenv("OTEL_SDK_DISABLED", "true")
 
