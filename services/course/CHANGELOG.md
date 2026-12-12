@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Every binary that connects to Temporal (`course-api`, `course-worker`) now requires `TEMPORAL_PAYLOAD_KEY` (the payload codec, ADR-0038): what Temporal stores about a flow is encrypted. See `libs/temporal` and `env.example`.
+
 - `PublishCourseWorkflow`: when one activity of a parallel pair (`VerifyAssets` and `ComputeMetadata`, `IndexSearch` and `WarmCache`) fails, the other is cancelled and the workflow waits for it to end before `MarkPublishFailed` and `CleanupFailedPublish` run (before, the sibling kept running and could write after the cleanup). The recorded cause is the first failure. Behind `workflow.GetVersion` (`cancel-parallel-siblings`); old histories replay the old path.
 - `POST /enrollments` is students only (`RequireRole("student")`): an instructor or an admin gets 403 `forbidden`. `DoEnroll` refuses the instructor of the course with 403 `instructor_cannot_enroll` (`lockCourseForEnrollment` now reads `instructor_id`). Before, any logged-in user could enroll, including in their own course. OpenAPI, RFC §8.1 and the README follow.
 

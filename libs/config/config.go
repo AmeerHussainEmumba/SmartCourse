@@ -113,6 +113,16 @@ type TemporalConfig struct {
 	// burst of retries (Kafka coming back after an outage) puts on Postgres and
 	// Kafka, and should stay below POSTGRES_MAX_OPEN_CONNS.
 	MaxConcurrentActivities int
+	// PayloadKeyID and PayloadKey are TEMPORAL_PAYLOAD_KEY_ID (default "k1") and
+	// TEMPORAL_PAYLOAD_KEY (base64 of 32 bytes): the key that encrypts every
+	// Temporal payload (ADR-0038 (c), libs/temporal.Codec). PayloadKey is the
+	// decoded key and is empty when the binary does not ask for the codec.
+	PayloadKeyID string
+	PayloadKey   []byte
+	// PreviousPayloadKeys is TEMPORAL_PAYLOAD_PREVIOUS_KEYS ("id=base64,id=base64"):
+	// keys that no longer encrypt but still decrypt, so a key can rotate while
+	// histories encrypted with the old one are still running.
+	PreviousPayloadKeys map[string][]byte
 }
 
 type JWTConfig struct {
@@ -200,6 +210,11 @@ type Requirements struct {
 	KafkaBrokers bool
 	// Mongo requires MONGO_URI. Its shape and the timeouts are validated whenever set.
 	Mongo bool
+	// TemporalCodec requires TEMPORAL_PAYLOAD_KEY (base64, 32 bytes) and validates
+	// TEMPORAL_PAYLOAD_KEY_ID and TEMPORAL_PAYLOAD_PREVIOUS_KEYS. Every binary that
+	// connects to Temporal asks for it. Outside APP_ENV=development the published
+	// placeholder key is refused.
+	TemporalCodec bool
 }
 
 // AllRequirements is what Load asks for: Postgres, Redis, MinIO, JWT and Argon.
@@ -396,6 +411,9 @@ func LoadWith(need Requirements) (*Config, error) {
 
 	if cfg.Temporal.MaxConcurrentActivities < 1 {
 		errs = append(errs, "TEMPORAL_MAX_CONCURRENT_ACTIVITIES must be at least 1")
+	}
+	if need.TemporalCodec {
+		errs = append(errs, loadPayloadKeys(cfg)...)
 	}
 
 	if len(errs) > 0 {
