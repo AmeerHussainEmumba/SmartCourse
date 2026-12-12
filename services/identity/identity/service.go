@@ -283,13 +283,6 @@ func (s *Service) ActivatePendingUsers(ctx context.Context, grace time.Duration,
 	return stale, started, first
 }
 
-// isRejection reports whether err is the rejection want, which crossed Temporal
-// as a new *AppError with the same status and code rather than the same pointer.
-func isRejection(err error, want *apperrors.AppError) bool {
-	ae, ok := apperrors.As(err)
-	return ok && ae.Code == want.Code && ae.HTTPStatus == want.HTTPStatus
-}
-
 // DoActivateUser is the database step of ActivateUserWorkflow: it moves the user
 // from pending to active and describes identity.user_registered from the row (the
 // email and name are read here, in the database, not passed in), in one

@@ -180,7 +180,7 @@ func bootstrapHistory(t *testing.T) *historypb.History {
 	role := replayEvent("identity.user_role_changed", in.UserID)
 
 	w1 := b.workflowTask()
-	s1 := b.schedule(w1, identityflow.ActivityActivateUser, identityflow.ActivateInput{UserID: in.UserID})
+	s1 := b.schedule(w1, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
 	b.complete(s1, outcome(b, map[string]string{"user_id": in.UserID.String()}, reg))
 	w2 := b.workflowTask()
 	b.handOff(w2, reg)

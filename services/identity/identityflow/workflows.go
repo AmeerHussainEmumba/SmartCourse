@@ -60,7 +60,8 @@ func UpdateProfileWorkflow(ctx workflow.Context, in ProfileInput) (json.RawMessa
 // BootstrapAdminWorkflow activates the first admin's pending, verified account,
 // then promotes it, in two steps with an event each, in that order.
 func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMessage, error) {
-	if _, err := eventflow.Change(ctx, ActivityActivateUser, ActivateInput{UserID: in.UserID}); err != nil {
+	// Both inputs are the user id alone, so the bootstrap input converts directly.
+	if _, err := eventflow.Change(ctx, ActivityActivateUser, ActivateInput(in)); err != nil {
 		return nil, err
 	}
 	res, err := eventflow.Change(ctx, ActivityChangeRole, RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
