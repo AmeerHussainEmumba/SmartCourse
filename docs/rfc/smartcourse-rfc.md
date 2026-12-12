@@ -6,7 +6,7 @@
 | Version | 1.0                         |
 | Author | Ameer Hussain               |
 | Reviewers | Vajiha                      |
-| Last updated | 2026-12-01                  |
+| Last updated | 2026-12-12                  |
 | Supersedes | —                           |
 | Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `docs/plans/microservices-split.md`, `/docs` |
 | Audience | Engineers who build or review the backend, and the supervisor reviewing the design. It assumes you know Go, REST and SQL. Product background is in the PRD; read §4 first for the overall picture, then the section for the area you work on |
@@ -14,6 +14,8 @@
 > This document describes the system as currently designed. It is expected to change. When a decision is reversed during implementation, this document is edited **and** a superseding ADR is added to `docs/adr/`, so the reasoning history survives the edit. A decision changed with a recorded rationale is a healthy outcome; a decision changed silently is not.
 
 > **Revision note (2026-12-10).** This revision brings the document in line with the five-service topology (ADR-0033, ADR-0034, ADR-0036, `docs/plans/microservices-split.md`) and with ADR-0037 (Accepted, implemented 2026-12-10): every state change that produces an event is a Temporal workflow whose last step publishes the event to Kafka, and the text below describes that state. Designs that were rejected, superseded or removed are kept only in the rejected-alternatives section (§19), where the entries that no longer apply are marked LEGACY, and in the ADRs (`docs/adr/`, section LEGACY OR NOT ACCEPTED). Statements about what is built were checked against the code at the time of the revision; statements about test results are cited from `docs/plans/week-3-acceptance-matrix.md` and the ADRs and were not re-run here. Where an ADR and the code disagree, the code was followed and the disagreement reported to the owner.
+
+> **Revision note (2026-12-12).** This pass reconciles the text with the code at the tip of the open pull-request stack (the payload codec, the 202 flows, pending-user signup and the orchestrator, ADR-0038 and ADR-0039). Those ADRs are Accepted (2026-12-11) and the ADR index (§24) still says *not yet implemented*, because the stack is not merged and its end-to-end run has not happened; read §4 to §8 as the design the stack builds, and the earlier end-to-end results cited in this document as results of the design before it. Statements about what the code does were checked against the code at the time of this revision; a statement that could not be checked is flagged in the pull request, not written here.
 
 ---
 
@@ -167,13 +169,17 @@ Stated plainly, because these are the behaviours a reviewer will probe:
 
 **Synchronous** — the user waits:
 
-Authentication · all reads · course and content CRUD · enrollment · withdrawal · progress updates · certificate retrieval · search queries · analytics dashboard reads
+Authentication · all reads · course and content CRUD · role and profile changes and course archiving (the call waits for its workflow's database step, at most 20 s) · certificate retrieval · search queries · analytics dashboard reads
+
+**Accepted (202), then asynchronous** — the API answers when its cheap checks pass and the workflow has started; the client reads the outcome (ADR-0038):
+
+Signup · enrollment · withdrawal · lesson completion
 
 **Asynchronous** — the user does not wait:
 
 The publishing pipeline · search index updates · analytics aggregation · notification delivery · cache warming · certificate issuance · event archival · audit writes
 
-**The rule:** a learner-facing synchronous request (student or instructor) may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes a later step of the workflow the request started (publishing an event is the usual one). The request starts the workflow and waits only for its database step; it never waits for Kafka. With Temporal unreachable, starting the workflow fails within 5 s and the request answers 503 and commits nothing.
+**The rule:** a learner-facing synchronous request (student or instructor) may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes a later step of the workflow the request started (publishing an event is the usual one). The request starts the workflow. The 202 flows do not wait for it; the flows that wait (role and profile changes, archive) wait for the workflow's result, bounded at 20 s (then 503, and the workflow keeps running); no request waits for Kafka. With Temporal unreachable, starting the workflow fails within 5 s and the request answers 503 and commits nothing (signup is the one exception: its pending user is already saved and the sweeper activates it later, §6.2).
 
 Two admin or metrics paths are deliberate exceptions, and no learner-facing request depends on them (ADR-0004 amendment 2026-11-27, ADR-0034): `audit-api` reads MongoDB and replays a parked event by producing it to Kafka, and `analytics-api` reads the failed-event counts from MongoDB for `GET /analytics/issues`. With MongoDB or Kafka down those routes answer 503 and leave the record parked; enrollment, progress, catalogue and publish-accept are unaffected.
 
@@ -188,7 +194,7 @@ This rule is what keeps the p95 targets in §13 achievable, and it is checkable 
 | Criterion | Single deployable modular monolith (the original decision) | Five services, one database (built) | Microservices with a database per service (not built) |
 |---|---|---|---|
 | Transactional integrity | Everything commits atomically | Enrollment, progress init and the counter commit atomically (one workflow step), because `course`, `enrollment`, `progress` and `certificate` share one service and one schema | Distributed saga for a small, naturally atomic write |
-| Operational surface | One codebase, one or a few binaries | Ten binaries (nine long-running plus the `identity-admin` CLI) on top of the infrastructure containers | As built, plus a database per service |
+| Operational surface | One codebase, one or a few binaries | Eleven binaries (ten long-running plus the `identity-admin` CLI) on top of the infrastructure containers | As built, plus a database per service |
 | Delivery feasibility (solo, weeks) | Achievable | Achieved, after the Week 2 review asked for it (ADR-0033) | Not attempted |
 | Horizontal scaling | Stateless replicas behind a load balancer | Per-service API and worker replicas | Per-service, including data |
 | Failure isolation | Shared process: one module can exhaust shared resources | Per process; a shared Postgres primary remains the common failure point | Strong isolation |
@@ -198,25 +204,26 @@ This rule is what keeps the p95 targets in §13 achievable, and it is checkable 
 
 Within one service the original cost remains: a runaway goroutine in one module degrades that process, which §10 addresses with bounded concurrency and does not eliminate. The honest cost of the shared database is the common failure point: Postgres down is a full outage (§13.4). Per-service roles make the boundary between schemas a database-enforced fact, not only a convention (§4.4).
 
-**One repository, many Go modules (ADR-0026).** The code is a monorepo of 31 Go modules: five services, 23 library modules under `libs/` (including `libs/testenv`), the E2E test module, the seed tool and the guard-check tool. Each service's binaries link only the code they run, and the boundaries between services are enforced by the module graph. This partly supersedes ADR-0001's single-`go.mod` aspect.
+**One repository, many Go modules (ADR-0026).** The code is a monorepo of 34 Go modules: six services (five that own data, and the orchestrator, which owns none), 25 library modules under `libs/` (including `libs/testenv`, `libs/contracts` and `libs/internalapi`), the E2E test module, the seed tool and the guard-check tool. Each service's binaries link only the code they run, and the boundaries between services are enforced by the module graph. This partly supersedes ADR-0001's single-`go.mod` aspect.
 
 ### 4.2 Run modes
 
-Five independent services, ten binaries, one repository, one database (ADR-0022, ADR-0023, ADR-0026; made fully independent by ADR-0033 and ADR-0034; the plan is `docs/plans/microservices-split.md`). Each service is its own Go module and imports only `libs/*`, never another service. Every service has a separate API and/or worker binary:
+Five data-owning services and the orchestrator, eleven binaries (ten long-running plus the `identity-admin` CLI), one repository, one database (ADR-0022, ADR-0023, ADR-0026; made fully independent by ADR-0033 and ADR-0034; the plan is `docs/plans/microservices-split.md`). Each service is its own Go module and imports only `libs/*`, never another service. Every service has a separate API and/or worker binary:
 
 | Service (Go module) | Binaries | Runs |
 |---|---|---|
 | `services/identity` | `identity-api`, `identity-worker`, `identity-admin` (CLI: creates the first admin) | `identity-api`: HTTP for `identity` only, plus an internal listener (`INTERNAL_API_ADDR`, default `:8190`, never published) for the steps the orchestrator calls (`services/identity/internalapi`). `identity-worker`: the token-version re-seeder, `flow_results` pruning and the pending-user sweeper (no Temporal worker and no Kafka producer, ADR-0039) |
-| `services/course` | `course-api`, `course-worker` | `course-api`: HTTP for `course`, `enrollment`, `progress` and `certificate`, in one process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012); it starts the course workflows (publish, enroll, withdraw, lesson completion, archive) by name. it also serves the course service's internal API (the steps the orchestrator calls, ADR-0039) on a separate listener that is never published to the host. `course-worker`: the consumers (instructor mirror, enrollment archival, certificate issuer, which starts the certificate workflow) and the Asynq jobs (stale-publish reconciliation, enrollment counters, pruning of `flow_results`, `processed_events` and idempotency keys) |
+| `services/course` | `course-api`, `course-worker` | `course-api`: HTTP for `course`, `enrollment`, `progress` and `certificate`, in one process because enrollment locks the `courses` row in the same transaction it writes an enrollment row in (ADR-0012); it starts the course workflows (publish, enroll, withdraw, lesson completion, archive) by name. It also serves the course service's internal API (the steps the orchestrator calls, ADR-0039) on a separate listener that is never published to the host. `course-worker`: the consumers (instructor mirror, enrollment archival, certificate issuer, which starts the certificate workflow) and the Asynq jobs (stale-publish reconciliation, enrollment counters, pruning of `flow_results`, `processed_events` and idempotency keys) |
 | `services/analytics` | `analytics-api`, `analytics-worker` | `analytics-api`: read-only HTTP. `analytics-worker`: the `analytics-aggregator` consumer and the reconciler job. No Temporal, no event production |
 | `services/notification` | `notification-worker` | The `notification-dispatcher` consumer, the Asynq pools, the delivery sweeper and the SMTP provider. No HTTP API |
 | `services/audit` | `audit-api`, `audit-worker` | `audit-worker`: the `audit-archiver` consumer over every topic (MongoDB archive, audit log). `audit-api`: failed-event list, inspect and replay by republish to `retry.<consumer>` (ADR-0034) |
+| `services/orchestrator` | `orchestrator-worker` | Hosts every Temporal workflow and activity (ADR-0039) on four workers: the identity flows (`TEMPORAL_IDENTITY_TASK_QUEUE`), the course flows (`TEMPORAL_COURSE_TASK_QUEUE`), the publish flow (`TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`) and the Kafka publish activity (`TEMPORAL_PUBLISH_TASK_QUEUE`, its own pool). Its activities are HTTP calls to the internal steps of `course-api` and `identity-api`; it is the only producer of event topics and parks events it cannot publish in MongoDB `failed_events`. It has no database access and no HTTP API |
 
 All API binaries are stateless and scale horizontally behind a load balancer. Workers scale independently, bounded by Kafka partition count for consumers. Every long-running binary also serves `/metrics`, `/health/live` and `/health/ready` on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`), never on the public API port.
 
-**Independence rules (ADR-0033).** No service imports another service's code; `scripts/check-module-graph.sh` fails CI if one service requires another (`tools/seed` and `test/e2e` require no service either). Kafka is the only integration transport: each service's workflows publish only its own events (§6.2), and each service's worker runs its own consumers. Where a service needs another's data it keeps an event-fed mirror table (for example the instructor mirror in `course`, the user, course and enrollment mirrors in `analytics`). The earlier shared worker, which imported `course` and `analytics` to run their handlers and the publish workflow (ADR-0021, ADR-0026, ADR-0029, DR-009), no longer exists; `services/worker` was deleted.
+**Independence rules (ADR-0033).** No service imports another service's code; `scripts/check-module-graph.sh` fails CI if one service requires another (`tools/seed` and `test/e2e` require no service either). Kafka is the only integration transport: the orchestrator's publish step produces each event a service's step described (§6.2), and each service's worker runs its own consumers. Where a service needs another's data it keeps an event-fed mirror table (for example the instructor mirror in `course`, the user, course and enrollment mirrors in `analytics`). The earlier shared worker, which imported `course` and `analytics` to run their handlers and the publish workflow (ADR-0021, ADR-0026, ADR-0029, DR-009), no longer exists; `services/worker` was deleted.
 
-Each service wires only the modules it runs, in its own `cmd/<binary>/wire.go` on top of `libs/runtime` (signal handling, config, telemetry, the internal listener, graceful shutdown); there is no shared composition root (ADR-0026). `scripts/check-link-graph.sh` keeps, per binary, a list of forbidden packages (other services, and libraries the binary has no use for) and a package budget, so that for example `analytics-api` does not link the Temporal SDK, Kafka or MongoDB code (since ADR-0037 `identity-api` and `course-api` do link the Temporal client). (The package counts measured for the pre-split binaries are not repeated here; the budgets were redone per binary by the split.)
+Each service wires only the modules it runs, in its own `cmd/<binary>/wire.go` on top of `libs/runtime` (signal handling, config, telemetry, the internal listener, graceful shutdown); there is no shared composition root (ADR-0026). `scripts/check-link-graph.sh` keeps, per binary, a list of forbidden packages (other services, and libraries the binary has no use for) and a package budget, so that for example `analytics-api` does not link the Temporal SDK, Kafka or MongoDB code (since ADR-0037 `identity-api` and `course-api` do link the Temporal client; the orchestrator links no database library at all, ADR-0039). (The package counts measured for the pre-split binaries are not repeated here; the budgets were redone per binary by the split.)
 
 Each service owns its own Postgres schema, its own `flow_results`/`processed_events`/idempotency tables where it needs them (§5.3.5) and a per-service Postgres role (`svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`) that can use only its own schema (ADR-0024, ADR-0033). The `audit` service has no Postgres tables and owns the MongoDB store.
 
@@ -251,11 +258,11 @@ Not every module has every file: the layout is a convention, and a module has th
 
 There is no standalone `search` module: the index table and its query live inside `services/course/course` (the write is the `IndexSearch` publish activity, ADR-0025, DR-018).
 
-**Shared kernel** (`libs/`, one Go module per package — ADR-0026): eventflow (workflow-first event publication), eventing (the event, handler, dead-letter and publisher types and `Deliver`), errors, config, logging, database and Redis clients (`db`, `cache`, `infra`), the Temporal client (`temporal`), HTTP helpers and router (`httpx`, `router`), auth middleware (`auth`), rate limiting (`ratelimit`), idempotency keys (`idempotency`), the Kafka client (`kafka`, with the topic list in `kafka/topics`), the Protobuf contracts and registry codec (`events`), the Kafka publisher and consumer runner shared by every service (`eventbus`), process bootstrap (`runtime`: signals, config, telemetry, the internal listener, graceful shutdown), the Asynq wrapper and the housekeeping jobs (`asynqx`, `jobs`), the MongoDB store (`mongostore`), telemetry (`telemetry`), and the integration-test environment (`testenv`). The `processed_events` idempotency marker is written by `libs/eventbus` in the consuming service's own schema (§6.6). See §21.0 for the status of what is built.
+**Shared kernel** (`libs/`, one Go module per package — ADR-0026): eventflow (workflow-first event publication; `eventflow/step` holds the transaction step the services run), eventing (the event, dead-letter and publisher types; `eventing/delivery` holds the handler types and `Deliver`), errors, config, logging, database and Redis clients (`db`, `cache`, `infra`), the Temporal client and payload codec (`temporal`), the shared flow contracts and workflows (`contracts`), the internal API token, client and server helpers (`internalapi`), HTTP helpers and router (`httpx`, `router`), auth middleware (`auth`), rate limiting (`ratelimit`), idempotency keys (`idempotency`), the Kafka client (`kafka`, with the topic list in `kafka/topics`), the Protobuf contracts and registry codec (`events`), the Kafka publisher and consumer runner shared by every service (`eventbus`), process bootstrap (`runtime`: signals, config, telemetry, the internal listener, graceful shutdown), the Asynq wrapper and the housekeeping jobs (`asynqx`, `jobs`), the MongoDB store (`mongostore`), telemetry (`telemetry`), and the integration-test environment (`testenv`). The `processed_events` idempotency marker is written by `libs/eventbus` in the consuming service's own schema (§6.6). See §21.0 for the status of what is built.
 
 ### 4.4 Boundary enforcement
 
-Two rules, both mechanically checkable. Since ADR-0026 they are enforced at three levels, strongest first: **(a) between services** by the Go module graph — a service's `go.mod` must list another module before it can import it, and `scripts/check-module-graph.sh` fails CI if a service requires any other service (services require only `libs/*`; the seed tool and `test/e2e` require no service either, ADR-0033), and at runtime by the per-service Postgres roles, which a test proves are refused on every other service's schema; **(b) what each binary links** by `scripts/check-link-graph.sh`; **(c) inside `services/course`**, where `course`, `enrollment`, `progress` and `certificate` share one module because ADR-0012 needs one process, by `depguard`.
+Two rules, both mechanically checkable. Since ADR-0026 they are enforced at three levels, strongest first: **(a) between services** by the Go module graph — a service's `go.mod` must list another module before it can import it, and `scripts/check-module-graph.sh` fails CI if a service requires any other service (services require only `libs/*`; the seed tool and `test/e2e` require no service either, ADR-0033), and at runtime by the per-service Postgres roles, which a test proves are refused on every other service's schema; **(b) what each binary links** by `scripts/check-link-graph.sh` (the orchestrator may link no database library, and `scripts/check-orchestrator-only.sh` fails CI if any other service hosts a Temporal worker or builds an event producer); **(c) inside `services/course`**, where `course`, `enrollment`, `progress` and `certificate` share one module because ADR-0012 needs one process, by `depguard`.
 
 **1. No module imports another module's `repository`, `domain`, or GORM models.** Cross-module reads go through an interface declared by the *consumer*:
 
@@ -274,7 +281,7 @@ Enforced in CI (module graph, link graph and `depguard` as above), so a violatio
 
 ### 4.5 System diagram
 
-Five services, each with its own schema. Kafka is the only path between services; the only other cross-service arrow is the read of MongoDB by `analytics-api` (ADR-0034). Temporal is used inside the identity and course services (ADR-0037): the API starts a workflow for each state change, the worker runs it, and the last step of the workflow publishes the event to Kafka (§6.2, §7.6).
+Five services that own data, each with its own schema, and the orchestrator, which owns none. Kafka is the only path between services; the only other cross-service arrow is the read of MongoDB by `analytics-api` (ADR-0034). Temporal is used for every event-producing state change (ADR-0037, ADR-0039): the API starts a workflow by name, the orchestrator runs it, each of its steps is an HTTP call to the owning service's internal API (an unpublished listener of `course-api` or `identity-api`), the service commits the change and its flow result in one transaction, and the orchestrator publishes the event to Kafka (§6.2, §7.6).
 
 ```mermaid
 flowchart TB
@@ -286,15 +293,19 @@ flowchart TB
     S3[("MinIO / S3<br/>assets")]
     SMTP[[SMTP]]
 
+    subgraph ORCH["orchestrator service (no database)"]
+        OW["orchestrator-worker<br/>every workflow and activity, the only event publisher"]
+    end
+
     subgraph IDS["identity service (schema identity, role svc_identity)"]
-        IDAPI["identity-api<br/>(+ identity-admin CLI)"]
+        IDAPI["identity-api (+ identity-admin CLI)<br/>public API + internal listener :8190"]
         IDW["identity-worker<br/>token-version re-seeder, pruning, pending-user sweeper"]
         IDPG[("identity schema<br/>users, tokens, flow_results")]
     end
 
     subgraph CS["course service (schema course, role svc_course)"]
-        CAPI["course-api<br/>course, enrollment, progress, certificate"]
-        CW["course-worker<br/>consumers, Asynq jobs (starts workflows)"]
+        CAPI["course-api<br/>course, enrollment, progress, certificate<br/>public API + internal listener :8191"]
+        CW["course-worker<br/>consumers, Asynq jobs (start workflows)"]
         CPG[("course schema<br/>courses, enrollments, certificates,<br/>flow_results, processed_events, idempotency_keys")]
     end
 
@@ -321,13 +332,16 @@ flowchart TB
 
     IDAPI -->|start workflow by name| TMP
     CAPI -->|start workflow by name| TMP
-    TMP <-->|workflow and activity tasks| IDW
-    TMP <-->|workflow and activity tasks| CW
+    IDW -->|sweeper starts workflows| TMP
+    CW -->|certificate and stale-release workflows| TMP
+    TMP <-->|workflow and activity tasks| OW
+    OW -->|internal step, signed token| IDAPI
+    OW -->|internal step, signed token| CAPI
+    IDAPI -->|step: state + flow result, one transaction| IDPG
+    CAPI -->|step: state + flow result, one transaction| CPG
+    OW -->|publish step| KF
+    OW -->|park an unpublishable event| MG
     AAPI --> APG
-    IDW -->|DB step: state + flow result, one transaction| IDPG
-    CW -->|DB step: state + flow result, one transaction| CPG
-    IDW -->|publish step| KF
-    CW -->|publish step| KF
 
     KF -->|consume| CW
     KF -->|consume| AW
@@ -340,9 +354,8 @@ flowchart TB
     NW -->|enqueue delivery tasks| RD
     NW -->|send| SMTP
     CAPI --> RD
-    CAPI -->|pre-signed URLs| S3
-    CW -->|asset checks| S3
-    CW -->|course detail cache| RD
+    CAPI -->|pre-signed URLs, asset checks| S3
+    CW -->|Asynq jobs| RD
 
     AUW --> MG
     AUAPI --> MG
@@ -364,7 +377,7 @@ sequenceDiagram
     participant A as course-api
     participant P as PostgreSQL
     participant T as Temporal
-    participant W as orchestrator-worker (workflow)
+    participant O as orchestrator-worker
     participant K as Kafka
     participant X as Consumers
     participant Q as Asynq
@@ -374,15 +387,16 @@ sequenceDiagram
     A->>T: start EnrollWorkflow enroll-<enrollmentID> (the API chose the id)
     A-->>C: 202 Accepted {id, status pending} + Location
     Note over C,A: the call ends here; the client polls GET /enrollments/{id}
-    T->>W: DB step: EnrollWorkflow's Enroll activity
-    W->>P: BEGIN; lock course row; insert enrollment + progress + counter + flow_results row; take event_seq
-    W->>P: COMMIT
-    W-->>T: result + StudentEnrolled event
+    T->>O: workflow task, then the Enroll activity
+    O->>A: internal step Enroll (signed token; workflow, run and activity ids in headers)
+    A->>P: BEGIN; lock course row; insert enrollment + progress + counter + flow_results row; take event_seq
+    A->>P: COMMIT
+    A-->>O: result + StudentEnrolled event
     C->>A: GET /enrollments/{id} (until it is no longer pending)
     A-->>C: 200 {status active} (or rejected with its code, e.g. course_full)
-    W->>T: HandOff: start a detached PublishEventWorkflow
-    T->>W: PublishEvent activity (retried with no attempt limit)
-    W->>K: publish StudentEnrolled; success after the broker ack
+    O->>T: HandOff: start a detached PublishEventWorkflow
+    T->>O: PublishEvent activity (retried with no attempt limit)
+    O->>K: publish StudentEnrolled; success after the broker ack
     K->>X: fan-out to independent consumer groups
     X->>P: each service writes its own effect + processed_events marker (analytics mirror, notification delivery row)
     X->>Q: notification sweeper enqueues the delivery task
@@ -411,11 +425,13 @@ The orchestrator runs PublishCourseWorkflow on publish-flows; every activity is 
                            refresh the search-index row
                            take event_seq and describe course.course_published
   then: the workflow publishes course.course_published (PublishEvent activity, no attempt limit) ──> Kafka ──> consumers
-  on any unrecoverable failure: MarkPublishFailed (version -> publish_failed, one transaction that
-                           also describes course.publish_failed), then the workflow publishes it
+  on any unrecoverable failure: the sibling of a parallel pair is cancelled and waited for; then MarkPublishFailed
+                           (version -> publish_failed, one transaction that also describes course.publish_failed),
+                           the workflow publishes it, then CleanupFailedPublish removes the failed version's
+                           search-index row and cache key
 ```
 
-Nothing a student can observe changes until `PromoteAndPublish` commits. A failure at any earlier step leaves the live version untouched and moves the draft to `publish_failed`. The analytics `course_stats` row is created by the analytics consumer from `course.course_published`, not by a workflow step (§7.4, ADR-0025). The workflow and its activities both run in `course-worker` (§7.6, ADR-0036).
+Nothing a student can observe changes until `PromoteAndPublish` commits. A failure at any earlier step leaves the live version untouched and moves the draft to `publish_failed`. The analytics `course_stats` row is created by the analytics consumer from `course.course_published`, not by a workflow step (§7.4, ADR-0025). The workflow and its activities run in the orchestrator (§7.6, ADR-0039): each activity is an HTTP call to a step of `course-api`'s internal API.
 
 **Path 3 — Event flow (one fact, many readers)**
 
@@ -964,34 +980,35 @@ The obvious cure, a Temporal workflow whose last step publishes the event, only 
 
 ### 6.2 Workflow-first publication (ADR-0037)
 
-Every state change that produces an event is a Temporal workflow, and nothing is committed before the workflow exists. The handler starts the workflow by a deterministic, request-scoped id (the `Idempotency-Key`, or a fresh uuid; for example `enroll-<student>-<course>-<hash of the key>`), so a retried request attaches to the run already in flight while a new request is a new run. Business uniqueness stays with the database constraints, never with the workflow id: a student may enroll again after withdrawing.
+Every state change that produces an event is a Temporal workflow, and nothing is committed before the workflow exists. The handler starts the workflow by a request-scoped id: for enrollment `enroll-<enrollmentID>`, the id the API generates for the request and whose retries the `Idempotency-Key` middleware answers by replaying the stored 202; for the flows that wait, an id built from the aggregate and the `Idempotency-Key` (or a fresh uuid), so a retried request attaches to the run in flight or, for a finished run, gets that run's first answer, success or rejection (`eventflow.TemporalRunner.Run`), while a new request is a new run. Business uniqueness stays with the database constraints, never with the workflow id: a student may enroll again after withdrawing.
 
 ```
-handler ── start workflow (5 s bound; 503 if Temporal is unreachable) ──▶ Temporal
-  step 1  DB activity   BEGIN
+handler ── start workflow (5 s bound; 503 if Temporal is unreachable) ──▶ Temporal ──▶ orchestrator
+  step 1  activity      an HTTP call to the owning service's internal step, which runs
+                        BEGIN
                           lock, check, INSERT enrollments ..., UPDATE courses SET enrollment_count ...
                           take event_seq, INSERT INTO flow_results (key, result)
-                        COMMIT                      ── the request is answered from this result
+                        COMMIT                      ── the result a waiting request is answered from
   step 2  HandOff       start a detached PublishEventWorkflow (id = the event id); the parent finishes
           PublishEvent  encode and produce to Kafka; retried with no attempt limit
 ```
 
 - **Exactly-once database effect.** Temporal runs activities at least once. Step 1 runs inside `eventflow.Run`: it takes an advisory lock on the activity's identity, returns the stored `flow_results` row if one exists and otherwise runs the transaction and stores its result in the same transaction. A retry after a lost acknowledgement therefore returns the committed result and the same event instead of changing the data again.
 - **At-least-once publication, absorbed by consumers.** The event id is a UUIDv5 of the workflow id and the event type, so a retry, a replay and a redelivery name one event and `processed_events` absorbs the duplicate (§6.6). Duplicates are normal; consumer idempotency is mandatory.
-- **The request waits only for step 1.** `HandOff` lets the parent workflow finish as soon as the child publish workflow has started, so a Kafka outage never slows or fails a request. Flows nobody waits on (publish, the certificate issuer, the stale-publish release) publish inside their own workflow.
+- **No request waits for Kafka.** The 202 flows answer before step 1 runs; the flows that wait (role and profile changes, archive, bootstrap admin) wait for the workflow's result, bounded at 20 s (`eventflow.DefaultResultTimeout`, below the 30 s HTTP write timeout): with no worker polling they answer 503 and the workflow stays queued. `HandOff` lets the parent workflow finish as soon as the child publish workflow has started, so a Kafka outage never slows or fails a request. Flows nobody waits on (publish, the certificate issuer, the stale-publish release) publish inside their own workflow.
 - **Rejections and failures.** A rejection of the request (an `AppError` below 500: course full, not found, validation) ends the workflow without retry and reaches the handler with its original status and code (`eventflow.Fail`, `eventflow.Decode`). Any other error is retried (500 ms, doubling to 10 s, no attempt limit, 15 s per attempt) because giving up on a step that may have committed would lose its event. Nothing is rolled back when Kafka is down: a committed enrollment is never undone for a downstream outage.
-- **Who the actor is.** The activity does not run in the request, so the authenticated user is carried by a Temporal context propagator (`eventflow.ActorPropagator`, set by the API runners from the request) and stamped on the event as `actor_id`. Consumer-started and system flows have none.
+- **Who the actor is.** The activity does not run in the request, so the authenticated user is carried by a Temporal context propagator (`eventflow.ActorPropagator`, set by the API runners from the request) and stamped on the event as `actor_id`; the orchestrator forwards it to the service's internal step in the `X-Actor-Id` header, and the service stamps it on the event it describes. Consumer-started and system flows have none.
 - **Ordering.** The event carries `event_seq`, a number from the schema's `event_seq` sequence taken in the writing transaction, in the Kafka header `event_seq`. Consumers' `last_event_id` guards compare it (§5.3.6). Events of separate workflows for one aggregate can reach Kafka in a different order than they were written. The mirror handlers guard by `event_seq` and aggregates are recomputed from the mirrors, but order-dependence was not re-audited consumer by consumer; the end-to-end ordering scenarios are the check.
 
-**No module publishes to Kafka directly.** The workflow's publish step (`libs/eventflow`, through `libs/eventbus`'s publisher) is the only path from state change to event: a Kafka producer used outside it is a defect. The one deliberate exception is the audit service's replay, which produces a stored event to a retry topic (§6.9).
+**No service publishes to Kafka directly.** The orchestrator's publish step (`libs/eventflow`, through `libs/eventbus`'s publisher) is the only path from state change to event, and `scripts/check-orchestrator-only.sh` fails CI if another service builds an event producer. The one deliberate exception is the audit service's replay, which produces a stored event to a retry topic (§6.9).
 
-**What this costs, stated plainly.** Temporal is now in every write path that produces an event: with it unreachable, registration, enrollment, progress and role changes answer 503 (before, only publishing needed it, and a Kafka outage was buffered by the outbox). Temporal, not an outbox table, now holds the backlog during a Kafka outage, in its own database (the same PostgreSQL server in compose); no load test of a long outage under heavy traffic has been run. Identity workflows carry an email address and an argon2id hash in their input, which Temporal stores for its retention period; no payload codec encrypts them yet. Unlimited retries hide an outage unless something watches them: `event_publish_total{outcome="retry"}` and the `EventPublishRetrying` alert are part of the design (§12.3).
+**What this costs, stated plainly.** Temporal is now in every write path that produces an event: with it unreachable, enrollment, withdrawal, lesson completion, role and profile changes and archive answer 503 and commit nothing, and registration answers 503 with its pending user already saved, which the sweeper activates once Temporal is back (before, only publishing needed it, and a Kafka outage was buffered by the outbox). Temporal, not an outbox table, now holds the backlog during a Kafka outage, in its own database (the same PostgreSQL server in compose); no load test of a long outage under heavy traffic has been run. Temporal holds the workflow inputs, results and failure messages for its retention period; since ADR-0038 the signup workflow's input is only a user id, and the payload codec (§11.8) encrypts what remains, such as the email address and name inside an event payload. Unlimited retries hide an outage unless something watches them: `event_publish_total{outcome="retry"}` and the `EventPublishRetrying` alert are part of the design (§12.3).
 
 ### 6.3 The publish step
 
 `PublishEvent` (`libs/eventflow`) is the Temporal activity that publishes an event. It decodes nothing of its own: it builds the `DecodedEvent` (`libs/eventing`) from the `EventInput` the database step returned, stamps the trace ids of the activity's span, and hands it to the Kafka publisher in `libs/eventbus`, which encodes it (envelope plus Protobuf payload, schema registered) and produces it with `acks=all`. It returns success only after the broker acknowledges.
 
-- **Retry policy.** No attempt limit; first delay 1 s, doubling to a 30 s ceiling, 30 s per attempt (above `KAFKA_PRODUCE_TIMEOUT`, default 20 s, at most 25 s, so Kafka gives up before Temporal cuts the attempt off). After a Kafka outage ends, the backlog drains within about the ceiling. Temporal's documentation says failed attempts of one activity add no history event, so a long outage does not grow a workflow's history. The worker caps concurrent activities (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16, to stay below the default Postgres pool of 20) so that the burst after recovery cannot exhaust connections.
+- **Retry policy.** No attempt limit; first delay 1 s, doubling to a 30 s ceiling, 30 s per attempt (above `KAFKA_PRODUCE_TIMEOUT`, default 20 s, at most 25 s, so Kafka gives up before Temporal cuts the attempt off). After a Kafka outage ends, the backlog drains within about the ceiling. Temporal's documentation says failed attempts of one activity add no history event, so a long outage does not grow a workflow's history. The publish activity runs on its own queue and worker pool in the orchestrator (`TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES`, default 16), apart from the workers that call the services' steps (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16), so a Kafka outage cannot take the slots the database steps need and the burst after recovery cannot starve them.
 - **Permanent failures.** A broker problem is `eventing.Transient` and is retried. Any other failure (an event the codec cannot encode, a record the broker rejects) is parked in MongoDB `failed_events` under the consumer name `relay` (kept so already-parked records stay valid), and counts as done; `audit-api` lists and replays it (§6.9). With no MongoDB the activity fails without retry: the event is not delivered and not stored, the workflow shows failed in the Temporal UI, and `event_publish_total{outcome="failed"}` and the `EventPublishFailed` alert report it. A refused park is retried, so an event is never dropped unparked.
 - **Per-service queues.** The identity workflows run in the orchestrator on `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`), the course workflows on `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and the publish workflows on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`); every queue that hosts flows registers `PublishEventWorkflow`, and the `PublishEvent` activity runs on its own queue (`TEMPORAL_PUBLISH_TASK_QUEUE`, default `publish-events`) with its own worker pool. No service hosts a Temporal worker (`scripts/check-orchestrator-only.sh`).
 - **Why not CDC or polling.** Polling an outbox at 200 ms and logical decoding were the earlier alternatives (§19.13). The reversal trigger for this design is Temporal capacity or availability becoming the limit for the write path (ADR-0037): the hottest flows would return to an outbox.
@@ -1087,7 +1104,7 @@ Protobuf over Avro: better Go code generation ergonomics, smaller payloads, and 
 
 ### 6.9 Dead letter handling
 
-A Kafka consumer that fails a record `KAFKA_CONSUMER_MAX_ATTEMPTS` times (default 8) parks it in `failed_events` in MongoDB, with one history entry per attempt, and advances its offset. Each worker parks its own exhausted events (`course-worker`, `analytics-worker`, `notification-worker` through their own sinks; the audit archiver through the audit service's); the audit service owns the collection (ADR-0034). With no MongoDB configured the event is logged in full and dropped (the documented gap).
+A Kafka consumer that fails a record `KAFKA_CONSUMER_MAX_ATTEMPTS` times (default 8) parks it in `failed_events` in MongoDB, with one history entry per attempt, and advances its offset. Each worker parks its own exhausted events (`course-worker`, `analytics-worker`, `notification-worker` through their own sinks; the audit archiver through the audit service's; the orchestrator for an event it cannot publish); the audit service owns the collection (ADR-0034). With no MongoDB configured the event is logged in full and dropped (the documented gap).
 
 **A poison message does not stall the stream, but a refused park does.** If the dead-letter sink refuses a record (MongoDB down, or the payload refused), `libs/eventbus` neither skips nor drops it: it holds the record, retries the sink with a doubling pause (200 ms up to 30 s), and the partition stalls behind it until the sink accepts or the consumer stops. The owner decided this on 2026-11-26: skipping would lose the event, and a stall is visible and recoverable (ADR-0031 amendment 2026-11-27). The stall is made visible, not prevented: `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` and the alert `DeadLetterRecordHeld` (held for 5 minutes, severity page; the threshold is a placeholder). Unit tests cover the counters; a real MongoDB outage has not been exercised against a live Prometheus. The end-to-end scenarios did stop MongoDB (E13 and the adversarial set, per the acceptance matrix): enrollment kept answering 201, analytics and mail proceeded, only the audit archiver's lag grew, and the archive caught up when MongoDB returned.
 
@@ -1143,10 +1160,10 @@ Flows that have no workflow of their own are unchanged: reads, login, refresh an
 ValidateMetadata ───┤                   ├──> BuildOutline ──┬─> IndexSearch ──┐
                     └─> ComputeMetadata ┘                   └─> WarmCache ────┴─> PromoteAndPublish
 
-                 any unrecoverable failure ──> MarkPublishFailed
+                 any unrecoverable failure ──> (cancel and wait for the sibling) ──> MarkPublishFailed ──> CleanupFailedPublish
 ```
 
-The activity names are the wire contract in `libs/contracts/publishflow/contract.go` (ADR-0035, moved by ADR-0036). The retry column is Temporal's `MaximumAttempts` (total tries, not retries) as set in `libs/contracts/publishflow/workflow.go`; every activity has a 30 s `StartToCloseTimeout` and Temporal's default backoff. The values are provisional (§20 D1).
+The activity names are the wire contract in `libs/contracts/publishflow/contract.go` (ADR-0035, moved by ADR-0036 and again, with the other flow packages, to `libs/contracts` by ADR-0039). The retry column is Temporal's `MaximumAttempts` (total tries, not retries) as set in `libs/contracts/publishflow/workflow.go`; every activity has a 30 s `StartToCloseTimeout` and Temporal's default backoff. The values are provisional (§20 D1).
 
 | Activity | Concurrent with | Attempts | Notes |
 |---|---|---|---|
@@ -1160,7 +1177,7 @@ The activity names are the wire contract in `libs/contracts/publishflow/contract
 | `MarkPublishFailed` | — | 5 | Failure path: version to `publish_failed`, bounded reason recorded and `course.publish_failed` described and returned for the workflow to publish, in one transaction and only if the version was not already failed |
 | `CleanupFailedPublish` | — | 5 | Failure path, after `MarkPublishFailed` (and after the stale-claim release): removes the failed version's search-index row and its cache key; only while the version is `publish_failed`; idempotent and best-effort |
 
-`PromoteAndPublish` being last and atomic is what makes the whole workflow safe. Every preceding activity operates on the draft version or on derived stores; nothing a student can observe changes until that final transaction commits. Its idempotency guard runs inside the transaction after taking the course row lock, so two overlapping executions promote and emit once.
+When one activity of a parallel pair fails, the other is cancelled and the workflow waits for it to end before the failure is recorded, so a cancelled `IndexSearch` or `WarmCache` can never write after the cleanup has run (§10.1). `PromoteAndPublish` being last and atomic is what makes the whole workflow safe. Every preceding activity operates on the draft version or on derived stores; nothing a student can observe changes until that final transaction commits. Its idempotency guard runs inside the transaction after taking the course row lock, so two overlapping executions promote and emit once.
 
 Activities must be idempotent, because Temporal guarantees at-least-once activity execution. Each is written as an upsert or guarded transition.
 
@@ -1172,16 +1189,15 @@ On unrecoverable failure: mark the version `publish_failed`, record the error, e
 
 The workflow ID is deterministic — `publish-{course_id}-{version_number}`. The draft version is **claimed before the workflow starts**: one conditional `UPDATE` moves it to `publishing` (ADR-0028), so a duplicate publish request while one is running gets `409 publish_in_progress` rather than attaching to the running workflow, and the workflow's own `publish_failed`/`ready` writes can never be overwritten by a late `publishing` write. If the workflow cannot be started the claim is released; a claim older than 15 minutes is treated as abandoned and may be reclaimed. This complements the database constraint in §5.3.2.
 
-### 7.6 Where the workflow and the activities run (ADR-0036)
+### 7.6 Where the workflows and the activities run (ADR-0036, ADR-0039)
 
-The workflow runs in the orchestrator (`orchestrator-worker`, ADR-0039); its activities are HTTP calls to steps the course service owns, so the orchestrator holds no database access and each service stays the only writer of its data:
+The workflows run in the orchestrator (`orchestrator-worker`, ADR-0039); its activities are HTTP calls to steps the owning service exposes, so the orchestrator holds no database access and each service stays the only writer of its data:
 
-- **`orchestrator-worker`** (`services/orchestrator`, ADR-0039) runs two Temporal workers and has no database access. The publish-flow worker, on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`, `publishflow.TaskQueue`), registers `PublishCourseWorkflow`, `ReleaseStalePublishWorkflow` (package `libs/contracts/publishflow`) and the detached `PublishEventWorkflow`, and its steps are HTTP calls to the steps `course-api` exposes on its internal listener (`INTERNAL_API_ADDR`, never published to the host, signed service token; `services/course/internalapi/internal_api.go`). The publish worker, on `TEMPORAL_PUBLISH_TASK_QUEUE` (default `publish-events`) with its own concurrency cap, runs only the `PublishEvent` activity, so a Kafka outage cannot take the slots of the steps that call the services. Phase O1 of ADR-0039 moved the publish flow only.
-- **`orchestrator-worker`** runs the Temporal workers: the publish flow on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, the course flows (`libs/contracts/courseflow`, §6.2) on `TEMPORAL_COURSE_TASK_QUEUE`, and the Kafka publish activity (`libs/eventflow`) on `TEMPORAL_PUBLISH_TASK_QUEUE`. The workflow holds only the deterministic orchestration (the activity graph, retry policies, failure handling) and calls every activity **by name**; each activity calls the matching step in `services/course/internalapi` over HTTP with the activity's identity in headers, and the step runs the course service method in one transaction (the service owns the data, the object store, the search index and the cache).
+- **`orchestrator-worker`** (`services/orchestrator`) runs four Temporal workers and has no database access. The identity-flow worker (`TEMPORAL_IDENTITY_TASK_QUEUE`, default `identity-flows`) and the course-flow worker (`TEMPORAL_COURSE_TASK_QUEUE`, default `course-flows`) run the flows of `libs/contracts/identityflow` and `libs/contracts/courseflow`; the publish-flow worker (`TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, default `publish-flows`) runs `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`libs/contracts/publishflow`); the publish worker (`TEMPORAL_PUBLISH_TASK_QUEUE`, default `publish-events`, its own concurrency cap) runs only the `PublishEvent` activity, so a Kafka outage cannot take the slots of the database steps. Every flow queue also registers the detached `PublishEventWorkflow`. The workflows call every activity **by name**; each activity calls the matching step on the internal listener of `course-api` (`:8191`, `services/course/internalapi/internal_api.go`) or `identity-api` (`:8190`, `services/identity/internalapi/internal_api.go`) over HTTP/JSON with a signed service token (`libs/internalapi`, `INTERNAL_API_SIGNING_KEY`) and the activity's identity in headers; the listeners are never published to the host. The step runs the service method in one transaction (the service owns the data, the object store, the search index and the cache).
 - **`course-api`** starts the workflow by name on its queue and serves the internal API on a separate listener. Failure handling (`publish_failed` with a bounded generic reason, stale-publish reconciliation) stays in the course service.
 - **`publishflow/contract.go`** (and `courseflow/contract.go` for the other course workflows) holds the workflow names, the task queue name, the activity names and the DTOs. It is wire format (Temporal history stores the names and JSON field names), pinned by tests; a test requires the activities the workflow schedules to equal the contract's list.
 - The workflow packages import no database or service code, only the Temporal SDK, `uuid`, the standard library and `libs/eventflow`. Since ADR-0036 this is a package boundary inside one process, not a deployment boundary, and `imports_test.go` in `publishflow` and `courseflow` fails if their direct imports grow a service or data-access package.
-- A Temporal outage degrades `course-worker`'s and the orchestrator's readiness (the `temporal` check, non-fatal) instead of crashing them; `course-worker`'s consumers and jobs keep running. The `workflow_*` metrics come from `orchestrator-worker`. The orchestrator also runs the identity workflows, the enrollment, withdrawal, lesson-completion, archive and certificate workflows and the stale-publish release workflow (§6.2), which `course-api`, the certificate-issuer consumer and the reconciler start by name; with Temporal unreachable those routes answer 503. The combined workflow-and-activities path is proven by the container end-to-end tests (E01, E12).
+- A Temporal outage degrades `course-worker`'s, `identity-worker`'s and the orchestrator's readiness (the `temporal` check, non-fatal) instead of crashing them; the consumers and jobs keep running. The `workflow_*` metrics come from `orchestrator-worker`. `course-api`, `identity-api`, the certificate-issuer consumer, the reconciler and the pending-user sweeper start the flows by name; with Temporal unreachable those routes answer 503. The combined workflow-and-activities path is proven by the container end-to-end tests (E01, E12).
 ---
 
 ## 8. Enrollment, progress, and certificates
@@ -1220,7 +1236,7 @@ flow_results with the change); these are authoritative:
 
 This behaviour is verified by an explicit concurrency test (§18.3), not by inspection.
 
-Step 9 pre-creating progress rows is a deliberate trade: a few extra inserts at enrollment in exchange for progress reads that never need to handle a missing row, and a completion calculation that is a simple count rather than a comparison against the content tree.
+Step 12 pre-creating progress rows is a deliberate trade: a few extra inserts at enrollment in exchange for progress reads that never need to handle a missing row, and a completion calculation that is a simple count rather than a comparison against the content tree.
 
 Duplicate enrollment is caught by the partial unique index (§5.3.4) and mapped to `409 Conflict`.
 
@@ -1230,7 +1246,7 @@ Status change to `withdrawn`, never a delete. Enrollment history is required (FR
 
 `DELETE /enrollments/{id}` answers `202 Accepted` (ADR-0038): `course-api` checks from its own schema that the enrollment exists and is the caller's (404, 403) and starts `WithdrawWorkflow` without waiting; the client reads `GET /enrollments/{id}` until the status is `withdrawn`. An enrollment that is already withdrawn or completed has nothing to withdraw, and the call is accepted without starting anything. The transaction below runs in the workflow's first step, which re-checks ownership and status under the course row lock.
 
-Withdrawal locks the course row first, exactly like enrollment (§8.1 step 4), even though a single `UPDATE courses SET enrollment_count = enrollment_count - 1` would be safe on its own from a lost-update standpoint — a bare `UPDATE` still takes a row-level lock implicitly, just later and less visibly than an explicit `SELECT … FOR UPDATE`. The explicit lock is taken anyway, for the reason in §8.5: the safety of "which lock, in which order" has to be a rule every transaction visibly follows, not a fact that happens to be true today because of how each transaction is currently written.
+Withdrawal locks the course row first, exactly like enrollment (§8.1 step 7), even though a single `UPDATE courses SET enrollment_count = enrollment_count - 1` would be safe on its own from a lost-update standpoint — a bare `UPDATE` still takes a row-level lock implicitly, just later and less visibly than an explicit `SELECT … FOR UPDATE`. The explicit lock is taken anyway, for the reason in §8.5: the safety of "which lock, in which order" has to be a rule every transaction visibly follows, not a fact that happens to be true today because of how each transaction is currently written.
 
 ```
 1. BEGIN
@@ -1473,6 +1489,8 @@ Configuration from environment variables, validated at startup with fail-fast. N
 
 **Temporal payloads are encrypted.** Everything Temporal stores about a flow (workflow and activity inputs and results, failure messages and stack traces) is encrypted with AES-256-GCM by a payload codec in `libs/temporal`, on every client and worker, so access to the Temporal database or UI shows ciphertext, not an email address or a name (ADR-0038). The key is `TEMPORAL_PAYLOAD_KEY` (base64 of 32 random bytes, `openssl rand -base64 32`), required by every binary that connects to Temporal; `TEMPORAL_PAYLOAD_KEY_ID` names it and is written into each payload so keys can rotate (the old key moves to `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` and keeps decrypting). The published development placeholder is refused outside `APP_ENV=development`, like the JWT key. A payload written before the codec existed still decodes. Not protected: workflow ids, search attributes, memos, workflow and activity type names, and the call headers (the actor id). There is no codec server, so the Temporal UI shows ciphertext on purpose; a lost key makes the history of running workflows unreadable.
 
+**Service-to-service calls are authenticated.** The orchestrator calls a service's internal API with a signed service token (`libs/internalapi`; key `INTERNAL_API_SIGNING_KEY`, a key id and previous keys for rotation, a short expiry and an audience). The internal listener is a separate port of `course-api` and `identity-api` that compose never publishes to the host, and every call has a timeout and a body limit. Only the orchestrator holds the key to call them, and no service calls another service's API (ADR-0039).
+
 TLS terminates at the load balancer, outside this system's boundary. The API assumes it is not directly internet-facing and validates `X-Forwarded-For` only from trusted proxies.
 
 ### 11.9 CSRF and CORS
@@ -1534,7 +1552,7 @@ Every binary serves `/health/live` and `/health/ready` on its internal listener 
 
 `/health/live` — process is running. No dependency checks. A dependency failure must not cause a restart loop.
 
-`/health/ready` — runs its checks concurrently within 2 s. The fatal checks are the dependencies the binary cannot work without (Postgres and Redis for the binaries that have them; `audit-api` checks Redis; `audit-worker` also treats Kafka as fatal). A failing fatal check returns `503`, so a load balancer stops routing without killing the process. Kafka (`identity-worker`, `course-worker`, `analytics-worker`, `notification-worker`, `audit-api`), MongoDB, Temporal (`course-worker`, `identity-worker`) and SMTP are **non-fatal**: a failure returns `200` with status `degraded`, because the publish workflows retry through a Kafka outage (§6.2) and the other dependencies degrade a feature, not the process. Temporal is non-fatal for readiness in `course-worker` and `identity-worker`, although routes that start workflows answer 503 while it is down (§13.4). A component that stops running is also shown as `degraded`. Before the components are launched it answers `503 starting`. The body names each check `ok` or `failed` and never the error text.
+`/health/ready` — runs its checks concurrently within 2 s. The fatal checks are the dependencies the binary cannot work without (Postgres and Redis for the binaries that have them; `audit-api` checks Redis; `audit-worker` also treats Kafka as fatal). A failing fatal check returns `503`, so a load balancer stops routing without killing the process. Kafka (`course-worker`, `orchestrator-worker`, `analytics-worker`, `notification-worker`, `audit-api`), MongoDB, Temporal (`course-worker`, `identity-worker`, `orchestrator-worker`), the orchestrator's reachability checks of the two internal APIs and SMTP are **non-fatal**: a failure returns `200` with status `degraded`, because the publish workflows retry through a Kafka outage (§6.2) and the other dependencies degrade a feature, not the process. Temporal is non-fatal for readiness in `course-worker`, `identity-worker` and the orchestrator, although routes that start workflows answer 503 while it is down (§13.4). A component that stops running is also shown as `degraded`. Before the components are launched it answers `503 starting`. The body names each check `ok` or `failed` and never the error text.
 
 The distinction matters: conflating liveness and readiness means a brief Redis outage restarts every replica simultaneously, converting a degradation into an outage.
 
@@ -1589,7 +1607,8 @@ Known ceiling: a single Postgres primary. Read replicas are the documented next 
 |---|---|
 | Redis | Course detail reads fall through to Postgres; the popularity route falls back to Postgres; rate limiting fails open, logged. `/health/ready` fails (503) on the binaries that treat Redis as fatal, and the freshness-checked routes answer 503 (identity admin routes, `audit-api`, `GET /analytics/issues`, course-api instructor writes) because the token-version check cannot be made. Queued Asynq work waits; notifications are delayed, not lost (§5.7) |
 | Kafka | Writes continue: each event's publish workflow keeps retrying (no attempt limit, up to 30 s between tries) and the backlog is held in Temporal, then drains within about 30 s of recovery. Read models go stale, mail stops, the archive stops. Workers report `degraded`, not unready (`audit-worker` reports unready). `audit-api` replay answers 503. **No data loss** by design; `event_publish_total{outcome="retry"}` and the `EventPublishRetrying` alert show it. End-to-end scenario E05 (Kafka stopped and restarted), rewritten for the workflow design, passed on 2026-12-10 on one development machine (not CI). How much backlog Temporal's database can hold has not been measured |
-| Temporal | **Every write that produces an event is unavailable** (ADR-0037): registration, profile and role changes, enrollment, withdrawal, lesson completion, archive and publish answer 503 within about 5 s and commit nothing (starting the workflow is bounded, and the database change is the workflow's first step). Workflows already running resume when Temporal returns. The stale-publish reconciliation cannot ask Temporal while it is down, so a version already claimed waits for the 15 minute claim lease; `course-worker` and `identity-worker` report `degraded`. Reads, login and refresh, authoring and the consumers are unaffected. This is the largest availability cost of the design: before ADR-0037 only publishing needed Temporal |
+| Temporal | **Every write that produces an event is unavailable** (ADR-0037): profile and role changes, enrollment, withdrawal, lesson completion, archive and publish answer 503 within about 5 s and commit nothing (starting the workflow is bounded, and the database change is the workflow's first step); registration answers 503 with its pending user saved, and the sweeper activates it after recovery. Workflows already running resume when Temporal returns. The stale-publish reconciliation cannot ask Temporal while it is down, so a version already claimed waits for the 15 minute claim lease; `course-worker`, `identity-worker` and the orchestrator report `degraded`. Reads, login and refresh, authoring and the consumers are unaffected. This is the largest availability cost of the design: before ADR-0037 only publishing needed Temporal |
+| Orchestrator (`orchestrator-worker`) or an internal API | Starting a workflow still succeeds, so the 202 flows keep answering 202 and the work waits in Temporal's queues until the orchestrator is back; the flows that wait (role and profile changes, archive) answer 503 after 20 s with the workflow still queued; a retry with the same key collects its first answer. If a service's internal listener is down, the orchestrator's activity retries and nothing is committed by that step. Reads, login, authoring and the consumers are unaffected. This is one more process whose outage stops event-producing writes from completing (ADR-0039) |
 | MongoDB | The audit archiver cannot archive and its partition stalls once a record exhausts its retries and cannot be parked (§6.9); its lag grows and it catches up on recovery. Any consumer that must park a poison record holds its partition until MongoDB accepts the record, with `DeadLetterRecordHeld` as the alert. `audit-api` failed-event routes and `GET /analytics/issues` answer 503. Enrollment, analytics reads, mail and publishing are unaffected (E13 stopped MongoDB and observed that). **No data loss**, but a stalled partition delays every event behind the held record |
 | Schema Registry | Not exercised. The producer needs the schema ids loaded at start-up; behaviour of a running worker when the registry goes away is not verified |
 | Object store (MinIO/S3) | Storage errors in `VerifyAssets` are treated as transient and retried; if they persist the publish ends `publish_failed`. Not exercised in the end-to-end scenarios |
@@ -1699,12 +1718,12 @@ The full stack is roughly two dozen containers. Starting all of them to work on 
 
 | Profile | Services | Use |
 |---|---|---|
-| `core` | Postgres, Redis, MinIO (and its bucket init), Mailpit, Kafka (and topic init), Schema Registry (and schema init), MongoDB, Temporal, Swagger UI, and every service binary: `identity-api`, `identity-worker`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`, `audit-api`, `audit-worker` | API, CRUD, enrollment, asset upload, events, analytics, audit, browsing the API from a browser (`api/openapi.yaml`, live) |
+| `core` | Postgres, Redis, MinIO (and its bucket init), Mailpit, Kafka (and topic init), Schema Registry (and schema init), MongoDB, Temporal, Swagger UI, and every service binary: `identity-api`, `identity-worker`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`, `audit-api`, `audit-worker`, `orchestrator-worker` | API, CRUD, enrollment, asset upload, events, analytics, audit, browsing the API from a browser (`api/openapi.yaml`, live) |
 | `workflow` | `core` + Temporal UI | Inspecting and debugging workflows (Temporal itself is in `core`: every write that produces an event is a workflow, ADR-0037) |
 | `observability` | `workflow` + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin, Redis Commander, Mongo Express | Tracing, dashboards, a read-only view of the Kafka topics and local browsers for Postgres, Redis and MongoDB |
 | `full` | Everything | Integration |
 
-`make dev-events` remains only as an alias of `make dev-core`. Host ports (all bound to `127.0.0.1`): `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093; the internal metrics and health listeners are published on 9101 to 9104 (APIs) and 9111 to 9114 and 9116 (workers); `identity-api` and `identity-worker` now wait for Temporal as well. Every long-running binary has its own `Dockerfile.<binary>`; the `identity-admin` CLI is built into the `identity-api` image. The other host ports are Swagger UI 8089, Temporal UI 8088, Mailpit 8025 (SMTP 1025), Schema Registry 8081, Kafka UI 8094, pgAdmin 8095, Redis Commander 8096, Mongo Express 8097, Prometheus 9090, Grafana 3001 and Jaeger 16686 (`docs/guides/local-stack.md` has the full table). Migrations never run on container start (§5.8): `make stack-up` runs the first-run sequence (Postgres and the registry, `migrate-up` with the per-service roles, schema registration, every service, then the first admin when `IDENTITY_ADMIN_EMAIL` and `IDENTITY_ADMIN_PASSWORD` are set). The Redis container has no persistence volume, so Redis is disposable in this environment (`docs/guides/local-stack.md`, "Redis persistence").
+`make dev-events` remains only as an alias of `make dev-core`. Host ports (all bound to `127.0.0.1`): `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093; the internal metrics and health listeners are published on 9101 to 9104 (APIs) and 9111 to 9114, 9116 and 9117 (workers, 9117 the orchestrator); the internal API listeners (`:8190` `identity-api`, `:8191` `course-api`) are never published and are reachable only on the compose network (`scripts/check-dev-defaults.sh` fails if compose publishes them). Every long-running binary has its own `Dockerfile.<binary>`; the `identity-admin` CLI is built into the `identity-api` image. The other host ports are Swagger UI 8089, Temporal UI 8088, Mailpit 8025 (SMTP 1025), Schema Registry 8081, Kafka UI 8094, pgAdmin 8095, Redis Commander 8096, Mongo Express 8097, Prometheus 9090, Grafana 3001 and Jaeger 16686 (`docs/guides/local-stack.md` has the full table). Migrations never run on container start (§5.8): `make stack-up` runs the first-run sequence (Postgres and the registry, `migrate-up` with the per-service roles, schema registration, every service, then the first admin when `IDENTITY_ADMIN_EMAIL` and `IDENTITY_ADMIN_PASSWORD` are set). The Redis container has no persistence volume, so Redis is disposable in this environment (`docs/guides/local-stack.md`, "Redis persistence").
 
 MinIO sits in `core` rather than a later tier because asset upload is exercised as part of course authoring (Week 1 scope, RFC §21 M1), not deferred to publishing or events. The MinIO and `mc` images are the pinned `pgsty` fork (ADR-0019 amendment).
 
@@ -1714,17 +1733,18 @@ MinIO sits in `core` rather than a later tier because asset upload is exercised 
 
 ```
 services/                 One Go module per service (ADR-0026, ADR-0033); each has its own go.mod and imports only libs/*
-  identity/               identity/ internalapi/ + cmd/identity-api, cmd/identity-worker, cmd/identity-admin
-  course/                 course/ enrollment/ progress/ certificate/ activities/ publishflow/ (the publish workflow) courseflow/ (the other course workflows) flowtest/ + cmd/course-api, cmd/course-worker
+  identity/               identity/ internalapi/ (the steps the orchestrator calls) + cmd/identity-api, cmd/identity-worker, cmd/identity-admin
+  course/                 course/ enrollment/ progress/ certificate/ internalapi/ (the steps the orchestrator calls) + cmd/course-api, cmd/course-worker
   analytics/              analytics/ failedevents/ + cmd/analytics-api, cmd/analytics-worker
   notification/           notification/ + cmd/notification-worker
+  orchestrator/           activities/ (HTTP clients of the internal steps) + cmd/orchestrator-worker; no database access
   audit/                  archive/ deadletter/ replay/ admin/ store/ + cmd/audit-api, cmd/audit-worker
 libs/                     Shared kernel, one Go module per package: asynqx auth cache config
                           db errors eventbus eventflow eventing events httpx idempotency infra jobs kafka logging
-                          mongostore ratelimit router runtime telemetry temporal; testenv
+                          mongostore ratelimit router runtime telemetry temporal; testenv; contracts (the flow workflows and contracts: courseflow, publishflow, identityflow); internalapi (service token, client, server helpers)
 tools/seed/               make seed (drives the HTTP APIs)
 tools/guardcheck/         Guard-check tool
-test/e2e/                 End-to-end tests over the nine long-running binaries (build tag e2e)
+test/e2e/                 End-to-end tests over the ten long-running binaries (build tag e2e)
 go.work                   Lists every module for local development (CI and Docker use GOWORK=off)
 migrations/               golang-migrate SQL, one directory per schema (+ cutover)
 api/openapi.yaml          Contract
@@ -1763,7 +1783,7 @@ CI (`.github/workflows/ci.yml`): a selection step decides which modules and whet
 
 **18.5 Contract tests** — `libs/events` pins, for every event, a framed envelope, the decoded payload and each field's name, number and type in golden files; `go test` fails if a field is renamed, removed, renumbered or retyped, or if old bytes stop decoding. That is the CI guard for `BACKWARD` compatibility. The registry's own compatibility check runs when schemas are registered at deploy (`schema-init`, §6.8) and in the `live`-tagged tests of `register-schemas`, which normal CI does not run. `libs/contracts/publishflow` (`contract_test.go`) pins the workflow and activity names the same way.
 
-**18.6 Workflow tests** — Temporal's test framework with mocked activities: success, per-activity failure, retry exhaustion, and assertion that the live version is untouched on failure.
+**18.6 Workflow tests** — Temporal's test framework with mocked activities: success, per-activity failure, retry exhaustion, assertion that the live version is untouched on failure, cancellation of a parallel sibling and the cleanup after a failed publish. Replay tests run workflow histories (hand-built, not recorded from a live server) against the current code, so a change that would break a running workflow fails the build. The orchestrator's activities are tested as HTTP clients against a fake internal API, and each internal step is tested over HTTP through the real token middleware against Postgres.
 
 **18.7 Always on** — `-race` on every CI run; `goleak` where goroutines are started (§10.6).
 
@@ -1861,7 +1881,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 
 ### 21.0 Status (2026-11-29)
 
-**Current state in one paragraph.** The system is five independent services and ten binaries (§4.2): Kafka with the Schema Registry is the only event transport, each producing service publishes its events from Temporal workflows (ADR-0037; there is no outbox and no relay), each consuming service runs its own consumers with its own `processed_events`, the `platform` schema is removed, each service connects with its own Postgres role, the publish workflow and its activities run in `course-worker` (ADR-0036), and the audit service (`audit-api`, `audit-worker`) owns the MongoDB archive, the failed-event store and replay-by-republish (ADR-0033, ADR-0034, ADR-0036; `docs/plans/microservices-split.md`). The repository is 31 Go modules (`libs/outbox` is gone, `libs/eventflow` is new and `libs/relay` is now `libs/eventing`). *Status of the ADR-0037 move (2026-12-10): ADR-0037 is Accepted; every event-producing flow runs as a workflow and the outbox tables are dropped by migration. The end-to-end suite was rewritten for it and passed on one development machine on 2026-12-10 (all 22 `TestE2E_` scenarios: E01 to E14, the flow scenarios F1 to F5, data independence, the Redis-restart and surface scenarios; and the 4 adversarial scenarios); it has not been run on CI or against Docker Compose, and the E01 to E14 results cited elsewhere in this document are the earlier outbox-design runs.* Test results are recorded in `docs/plans/week-3-acceptance-matrix.md`, which on 2026-11-26 records a full run of end-to-end scenarios E01 to E14 with 14 passes; several matrix rows are still `partial` or `attested`, and this document does not restate them as proven. The history of how each part was built follows; where a statement names the old shared worker, the in-process relay, the outbox relay or the `platform` schema it is history and is marked as superseded in place.
+**Current state in one paragraph.** The system is five data-owning services plus the orchestrator and eleven binaries (ten long-running plus the `identity-admin` CLI, §4.2): Kafka with the Schema Registry is the only event transport, each producing service publishes its events from Temporal workflows (ADR-0037; there is no outbox and no relay), each consuming service runs its own consumers with its own `processed_events`, the `platform` schema is removed, each service connects with its own Postgres role, the workflows and their activities run in the orchestrator, which calls each service's internal API (ADR-0039, ADR-0038; see the revision note at the top: built on the open pull-request stack, not merged, not yet run end to end), and the audit service (`audit-api`, `audit-worker`) owns the MongoDB archive, the failed-event store and replay-by-republish (ADR-0033, ADR-0034, ADR-0036; `docs/plans/microservices-split.md`). The repository is 34 Go modules (`libs/outbox` is gone, `libs/eventflow` is new, `libs/relay` is now `libs/eventing`, and `libs/contracts`, `libs/internalapi` and `services/orchestrator` are new). *Status of the ADR-0037 move (2026-12-10): ADR-0037 is Accepted; every event-producing flow runs as a workflow and the outbox tables are dropped by migration. The end-to-end suite was rewritten for it and passed on one development machine on 2026-12-10 (all 22 `TestE2E_` scenarios: E01 to E14, the flow scenarios F1 to F5, data independence, the Redis-restart and surface scenarios; and the 4 adversarial scenarios); it has not been run on CI or against Docker Compose, and the E01 to E14 results cited elsewhere in this document are the earlier outbox-design runs.* Test results are recorded in `docs/plans/week-3-acceptance-matrix.md`, which on 2026-11-26 records a full run of end-to-end scenarios E01 to E14 with 14 passes; several matrix rows are still `partial` or `attested`, and this document does not restate them as proven. The history of how each part was built follows; where a statement names the old shared worker, the in-process relay, the outbox relay or the `platform` schema it is history and is marked as superseded in place.
 
 **M0 and M1 are implemented, tested against real infrastructure, and running.** Full repository skeleton and Compose profiles (ADR-0018/0019); the complete schema as versioned migrations, verified with a real up/down round-trip against Postgres; the shared kernel (config, logging, db/cache clients, errors, httpx, auth including the ADR-0015 addendum's privilege-revocation check, GCRA rate limiting wired into live routes per ADR-0020); and the domain modules `identity`, `course`, `enrollment`, `progress` and `certificate`, each with a working HTTP surface, integration tests against real Postgres/Redis via `testcontainers-go`, and a module README.
 
@@ -1954,7 +1974,7 @@ Recommended: A Tour of Go, then Effective Go's sections on errors and concurrenc
 2. `migrations/` in order, one directory per service schema — the schema is the domain model, and the constraints encode the rules
 3. `api/openapi.yaml` — the contract
 4. `services/course/enrollment/` end to end — the clearest illustration of the transaction (the workflow's database step), the workflow that publishes its event, and the sync/async boundary in one small module
-5. `libs/eventflow/`, `libs/eventing/` and `libs/eventbus/` — why events cannot be lost, and how they travel
+5. `libs/eventflow/`, `libs/eventing/` and `libs/eventbus/` — why events cannot be lost, and how they travel; then `services/orchestrator/` and `services/course/internalapi/` — where the workflows run and the steps they call
 6. `docs/plans/microservices-split.md` — how the services divide, and the one rule that keeps dual writes out
 7. `docs/adr/` — why things are as they are, in chronological order
 
@@ -1970,7 +1990,7 @@ These five are the ones that, misunderstood, produce changes that look correct a
 
 ### 22.5 First contributions
 
-Ordered by how much of the system they require understanding: add a filter to the catalogue (repository plus handler) → add a field to an event and its consumers (schema evolution in practice) → add a scheduled reconciliation job (Asynq and the analytics model) → add a publishing activity (Temporal, idempotency, the activity graph).
+Ordered by how much of the system they require understanding: add a filter to the catalogue (repository plus handler) → add a field to an event and its consumers (schema evolution in practice) → add a scheduled reconciliation job (Asynq and the analytics model) → add a publishing activity (Temporal, idempotency, the activity graph; an activity is an HTTP call to a step in the owning service's `internalapi`).
 
 ### 22.6 Working agreements
 
@@ -1995,7 +2015,11 @@ Every non-trivial decision gets an ADR. Every schema change is a migration with 
 | Idempotency | An operation that can be applied repeatedly with the same result |
 | Keyset pagination | Paging by a sort-key cursor rather than an offset. Constant cost at any depth |
 | Mirror table | A service's own event-fed copy of the few fields it needs from another service's data, so it never queries across a schema boundary (for example `course.instructor_mirror`) |
-| Workflow-first publication | Starting a Temporal workflow before anything is committed; its first step changes the database, its last publishes the event with unlimited retries (§6.2) |
+| Workflow-first publication | Starting a Temporal workflow before anything is committed; its first step changes the database, and its last step hands the event to a detached publish workflow that retries without an attempt limit (§6.2) |
+| Orchestrator | `orchestrator-worker`: the process that hosts every workflow and activity, calls the services' internal APIs and publishes the events; it has no database access (ADR-0039) |
+| Internal API | The unpublished listener of `course-api` and `identity-api` that serves the steps the orchestrator calls, behind a signed service token (ADR-0039) |
+| Payload codec | The AES-256-GCM encryption of every Temporal payload, so the Temporal UI shows ciphertext (ADR-0038, §11.8) |
+| Pending user | A user saved at signup before the registration workflow has activated it; it cannot log in, and a sweeper activates stragglers (ADR-0038) |
 | `flow_results` | A table holding the committed result of a workflow database step, so a retried step changes nothing twice (§5.3.5) |
 | Park | To record an event a consumer has given up on in MongoDB `failed_events`, so it can be inspected and replayed (the dead-letter store) |
 | Read model | A denormalised projection built for a specific query |
@@ -2044,6 +2068,8 @@ ADRs record decisions as point-in-time events with their context intact. This RF
 | 0034 | The audit service: archive, dead-letter store, and replay as republish | §6.9 |
 | 0036 | Publish workflow runs in course-worker; one task queue (queue renamed by 0037) | §7.4, §7.6 |
 | 0037 | Events are published by Temporal workflows; the outbox and relay are removed (Accepted, implemented 2026-12-10) | §6, §7.3, §13.4 |
+| 0038 | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec (Accepted 2026-12-11, not yet implemented) | §3.4, §6.2, §8, §11.8 |
+| 0039 | Workflow activities call each service's internal API; one thin orchestrator worker (Accepted 2026-12-11, not yet implemented) | §4.2, §4.5, §7.6 |
 
 ### LEGACY OR NOT ACCEPTED
 
