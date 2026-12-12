@@ -18,7 +18,6 @@ package enrollment_test
 
 import (
 	"context"
-	"github.com/google/uuid"
 	"sync"
 	"testing"
 	"time"
@@ -37,14 +36,14 @@ func TestBugrepro_ConcurrentDoubleWithdraw_DriftsEnrollmentCount(t *testing.T) {
 	courseID := seedCourse(t, env, nil)
 
 	a, b, c := newStudentID(), newStudentID(), newStudentID()
-	ea, err := svc.Enroll(ctx, uuid.NewString(), a, courseID)
+	ea, err := flowtest.Enroll(ctx, svc, a, courseID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Enroll(ctx, uuid.NewString(), b, courseID); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, b, courseID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Enroll(ctx, uuid.NewString(), c, courseID); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, c, courseID); err != nil {
 		t.Fatal(err)
 	}
 

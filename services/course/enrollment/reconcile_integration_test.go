@@ -43,14 +43,14 @@ func TestReconcileEnrollmentCounts_HealsHandCorruptedCounter(t *testing.T) {
 	courseA, courseB, healthy := seedCourse(t, env, nil), seedCourse(t, env, nil), seedCourse(t, env, nil)
 	students := []uuid.UUID{seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)}
 	for _, s := range students {
-		if _, err := svc.Enroll(ctx, uuid.NewString(), s, courseA); err != nil {
+		if _, err := flowtest.Enroll(ctx, svc, s, courseA); err != nil {
 			t.Fatalf("Enroll: %v", err)
 		}
 	}
-	if _, err := svc.Enroll(ctx, uuid.NewString(), students[0], courseB); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, students[0], courseB); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
-	if _, err := svc.Enroll(ctx, uuid.NewString(), students[0], healthy); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, students[0], healthy); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
 	if err := svc.Withdraw(ctx, students[0], mustEnrollmentID(t, env, students[0], courseA)); err != nil {

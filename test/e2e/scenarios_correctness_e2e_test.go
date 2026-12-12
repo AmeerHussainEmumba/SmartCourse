@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
@@ -185,11 +187,14 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //  3. Release 150 goroutines together (a start barrier) each doing
 //     POST /enrollments for the course, each with its own Idempotency-Key and
 //     its own client address, through the real course-api. Record each status
-//     code and latency.
+//     code and latency. Then each student reads its enrollment until it is no
+//     longer pending.
 //
 // Assertions:
-//   - Exactly 25 responses are 201; the other 125 are 409 course_full; none is
-//     a 5xx, a 429 or a timeout.
+//   - All 150 requests are accepted (202, the API does not wait for the
+//     workflow); none is a 5xx, a 429 or a timeout. Exactly 25 enrollments end
+//     active; the other 125 end as status rejected with the code course_full,
+//     decided by the workflow under the course row lock.
 //   - course.enrollments has exactly 25 active rows for the course, one per
 //     student (the partial unique index), and enrollment_count is 25.
 //   - After the consumers drain, analytics shows 25 enrollments for the course
@@ -199,9 +204,9 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //     publish workflows, the notification delivery queue or the consumer lag rose above
 //     0, and all of them are back at 0 afterwards (and the worker's lag and
 //     queue gauges read 0 once they refresh).
-//   - Retrying a winner's request with the same Idempotency-Key replays the
-//     201 (Idempotent-Replayed: true) and takes no second seat; a loser's retry
-//     is refused again (4xx responses are not stored).
+//   - Retrying a request with the same Idempotency-Key, a winner's or a loser's,
+//     replays the stored 202 with the same id (Idempotent-Replayed: true) and
+//     takes no second seat.
 //
 // Ported to the nine-binary harness: Kafka only (the in-process transport and
 // its subtest are gone); the backlog is the pending publish workflows in
@@ -261,15 +266,19 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	}()
 
 	type result struct {
-		status  int
-		code    string
-		elapsed time.Duration
-		key     string
-		reqID   string
-		err     error
+		status   int
+		elapsed  time.Duration
+		key      string
+		reqID    string
+		id       uuid.UUID
+		err      error
+		settled  time.Duration // from the start of the burst to the final status
+		final    harness.EnrollmentStatus
+		settleEr error
 	}
 	results := make([]result, students)
 	start := make(chan struct{})
+	var burstStart time.Time
 	var wg sync.WaitGroup
 	for i, u := range users {
 		wg.Add(1)
@@ -282,42 +291,61 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 				map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": key})
 			r := result{elapsed: time.Since(began), key: key, err: err}
 			if err == nil {
-				r.status, r.code, r.reqID = resp.Status, resp.ErrorCode(), resp.Header.Get("X-Request-Id")
+				r.status, r.reqID = resp.Status, resp.Header.Get("X-Request-Id")
+				var body struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(resp.Body, &body) == nil {
+					r.id, _ = uuid.Parse(body.ID)
+				}
+			}
+			if err == nil && r.status == http.StatusAccepted && r.id != uuid.Nil {
+				r.final, r.settleEr = s.SettleEnrollment(u, r.id, 4*time.Minute)
+				r.settled = time.Since(burstStart)
 			}
 			results[i] = r
 		}()
 	}
-	burstStart := time.Now()
+	burstStart = time.Now()
 	close(start)
 	wg.Wait()
 	burst := time.Since(burstStart)
 
 	var created, full, other int
-	var latencies []time.Duration
+	var latencies, settles []time.Duration
 	var winners, losers []int
 	for i, r := range results {
 		latencies = append(latencies, r.elapsed)
+		settles = append(settles, r.settled)
 		switch {
 		case r.err != nil:
 			t.Errorf("student %d: %v (a timeout or connection error)", i, r.err)
 			other++
-		case r.status == http.StatusCreated:
+		case r.status != http.StatusAccepted:
+			t.Errorf("student %d: HTTP %d, want 202 (accepted)", i, r.status)
+			other++
+		case r.settleEr != nil:
+			t.Errorf("student %d: the enrollment never settled: %v (last %+v)", i, r.settleEr, r.final)
+			other++
+		case r.final.Status == "active":
 			created++
 			winners = append(winners, i)
-		case r.status == http.StatusConflict && r.code == "course_full":
+		case r.final.Status == "rejected" && r.final.Code == "course_full":
 			full++
 			losers = append(losers, i)
 		default:
-			t.Errorf("student %d: HTTP %d code %q, want 201 or 409 course_full", i, r.status, r.code)
+			t.Errorf("student %d: final status %q code %q, want active or rejected course_full", i, r.final.Status, r.final.Code)
 			other++
 		}
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
-	t.Logf("%d requests in %s: %d created, %d course_full, %d other; latency p50 %s p95 %s max %s",
+	sort.Slice(settles, func(i, j int) bool { return settles[i] < settles[j] })
+	t.Logf("%d requests in %s: %d active, %d course_full, %d other; accept latency p50 %s p95 %s max %s; time to settle p50 %s p95 %s max %s",
 		students, burst.Round(time.Millisecond), created, full, other,
-		latencies[len(latencies)/2].Round(time.Millisecond), latencies[len(latencies)*95/100].Round(time.Millisecond), latencies[len(latencies)-1].Round(time.Millisecond))
+		latencies[len(latencies)/2].Round(time.Millisecond), latencies[len(latencies)*95/100].Round(time.Millisecond), latencies[len(latencies)-1].Round(time.Millisecond),
+		settles[len(settles)/2].Round(time.Millisecond), settles[len(settles)*95/100].Round(time.Millisecond), settles[len(settles)-1].Round(time.Millisecond))
 	if created != seats || full != students-seats {
-		t.Errorf("%d created and %d course_full, want exactly %d and %d", created, full, seats, students-seats)
+		t.Errorf("%d active and %d course_full, want exactly %d and %d", created, full, seats, students-seats)
 	}
 
 	// Rows and counters.
@@ -334,19 +362,21 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		t.Errorf("courses.enrollment_count: %d, want %d", n, seats)
 	}
 
-	// Idempotency across the burst.
-	if len(winners) > 0 && len(losers) > 0 {
-		w, l := results[winners[0]], results[losers[0]]
-		resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", users[winners[0]].Token,
-			map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": w.key})
-		if err != nil || resp.Status != http.StatusCreated || resp.Header.Get("Idempotent-Replayed") != "true" {
-			t.Errorf("retry of a winner's key: %+v (err %v), want the stored 201 with Idempotent-Replayed: true", resp, err)
+	// Idempotency across the burst: a repeated key replays the stored 202 with the
+	// same id, for a winner and for a loser alike, and takes no second seat.
+	for _, i := range []int{firstOf(winners), firstOf(losers)} {
+		if i < 0 {
+			continue
 		}
-		resp, err = harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", users[losers[0]].Token,
-			map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": l.key})
-		if err != nil || resp.Status != http.StatusConflict || resp.ErrorCode() != "course_full" || resp.Header.Get("Idempotent-Replayed") == "true" {
-			t.Errorf("retry of a loser's key: %+v (err %v), want a fresh 409 course_full", resp, err)
+		r := results[i]
+		resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", users[i].Token,
+			map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": r.key})
+		if err != nil || resp.Status != http.StatusAccepted || resp.Header.Get("Idempotent-Replayed") != "true" || !strings.Contains(string(resp.Body), r.id.String()) {
+			t.Errorf("retry of student %d's key: %+v (err %v), want the stored 202 naming enrollment %s with Idempotent-Replayed: true", i, resp, err, r.id)
 		}
+	}
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != seats {
+		t.Errorf("after the retries: %d enrollment rows, want %d", n, seats)
 	}
 
 	// Downstream: the events were consumed once each.
@@ -441,4 +471,12 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// firstOf returns the first element of xs, or -1 when it is empty.
+func firstOf(xs []int) int {
+	if len(xs) == 0 {
+		return -1
+	}
+	return xs[0]
 }

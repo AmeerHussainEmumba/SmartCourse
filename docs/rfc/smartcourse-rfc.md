@@ -157,7 +157,7 @@ The 60 s figures are goals for this phase, not measured SLOs. They exist so that
 
 Stated plainly, because these are the behaviours a reviewer will probe:
 
-- Enroll returns `201`; the enrollment is immediately visible in "my courses"
+- Enroll returns `202` with an enrollment id; the enrollment shows as `pending` at `GET /enrollments/{id}` and, within a moment, as `active` (or `rejected`, for example `course_full`), and then in "my courses" (ADR-0038)
 - The enrollment count shown on a course card may lag by seconds
 - Publishing returns `202`; the course becomes searchable within seconds of reaching `Ready`
 - Completing a lesson updates progress immediately; the completion-rate dashboard lags
@@ -370,14 +370,16 @@ sequenceDiagram
     participant Q as Asynq
 
     C->>A: POST /enrollments (Idempotency-Key)
-    A->>T: start EnrollWorkflow (id from the Idempotency-Key)
+    A->>P: cheap checks: course open, not already enrolled
+    A->>T: start EnrollWorkflow enroll-<enrollmentID> (the API chose the id)
+    A-->>C: 202 Accepted {id, status pending} + Location
+    Note over C,A: the call ends here; the client polls GET /enrollments/{id}
     T->>W: DB step: EnrollWorkflow's Enroll activity
     W->>P: BEGIN; lock course row; insert enrollment + progress + counter + flow_results row; take event_seq
     W->>P: COMMIT
     W-->>T: result + StudentEnrolled event
-    T-->>A: result (the DB step is done)
-    A-->>C: 201 Created
-    Note over C,A: user is done waiting
+    C->>A: GET /enrollments/{id} (until it is no longer pending)
+    A-->>C: 200 {status active} (or rejected with its code, e.g. course_full)
     W->>T: HandOff: start a detached PublishEventWorkflow
     T->>W: PublishEvent activity (retried with no attempt limit)
     W->>K: publish StudentEnrolled; success after the broker ack
@@ -387,7 +389,7 @@ sequenceDiagram
     Q-->>C: email (retried independently)
 ```
 
-The commit boundary is the contract: everything before it is guaranteed, everything after it is guaranteed *eventually* (the publish retries until Kafka accepts the event, so a Kafka outage delays the consequences and loses none). The user's 201 depends on none of the downstream work, and on Temporal only for starting the workflow and running its first step.
+The commit boundary is the contract: everything before it is guaranteed, everything after it is guaranteed *eventually* (the publish retries until Kafka accepts the event, so a Kafka outage delays the consequences and loses none). The user's 202 depends on none of the downstream work, and on Temporal only for starting the workflow; the enrollment itself exists once the workflow's first step has run.
 
 **Path 2 — Course publishing (durable orchestration)**
 
@@ -1183,28 +1185,35 @@ The workflow and its activities run in one process, `course-worker`, on one task
 
 ### 8.1 Enrollment path
 
-Synchronous from the caller's point of view: `course-api` starts `EnrollWorkflow` and waits for its first step, which is one transaction (p95 target 200 ms for the request, workflow start included; not measured since ADR-0037):
+Asynchronous from the caller's point of view (ADR-0038): `course-api` does the cheap checks from its own schema, starts `EnrollWorkflow` without waiting and answers `202` with the enrollment id; the workflow's first step is one transaction. The client reads the outcome from `GET /enrollments/{id}`: `pending`, then `active`, or `rejected` with the refusal's code (`course_full`, `prerequisite_not_met`), or `failed`. Before the row exists the status comes from Temporal (the run `enroll-<id>`, whose memo names the student, so an id is never confirmed to anyone else).
 
 ```
+In the API (course-api):
 1. Authenticate; extract user; the role must be student (instructors and admins: 403 forbidden)
-2. Idempotency-Key present? → check; replay stored response if completed
-2b. Start EnrollWorkflow (id from the Idempotency-Key); the steps below are its first activity,
-    run inside eventflow.Run (the result is stored in flow_results with the change)
-3. BEGIN
-4.   SELECT * FROM courses WHERE id = ? FOR UPDATE
-4b.  Assert: the caller is not the course's instructor (403 instructor_cannot_enroll)
-5.   Assert: published, not archived
-6.   Assert: enrollment_count < enrollment_limit (if set)
-7.   Assert: prerequisites satisfied
-8.   INSERT enrollment
-9.   INSERT lesson_progress rows for the published version
-10.  UPDATE courses SET enrollment_count = enrollment_count + 1
-11.  take event_seq; INSERT flow_results (the enrollment and the StudentEnrolled event)
-12. COMMIT
-13. Return 201; the workflow then hands StudentEnrolled to a detached publish
+2. Idempotency-Key present? → check; replay the stored 202 (same enrollment id) if completed
+3. Cheap checks from the API's own schema, without a lock: course exists (404), the caller is
+   not its instructor (403 instructor_cannot_enroll), published and not archived (409
+   course_not_published), not already actively enrolled (409 already_enrolled)
+4. Generate the enrollment id; start EnrollWorkflow enroll-<enrollmentID> (memo: student, course);
+   the start is bounded at 5 s and answers 503 when Temporal cannot be reached
+5. Return 202 {id, course_id, status: pending} with Location: /api/v1/enrollments/{id}
+
+In the workflow's first activity (course-worker), inside eventflow.Run (the result is stored in
+flow_results with the change); these are authoritative:
+6. BEGIN
+7.   SELECT * FROM courses WHERE id = ? FOR UPDATE
+7b.  Assert: the caller is not the course's instructor (403 instructor_cannot_enroll)
+8.   Assert: published, not archived
+9.   Assert: enrollment_count < enrollment_limit (if set)
+10.  Assert: prerequisites satisfied
+11.  INSERT enrollment (with the id the API chose)
+12.  INSERT lesson_progress rows for the published version
+13.  UPDATE courses SET enrollment_count = enrollment_count + 1
+14.  take event_seq; INSERT flow_results (the enrollment and the StudentEnrolled event)
+15. COMMIT; the workflow then hands StudentEnrolled to a detached publish
 ```
 
-**Step 4 is the correctness linchpin.** Without the row lock, two students racing for the final seat both read `count = 49`, both pass step 6, and both insert. The limit is silently violated with no error anywhere. Alternatives considered: a `CHECK` constraint with atomic increment (works, but produces an opaque constraint violation rather than a meaningful error) and `SERIALIZABLE` isolation with retry (correct, but imposes retry handling on every transaction in the system). Row-level locking is the narrowest correct mechanism, and the lock is held for microseconds.
+**Step 7 is the correctness linchpin.** Without the row lock, two students racing for the final seat both read `count = 49`, both pass step 9, and both insert. The limit is silently violated with no error anywhere. Alternatives considered: a `CHECK` constraint with atomic increment (works, but produces an opaque constraint violation rather than a meaningful error) and `SERIALIZABLE` isolation with retry (correct, but imposes retry handling on every transaction in the system). Row-level locking is the narrowest correct mechanism, and the lock is held for microseconds.
 
 This behaviour is verified by an explicit concurrency test (§18.3), not by inspection.
 
@@ -1215,6 +1224,8 @@ Duplicate enrollment is caught by the partial unique index (§5.3.4) and mapped 
 ### 8.2 Withdrawal
 
 Status change to `withdrawn`, never a delete. Enrollment history is required (FR-1), and deletion would destroy the analytics and audit record. Seat count decrements; the partial unique index permits later re-enrollment.
+
+`DELETE /enrollments/{id}` answers `202 Accepted` (ADR-0038): `course-api` checks from its own schema that the enrollment exists and is the caller's (404, 403) and starts `WithdrawWorkflow` without waiting; the client reads `GET /enrollments/{id}` until the status is `withdrawn`. An enrollment that is already withdrawn or completed has nothing to withdraw, and the call is accepted without starting anything. The transaction below runs in the workflow's first step, which re-checks ownership and status under the course row lock.
 
 Withdrawal locks the course row first, exactly like enrollment (§8.1 step 4), even though a single `UPDATE courses SET enrollment_count = enrollment_count - 1` would be safe on its own from a lost-update standpoint — a bare `UPDATE` still takes a row-level lock implicitly, just later and less visibly than an explicit `SELECT … FOR UPDATE`. The explicit lock is taken anyway, for the reason in §8.5: the safety of "which lock, in which order" has to be a rule every transaction visibly follows, not a fact that happens to be true today because of how each transaction is currently written.
 
@@ -1229,7 +1240,7 @@ Withdrawal locks the course row first, exactly like enrollment (§8.1 step 4), e
 
 ### 8.3 Progress and completion
 
-`PUT /enrollments/{id}/lessons/{lesson_key}/complete` is idempotent by construction — setting `completed_at` on an already-completed lesson is a no-op returning the same state.
+`PUT /enrollments/{id}/lessons/{lesson_key}/complete` is idempotent by construction — setting `completed_at` on an already-completed lesson is a no-op returning the same state. It answers `202 Accepted` (ADR-0038): `course-api` checks from its own schema that the enrollment exists, is the caller's and can still progress, and that the lesson belongs to the published version (404, 403, 409 `enrollment_not_active`, 404 `lesson_not_found`), starts `CompleteLessonWorkflow` without waiting, and the client reads `GET /enrollments/{id}/progress` (the `Location`) for the lesson's `completed_at`, and the enrollment for `completed`. A repeat for a completed enrollment is accepted and starts nothing.
 
 Completion is evaluated in the same transaction: if every lesson in the current published version is complete, the enrollment transitions to `completed`, `completed_at` is set, and `CourseCompleted` is returned with `LessonCompleted` for the workflow to publish (`CompleteLessonWorkflow`).
 
@@ -1253,7 +1264,7 @@ ADR-0012 states the row lock on `courses` is "always locked first" without enume
 
 | Transaction | Touches `courses`? | Touches `enrollments`/`lesson_progress`? | Order |
 |---|---|---|---|
-| Enroll (§8.1; the database step of `EnrollWorkflow`) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction) |
+| Enroll (§8.1 steps 6 to 15; the database step of `EnrollWorkflow`) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction) |
 | Withdraw (§8.2) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction, as of this revision) |
 | Mark lesson complete / course completion (§8.3) | No | Yes only | No conflict — never locks `courses` |
 | Publish / `PromoteAndPublish` (§7.4) | Yes — `FOR UPDATE`, swaps `published_version_id` | No | No conflict — never touches `enrollments` |

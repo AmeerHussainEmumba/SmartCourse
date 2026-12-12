@@ -389,16 +389,87 @@ func (s *seeder) enrollWithKeys(ctx context.Context, spec courseSpec, courseID s
 			}
 			s.lessonsMarked++
 		}
+		if err := s.awaitLessons(ctx, st, enrollmentID, keys[:n]); err != nil {
+			return fmt.Errorf("lesson completions for %s: %w", st.email, err)
+		}
 	}
 	return nil
 }
 
+// awaitLessons polls the progress of an enrollment until every lesson in keys is
+// recorded as completed. Marking a lesson complete answers 202 (ADR-0038): the
+// workflow records it in the background, so the seed waits before it moves on.
+func (s *seeder) awaitLessons(ctx context.Context, st account, enrollmentID string, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	deadline := time.Now().Add(enrollWait)
+	for {
+		var r struct {
+			Items []struct {
+				LessonKey   string  `json:"lesson_key"`
+				CompletedAt *string `json:"completed_at"`
+			} `json:"items"`
+		}
+		if err := s.course.do(ctx, http.MethodGet, "/api/v1/enrollments/"+enrollmentID+"/progress", st.token, nil, &r); err != nil {
+			return fmt.Errorf("read progress of %s: %w", enrollmentID, err)
+		}
+		done := map[string]bool{}
+		for _, it := range r.Items {
+			if it.CompletedAt != nil {
+				done[it.LessonKey] = true
+			}
+		}
+		missing := 0
+		for _, k := range keys {
+			if !done[k] {
+				missing++
+			}
+		}
+		if missing == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%d of %d completions of enrollment %s still not recorded after %s (is course-worker running?)", missing, len(keys), enrollmentID, enrollWait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(enrollPoll):
+		}
+	}
+}
+
+// enrollWait bounds how long the seed waits for one enrollment to settle, and
+// enrollPoll is the pause between status reads.
+const enrollWait = 60 * time.Second
+
+// enrollPoll is a variable so the tests can shorten it.
+var enrollPoll = 250 * time.Millisecond
+
+// enrollOne enrolls st in the course and returns the enrollment id once it is
+// active. Enrolling answers 202 with an id (the workflow takes the seat in the
+// background), so the seed polls GET /enrollments/{id} until the enrollment is
+// active, or ends as rejected ("course full") or failed. A course that is full for
+// this student, or an enrollment that already exists, is not an error: the seed
+// is rerunnable.
 func (s *seeder) enrollOne(ctx context.Context, st account, courseID string) (string, error) {
 	var e idResponse
 	err := s.course.do(ctx, http.MethodPost, "/api/v1/enrollments", st.token, map[string]string{"course_id": courseID}, &e)
 	if err == nil {
-		s.enrollmentsDone++
-		return e.ID, nil
+		status, code, werr := s.awaitEnrollment(ctx, st, e.ID)
+		if werr != nil {
+			return "", werr
+		}
+		switch status {
+		case "active", "completed":
+			s.enrollmentsDone++
+			return e.ID, nil
+		case "rejected":
+			err = &apiError{Status: http.StatusConflict, Code: code}
+		default:
+			return "", fmt.Errorf("enrollment %s ended as %q", e.ID, status)
+		}
 	}
 	if code := codeOf(err); statusOf(err) != http.StatusConflict || (code != "already_enrolled" && code != "course_full") {
 		return "", err
@@ -418,6 +489,32 @@ func (s *seeder) enrollOne(ctx context.Context, st account, courseID string) (st
 		}
 	}
 	return "", err // full, and not by this student
+}
+
+// awaitEnrollment polls the enrollment until it is no longer pending and returns
+// its status and, for a rejection, the refusal's code.
+func (s *seeder) awaitEnrollment(ctx context.Context, st account, id string) (status, code string, err error) {
+	deadline := time.Now().Add(enrollWait)
+	for {
+		var r struct {
+			Status string `json:"status"`
+			Code   string `json:"code"`
+		}
+		if err := s.course.do(ctx, http.MethodGet, "/api/v1/enrollments/"+id, st.token, nil, &r); err != nil {
+			return "", "", fmt.Errorf("read enrollment %s: %w", id, err)
+		}
+		if r.Status != "pending" {
+			return r.Status, r.Code, nil
+		}
+		if time.Now().After(deadline) {
+			return "", "", fmt.Errorf("enrollment %s still pending after %s (is course-worker running?)", id, enrollWait)
+		}
+		select {
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		case <-time.After(enrollPoll):
+		}
+	}
 }
 
 func (s *seeder) summary() {

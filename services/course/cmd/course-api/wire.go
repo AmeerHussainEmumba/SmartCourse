@@ -128,7 +128,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	}
 	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 
-	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner)
+	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
 	enrollment.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
 
 	progressSvc := progress.NewService(progress.NewRepository(deps.DB)).WithRunner(runner)

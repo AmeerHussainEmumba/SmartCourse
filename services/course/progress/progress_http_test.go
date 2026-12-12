@@ -115,8 +115,12 @@ func TestMarkComplete_ThenGetProgress_FullAuthenticatedRoundTrip(t *testing.T) {
 	completeReq.Header.Set("Authorization", "Bearer "+token)
 	completeRec := httptest.NewRecorder()
 	r.ServeHTTP(completeRec, completeReq)
-	if completeRec.Code != http.StatusNoContent {
-		t.Fatalf("expected 204 marking a lesson complete, got %d: %s", completeRec.Code, completeRec.Body.String())
+	if completeRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 accepting a lesson completion, got %d: %s", completeRec.Code, completeRec.Body.String())
+	}
+
+	if loc := completeRec.Header().Get("Location"); loc != "/api/v1/enrollments/"+enrollmentID.String()+"/progress" {
+		t.Fatalf("Location = %q, want the progress resource of the enrollment", loc)
 	}
 
 	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments/"+enrollmentID.String()+"/progress", nil)

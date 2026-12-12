@@ -136,7 +136,7 @@ func TestIDOR_StudentB_CannotReadOrChangeStudentA_EnrollmentAndProgress(t *testi
 		t.Error("enrollment_count was changed")
 	}
 	// The owner still can.
-	if rec := w.do(studentA, "PUT", "/api/v1/enrollments/"+eAs+"/lessons/"+fx.LessonKey.String()+"/complete", nil); rec.Code != 204 {
+	if rec := w.do(studentA, "PUT", "/api/v1/enrollments/"+eAs+"/lessons/"+fx.LessonKey.String()+"/complete", nil); rec.Code != 202 {
 		t.Errorf("owner complete: %d", rec.Code)
 	}
 }
@@ -296,7 +296,7 @@ func TestEnroll_OverHTTP_ConcurrentSeats_NeverOversold(t *testing.T) {
 	var created, full, other int
 	for range tokens {
 		switch c := <-done; c {
-		case 201:
+		case 202: // accepted: with the in-process runner the seat is taken before the answer
 			created++
 		case 409:
 			full++

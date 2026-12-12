@@ -105,7 +105,7 @@ func TestAdv_SeatLimit_150Contenders_25Seats(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := svc.Enroll(context.Background(), uuid.NewString(), newStudentID(), courseID)
+			_, err := flowtest.Enroll(context.Background(), svc, newStudentID(), courseID)
 			mu.Lock()
 			codes[errCode(err)]++
 			mu.Unlock()
@@ -158,7 +158,7 @@ func TestAdv_Churn_EnrollWithdrawReenroll_SameStudentsRacing(t *testing.T) {
 				defer wg.Done()
 				<-start
 				for r := 0; r < rounds; r++ {
-					e, err := svc.Enroll(context.Background(), uuid.NewString(), sid, courseID)
+					e, err := flowtest.Enroll(context.Background(), svc, sid, courseID)
 					note("enroll", err)
 					if err == nil && (r+g)%2 == 0 {
 						note("withdraw", svc.Withdraw(context.Background(), sid, e.ID))
@@ -209,7 +209,7 @@ func TestAdv_ArchivedUnpublishedAndMissingCoursesRejectEnrollment(t *testing.T) 
 			wg.Add(1)
 			go func(i int) {
 				defer wg.Done()
-				_, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), c.id)
+				_, err := flowtest.Enroll(ctx, svc, newStudentID(), c.id)
 				got[i] = errCode(err)
 			}(i)
 		}
@@ -250,7 +250,7 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterTheArchiveConsumer(t *testi
 		go func() {
 			defer wg.Done()
 			<-start
-			_, err := svc.Enroll(context.Background(), uuid.NewString(), newStudentID(), courseID)
+			_, err := flowtest.Enroll(context.Background(), svc, newStudentID(), courseID)
 			mu.Lock()
 			codes[errCode(err)]++
 			mu.Unlock()
@@ -321,7 +321,7 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), target); errCode(err) == "prerequisite_not_met" {
+			if _, err := flowtest.Enroll(ctx, svc, newStudentID(), target); errCode(err) == "prerequisite_not_met" {
 				unmet.Add(1)
 			}
 		}()
@@ -333,10 +333,10 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 
 	// 2) Active (not completed) or withdrawn prerequisite enrollment does not count.
 	active, withdrawn := newStudentID(), newStudentID()
-	if _, err := svc.Enroll(ctx, uuid.NewString(), active, prereq); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, active, prereq); err != nil {
 		t.Fatal(err)
 	}
-	e, err := svc.Enroll(ctx, uuid.NewString(), withdrawn, prereq)
+	e, err := flowtest.Enroll(ctx, svc, withdrawn, prereq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,14 +344,14 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sid := range []uuid.UUID{active, withdrawn} {
-		if _, err := svc.Enroll(ctx, uuid.NewString(), sid, target); errCode(err) != "prerequisite_not_met" {
+		if _, err := flowtest.Enroll(ctx, svc, sid, target); errCode(err) != "prerequisite_not_met" {
 			t.Fatalf("student with non-completed prerequisite got %q", errCode(err))
 		}
 	}
 
 	// 3) A student who completed it can enroll exactly once under 8 racing attempts.
 	done := newStudentID()
-	if _, err := svc.Enroll(ctx, uuid.NewString(), done, prereq); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, done, prereq); err != nil {
 		t.Fatal(err)
 	}
 	if err := env.DB.Exec(`UPDATE enrollments SET status = 'completed', completed_at = now() WHERE student_id = ? AND course_id = ?`, done, prereq).Error; err != nil {
@@ -362,7 +362,7 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			switch errCode(func() error { _, err := svc.Enroll(ctx, uuid.NewString(), done, target); return err }()) {
+			switch errCode(func() error { _, err := flowtest.Enroll(ctx, svc, done, target); return err }()) {
 			case "ok":
 				ok.Add(1)
 			case "already_enrolled":
@@ -377,7 +377,7 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 	assertSeatInvariants(t, env, runner, target, 0)
 
 	// 4) A completed enrollment still blocks re-enrollment (partial index covers 'completed').
-	if _, err := svc.Enroll(ctx, uuid.NewString(), done, prereq); errCode(err) != "already_enrolled" {
+	if _, err := flowtest.Enroll(ctx, svc, done, prereq); errCode(err) != "already_enrolled" {
 		t.Fatalf("re-enrolling after completion should be already_enrolled, got %q", errCode(err))
 	}
 }
@@ -395,7 +395,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	enr := make([]uuid.UUID, 6)
 	for i := range ids {
 		ids[i] = newStudentID()
-		e, err := svc.Enroll(ctx, uuid.NewString(), ids[i], courseID)
+		e, err := flowtest.Enroll(ctx, svc, ids[i], courseID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -411,7 +411,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), courseID); errCode(err) == "course_full" {
+			if _, err := flowtest.Enroll(ctx, svc, newStudentID(), courseID); errCode(err) == "course_full" {
 				full.Add(1)
 			}
 		}()
@@ -433,7 +433,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			switch errCode(func() error { _, err := svc.Enroll(ctx, uuid.NewString(), newStudentID(), courseID); return err }()) {
+			switch errCode(func() error { _, err := flowtest.Enroll(ctx, svc, newStudentID(), courseID); return err }()) {
 			case "ok":
 				ok.Add(1)
 			case "course_full":
@@ -457,8 +457,8 @@ func TestAdv_WithdrawSequentialEdgeCases_NoCountDrift(t *testing.T) {
 	courseID := seedCourse(t, env, nil)
 
 	a, b := newStudentID(), newStudentID()
-	ea, _ := svc.Enroll(ctx, uuid.NewString(), a, courseID)
-	eb, _ := svc.Enroll(ctx, uuid.NewString(), b, courseID)
+	ea, _ := flowtest.Enroll(ctx, svc, a, courseID)
+	eb, _ := flowtest.Enroll(ctx, svc, b, courseID)
 
 	if err := svc.Withdraw(ctx, a, ea.ID); err != nil {
 		t.Fatal(err)

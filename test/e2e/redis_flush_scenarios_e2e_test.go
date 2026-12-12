@@ -109,6 +109,7 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	// the other; students[12] completes a lesson; students[13] enrolls last.
 	var bg sync.WaitGroup
 	var enrolled sync.Map // email -> struct{}
+	var accepted sync.Map // enrollment id -> the student, for every 202 of the background traffic
 	stopBG := make(chan struct{})
 	bg.Add(1)
 	go func() {
@@ -126,8 +127,16 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				continue
 			}
 			obs.add("POST /enrollments", resp.Status)
-			if resp.Status == 201 {
+			if resp.Status == http.StatusAccepted {
 				enrolled.Store(u.Email, struct{}{})
+				var body struct {
+					ID string `json:"id"`
+				}
+				if json.Unmarshal(resp.Body, &body) == nil {
+					if id, err := uuid.Parse(body.ID); err == nil {
+						accepted.Store(id, u)
+					}
+				}
 			} else {
 				obs.add(fmt.Sprintf("background enroll answered %d %s", resp.Status, resp.Body), 598)
 			}
@@ -243,6 +252,13 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	flush()
 	bg.Wait()
 	close(stopBG)
+	// Accepted is not enrolled: every background request must end active.
+	accepted.Range(func(k, v any) bool {
+		if st, err := s.SettleEnrollment(v.(*harness.User), k.(uuid.UUID), 3*time.Minute); err != nil || st.Status != "active" {
+			t.Errorf("background enrollment %s settled as %+v (err %v), want active", k, st, err)
+		}
+		return true
+	})
 
 	// The worker survived and Asynq recovered: a student enrolling now gets mail.
 	last := students[13]

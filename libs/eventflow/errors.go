@@ -45,3 +45,10 @@ func Decode(err error) error {
 	}
 	return apperrors.ErrUnavailable.Wrap(err)
 }
+
+// IsRejection reports whether err is the ApplicationError an activity returned
+// through Fail: the request was refused (a 4xx), as opposed to the change failing.
+func IsRejection(err error) bool {
+	var appErr *temporal.ApplicationError
+	return errors.As(err, &appErr) && appErr.Type() == AppErrorType
+}

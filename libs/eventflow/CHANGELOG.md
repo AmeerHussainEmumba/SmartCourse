@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `Dispatcher` (a `Runner` with `Accept`) and `TemporalRunner.Accept`: start a flow without waiting for it (bounded by `StartTimeout`, 503 when Temporal is unreachable, memo stored with the run, an id that already ran is not an error). `TemporalRunner.Lookup` and `FlowStatus` (`FlowNotFound`, `FlowRunning`, `FlowCompleted`, `FlowRejected` with the refusal, `FlowFailed`) report how a started flow stands, for the status read of ADR-0038; `TemporalRunner.Converter` decodes the memo when the client has a payload codec. `IsRejection`. `eventflowtest.Inline` implements `Accept` by running the flow to completion in process.
+
 - Fix: `TemporalRunner.Run` no longer waits without a bound for the workflow's answer. `ResultTimeout` (default `DefaultResultTimeout`, 20 s, below the API's 30 s write timeout) ends the wait with a 503; the workflow is not cancelled and keeps running. With no worker polling, a request used to hang until the client gave up.
 - Fix: `Run` starts with `WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE`; an id whose run already finished (the first answer was lost, or the wait timed out and the workflow completed afterwards) returns that run's result, the original success or rejection, instead of starting a second run that answered "already enrolled" for the request that had just enrolled. A finished id replays for the namespace's retention period.
 

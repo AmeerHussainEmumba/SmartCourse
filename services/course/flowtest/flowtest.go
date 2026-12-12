@@ -40,7 +40,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
 			}
-			e, ev, err := enr.DoEnroll(ctx, f, in.StudentID, in.CourseID)
+			e, ev, err := enr.DoEnroll(ctx, f, in.EnrollmentID, in.StudentID, in.CourseID)
 			if err != nil {
 				return eventflow.Outcome{}, err
 			}
@@ -140,4 +140,17 @@ func MarkFailed(svc *course.Service, ctx context.Context, versionID uuid.UUID, r
 	ev, err := svc.MarkPublishFailed(ctx, eventflow.NewFlow(), versionID, reason, failedActivity)
 	record(svc, ev)
 	return err
+}
+
+// Enroll enrolls studentID in courseID the way the API does since ADR-0038 (the
+// cheap checks, then a started workflow) and, because the runner is in process,
+// the database step has already run when StartEnroll returns: a refusal of either
+// kind comes back as the error, as it did when enrolling was synchronous, and the
+// enrollment is read from its row. Tests that need the enrollment call this.
+func Enroll(ctx context.Context, svc *enrollment.Service, studentID, courseID uuid.UUID) (*enrollment.Enrollment, error) {
+	acc, err := svc.StartEnroll(ctx, studentID, courseID)
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetByID(ctx, studentID, acc.ID)
 }

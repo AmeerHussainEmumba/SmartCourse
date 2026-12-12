@@ -299,24 +299,134 @@ func (s *Stack) PublishedCourse(t testing.TB, inst *User, lessons int) *Course {
 
 // ---- enrollment and progress ----
 
-// Enroll enrolls student in c (201) and returns the enrollment id.
-func (s *Stack) Enroll(t testing.TB, student *User, c *Course) uuid.UUID {
+// EnrollAccepted posts the enrollment request and returns the id of the 202,
+// without waiting for the workflow: the enrollment is pending until it runs.
+func (s *Stack) EnrollAccepted(t testing.TB, student *User, c *Course) uuid.UUID {
 	t.Helper()
-	raw := call(t, http.StatusCreated, "POST", s.CourseURL+"/api/v1/enrollments", student.Token, map[string]string{"course_id": c.ID.String()})
+	raw := call(t, http.StatusAccepted, "POST", s.CourseURL+"/api/v1/enrollments", student.Token, map[string]string{"course_id": c.ID.String()})
 	var r struct {
-		ID string `json:"id"`
+		ID     string `json:"id"`
+		Status string `json:"status"`
 	}
 	decode(t, raw, &r)
+	if r.Status != "pending" {
+		t.Fatalf("enroll answered %s, want status pending", raw)
+	}
 	return mustUUID(t, r.ID)
 }
 
-// Withdraw withdraws an enrollment (DELETE /enrollments/{id}, 2xx).
+// EnrollmentStatus is one read of GET /enrollments/{id}.
+type EnrollmentStatus struct {
+	HTTP    int
+	Status  string
+	Code    string
+	Message string
+}
+
+// EnrollmentStatus reads the enrollment as student. A transport error is returned.
+func (s *Stack) EnrollmentStatus(student *User, id uuid.UUID) (EnrollmentStatus, error) {
+	code, raw, err := Do("GET", s.CourseURL+"/api/v1/enrollments/"+id.String(), student.Token, nil)
+	if err != nil {
+		return EnrollmentStatus{}, err
+	}
+	st := EnrollmentStatus{HTTP: code}
+	var r struct {
+		Status  string `json:"status"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if code == http.StatusOK {
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return st, err
+		}
+		st.Status, st.Code, st.Message = r.Status, r.Code, r.Message
+	}
+	return st, nil
+}
+
+// SettleEnrollment polls the enrollment until it is no longer pending and returns
+// its final status. It never fails the test, so goroutines can call it; the error
+// is a timeout or a transport error.
+func (s *Stack) SettleEnrollment(student *User, id uuid.UUID, timeout time.Duration) (EnrollmentStatus, error) {
+	var last EnrollmentStatus
+	err := WaitFor(timeout, func() error {
+		st, err := s.EnrollmentStatus(student, id)
+		if err != nil {
+			return err
+		}
+		last = st
+		if st.HTTP != http.StatusOK || st.Status == "pending" {
+			return Errf("HTTP %d status %q", st.HTTP, st.Status)
+		}
+		return nil
+	})
+	return last, err
+}
+
+// AwaitEnrollment polls the enrollment until its status is want and returns it. It
+// never fails the test, so goroutines can call it. An enrollment that settles as
+// rejected or failed while want is something else is an error at once; otherwise
+// the error is a timeout or a transport error.
+func (s *Stack) AwaitEnrollment(student *User, id uuid.UUID, want string, timeout time.Duration) (EnrollmentStatus, error) {
+	var last EnrollmentStatus
+	var fatal error
+	err := WaitFor(timeout, func() error {
+		st, err := s.EnrollmentStatus(student, id)
+		if err != nil {
+			return err
+		}
+		last = st
+		switch {
+		case st.HTTP != http.StatusOK:
+			return Errf("GET enrollment: HTTP %d", st.HTTP)
+		case st.Status == want:
+			return nil
+		case (st.Status == "rejected" || st.Status == "failed") && want != st.Status:
+			fatal = Errf("enrollment %s settled as %s (%s %s) while waiting for %s", id, st.Status, st.Code, st.Message, want)
+			return nil
+		}
+		return Errf("status %q, want %q", st.Status, want)
+	})
+	if fatal != nil {
+		return last, fatal
+	}
+	return last, err
+}
+
+// WaitEnrollment waits until the enrollment's status is want and returns it. It
+// fails at once when the enrollment settles as rejected or failed, and after two
+// minutes otherwise.
+func (s *Stack) WaitEnrollment(t testing.TB, student *User, id uuid.UUID, want string) EnrollmentStatus {
+	t.Helper()
+	st, err := s.AwaitEnrollment(student, id, want, 2*time.Minute)
+	if err != nil {
+		t.Fatalf("enrollment %s did not become %s: %v (last %+v)", id, want, err, st)
+	}
+	return st
+}
+
+// Enroll enrolls student in c: the request is accepted (202), and Enroll returns
+// the enrollment id once the enrollment is active.
+func (s *Stack) Enroll(t testing.TB, student *User, c *Course) uuid.UUID {
+	t.Helper()
+	id := s.EnrollAccepted(t, student, c)
+	s.WaitEnrollment(t, student, id, "active")
+	return id
+}
+
+// WithdrawAccepted requests the withdrawal (DELETE /enrollments/{id}, 202) without
+// waiting for the workflow: the enrollment stays active until it runs.
+func (s *Stack) WithdrawAccepted(t testing.TB, student *User, enrollment uuid.UUID) {
+	t.Helper()
+	call(t, http.StatusAccepted, "DELETE", s.CourseURL+"/api/v1/enrollments/"+enrollment.String(), student.Token, nil)
+}
+
+// Withdraw withdraws an enrollment: the request is accepted (202) and Withdraw
+// returns once the enrollment reads withdrawn.
 func (s *Stack) Withdraw(t testing.TB, student *User, enrollment uuid.UUID) {
 	t.Helper()
-	code, raw, err := Do("DELETE", s.CourseURL+"/api/v1/enrollments/"+enrollment.String(), student.Token, nil)
-	if err != nil || code/100 != 2 {
-		t.Fatalf("withdraw %s: HTTP %d %s (err %v)", enrollment, code, raw, err)
-	}
+	s.WithdrawAccepted(t, student, enrollment)
+	s.WaitEnrollment(t, student, enrollment, "withdrawn")
 }
 
 // LessonKeys lists the lesson keys of an enrollment's progress.
@@ -336,11 +446,55 @@ func (s *Stack) LessonKeys(t testing.TB, student *User, enrollment uuid.UUID) []
 	return keys
 }
 
-// CompleteLesson marks a lesson complete (PUT .../complete; the service
-// answers 204 No Content).
+// CompleteLessonAccepted requests a lesson completion (PUT .../complete, 202)
+// without waiting for the workflow.
+func (s *Stack) CompleteLessonAccepted(t testing.TB, student *User, enrollment, lessonKey uuid.UUID) {
+	t.Helper()
+	call(t, http.StatusAccepted, "PUT", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/lessons/"+lessonKey.String()+"/complete", student.Token, nil)
+}
+
+// LessonCompleted reports whether the progress of the enrollment shows lessonKey
+// as completed.
+func (s *Stack) LessonCompleted(student *User, enrollment, lessonKey uuid.UUID) (bool, error) {
+	code, raw, err := Do("GET", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/progress", student.Token, nil)
+	if err != nil {
+		return false, err
+	}
+	if code != http.StatusOK {
+		return false, Errf("GET progress: HTTP %d %s", code, raw)
+	}
+	var r struct {
+		Items []struct {
+			LessonKey   string  `json:"lesson_key"`
+			CompletedAt *string `json:"completed_at"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return false, err
+	}
+	for _, it := range r.Items {
+		if it.LessonKey == lessonKey.String() {
+			return it.CompletedAt != nil, nil
+		}
+	}
+	return false, nil
+}
+
+// CompleteLesson marks a lesson complete: the request is accepted (202) and
+// CompleteLesson returns once the progress shows the lesson completed.
 func (s *Stack) CompleteLesson(t testing.TB, student *User, enrollment, lessonKey uuid.UUID) {
 	t.Helper()
-	call(t, http.StatusNoContent, "PUT", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/lessons/"+lessonKey.String()+"/complete", student.Token, nil)
+	s.CompleteLessonAccepted(t, student, enrollment, lessonKey)
+	Eventually(t, 2*time.Minute, "lesson "+lessonKey.String()+" to show as completed", func() error {
+		done, err := s.LessonCompleted(student, enrollment, lessonKey)
+		if err != nil {
+			return err
+		}
+		if !done {
+			return Errf("not completed yet")
+		}
+		return nil
+	})
 }
 
 // CompleteAll completes every lesson of the enrollment, one after the other.
