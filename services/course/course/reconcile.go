@@ -11,7 +11,7 @@ import (
 	"go.temporal.io/api/serviceerror"
 	temporalclient "go.temporal.io/sdk/client"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 )
 
 // publishReconcileGrace is how old a `publishing` claim must be before

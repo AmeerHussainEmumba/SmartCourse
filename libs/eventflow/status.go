@@ -13,7 +13,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
 
-// FlowState is where a flow started with Accept stands.
+// FlowState is where a flow started with Start stands.
 type FlowState int
 
 const (
@@ -34,7 +34,7 @@ const (
 // FlowStatus is what Lookup reports.
 type FlowStatus struct {
 	State FlowState
-	// Memo holds the string values stored with the run by Accept.
+	// Memo holds the string values stored with the run by Start (WithMemo).
 	Memo map[string]string
 	// Rejection is the refusal the flow ended with, for FlowRejected.
 	Rejection *apperrors.AppError

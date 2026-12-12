@@ -17,11 +17,11 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // isUniqueViolation duplicates identity's helper of the same name —

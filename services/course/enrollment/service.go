@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
 var (
@@ -37,7 +37,7 @@ type FlowLookup interface {
 
 type Service struct {
 	repo   *Repository
-	runner eventflow.Dispatcher
+	runner eventflow.Flows
 	lookup FlowLookup
 }
 
@@ -45,7 +45,7 @@ func NewService(repo *Repository) *Service { return &Service{repo: repo} }
 
 // WithRunner sets how StartEnroll starts its workflow (eventflow.TemporalRunner in
 // the binaries). Returns s for chaining.
-func (s *Service) WithRunner(r eventflow.Dispatcher) *Service {
+func (s *Service) WithRunner(r eventflow.Flows) *Service {
 	s.runner = r
 	return s
 }
@@ -100,9 +100,9 @@ func (s *Service) StartEnroll(ctx context.Context, studentID, courseID uuid.UUID
 	}
 
 	id := uuid.Must(uuid.NewV7())
-	err = s.runner.Accept(ctx, courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(id),
+	err = s.runner.Start(ctx, courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(id),
 		courseflow.EnrollInput{EnrollmentID: id, StudentID: studentID, CourseID: courseID},
-		map[string]any{courseflow.MemoStudentID: studentID.String(), courseflow.MemoCourseID: courseID.String()})
+		eventflow.WithMemo(map[string]any{courseflow.MemoStudentID: studentID.String(), courseflow.MemoCourseID: courseID.String()}))
 	if err != nil {
 		return nil, err
 	}
@@ -221,8 +221,8 @@ func (s *Service) Withdraw(ctx context.Context, studentID, enrollmentID uuid.UUI
 	if e.Status != StatusActive {
 		return nil
 	}
-	return s.runner.Accept(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(enrollmentID, uuid.NewString()),
-		courseflow.WithdrawInput{StudentID: studentID, EnrollmentID: enrollmentID}, nil)
+	return s.runner.Start(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(enrollmentID, uuid.NewString()),
+		courseflow.WithdrawInput{StudentID: studentID, EnrollmentID: enrollmentID})
 }
 
 // DoWithdraw is the database step of WithdrawWorkflow. It locks the course row

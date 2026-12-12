@@ -3,8 +3,8 @@ package course
 import (
 	"errors"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // PublishFailureType is the Temporal ApplicationError type that marks a

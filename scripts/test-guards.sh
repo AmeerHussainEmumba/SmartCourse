@@ -77,7 +77,7 @@ expect_pass "check-module-graph on the clean tree"      "$work/base" scripts/che
 expect_pass "check-link-graph on the clean tree"        "$work/base" scripts/check-link-graph.sh
 expect_pass "check-dockerfile-modules on the clean tree" "$work/base" scripts/check-dockerfile-modules.sh
 expect_pass "check-dev-defaults on the clean tree (S-12f: it used to exit 1 here)" "$work/base" scripts/check-dev-defaults.sh
-for m in services/identity services/course services/analytics services/notification services/audit; do
+for m in services/identity services/course services/analytics services/notification services/audit services/orchestrator; do
   expect_pass "standalone build of $m (GOWORK=off)" "$work/base/$m" env GOWORK=off go build ./...
 done
 
@@ -127,6 +127,19 @@ if tidy_offline "$d/services/identity"; then
   expect_fail "link graph rejects identity-api -> services/course" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh
   expect_fail "module graph also rejects the go.mod edge"            "FAIL services/identity requires services/course" "$d" scripts/check-module-graph.sh
 else skp "identity-api imports services/course (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
+
+echo
+echo "== inject: cmd/orchestrator-worker imports libs/db (the orchestrator has no database access, ADR-0039) =="
+d=$(fresh c5b)
+cat >"$d/services/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<EOF
+package main
+
+import _ "$mod/libs/db"
+EOF
+add_dep "$d/services/orchestrator" libs/db ../../libs/db
+if tidy_offline "$d/services/orchestrator"; then
+  expect_fail "link graph rejects orchestrator-worker -> libs/db (a Postgres driver)" "FAIL orchestrator-worker links packages it must not" "$d" scripts/check-link-graph.sh
+else skp "orchestrator-worker imports libs/db (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: service module loses the replace for a transitive lib =="

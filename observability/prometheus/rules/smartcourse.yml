@@ -10,11 +10,11 @@
 #
 #   http_*                                       the four APIs (identity, course, analytics, audit)
 #   db_connections_*                             every binary with Postgres (not audit)
-#   event_publish_total                          identity and course workers (the publish step)
+#   event_publish_total                          identity-worker, course-worker and orchestrator-worker (the publish step)
 #   kafka_consumer_lag, event_processed_total,   the workers' consumers (per consumer group)
 #   dead_letter_total
 #   asynq_*                                      the workers that run Asynq pools
-#   workflow_*                                   the Temporal workers (course-worker, identity-worker)
+#   workflow_*                                   the Temporal workers (course-worker, identity-worker, orchestrator-worker)
 #
 # Events are published by Temporal workflows, not relayed from an outbox
 # (ADR-0037): there is no outbox backlog to watch, the publish step's own

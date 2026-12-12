@@ -18,10 +18,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 var errInvalidCredentials = apperrors.New(401, "invalid_credentials", "Invalid email or password.")
@@ -57,7 +57,7 @@ type Service struct {
 	email     EmailSender
 	dummyHash string // built from the configured Argon2 parameters (F-30)
 	gate      *auth.ArgonGate
-	runner    eventflow.Runner // starts the identity workflows (WithRunner)
+	runner    eventflow.Flows // runs and starts the identity workflows (WithRunner)
 
 	reseedBatch int // 0 = default; set by tests
 }
@@ -74,7 +74,7 @@ func NewService(repo *Repository, rdb *redis.Client, jwtCfg config.JWTConfig, ar
 // WithRunner sets how the service starts its workflows (eventflow.TemporalRunner
 // in the binaries). A service without one cannot register, rename or re-role a
 // user. Returns s for chaining.
-func (s *Service) WithRunner(r eventflow.Runner) *Service {
+func (s *Service) WithRunner(r eventflow.Flows) *Service {
 	s.runner = r
 	return s
 }
@@ -243,15 +243,11 @@ func (s *Service) createPendingUser(ctx context.Context, req RegisterRequest, ve
 // startActivation starts the workflow that activates a pending user, without
 // waiting for it. The id names the user, so the API and the sweeper starting it
 // twice attach to one run, and a run that failed or was terminated is started
-// again (eventflow.RetryStarter). The start is bounded: with Temporal unreachable
+// again (eventflow.RetryFailedRuns). The start is bounded: with Temporal unreachable
 // the error is a 503.
 func (s *Service) startActivation(ctx context.Context, userID uuid.UUID) error {
-	rs, ok := s.runner.(eventflow.RetryStarter)
-	if !ok {
-		return apperrors.ErrInternal.Wrap(errors.New("identity: the runner cannot start a workflow without waiting for it"))
-	}
-	return rs.StartRetrying(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(userID),
-		identityflow.ActivateInput{UserID: userID})
+	return s.runner.Start(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(userID),
+		identityflow.ActivateInput{UserID: userID}, eventflow.RetryFailedRuns())
 }
 
 // ActivatePendingUsers is the sweeper's step: it starts the activation workflow

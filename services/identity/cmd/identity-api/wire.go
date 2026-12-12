@@ -75,7 +75,7 @@ func serve(ctx context.Context, logger *slog.Logger, srv *http.Server) error {
 // newRouter builds the public router: the identity routes and the public
 // health routes, with tracing and request metrics recorded by obs. It does not
 // mount /metrics: that is served by the internal listener (libs/runtime).
-func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Runner) (*gin.Engine, error) {
+func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Flows) (*gin.Engine, error) {
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
@@ -96,7 +96,7 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 // self-contained: no other module reads identity's tables directly; everyone
 // else gets the caller's identity from the JWT claims (auth.FromContext), never
 // a lookup into `users`. See ADR-0023.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Flows) {
 	api := r.Group("/api/v1")
 
 	identityRepo := identity.NewRepository(deps.DB)

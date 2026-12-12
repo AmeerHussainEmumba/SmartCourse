@@ -11,19 +11,16 @@ import (
 
 // ownEnv is the minimal environment of this binary.
 var ownEnv = map[string]string{
-	"TEMPORAL_PAYLOAD_KEY":    "bW90LWEtcmVhbC1rZXktanVzdC0zMi1ieXRlcy0hISE=", // 32 bytes, base64
-	"POSTGRES_DSN":            "postgres://u:p@127.0.0.1:1/db",
-	"POSTGRES_SEARCH_PATH":    "x,public",
-	"REDIS_ADDR":              "127.0.0.1:1",
-	"MINIO_ENDPOINT":          "127.0.0.1:1",
-	"MINIO_ACCESS_KEY_ID":     "k",
-	"MINIO_SECRET_ACCESS_KEY": "s",
-	"KAFKA_BROKERS":           "127.0.0.1:1",
-	"SCHEMA_REGISTRY_URL":     "http://127.0.0.1:2",
+	"TEMPORAL_PAYLOAD_KEY": "bW90LWEtcmVhbC1rZXktanVzdC0zMi1ieXRlcy0hISE=", // 32 bytes, base64
+	"POSTGRES_DSN":         "postgres://u:p@127.0.0.1:1/db",
+	"POSTGRES_SEARCH_PATH": "x,public",
+	"REDIS_ADDR":           "127.0.0.1:1",
+	"KAFKA_BROKERS":        "127.0.0.1:1",
+	"SCHEMA_REGISTRY_URL":  "http://127.0.0.1:2",
 }
 
 // allGroupVars are the variables of every group some binary requires.
-var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_SIGNING_KEY", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY"}
+var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "JWT_SIGNING_KEY", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY"}
 
 func setOnly(t *testing.T, env map[string]string, skip string) {
 	t.Helper()

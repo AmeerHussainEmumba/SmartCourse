@@ -16,10 +16,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 )
@@ -30,7 +30,7 @@ type accepted struct {
 	memo     map[string]any
 }
 
-// fakeFlows is a Dispatcher and a FlowLookup that record what they are asked.
+// fakeFlows is a Flows and a FlowLookup that record what they are asked.
 type fakeFlows struct {
 	mu           sync.Mutex
 	accepts      []accepted
@@ -45,7 +45,8 @@ func (f *fakeFlows) Run(context.Context, string, string, any) (json.RawMessage, 
 	return nil, errors.New("fakeFlows: enrolling must not wait for the workflow")
 }
 
-func (f *fakeFlows) Accept(_ context.Context, name, id string, in any, memo map[string]any) error {
+func (f *fakeFlows) Start(_ context.Context, name, id string, in any, opts ...eventflow.StartOption) error {
+	memo := eventflow.ResolveStartOptions(opts...).Memo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.acceptErr != nil {
@@ -374,7 +375,7 @@ func TestDoEnroll_UsesTheGivenEnrollmentID_AndARetryLeavesOneRow(t *testing.T) {
 	in := courseflow.EnrollInput{EnrollmentID: id, StudentID: student, CourseID: course}
 
 	for i := 0; i < 2; i++ {
-		if err := runner.Accept(context.Background(), courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(id), in, nil); err != nil {
+		if err := runner.Start(context.Background(), courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(id), in); err != nil {
 			t.Fatalf("run %d: %v", i+1, err)
 		}
 	}
@@ -398,8 +399,8 @@ func TestDoEnroll_ZeroEnrollmentID_GetsOne(t *testing.T) {
 	runner := flowtest.Runner(env.DB)
 	course, student := seedCourse(t, env, nil), seedStudent(t, env)
 
-	err := runner.Accept(context.Background(), courseflow.EnrollWorkflowName, "enroll-legacy",
-		courseflow.EnrollInput{StudentID: student, CourseID: course}, nil)
+	err := runner.Start(context.Background(), courseflow.EnrollWorkflowName, "enroll-legacy",
+		courseflow.EnrollInput{StudentID: student, CourseID: course})
 
 	if err != nil {
 		t.Fatal(err)

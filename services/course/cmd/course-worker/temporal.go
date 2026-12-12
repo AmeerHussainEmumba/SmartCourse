@@ -13,17 +13,15 @@ import (
 	temporalworker "go.temporal.io/sdk/worker"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // activityRegistry is the part of a Temporal worker that registers activities.
@@ -31,42 +29,32 @@ type activityRegistry interface {
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
 }
 
-// flowRegistry is what registerPublishFlow needs of a Temporal worker.
+// flowRegistry is what registerCourseFlows needs of a Temporal worker.
 type flowRegistry interface {
-	publishflow.Registry
 	courseflow.Registry
 	activityRegistry
 }
 
-// registerPublishFlow puts the publish workflow and all of its activities on one
-// worker: they share a task queue, so one worker must answer to both.
-func registerPublishFlow(r flowRegistry, a *activities.Activities, ev *eventflow.Activities) {
-	publishflow.Register(r)
+// registerCourseFlows puts the course flows (enroll, withdraw, complete lesson,
+// archive, issue certificate) and all of their activities on one worker: they
+// share a task queue, so one worker must answer to both. The publish flow is no
+// longer here: the orchestrator hosts it and calls course-api's internal API
+// (ADR-0039).
+func registerCourseFlows(r flowRegistry, a *activities.Activities, ev *eventflow.Activities) {
 	courseflow.Register(r)
 	registerActivities(r, a)
 	eventflow.Register(r, ev)
 }
 
-// registerActivities registers every publish activity under the NAME the
-// contract gives it (publishflow/contract.go), not under the Go method name:
+// registerActivities registers every course-flow activity under the NAME the
+// contract gives it (libs/contracts/courseflow), not under the Go method name:
 // the workflow calls them by those strings, so a renamed method must
-// not silently change what answers to them. The table lists the contract's
-// names in the order of publishflow.ActivityNames; a test keeps the two in step.
+// not silently change what answers to them.
 func registerActivities(r activityRegistry, a *activities.Activities) {
 	for _, e := range []struct {
 		name string
 		fn   any
 	}{
-		{publishflow.ActivityValidateMetadata, a.ValidateMetadata},
-		{publishflow.ActivityVerifyAssets, a.VerifyAssets},
-		{publishflow.ActivityComputeMetadata, a.ComputeMetadata},
-		{publishflow.ActivityBuildOutline, a.BuildOutline},
-		{publishflow.ActivityIndexSearch, a.IndexSearch},
-		{publishflow.ActivityWarmCache, a.WarmCache},
-		{publishflow.ActivityPromoteAndPublish, a.PromoteAndPublish},
-		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
-		{publishflow.ActivityCleanupFailedPublish, a.CleanupFailedPublish},
-		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
 		{courseflow.ActivityEnroll, a.Enroll},
 		{courseflow.ActivityWithdraw, a.Withdraw},
 		{courseflow.ActivityCompleteLesson, a.CompleteLesson},
@@ -77,19 +65,11 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 	}
 }
 
-// newCourseService builds the course service the Temporal activities and the
-// stale-publish job use, with object storage attached the way course-api does
-// it. Without a store, VerifyAssets fails every publish whose lessons reference
-// an asset (fail closed), so a MinIO misconfiguration is logged loudly here but
-// never takes the relay down.
+// newCourseService builds the course service the Temporal activities (archive)
+// and the stale-publish job use. It needs no object storage: the publish steps
+// that read it run behind course-api's internal API (ADR-0039).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.CourseTaskQueue)
-	if store, err := assets.New(cfg.MinIO); err != nil {
-		slog.Error("asset storage unavailable; publishes whose lessons reference assets will fail VerifyAssets", slog.Any("error", err))
-	} else {
-		svc.WithAssetStore(store)
-	}
-	return svc
+	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
 }
 
 // temporalState is the connected client, once the worker has started on it. It
@@ -113,8 +93,8 @@ func (s *temporalState) check(ctx context.Context) error {
 	return err
 }
 
-// runTemporal runs the Temporal worker until ctx is cancelled: the publish
-// workflow (publishflow) and every activity it calls, both on
+// runTemporal runs the Temporal worker until ctx is cancelled: the course
+// workflows (courseflow) and every activity they call, on
 // cfg.Temporal.CourseTaskQueue. It builds a fresh client
 // and worker on every attempt and retries with capped exponential backoff
 // rather than giving up after one failure: Start can fail not only on local
@@ -138,7 +118,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, deps *infra.Dependenc
 			return fmt.Errorf("build temporal client: %w", err)
 		}
 		w := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
-		registerPublishFlow(w, activities.NewActivities(newCourseService(deps, cfg, tc)).
+		registerCourseFlows(w, activities.NewActivities(newCourseService(deps, cfg, tc)).
 			WithEnrollment(enrollment.NewService(enrollment.NewRepository(deps.DB))).
 			WithProgress(progress.NewService(progress.NewRepository(deps.DB))).
 			WithCertificates(certificate.NewService(certificate.NewRepository(deps.DB))), ev)

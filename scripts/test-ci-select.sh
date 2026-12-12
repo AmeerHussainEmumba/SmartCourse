@@ -32,7 +32,7 @@ check "  and runs lint, govulncheck and integration for it" '.modules[0] | .lint
 check "  and builds only its image" '.images == ["notification-worker"]' "$j"
 check "  and is not a full run" '.full == false and .docs_only == false and .migrations == false' "$j"
 check "  and E2E runs a regexp with E07 (SMTP) but not E12 (publish)" '.e2e.run | startswith("^(") and contains("TestE2E_E07_SMTPProviderDown") and (contains("E12_PublishUnderFault") | not)' "$j"
-j=$(sel services/course/publishflow/workflow.go)
+j=$(sel services/course/course/service.go)
 check "publish workflow change (a course file): E12 runs" '.e2e.run | contains("TestE2E_E12_PublishUnderFault")' "$j"
 check "  and only course is selected" '[.modules[].dir] == ["services/course"]' "$j"
 j=$(sel services/audit/archive/a.go services/audit/store/b.go)
@@ -75,7 +75,7 @@ done
 j=$(sel docs/a.md go.work)
 check "docs plus go.work is still full" '.full == true' "$j"
 j=$(scripts/ci-select.sh --full)
-check "--full is a full run with every image" '.full == true and (.modules | length) == '"$all_modules"' and (.images | length) == 10' "$j"
+check "--full is a full run with every image" '.full == true and (.modules | length) == '"$all_modules"' and (.images | length) == 11' "$j"
 
 echo "== tools and e2e"
 j=$(sel tools/seed/main.go)

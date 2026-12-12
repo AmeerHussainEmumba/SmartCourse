@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 )
 
 // The names are wire format (workflow history, queue routing): pin them.
@@ -16,7 +16,7 @@ func TestContractValues(t *testing.T) {
 	if publishflow.WorkflowName != "PublishCourseWorkflow" {
 		t.Errorf("WorkflowName = %q", publishflow.WorkflowName)
 	}
-	if publishflow.TaskQueue != "course-flows" {
+	if publishflow.TaskQueue != "publish-flows" {
 		t.Errorf("TaskQueue = %q", publishflow.TaskQueue)
 	}
 	if publishflow.FailureType != "PublishFailure" {

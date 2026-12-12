@@ -20,15 +20,16 @@ type Config struct {
 
 	HTTPPort int
 
-	Postgres PostgresConfig
-	Redis    RedisConfig
-	MinIO    MinIOConfig
-	Temporal TemporalConfig
-	SMTP     SMTPConfig
-	Asynq    AsynqConfig
-	Jobs     JobsConfig
-	Mongo    MongoConfig
-	Kafka    KafkaConfig
+	Postgres    PostgresConfig
+	Redis       RedisConfig
+	MinIO       MinIOConfig
+	Temporal    TemporalConfig
+	InternalAPI InternalAPIConfig
+	SMTP        SMTPConfig
+	Asynq       AsynqConfig
+	Jobs        JobsConfig
+	Mongo       MongoConfig
+	Kafka       KafkaConfig
 
 	Telemetry TelemetryConfig
 
@@ -108,6 +109,20 @@ type TemporalConfig struct {
 	// the same for the identity service's workflows (registration, role change,
 	// profile update), started by identity-api and run by identity-worker.
 	IdentityTaskQueue string
+	// PublishFlowTaskQueue is TEMPORAL_PUBLISH_FLOW_TASK_QUEUE (default
+	// "publish-flows"): the queue of the publish workflows (PublishCourseWorkflow,
+	// ReleaseStalePublishWorkflow) and their steps, hosted by the orchestrator
+	// (ADR-0039). course-api and course-worker start them on it. The default equals
+	// libs/contracts/publishflow.TaskQueue.
+	PublishFlowTaskQueue string
+	// PublishTaskQueue is TEMPORAL_PUBLISH_TASK_QUEUE (default "publish-events"):
+	// the queue the orchestrator's publish activity (the Kafka producer) runs on,
+	// with its own worker pool (PublishMaxConcurrentActivities), so a Kafka outage
+	// cannot take the slots of the steps that call the services.
+	PublishTaskQueue string
+	// PublishMaxConcurrentActivities is TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES
+	// (default 16): how many publish attempts the orchestrator runs at once.
+	PublishMaxConcurrentActivities int
 	// MaxConcurrentActivities is TEMPORAL_MAX_CONCURRENT_ACTIVITIES (default 16):
 	// how many activities one worker process runs at once. It bounds the load a
 	// burst of retries (Kafka coming back after an outage) puts on Postgres and
@@ -215,6 +230,13 @@ type Requirements struct {
 	// connects to Temporal asks for it. Outside APP_ENV=development the published
 	// placeholder key is refused.
 	TemporalCodec bool
+	// InternalAPIServer requires INTERNAL_API_SIGNING_KEY (as TemporalCodec requires
+	// the payload key) and validates INTERNAL_API_ADDR: a service that exposes the
+	// steps the orchestrator calls (ADR-0039).
+	InternalAPIServer bool
+	// InternalAPIClient requires INTERNAL_API_SIGNING_KEY and INTERNAL_API_COURSE_URL
+	// and validates the other INTERNAL_API_* settings: the orchestrator.
+	InternalAPIClient bool
 }
 
 // AllRequirements is what Load asks for: Postgres, Redis, MinIO, JWT and Argon.
@@ -333,11 +355,14 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublicEndpoint:  os.Getenv("MINIO_PUBLIC_ENDPOINT"),
 		},
 		Temporal: TemporalConfig{
-			HostPort:                envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
-			Namespace:               envOr("TEMPORAL_NAMESPACE", "default"),
-			CourseTaskQueue:         envOr("TEMPORAL_COURSE_TASK_QUEUE", "course-flows"),
-			IdentityTaskQueue:       envOr("TEMPORAL_IDENTITY_TASK_QUEUE", "identity-flows"),
-			MaxConcurrentActivities: optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
+			HostPort:                       envOr("TEMPORAL_HOST_PORT", "temporal:7233"),
+			Namespace:                      envOr("TEMPORAL_NAMESPACE", "default"),
+			CourseTaskQueue:                envOr("TEMPORAL_COURSE_TASK_QUEUE", "course-flows"),
+			IdentityTaskQueue:              envOr("TEMPORAL_IDENTITY_TASK_QUEUE", "identity-flows"),
+			PublishFlowTaskQueue:           envOr("TEMPORAL_PUBLISH_FLOW_TASK_QUEUE", "publish-flows"),
+			PublishTaskQueue:               envOr("TEMPORAL_PUBLISH_TASK_QUEUE", "publish-events"),
+			PublishMaxConcurrentActivities: optInt("TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES", 16),
+			MaxConcurrentActivities:        optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
 		},
 		JWT: JWTConfig{
 			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
@@ -412,8 +437,14 @@ func LoadWith(need Requirements) (*Config, error) {
 	if cfg.Temporal.MaxConcurrentActivities < 1 {
 		errs = append(errs, "TEMPORAL_MAX_CONCURRENT_ACTIVITIES must be at least 1")
 	}
+	if cfg.Temporal.PublishMaxConcurrentActivities < 1 {
+		errs = append(errs, "TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES must be at least 1")
+	}
 	if need.TemporalCodec {
 		errs = append(errs, loadPayloadKeys(cfg)...)
+	}
+	if need.InternalAPIServer || need.InternalAPIClient {
+		errs = append(errs, loadInternalAPI(cfg, need.InternalAPIServer, need.InternalAPIClient)...)
 	}
 
 	if len(errs) > 0 {

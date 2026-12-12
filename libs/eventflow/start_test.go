@@ -23,20 +23,20 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
-// What this file checks: Accept starts a flow and returns without waiting for it
+// What this file checks: Start starts a flow and returns without waiting for it
 // (the 202 flows of ADR-0038), and Lookup reports how a started flow stands, so
 // the API can answer a status read without a row.
 
-// Accept starts the run with the id, the memo and the same reuse policies as Run,
+// Start starts the run with the id, the memo and the same reuse policies as Run,
 // and never asks for the result.
-func TestAccept_StartsWithMemoAndDoesNotWait(t *testing.T) {
+func TestStart_StartsWithMemoAndDoesNotWait(t *testing.T) {
 	c := mocks.NewClient(t)
 	var opts client.StartWorkflowOptions
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "EnrollWorkflow", mock.Anything).
 		Run(func(args mock.Arguments) { opts = args.Get(1).(client.StartWorkflowOptions) }).
 		Return(mocks.NewWorkflowRun(t), nil) // a run whose Get is never set up: calling it fails the test
 
-	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.Accept(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}, map[string]any{"student_id": "s1"})
+	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}, eventflow.WithMemo(map[string]any{"student_id": "s1"}))
 
 	require.NoError(t, err)
 	require.Equal(t, "enroll-1", opts.ID)
@@ -47,19 +47,19 @@ func TestAccept_StartsWithMemoAndDoesNotWait(t *testing.T) {
 }
 
 // An id that already ran or runs is not an error: the first start stands.
-func TestAccept_AnIDThatAlreadyStartedIsNotAnError(t *testing.T) {
+func TestStart_AnIDThatAlreadyStartedIsNotAnError(t *testing.T) {
 	c := mocks.NewClient(t)
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "EnrollWorkflow", mock.Anything).Return(nil, alreadyStarted())
 
-	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.Accept(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}, nil))
+	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}))
 }
 
 // Temporal unreachable: the caller gets a 503 and nothing was started.
-func TestAccept_StartFailureIsA503(t *testing.T) {
+func TestStart_StartFailureIsA503(t *testing.T) {
 	c := mocks.NewClient(t)
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "EnrollWorkflow", mock.Anything).Return(nil, errors.New("connection refused"))
 
-	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.Accept(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}, nil)
+	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{})
 
 	var app *apperrors.AppError
 	require.ErrorAs(t, err, &app)
@@ -67,14 +67,14 @@ func TestAccept_StartFailureIsA503(t *testing.T) {
 }
 
 // The start is bounded: a Temporal that does not answer cannot hold the request.
-func TestAccept_StartIsBoundedByStartTimeout(t *testing.T) {
+func TestStart_StartIsBoundedByStartTimeout(t *testing.T) {
 	c := mocks.NewClient(t)
 	var deadline time.Time
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "EnrollWorkflow", mock.Anything).
 		Run(func(args mock.Arguments) { deadline, _ = args.Get(0).(context.Context).Deadline() }).
 		Return(mocks.NewWorkflowRun(t), nil)
 
-	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.Accept(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}, nil))
+	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "EnrollWorkflow", "enroll-1", struct{}{}))
 
 	require.False(t, deadline.IsZero(), "the start must carry a deadline")
 	require.LessOrEqual(t, time.Until(deadline), eventflow.StartTimeout)
