@@ -13,8 +13,9 @@ import (
 // and the services (ADR-0039). A service that exposes steps asks for the server
 // group; the orchestrator asks for the client group.
 type InternalAPIConfig struct {
-	// Addr is INTERNAL_API_ADDR (default ":8191"): where a service's internal
-	// listener binds. It is never published to the host in compose.
+	// Addr is INTERNAL_API_ADDR (default per service: ":8191" for course-api,
+	// ":8190" for identity-api, see Requirements.InternalAPIAddr): where a service's
+	// internal listener binds. It is never published to the host in compose.
 	Addr string
 	// KeyID, SigningKey and PreviousKeys are INTERNAL_API_KEY_ID (default "k1"),
 	// INTERNAL_API_SIGNING_KEY (base64, 32 bytes) and INTERNAL_API_PREVIOUS_KEYS
@@ -31,14 +32,16 @@ type InternalAPIConfig struct {
 }
 
 // loadInternalAPI reads INTERNAL_API_* into cfg.InternalAPI and returns the
-// problems it found. server asks for the listener address, client for the service
-// URLs (course is required, identity is checked when set: its steps arrive in a
-// later phase). Both need the signing key.
-func loadInternalAPI(cfg *Config, server, client bool) []string {
+// problems it found. server asks for the listener address (defaultAddr is the
+// service's own default), client for both service URLs. Both need the signing key.
+func loadInternalAPI(cfg *Config, server, client bool, defaultAddr string) []string {
 	ring, errs := loadKeyRing(cfg.Env, "INTERNAL_API_KEY_ID", "INTERNAL_API_SIGNING_KEY", "INTERNAL_API_PREVIOUS_KEYS")
 	c := &cfg.InternalAPI
 	c.KeyID, c.SigningKey, c.PreviousKeys = ring.ID, ring.Key, ring.Previous
-	c.Addr = envOr("INTERNAL_API_ADDR", ":8191")
+	if defaultAddr == "" {
+		defaultAddr = ":8191"
+	}
+	c.Addr = envOr("INTERNAL_API_ADDR", defaultAddr)
 	if server && !strings.Contains(c.Addr, ":") {
 		errs = append(errs, "INTERNAL_API_ADDR must be a host:port or :port address")
 	}
@@ -54,6 +57,9 @@ func loadInternalAPI(cfg *Config, server, client bool) []string {
 	c.CourseURL, c.IdentityURL = os.Getenv("INTERNAL_API_COURSE_URL"), os.Getenv("INTERNAL_API_IDENTITY_URL")
 	if client && c.CourseURL == "" {
 		errs = append(errs, "INTERNAL_API_COURSE_URL is required")
+	}
+	if client && c.IdentityURL == "" {
+		errs = append(errs, "INTERNAL_API_IDENTITY_URL is required")
 	}
 	for name, raw := range map[string]string{"INTERNAL_API_COURSE_URL": c.CourseURL, "INTERNAL_API_IDENTITY_URL": c.IdentityURL} {
 		if raw == "" {
