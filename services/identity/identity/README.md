@@ -39,7 +39,7 @@ Three real bugs were caught reviewing this module against the baseline requireme
 
 | Method & path | Auth | Notes |
 |---|---|---|
-| `POST /auth/register` | — | Always issues student role. Answers `202` with the same body whether or not the email exists (no tokens: log in afterwards); a new address gets a verification email, an existing one a password-reset email |
+| `POST /auth/register` | — | Always issues student role. Answers `202` with the same body whether or not the email exists (no tokens: log in afterwards); a new address gets a verification email, an existing one a password-reset email. The user is saved as `pending` (with its verification token, one transaction) and a workflow activates it a moment after the 202; a pending account cannot log in (refused like a wrong password), so a client retries the login with a short pause. If the workflow cannot be started the answer is `503` and a sweeper in `identity-worker` activates the saved user (ADR-0038). An email that is already pending answers the same 202, adds no row and sends no reset email |
 | `POST /auth/login` | — | Only failed attempts count toward the limits (5/min per account+IP, 20/min per account). A suspended or deleted account answers like a wrong password (`401`) |
 | `POST /auth/refresh` | — | Rotates the refresh token |
 | `POST /auth/logout` | — | Idempotent; revokes the presented token only |

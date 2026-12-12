@@ -89,7 +89,27 @@ func wireWith(p *runtime.Process, newPublisher publisherFactory) error {
 		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
 		return nil
 	})
-	p.Go("jobs", func(ctx context.Context) error { return runJobs(ctx, p.Logger, infra.Of(p.Deps), cfg, p.Obs, park) })
+
+	// The pending-user sweeper starts the activation workflow for users the API
+	// saved and could not start one for. It reaches Temporal through its own lazily
+	// dialled client: a Temporal outage fails a tick, never the process.
+	tc, err := libtemporal.Connect(cfg)
+	if err != nil {
+		return fmt.Errorf("build temporal client for the pending-user sweeper: %w", err)
+	}
+	p.OnShutdown("temporal-sweeper-client", func(context.Context) error { tc.Close(); return nil })
+	sweeper := newService(infra.Of(p.Deps), cfg).WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
+	var setStale func(float64)
+	if p.Obs.Metrics != nil {
+		setStale = p.Obs.Metrics.IdentityPendingUsersStale.Set
+	}
+	sweep, err := pendingUsersJob(sweeper, cfg, setStale)
+	if err != nil {
+		return err
+	}
+	p.Go("jobs", func(ctx context.Context) error {
+		return runJobs(ctx, p.Logger, infra.Of(p.Deps), cfg, p.Obs, park, sweep)
+	})
 	return nil
 }
 
@@ -101,9 +121,9 @@ func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service 
 }
 
 // buildJobs assembles identity's scheduled jobs from cfg: the flow_results prune
-// only (identity has no consumers, so no processed_events, and no idempotency
-// table).
-func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
+// (identity has no consumers, so no processed_events, and no idempotency table),
+// plus extra (the pending-user sweeper).
+func buildJobs(db *gorm.DB, cfg *config.Config, extra ...jobs.Job) ([]jobs.Job, error) {
 	spec, err := config.CronSpec(cfg.Jobs.PruneInterval)
 	if err != nil {
 		return nil, fmt.Errorf("flow_results job interval: %w", err)
@@ -112,7 +132,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []jobs.Job{pruneFlowResults}, nil
+	return append([]jobs.Job{pruneFlowResults}, extra...), nil
 }
 
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool
@@ -151,8 +171,8 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 // runJobs runs the Asynq servers and the scheduler until ctx is cancelled, then
 // stops the scheduler first (no new ticks) and drains the pools. Start does not
 // fail while Redis is down: Asynq keeps trying and picks up when it returns.
-func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error) error {
-	js, err := buildJobs(deps.DB, cfg)
+func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error, extra ...jobs.Job) error {
+	js, err := buildJobs(deps.DB, cfg, extra...)
 	if err != nil {
 		return fmt.Errorf("jobs not started: %w", err)
 	}

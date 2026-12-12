@@ -61,6 +61,38 @@ func (r *Repository) GetUserByID(ctx context.Context, id uuid.UUID) (*User, erro
 	return &u, nil
 }
 
+// ActivatePending moves a pending user to active. It reports false when the user
+// was not pending (already active, suspended, or missing), so a repeated or late
+// activation changes nothing.
+func (r *Repository) ActivatePending(ctx context.Context, id uuid.UUID) (bool, error) {
+	res := r.db.WithContext(ctx).Model(&User{}).Where("id = ? AND status = ?", id, StatusPending).
+		Updates(map[string]any{"status": StatusActive, "updated_at": time.Now().UTC()})
+	return res.RowsAffected > 0, res.Error
+}
+
+// PendingBefore returns up to limit ids of users still pending that were created
+// before cutoff, oldest first: the users whose activation workflow never ran, or
+// is stuck, which the sweeper starts again. Only public registrations count (the
+// email is not yet verified): a pending account with a verified email was saved by
+// the bootstrap command, whose workflow also promotes it, so activating it as a
+// plain student here would lose the promotion; re-running the command resumes it.
+func (r *Repository) PendingBefore(ctx context.Context, cutoff time.Time, limit int) ([]uuid.UUID, error) {
+	var ids []uuid.UUID
+	err := r.db.WithContext(ctx).Model(&User{}).
+		Where("status = ? AND created_at < ? AND email_verified_at IS NULL", StatusPending, cutoff).
+		Order("created_at").Limit(limit).Pluck("id", &ids).Error
+	return ids, err
+}
+
+// CountPendingBefore counts the users PendingBefore would consider, for the
+// identity_pending_users_stale gauge.
+func (r *Repository) CountPendingBefore(ctx context.Context, cutoff time.Time) (int64, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Model(&User{}).
+		Where("status = ? AND created_at < ? AND email_verified_at IS NULL", StatusPending, cutoff).Count(&n).Error
+	return n, err
+}
+
 func (r *Repository) UpdateProfile(ctx context.Context, id uuid.UUID, fullName string) error {
 	return r.db.WithContext(ctx).Model(&User{}).Where("id = ?", id).
 		Updates(map[string]any{"full_name": fullName, "updated_at": time.Now().UTC()}).Error

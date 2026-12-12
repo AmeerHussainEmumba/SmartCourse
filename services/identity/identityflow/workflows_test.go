@@ -78,64 +78,82 @@ func event(typ string, id uuid.UUID) *eventflow.EventInput {
 	}
 }
 
-func registerIn() identityflow.RegisterInput {
-	id := uuid.New()
-	return identityflow.RegisterInput{UserID: id, Email: "a@example.com", PasswordHash: "$argon2id$x", FullName: "A", VerifyTokenHash: []byte{1, 2}, VerifyExpiresAt: time.Now().Add(time.Hour)}
-}
+func activateIn() identityflow.ActivateInput { return identityflow.ActivateInput{UserID: uuid.New()} }
 
-// Registration returns the user to the waiting request and hands the event to a
-// detached publish.
-func TestRegisterUser_ReturnsTheUserAndPublishesTheEvent(t *testing.T) {
+// Activation publishes the event the step described, through a detached publish.
+// The workflow input is the user id alone.
+func TestActivateUser_PublishesTheEvent(t *testing.T) {
 	s := newStubs(t)
-	in := registerIn()
-	s.activity(identityflow.ActivityRegisterUser, func(_ context.Context, got identityflow.RegisterInput) (eventflow.Outcome, error) {
+	in := activateIn()
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, got identityflow.ActivateInput) (eventflow.Outcome, error) {
 		require.Equal(t, in.UserID, got.UserID)
-		return eventflow.NewOutcome(map[string]any{"ID": got.UserID, "Email": got.Email}, event("identity.user_registered", got.UserID))
+		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, event("identity.user_registered", got.UserID))
 	})
-	s.env.ExecuteWorkflow(identityflow.RegisterUserWorkflow, in)
+	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
-	var out json.RawMessage
-	require.NoError(t, s.env.GetWorkflowResult(&out))
-	require.Contains(t, string(out), "a@example.com")
 	require.Equal(t, []string{"identity.user_registered"}, s.pub.types())
 }
 
-// A taken email is a rejection: no retry, no event, and the caller decodes the same
-// 409 the transaction always returned.
-func TestRegisterUser_ATakenEmailIsNotRetriedAndPublishesNothing(t *testing.T) {
+// Starting the activation again for a user that is already active (the sweeper
+// starting a finished flow) describes no event, so nothing is published twice.
+func TestActivateUser_AnAlreadyActiveUserPublishesNothing(t *testing.T) {
+	s := newStubs(t)
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, got identityflow.ActivateInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, nil)
+	})
+	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
+	require.NoError(t, s.env.GetWorkflowError())
+	require.Empty(t, s.pub.types())
+}
+
+// An unknown user is a rejection: no retry, no event, the caller decodes a 404.
+func TestActivateUser_AnUnknownUserIsNotRetriedAndPublishesNothing(t *testing.T) {
 	s := newStubs(t)
 	calls := 0
-	s.activity(identityflow.ActivityRegisterUser, func(context.Context, identityflow.RegisterInput) (eventflow.Outcome, error) {
+	s.activity(identityflow.ActivityActivateUser, func(context.Context, identityflow.ActivateInput) (eventflow.Outcome, error) {
 		calls++
-		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "email_taken", "An account with this email already exists."))
+		return eventflow.Outcome{}, eventflow.Fail(apperrors.ErrNotFound)
 	})
-	s.env.ExecuteWorkflow(identityflow.RegisterUserWorkflow, registerIn())
+	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
 	err := s.env.GetWorkflowError()
 	require.Error(t, err)
 	require.Equal(t, 1, calls)
 	var ae *apperrors.AppError
 	require.ErrorAs(t, eventflow.Decode(err), &ae)
-	require.Equal(t, "email_taken", ae.Code)
-	require.Equal(t, http.StatusConflict, ae.HTTPStatus)
+	require.Equal(t, http.StatusNotFound, ae.HTTPStatus)
 	require.Empty(t, s.pub.types())
 }
 
 // A database error is retried until the activity succeeds; the change is safe to
 // repeat because the real activity returns its committed result on a retry.
-func TestRegisterUser_AnInfrastructureErrorIsRetried(t *testing.T) {
+func TestActivateUser_AnInfrastructureErrorIsRetried(t *testing.T) {
 	s := newStubs(t)
 	calls := 0
-	s.activity(identityflow.ActivityRegisterUser, func(_ context.Context, in identityflow.RegisterInput) (eventflow.Outcome, error) {
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, in identityflow.ActivateInput) (eventflow.Outcome, error) {
 		calls++
 		if calls < 3 {
 			return eventflow.Outcome{}, eventflow.Fail(apperrors.ErrInternal.Wrap(errors.New("connection reset")))
 		}
-		return eventflow.NewOutcome(map[string]any{"ID": in.UserID}, event("identity.user_registered", in.UserID))
+		return eventflow.NewOutcome(map[string]string{"user_id": in.UserID.String()}, event("identity.user_registered", in.UserID))
 	})
-	s.env.ExecuteWorkflow(identityflow.RegisterUserWorkflow, registerIn())
+	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, 3, calls)
 	require.Len(t, s.pub.types(), 1)
+}
+
+// Nothing personal travels through Temporal: the inputs of both registration
+// workflows serialise to the user id and nothing else (ADR-0038).
+func TestRegistrationInputs_CarryOnlyTheUserID(t *testing.T) {
+	id := uuid.New()
+	for name, in := range map[string]any{"activate": identityflow.ActivateInput{UserID: id}, "bootstrap": identityflow.BootstrapInput{UserID: id}} {
+		raw, err := json.Marshal(in)
+		require.NoError(t, err, name)
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal(raw, &fields))
+		require.Len(t, fields, 1, "%s input has fields besides the user id: %s", name, raw)
+		require.Contains(t, fields, "UserID")
+	}
 }
 
 // A role change commits, hands off its event, then writes the committed token
@@ -212,17 +230,16 @@ func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
 // registered, then promoted, then the token version is written.
 func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) {
 	s := newStubs(t)
-	in := identityflow.BootstrapInput{Register: registerIn()}
-	in.Register.EmailVerified = true
-	s.activity(identityflow.ActivityRegisterUser, func(_ context.Context, r identityflow.RegisterInput) (eventflow.Outcome, error) {
-		s.ran(identityflow.ActivityRegisterUser)
-		require.True(t, r.EmailVerified)
-		return eventflow.NewOutcome(map[string]any{"ID": r.UserID}, event("identity.user_registered", r.UserID))
+	in := identityflow.BootstrapInput{UserID: uuid.New()}
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
+		s.ran(identityflow.ActivityActivateUser)
+		require.Equal(t, in.UserID, a.UserID)
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_registered", a.UserID))
 	})
 	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, c identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 		s.ran(identityflow.ActivityChangeRole)
 		require.Equal(t, "admin", c.Role)
-		require.Equal(t, in.Register.UserID, c.TargetUserID)
+		require.Equal(t, in.UserID, c.TargetUserID)
 		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 2}, event("identity.user_role_changed", c.TargetUserID))
 	})
 	s.activity(identityflow.ActivitySetSessionVersion, func(_ context.Context, v identityflow.TokenVersionInput) error {
@@ -232,14 +249,14 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 	})
 	s.env.ExecuteWorkflow(identityflow.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{identityflow.ActivityRegisterUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
+	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
 	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
 }
 
-func TestWorkflowIDs_NameTheRequestNotTheUser(t *testing.T) {
+func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	u := uuid.New()
 	require.Equal(t, identityflow.RoleChangeWorkflowID(u, "a"), identityflow.RoleChangeWorkflowID(u, "a"))
 	require.NotEqual(t, identityflow.RoleChangeWorkflowID(u, "a"), identityflow.RoleChangeWorkflowID(u, "b"))
 	require.NotEqual(t, identityflow.ProfileWorkflowID(u, "a"), identityflow.ProfileWorkflowID(u, "b"))
-	require.Equal(t, "register-"+u.String(), identityflow.RegisterWorkflowID(u))
+	require.Equal(t, "activate-"+u.String(), identityflow.ActivateWorkflowID(u))
 }

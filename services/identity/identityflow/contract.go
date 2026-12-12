@@ -12,37 +12,28 @@
 package identityflow
 
 import (
-	"time"
-
 	"github.com/google/uuid"
 )
 
 // Workflow and activity names, registered explicitly rather than by Go name.
 const (
-	RegisterWorkflowName       = "RegisterUserWorkflow"
+	ActivateWorkflowName       = "ActivateUserWorkflow"
 	RoleChangeWorkflowName     = "ChangeRoleWorkflow"
 	ProfileWorkflowName        = "UpdateProfileWorkflow"
 	BootstrapAdminWorkflowName = "BootstrapAdminWorkflow"
 
-	ActivityRegisterUser      = "RegisterUser"
+	ActivityActivateUser      = "ActivateUser"
 	ActivityChangeRole        = "ChangeRole"
 	ActivityUpdateProfile     = "UpdateProfile"
 	ActivitySetSessionVersion = "SetTokenVersion"
 )
 
-// RegisterInput is everything RegisterUser needs. The handler has already hashed
-// the password (never the plaintext) and generated the email-verification token:
-// only that token's hash travels, so the raw token that goes into the email never
-// reaches Temporal. EmailVerified creates an already-verified account (the
-// first-admin bootstrap).
-type RegisterInput struct {
-	UserID          uuid.UUID
-	Email           string
-	PasswordHash    string
-	FullName        string
-	VerifyTokenHash []byte
-	VerifyExpiresAt time.Time
-	EmailVerified   bool
+// ActivateInput is the whole input of the registration workflow: the id of a user
+// the API has already saved as pending. Nothing personal travels through Temporal:
+// the email and the password hash stay in Postgres (ADR-0038). The activity reads
+// what it needs from the row.
+type ActivateInput struct {
+	UserID uuid.UUID
 }
 
 // RoleChangeInput is a role and status change by an admin.
@@ -69,15 +60,16 @@ type ProfileInput struct {
 	FullName string
 }
 
-// BootstrapInput is the first-admin bootstrap: register the account, then make it
-// an admin.
+// BootstrapInput is the first-admin bootstrap: the user is already saved (pending,
+// email verified); the workflow activates it, then makes it an admin.
 type BootstrapInput struct {
-	Register RegisterInput
+	UserID uuid.UUID
 }
 
-// RegisterWorkflowID names one registration request. The user id is generated per
-// request, so a retry of the same request attaches to the run in flight.
-func RegisterWorkflowID(userID uuid.UUID) string { return "register-" + userID.String() }
+// ActivateWorkflowID names the activation of one pending user. The API and the
+// sweeper both start it under this id, so starting it twice attaches to the run in
+// flight instead of running twice.
+func ActivateWorkflowID(userID uuid.UUID) string { return "activate-" + userID.String() }
 
 // RoleChangeWorkflowID names one role-change request; requestKey is a fresh uuid
 // per request (an admin may change the same user's role again and again).

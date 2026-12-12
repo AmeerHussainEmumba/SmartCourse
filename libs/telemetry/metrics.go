@@ -25,6 +25,7 @@ const (
 	MetricWorkflowCompletedTotal = "workflow_completed_total"
 	MetricWorkflowFailedTotal    = "workflow_failed_total"
 	MetricWorkflowRejectedTotal  = "workflow_rejected_total"
+	MetricPendingUsersStale      = "identity_pending_users_stale"
 	MetricDBConnectionsInUse     = "db_connections_in_use"
 	MetricDBConnectionsMax       = "db_connections_max"
 	MetricEventProcessedTotal    = "event_processed_total"
@@ -79,11 +80,16 @@ type Metrics struct {
 	// WorkflowRejectedTotal counts workflows that ended by rejecting the request
 	// (a 4xx the caller answered as such: "course full", "already enrolled"). The
 	// system worked; these are not failures.
-	WorkflowRejectedTotal  prometheus.Counter
-	EventProcessedTotal    *prometheus.CounterVec // consumer, outcome
-	DeadLetterHeld         *prometheus.GaugeVec   // consumer
-	EventPublishTotal      *prometheus.CounterVec // event_type, outcome
-	DeadLetterParkFailures *prometheus.CounterVec // consumer
+	WorkflowRejectedTotal prometheus.Counter
+	// IdentityPendingUsersStale is the number of users that have been pending
+	// longer than the sweeper's grace period (identity-worker sets it each tick).
+	// Non-zero for long means activation workflows are not starting or not
+	// finishing.
+	IdentityPendingUsersStale prometheus.Gauge
+	EventProcessedTotal       *prometheus.CounterVec // consumer, outcome
+	DeadLetterHeld            *prometheus.GaugeVec   // consumer
+	EventPublishTotal         *prometheus.CounterVec // event_type, outcome
+	DeadLetterParkFailures    *prometheus.CounterVec // consumer
 
 }
 
@@ -158,6 +164,11 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 	m.WorkflowRejectedTotal, err = registerOrGet(reg, prometheus.NewCounter(prometheus.CounterOpts{
 		Name: MetricWorkflowRejectedTotal,
 		Help: "Workflows that ended by rejecting the request (a 4xx such as course full or already enrolled).",
+	}))
+	add(err)
+	m.IdentityPendingUsersStale, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
+		Name: MetricPendingUsersStale,
+		Help: "Users still pending after the activation grace period (identity-worker's sweeper); non-zero for long means activation is stuck.",
 	}))
 	add(err)
 	m.EventProcessedTotal, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{

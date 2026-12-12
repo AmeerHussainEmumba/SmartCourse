@@ -56,7 +56,7 @@ tokens or request bodies.
    become ready.
 2. Logs in as the first admin. If that fails it says to run `identity-admin`.
 3. For each instructor and student: logs in; if the login is refused,
-   registers (`POST /auth/register`) and logs in; instructors are promoted
+   registers (`POST /auth/register`), waits for the account to become active (the API saves it as pending and a workflow activates it a moment later, ADR-0038) and logs in; instructors are promoted
    through `PATCH /admin/users/{id}/role` and log in again (a role change
    invalidates the old token, ADR-0015 addendum).
 4. For each course: creates it, its modules and lessons, publishes through

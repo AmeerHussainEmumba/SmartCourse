@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `identity_pending_users_stale` gauge (`Metrics.IdentityPendingUsersStale`): users still pending after the activation grace period (ADR-0038).
+
 - Added `workflow_rejected_total` (`Metrics.WorkflowRejectedTotal`): workflows that ended by rejecting the request. `workflow_failed_total` now means real failures only.
 
 - Breaking (ADR-0037): removed the outbox gauges (`outbox_backlog`, `outbox_oldest_unpublished_seconds`, `Metrics.OutboxBacklog`, `OutboxOldestUnpublish`, `OutboxGauges`, `OutboxStats`) and `StartRelay`. Added `event_publish_total{event_type,outcome}` with `Metrics.EventPublished` and the `PublishOutcome` values `sent`, `retry`, `parked`, `failed`, fed by the publish activity in `libs/eventflow`. README updated.

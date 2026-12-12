@@ -27,6 +27,9 @@ func TestLoad_AsynqAndJobs_Defaults(t *testing.T) {
 		j.RepairDerivedInterval != 15*time.Minute {
 		t.Errorf("interval defaults = %+v", j)
 	}
+	if j.PendingUsersInterval != time.Minute || j.PendingUserGrace != 2*time.Minute {
+		t.Errorf("pending-user sweeper defaults = %v / %v, want 1m / 2m", j.PendingUsersInterval, j.PendingUserGrace)
+	}
 }
 
 func TestLoad_AsynqAndJobs_Overrides(t *testing.T) {
@@ -69,6 +72,9 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"JOBS_PRUNE_INTERVAL", "48h"},
 		{"JOBS_REPAIR_DERIVED_INTERVAL", "45m"},
 		{"JOBS_REPAIR_DERIVED_INTERVAL", "30s"},
+		{"JOBS_PENDING_USERS_INTERVAL", "7m"},
+		{"PENDING_USER_GRACE", "5s"},
+		{"PENDING_USER_GRACE", "48h"},
 	}
 	for _, c := range cases {
 		t.Run(c.key+"="+c.val, func(t *testing.T) {

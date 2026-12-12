@@ -4,6 +4,7 @@ package activities_test
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -55,111 +56,154 @@ func (f *fixture) count(t *testing.T, q string, args ...any) int {
 	return n
 }
 
-func registerInput(email string) identityflow.RegisterInput {
-	return identityflow.RegisterInput{
-		UserID: uuid.Must(uuid.NewV7()), Email: email, PasswordHash: "$argon2id$v=19$stub", FullName: "Lost Ack",
-		VerifyTokenHash: []byte{9, 9, 9}, VerifyExpiresAt: time.Now().Add(time.Hour),
-	}
+// seeded is a user row the tests insert directly, in the state they need.
+type seeded struct {
+	UserID uuid.UUID
+	Email  string
 }
 
-// DoRegister run twice under one Flow, which is what Temporal's retry of the same
-// activity looks like to the service.
-func TestRegisterUser_RunTwiceCreatesOneUserOneTokenOneEvent(t *testing.T) {
+// seed inserts a user with the given status, the way the API's registration saves
+// a pending one (the hash is a stub: nothing here logs in).
+func (f *fixture) seed(t *testing.T, email, status string) seeded {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	require.NoError(t, f.env.DB.Exec(
+		`INSERT INTO users (id, email, password_hash, full_name, role, status, token_version) VALUES (?, ?, '$argon2id$v=19$stub', 'Lost Ack', 'student', ?, 1)`,
+		id, email, status).Error)
+	return seeded{UserID: id, Email: email}
+}
+
+func (f *fixture) status(t *testing.T, id uuid.UUID) string {
+	t.Helper()
+	var s string
+	require.NoError(t, f.env.DB.Raw(`SELECT status FROM users WHERE id = ?`, id).Row().Scan(&s))
+	return s
+}
+
+// DoActivateUser run twice under one Flow, which is what Temporal's retry of the
+// same activity looks like to the service: one activation, one event, and the
+// event is built from the row, so the email and name come from Postgres.
+func TestActivateUser_RunTwiceActivatesOnceAndKeepsOneEvent(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
+	u := f.seed(t, "lost@example.com", "pending")
 	flow := eventflow.NewFlow()
-	in := registerInput("lost@example.com")
 
-	u1, ev1, err := f.svc.DoRegister(ctx, flow, in)
+	ev1, err := f.svc.DoActivateUser(ctx, flow, u.UserID)
 	require.NoError(t, err)
-	u2, ev2, err := f.svc.DoRegister(ctx, flow, in)
+	ev2, err := f.svc.DoActivateUser(ctx, flow, u.UserID)
 	require.NoError(t, err)
 
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM users WHERE email = ?`, in.Email))
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM email_verification_tokens WHERE user_id = ?`, in.UserID))
+	require.Equal(t, "active", f.status(t, u.UserID))
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`))
 	require.NotNil(t, ev1)
 	require.Equal(t, ev1.EventID, ev2.EventID, "the same event is returned, not a new one")
 	require.Equal(t, ev1.Seq, ev2.Seq)
 	require.Equal(t, "identity.user_registered", ev1.EventType)
-	require.Equal(t, u1.ID, u2.ID)
-	require.Empty(t, u1.PasswordHash, "the password hash is kept out of the result and of flow_results")
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(ev1.Payload, &payload))
+	require.Equal(t, "lost@example.com", payload["email"])
+	require.Equal(t, "Lost Ack", payload["full_name"])
+	require.Equal(t, "student", payload["role"])
 	var stored string
 	require.NoError(t, f.env.DB.Raw(`SELECT result::text FROM flow_results`).Row().Scan(&stored))
-	require.NotContains(t, stored, "argon2")
+	require.NotContains(t, stored, "argon2", "the password hash is never part of a stored result")
 }
 
-// The activity wrapper turns the service's answer into an Outcome and a rejection
-// into a failure Temporal does not retry.
-func TestRegisterUser_ActivityReturnsAnOutcomeAndRejectionsAreNotRetryable(t *testing.T) {
+// The activity wrapper turns the service's answer into an Outcome and an unknown
+// user into a failure Temporal does not retry.
+func TestActivateUser_ActivityReturnsAnOutcomeAndAnUnknownUserIsNotRetryable(t *testing.T) {
 	f := newFixture(t)
 	var suite testsuite.WorkflowTestSuite
 	aenv := suite.NewTestActivityEnvironment()
-	aenv.RegisterActivity(f.a.RegisterUser)
-	in := registerInput("wrap@example.com")
+	aenv.RegisterActivity(f.a.ActivateUser)
+	u := f.seed(t, "wrap@example.com", "pending")
 
-	v, err := aenv.ExecuteActivity(f.a.RegisterUser, in)
+	v, err := aenv.ExecuteActivity(f.a.ActivateUser, identityflow.ActivateInput{UserID: u.UserID})
 	require.NoError(t, err)
 	var out eventflow.Outcome
 	require.NoError(t, v.Get(&out))
 	require.NotNil(t, out.Event)
-	require.Contains(t, string(out.Result), "wrap@example.com")
+	require.Contains(t, string(out.Result), u.UserID.String())
+	require.NotContains(t, string(out.Result), "wrap@example.com", "the result carries the id, not the email")
 
-	dup := registerInput("wrap@example.com")
-	_, err = aenv.ExecuteActivity(f.a.RegisterUser, dup)
+	_, err = aenv.ExecuteActivity(f.a.ActivateUser, identityflow.ActivateInput{UserID: uuid.New()})
 	require.Error(t, err)
 	var ae *apperrors.AppError
 	require.ErrorAs(t, eventflow.Decode(err), &ae)
-	require.Equal(t, "email_taken", ae.Code)
+	require.Equal(t, 404, ae.HTTPStatus)
 }
 
-// A different registration of the same email is a rejection, once, with nothing
-// written for it.
-func TestRegisterUser_ATakenEmailIsARejectionThatWritesNothing(t *testing.T) {
+// The change is guarded on the pending status: a user that is already active (the
+// sweeper starting a finished flow again) or suspended is left as it is and no
+// event is described, so nothing is published twice.
+func TestActivateUser_OnlyAPendingUserChangesAndOnlyOnceDescribesAnEvent(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	_, ev, err := f.svc.DoRegister(ctx, eventflow.NewFlow(), registerInput("taken@example.com"))
+	u := f.seed(t, "guard@example.com", "pending")
+	ev, err := f.svc.DoActivateUser(ctx, eventflow.NewFlow(), u.UserID)
 	require.NoError(t, err)
 	require.NotNil(t, ev)
 
-	_, ev2, err := f.svc.DoRegister(ctx, eventflow.NewFlow(), registerInput("TAKEN@example.com"))
+	again, err := f.svc.DoActivateUser(ctx, eventflow.NewFlow(), u.UserID) // a new flow, as the sweeper starts
+	require.NoError(t, err)
+	require.Nil(t, again, "an already active user describes no event")
+
+	suspended := f.seed(t, "suspended@example.com", "suspended")
+	none, err := f.svc.DoActivateUser(ctx, eventflow.NewFlow(), suspended.UserID)
+	require.NoError(t, err)
+	require.Nil(t, none)
+	require.Equal(t, "suspended", f.status(t, suspended.UserID), "activation never reinstates a suspended user")
+}
+
+// An unknown user is a rejection, once, with nothing stored for it.
+func TestActivateUser_AnUnknownUserIsARejectionThatWritesNothing(t *testing.T) {
+	f := newFixture(t)
+	ev, err := f.svc.DoActivateUser(context.Background(), eventflow.NewFlow(), uuid.New())
 	ae, ok := apperrors.As(err)
 	require.True(t, ok)
-	require.Equal(t, "email_taken", ae.Code)
-	require.Nil(t, ev2)
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM users`))
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`), "a rejected attempt stores no result")
+	require.Equal(t, 404, ae.HTTPStatus)
+	require.Nil(t, ev)
+	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM flow_results`), "a rejected attempt stores no result")
 }
 
 // Eight attempts of one activity at once (a timeout starts a retry while the first
-// still runs) create one user.
-func TestRegisterUser_RacingAttemptsCreateOneUser(t *testing.T) {
+// still runs) activate once and describe one event.
+func TestActivateUser_RacingAttemptsActivateOnce(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	in := registerInput("race@example.com")
+	u := f.seed(t, "race@example.com", "pending")
 	flow := eventflow.NewFlow()
 	var wg sync.WaitGroup
-	var rejected atomic.Int32
+	var failed atomic.Int32
+	seqs := make(chan int64, 8)
 	for range 8 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, _, err := f.svc.DoRegister(ctx, flow, in); err != nil {
-				rejected.Add(1)
+			ev, err := f.svc.DoActivateUser(ctx, flow, u.UserID)
+			if err != nil || ev == nil {
+				failed.Add(1)
+				return
 			}
+			seqs <- ev.Seq
 		}()
 	}
 	wg.Wait()
-	require.Zero(t, rejected.Load(), "a racing attempt waits for the first and returns its result")
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM users`))
+	close(seqs)
+	require.Zero(t, failed.Load(), "a racing attempt waits for the first and returns its result")
+	seen := map[int64]bool{}
+	for q := range seqs {
+		seen[q] = true
+	}
+	require.Len(t, seen, 1, "every attempt returned the one event")
+	require.Equal(t, "active", f.status(t, u.UserID))
 }
 
 func TestChangeRole_RunTwiceBumpsTheTokenVersionOnce(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	in := registerInput("role@example.com")
-	_, _, err := f.svc.DoRegister(ctx, eventflow.NewFlow(), in)
-	require.NoError(t, err)
+	in := f.seed(t, "role@example.com", "active")
 
 	flow := eventflow.NewFlow()
 	change := identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "instructor", Status: "active"}
@@ -208,9 +252,7 @@ func TestSeedTokenVersion_OnlyEverRaisesTheVersion(t *testing.T) {
 func TestUpdateProfile_RunTwiceRenamesOnceAndKeepsOneEvent(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	in := registerInput("rename@example.com")
-	_, _, err := f.svc.DoRegister(ctx, eventflow.NewFlow(), in)
-	require.NoError(t, err)
+	in := f.seed(t, "rename@example.com", "active")
 
 	flow := eventflow.NewFlow()
 	p := identityflow.ProfileInput{UserID: in.UserID, FullName: "Renamed"}
@@ -219,5 +261,5 @@ func TestUpdateProfile_RunTwiceRenamesOnceAndKeepsOneEvent(t *testing.T) {
 	ev2, err := f.svc.DoUpdateProfile(ctx, flow, p)
 	require.NoError(t, err)
 	require.Equal(t, ev1.Seq, ev2.Seq)
-	require.Equal(t, 2, f.count(t, `SELECT count(*) FROM flow_results`)) // the registration and the rename
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`)) // the rename only: the user was seeded
 }

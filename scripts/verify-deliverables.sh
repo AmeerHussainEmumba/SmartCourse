@@ -95,6 +95,25 @@ register_user() { # email -> 0 ok; sets FIX_ERR on failure
     req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"
   fi
   [ "$HTTP_CODE" = 202 ] || { FIX_ERR="register $email: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  wait_active "$email" "$USER_PASSWORD" || { FIX_ERR="register $email: account not active: $FIX_ERR"; return 1; }
+}
+
+# wait_active email password: the API answers 202 when the user is saved as pending
+# and a workflow activates it a moment later (ADR-0038); a pending account cannot log
+# in. Polls the login with a backoff (each refusal counts against the login budget,
+# so a 429 waits it out) until it answers 200, for up to 60 s.
+wait_active() {
+  local body pause=1 waited=0
+  body=$(jq -nc --arg e "$1" --arg p "$2" '{email:$e,password:$p}')
+  while [ "$waited" -lt 60 ]; do
+    req POST "$IDENTITY_URL/api/v1/auth/login" "" "$body"
+    [ "$HTTP_CODE" = 200 ] && return 0
+    case "$HTTP_CODE" in 401) ;; 429) pause=5 ;; *) FIX_ERR="login $1: HTTP $HTTP_CODE $HTTP_BODY"; return 1 ;; esac
+    sleep "$pause"; waited=$((waited + pause))
+    [ "$pause" -lt 4 ] && pause=$((pause * 2))
+  done
+  FIX_ERR="login $1: still refused after ${waited}s (HTTP $HTTP_CODE)"
+  return 1
 }
 
 login_user() { # email password -> sets LOGIN_TOKEN, LOGIN_ID
@@ -208,6 +227,7 @@ check_B_1_3() {
   if [ "$HTTP_CODE" = 429 ]; then sleep 62; req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"; fi
   [ "$HTTP_CODE" = 202 ] || { fail "register same email again: want 202 (no account enumeration), got $HTTP_CODE"; return; }
   [ "$HTTP_BODY" = "$first" ] || { fail "register response differs between a new and a used email (enumeration): '$first' vs '$HTTP_BODY'"; return; }
+  wait_active "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   login_user "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   req GET "$IDENTITY_URL/api/v1/me" "$LOGIN_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] && [ "$(jqr .role)" = student ] || { fail "GET /me: want 200 role student, got $HTTP_CODE $HTTP_BODY"; return; }

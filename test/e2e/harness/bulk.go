@@ -49,7 +49,7 @@ func (s *Stack) newStudent(name string) (*User, error) {
 	if err != nil || code != http.StatusAccepted {
 		return nil, fmt.Errorf("register %s: HTTP %d %s (err %v)", email, code, raw, err)
 	}
-	code, raw, err = Do("POST", s.IdentityURL+"/api/v1/auth/login", "", map[string]string{"email": email, "password": Password})
+	code, raw, err = s.waitActive(email) // the account is pending until its workflow ran
 	if err != nil || code != http.StatusOK {
 		return nil, fmt.Errorf("login %s: HTTP %d %s (err %v)", email, code, raw, err)
 	}
