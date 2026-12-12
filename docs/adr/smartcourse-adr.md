@@ -83,6 +83,8 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted | §7.4, §7.6 |
 | [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted | §6, §7 |
+| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted (not yet implemented) (2026-12-11) | §7, §8, §11 |
+| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted (not yet implemented) (2026-12-11) | §4, §7 |
 
 ### Index: LEGACY OR NOT ACCEPTED
 
@@ -1551,7 +1553,7 @@ If the publish workflow needs to scale or deploy separately from the consumers a
 
 ## ADR-0037 — Events are published by Temporal workflows; the outbox and relay are removed
 
-**Status:** Accepted (implemented 2026-12-10) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036
+**Status:** Accepted (implemented 2026-12-10) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
 
 ### Context
 
@@ -1563,7 +1565,7 @@ The catch is the step before the workflow. A handler that commits to Postgres an
 
 - **A. Keep the outbox and relay (the state before this record).** One transaction covers change and event; no Temporal in the write path. Costs a table, a polling relay, claim semantics and pruning per service.
 - **B. Database first, then start a workflow, with a `pending` row and a reconcile job.** The sketch in the review. Still two systems; every flow needs its own reconcile job. An outbox in other clothes.
-- **C. Workflow first (chosen).** The handler starts the workflow by a deterministic id and nothing is committed before that; the database change is the workflow's first activity and the event is published by its last. If the start fails, the request fails and nothing happened; if it succeeds, Temporal owns the rest.
+- **C. Workflow first (chosen).** The handler starts the workflow by a deterministic id and nothing is committed before that; the database change is the workflow's first activity and its last step hands the event off to a detached publish workflow. If the start fails, the request fails and nothing happened; if it succeeds, Temporal owns the rest.
 - **D. Hybrid: workflows for flows that already are workflows, the outbox for the rest.** Smallest change, but two ways to publish an event for ever, and the outbox stays.
 
 ### Decision
@@ -1581,6 +1583,27 @@ Option C for every event the services produce (`identity.user_registered`, `user
 - **One queue per service.** `TEMPORAL_COURSE_TASK_QUEUE` (`course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`). `identity-api` and `identity-worker` now use Temporal, so Temporal moves into the `core` compose profile.
 - **Removed.** The `outbox` tables (migrations `course/000011` and `identity/000004` refuse to run while an unpublished row remains, so the previous version must drain first), the relay component and outbox pruning in both workers, `libs/outbox`, the relay engine (`libs/relay` is renamed `libs/eventing` and keeps only the event, handler, dead-letter and publisher types and `Deliver`), `RELAY_WORKERS`, `OUTBOX_RETENTION` (now `FLOW_RESULTS_RETENTION`), `JOBS_OUTBOX_PRUNE_INTERVAL` (now `JOBS_PRUNE_INTERVAL`), `runtime.WithOutbox`, the outbox gauges and alerts, and the single `TEMPORAL_TASK_QUEUE` of ADR-0036.
 - **Kept.** Kafka as the only integration between services, Protobuf and the Schema Registry (ADR-0008, ADR-0030), partition by aggregate id (ADR-0007), consumers with `processed_events` in one transaction and offset after commit, in-process consumer retry and MongoDB parking, Asynq for scheduled jobs.
+
+### Why the event is handed to a detached child workflow, not published by a final activity of the same workflow
+
+The supervisor's review asked why a flow ends by starting a separate `PublishEventWorkflow` when a final `PublishEvent` activity of the same workflow would do. Owner decision (2026-12-11): keep the child workflow and defend it as a design choice. The reasons:
+
+- **The request never waits for Kafka.** The caller's wait ends when the database step ends, and the parent workflow closes. A Kafka outage cannot hang or fail a request whose change has committed; it only delays the event.
+- **One workflow per event.** Its id is `event-<eventID>` (the UUIDv5 above), so starting it twice attaches to the same run: duplicates are absorbed without a table. Every pending event is one running workflow, visible in the Temporal UI and countable by a visibility query; the E2E harness's "publishes pending" count (F2, F3, F6) relies on it.
+- **Its own retry and its own failure handling.** The child retries without an attempt limit and, for an event that can never be published, parks it in MongoDB `failed_events` and ends as failed. That failure belongs to the event. It never turns a change that committed into a failed request or a failed enroll in `workflow_failed_total`.
+- **Small parent histories.** The parent closes right after the hand-off (parent close policy abandon). A publish that retries for hours leaves the parent's history untouched.
+
+**The alternative and what it would cost.** The parent would run `PublishEvent` as its last activity. It would be a smaller graph (no child type, no hand-off), and the events of one flow could be published in order, which separate children cannot promise (complete lesson emits two). But:
+- The parent stays open until Kafka accepts the event. Any flow whose caller waits for the result would then wait on Kafka, unless the caller gets an early answer from a Temporal Update (supported by SDK 1.50 and server 1.29.3, but one more mechanism) or the flow answers 202 and nobody waits.
+- A publish that can never succeed would fail the parent after the change committed, so it would have to be caught and parked inside the parent, and the workflow result would no longer say whether the change happened.
+- The E2E harness's pending-publish count (running `PublishEventWorkflow` runs) and the runbook's Temporal UI query would have to count parents that are in their publish step instead. The alerts do not change: they read `event_publish_total`, not workflow counts.
+- Moving flows already running to the new shape needs `workflow.GetVersion` guards and replay tests for every flow package.
+
+Rejected for now because it solves no problem we have: the flows that wait are exactly the ones that need the answer before Kafka. If every flow answered 202, the child's main job would be gone and this choice should be revisited.
+
+### Role change stays a workflow
+
+The supervisor's review said a role change could be a plain API call. It stays `ChangeRoleWorkflow` (owner decision 2026-12-11, to be discussed with the supervisor): the workflow is what guarantees that `identity.user_role_changed`, the audit event the requirements ask for (A10), is published after the commit, and that `SetTokenVersion` (the revocation the other APIs read from Redis) is retried until it succeeds. A plain API call would commit and then publish and write Redis as two unguarded steps; a crash between them loses the audit event or leaves the old tokens valid. The cost is that the admin's request waits for the workflow (a 503 if Temporal is down).
 
 ### Consequences
 
@@ -1601,6 +1624,124 @@ Option C for every event the services produce (`identity.user_registered`, `user
 ### Reversal trigger
 
 If Temporal capacity or availability becomes the limiting factor for the write path (the load test, or an incident where a Temporal outage costs more than a Kafka outage did), return the hottest flows to the outbox pattern (option D): the event types and the consumer side are unchanged.
+
+---
+
+## ADR-0038 — API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec
+
+**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
+
+### Context
+
+The supervisor's review of the Temporal move raised three points that need no new service and can be built on today's structure:
+- **Latency.** The API waits for each workflow's result, so the API call carries the whole queue. In E09 (150 concurrent enrolls against 25 seats) the p95 was 8.3 s, mostly steps waiting behind the course row lock and the activity cap.
+- **Signup.** `RegisterInput` carries the email and the argon2id hash into the workflow, so Temporal stores them in its history, readable by anyone with Temporal UI access (ADR-0037 listed this as a known gap).
+- **Sensitive data in history, generally.** Even without the hash, `identity.user_registered` carries an email and a full name through the workflow result.
+
+The owner decided the first two on 2026-12-11 and asked for the codec as the answer to the third. Role change is unchanged: it stays a workflow (ADR-0037).
+
+### Decision
+
+**(a) Enroll, withdraw and complete lesson answer 202 Accepted.**
+- The API does the cheap checks from its own schema (the caller's role, that the course, enrollment or lesson exists, ownership, published and not archived, already enrolled, the state the action needs) and rejects with the usual 4xx right away. Then it starts the workflow without waiting and answers 202 with the id of what it started.
+- Seat taking, the enrollment limit and prerequisites stay authoritative in the workflow's database step under the course row lock (ADR-0012). They are no longer synchronous answers: a course that fills up between the API's check and the step ends as a rejection the client reads from the status resource.
+- **Status mechanism (proposed).** The API generates the enrollment id per request and starts the workflow as `enroll-<enrollmentID>`; the database step inserts the enrollment with that id. `GET /enrollments/{id}` answers 200 from the row once it exists; otherwise it asks Temporal for that workflow: running means `pending`, finished with a rejection means `rejected` with the stable error code (`course_full`, `prerequisite_not_met`, ...), not found means 404. The workflow carries the student's id as a memo so the lookup can refuse another student's id. For withdraw and complete lesson the existing reads are the status: `GET /enrollments/{id}` (active, then withdrawn) and the progress resource.
+- The `Idempotency-Key` middleware stores the 202 like any 2xx, so a retried key returns the same id. This moves the dedupe of a retried enroll from the workflow id (today derived from the key) to the HTTP idempotency table. Two concurrent requests with no key start two workflows; the unique index on an active enrollment rejects the second.
+- **Rejected: the API inserts a `pending` enrollment row, then starts the workflow.** It is a dual write (the row commits, the start can fail) that needs a sweeper per flow: option B of ADR-0037, rejected there for the same reason. A status read through Temporal costs a lookup but adds no second system of record.
+
+**(b) Signup saves a pending user first.**
+- In one transaction the API inserts the user with status `pending` (the hash and email stay in Postgres only) and the email-verification token. It then starts the registration workflow with only the user id. The workflow's database step moves the user to `active` and describes `identity.user_registered`, which is published as today.
+- A pending user cannot log in: login refuses it like any user that is not active.
+- **The gap, stated honestly.** A crash between the save and the workflow start leaves a pending user that nothing will activate. A small job in `identity-worker` (the existing Asynq scheduler) starts the workflow, under the deterministic id `activate-<userID>` so starting twice attaches, for every pending user older than a grace period (proposed: 2 minutes). Until it runs, the account exists but cannot log in.
+- A registration for an email that already has a pending row behaves like a registration for an existing address: the same uniform 202, no new row (the unique index on the email stays), no reset email (the account has no verified owner yet), and the activation workflow is started again, which attaches if it is already running.
+- Bootstrap admin gets the same shape: `identity-admin` saves a pending user and starts `BootstrapAdminWorkflow` with only the user id.
+- The migration adds `pending` to the allowed values of `identity.users.status`.
+
+**(c) An AES-256-GCM payload codec on every Temporal client and worker** (`libs/temporal`). The event payload (email, full name) still passes through history after (b), and the other flows carry names and ids, so the codec covers what the input change cannot.
+- The key comes from an environment variable with a key id; the id is written into each payload's metadata so keys can rotate (the current key encrypts, previous keys stay configured for decoding). A payload without the codec's metadata still decodes, so histories written before the change stay readable.
+- A dev placeholder key lives in `env.example`; `libs/config` rejects it outside development, like the JWT signing key, and the dev-defaults guard checks that.
+- There is no codec server. The Temporal UI shows ciphertext for payloads. That is the intent: reading history needs the key, so UI access alone no longer exposes personal data. It also makes debugging from the UI harder; an operator who needs a payload decodes it with the key.
+- **What it does not protect:** workflow ids (they contain user, course and enrollment ids), search attributes, memos, and workflow and activity type names. Ids are not personal data on their own; nothing secret may be put in them.
+
+### Options not taken
+
+- **Keep waiting for every flow and tune throughput instead.** No contract change, but it only shrinks the wait and the p95 stays tied to the lock queue.
+- **Pending enrollment row written by the API.** Rejected above.
+- **Remove only the hash from the input (pending user without a codec).** Leaves the email and name readable in history.
+- **A codec only (signup unchanged).** Encrypts the hash but still ships a secret through Temporal when the API can keep it in Postgres.
+
+### Consequences
+
+- Users see their own enroll, withdraw and lesson completion only after a poll. Course-full and prerequisite refusals become asynchronous. The API call's p95 drops because the wait ends; the burst still queues on the course row lock inside the workflow, so time to finish does not improve.
+- `api/openapi.yaml`, the seed tool, the E2E helpers, `verify-deliverables`, the demos and the client-facing docs change from 201 and 204 to 202 and a poll.
+- The enrollment status read depends on Temporal; with Temporal down, a status for an enrollment that has no row yet answers 503.
+- A pending-user sweeper and its alert (pending users older than the grace period) are new things to run.
+- Encrypted payloads cannot be read in the Temporal UI; a lost key makes the history of running workflows unreadable. Key storage and rotation are an operational duty (a secrets manager before production).
+- **Open:** the exact error codes of the rejected status, the memo name, the grace period, and whether complete lesson needs its own status resource beyond the progress read.
+
+### Implementation order
+
+1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change. *PR 1 done: enroll (`POST /enrollments` answers 202, `GET /enrollments/{id}` reads the row or Temporal, OpenAPI, seed, E2E). Withdraw and complete lesson follow in PR 2.*
+2. Pending-user signup, the sweeper, bootstrap admin, and the migration.
+3. The codec, enabled everywhere in one change with the key configured in compose and CI.
+
+### Reversal trigger
+
+If clients cannot live with polling, or the status lookup through Temporal proves a bottleneck, move the status into a table written by the workflow's first step. If the sweeper keeps finding pending users in normal operation, revisit workflow-first signup (ADR-0037).
+
+---
+
+## ADR-0039 — Workflow activities call each service's internal API; one thin orchestrator worker
+
+**Status:** Accepted (project owner, 2026-12-11); not yet implemented · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (once implemented):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+
+### Context
+
+The supervisor's review flagged as a defect that the workflow activities write directly to the database from inside `course-worker` and `identity-worker`: a worker that runs a workflow also holds the database role of the service. The owner accepted the point on 2026-12-11. The review's wording: keep all workflows and activities in one orchestrator worker that calls each service's internal APIs, so each service stays the only owner of its data.
+
+One more fact from the code: publish attempts and database steps share the worker's 16 activity slots today (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`). A long Kafka outage can fill the slots with publish attempts (each up to the 30 s activity limit) and starve new database steps.
+
+### Decision
+
+A new `orchestrator-worker` binary, in one module, hosts every workflow and every activity. Its activities are HTTP clients. Each service exposes the steps it owns on an internal listener, from one file per service.
+
+- **One file per service.** `internal_api.go` in each service holds only the internal routes and handlers; the request and response types live in a shared contract package under `libs/contracts`, so the orchestrator never imports a service. The workflow and contract packages now inside the services (`courseflow`, `publishflow`, `identityflow`) move to `libs/contracts`.
+- **The internal listener** is a separate port, never published to the host in compose, reachable only on the compose network. Every call carries a service token signed with a shared key (HTTP/JSON; no mesh, no gRPC, no gateway).
+- **Guardrails** (owner-approved 2026-12-11), each with how it is enforced:
+  1. *The orchestrator has no database access at all.* No Postgres credentials and no database library in its module graph. Enforced by `check-module-graph` and `check-link-graph` (rules for the orchestrator binary), and by compose giving it no DSN.
+  2. *Each service keeps its own schema and role* and is the only writer of its data (ADR-0033, per-service roles unchanged). Enforced by the grants that exist today.
+  3. *Internal endpoints are business steps* (take the seat, activate the user, promote the version), never table access or generic CRUD. Enforced in review and by the contract package having one typed request per step.
+  4. *One call is one transaction in one service.* A step that needs two services is two steps of the workflow.
+  5. *No service calls another service.* Only the orchestrator calls, and only the service that owns the step. Cross-service effects keep travelling as Kafka events (ADR-0033 stands), so this does not become a distributed monolith. Enforced by the module graph: a service module requires no other service's client.
+  6. *The transaction, `flow_results` and the lock stay inside the endpoint.* The handler runs the existing `eventflow.Run`; the orchestrator sends the workflow identity (workflow id, run id, activity id) in headers and simply retries. A repeated call gets the stored result, so an at-least-once activity is safe.
+  7. *Errors map by status.* A 4xx answer from a step becomes the non-retryable rejection the flows use today (`eventflow.Fail`); a 5xx, a timeout or a network error is retried with the retry policies in place.
+  8. *Context travels as headers:* the authenticated actor (so the service stamps it on the event it describes, as `eventflow.Flow.Event` does today) and the trace context.
+- **Events.** The step returns the event it described (as the database activities do today). The orchestrator owns the Kafka producer and keeps the detached `PublishEventWorkflow` (ADR-0037). Publish activities run on their own task queue and worker pool, so a Kafka outage cannot take the slots the steps need.
+- **Kept simple.** HTTP/JSON, one shared signing key, a stateless orchestrator, no new datastore.
+- **No leaks.** The internal listener is never published to the host; every call has a timeout and a body limit; the HTTP client reuses connections; and the old direct-database activities, their registration, config, compose variables and docs are deleted in the same change that switches a flow, so no flow is half migrated.
+
+### Options
+
+- **A. Keep activities in the service workers (the state today, ADR-0036).** No new hop or binary. A worker that runs a workflow also writes the database, which is what the review calls out.
+- **B. One orchestrator calling internal APIs (chosen).** Services own their data in the strict sense; costs below.
+- **C. Orchestrator calls the services' public APIs.** Rejected: public routes carry user authentication and shapes meant for clients, not for steps.
+- **D. Services call each other synchronously.** Rejected: chains of synchronous calls between services make a distributed monolith and break the Kafka-only integration of ADR-0033.
+
+### Consequences
+
+- One more hop per step (latency on top of the burst figures in ADR-0037), one more binary (the tenth long-running one), a new authenticated surface to secure and operate.
+- The orchestrator is one more thing whose outage stops writes (Temporal already is); `course-worker` and `identity-worker` shrink to consumers and jobs.
+- The activity integration tests (about 700 course and 220 identity lines) become tests of the internal endpoints, the E2E harness starts one more binary, and the worker-kill scenarios (F3, F6, F7) kill the orchestrator instead.
+- **Migration order:** (1) move the contracts to `libs/contracts` and add the orchestrator skeleton with the module and link-graph rules; (2) the publish flow; (3) the course flows; (4) the identity flows; (5) delete the old activities and their wiring. Estimate: about 60% of the Temporal move of ADR-0037.
+- **What becomes legacy when this is accepted:**
+  - ADR-0036: Decision bullets 1 to 4 (workflow, registration and contract in `services/course/publishflow`; `course-worker` runs one Temporal worker for the workflow and every activity; the `temporal` readiness check and `workflow_*` counters on `course-worker`; "the activities still call the course service layer in process; no internal HTTP layer is introduced"), the first Negative consequence (the worker that runs the workflow also holds the database), and the queue amendment's statement that `course-worker` serves the queues.
+  - ADR-0037: the "One queue per service" decision bullet (queues belong to the orchestrator), the "Capacity and visibility" sentence about each worker's activity cap (it becomes the orchestrator's pools), the consequence "A worker starts while Kafka is down" as written for `course-worker` and `identity-worker` (the orchestrator builds its producer lazily instead), and the sentences that place the database steps in those workers. The detached publish workflow, the idempotent step, event ids and ordering, and the alerts stay.
+  - This list is from reading the records today and is to be re-checked against the text when the record is accepted.
+- **Open:** the exact token claims and key rotation for the service token; whether the orchestrator scales per service queue; where the 202 status read of ADR-0038 (a Temporal lookup) is served.
+
+### Reversal trigger
+
+If the extra hop or the extra binary becomes the limiting factor, the steps can be called in process again behind the same contract types, because the endpoints are thin wrappers over `eventflow.Run`. No numeric trigger has been recorded.
 
 ---
 
