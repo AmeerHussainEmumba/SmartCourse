@@ -487,7 +487,7 @@ paths:
     post:
       summary: >
         Start publishing the draft (instructor, owner only). Async as of M2
-        (ADR-0025): starts PublishCourseWorkflow (services/course/publishflow; the
+        (ADR-0025): starts PublishCourseWorkflow (libs/contracts/publishflow; the
         workflow and its activities run in course-worker) and
         returns immediately. The draft is claimed (state publishing) before
         the workflow starts, so a duplicate call while a publish is running

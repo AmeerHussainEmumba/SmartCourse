@@ -128,7 +128,7 @@ An `-api` program answers HTTP requests. A `-worker` program does the background
 
 **The database.** There is one Postgres database with one schema per service (`identity`, `course`, `analytics`, `notification`), and each schema has its own login role. A service can read and write only its own schema; a query across schemas fails with `permission denied`. When a service needs another service's data, it keeps a small copy fed by events.
 
-**How a change travels.** When a request changes something that other services care about, the API starts a Temporal workflow and waits only for its first step: the service's own database transaction, which makes the change and describes the event. It answers as soon as that step has committed. The workflow then hands the event to a separate publish step that sends it to Kafka and retries, without a limit, until Kafka accepts it, so a Kafka outage delays events and loses none. The service's worker runs the workflows (`libs/eventflow`, `services/course/courseflow`, `services/identity/identityflow`). Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
+**How a change travels.** When a request changes something that other services care about, the API starts a Temporal workflow and waits only for its first step: the service's own database transaction, which makes the change and describes the event. It answers as soon as that step has committed. The workflow then hands the event to a separate publish step that sends it to Kafka and retries, without a limit, until Kafka accepts it, so a Kafka outage delays events and loses none. The service's worker runs the workflows (`libs/eventflow`, `libs/contracts/courseflow`, `libs/contracts/identityflow`). Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
 
 ## 5. Four ideas that explain the code
 
@@ -176,7 +176,7 @@ make run-course-api
 ## 8. What to read next
 
 1. `docs/rfc/smartcourse-rfc.md`, sections 3 and 4: the consistency model and the architecture overview that the rest derives from.
-2. `services/course/enrollment/`: one small package that shows a transaction (`DoEnroll`) and, with `services/course/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
+2. `services/course/enrollment/`: one small package that shows a transaction (`DoEnroll`) and, with `libs/contracts/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
 3. `migrations/`: the schema is the domain model.
 4. `libs/README.md`: the conventions every module builds on.
 5. `docs/guides/testing.md`: before your first test.

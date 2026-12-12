@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `INTERNAL_API_*` settings (`InternalAPIServer` and `InternalAPIClient` requirement groups; one shared key-ring loader with the payload key); `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, `TEMPORAL_PUBLISH_TASK_QUEUE`, `TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES` (ADR-0039).
+
 - `Requirements.TemporalCodec` and `TemporalConfig.PayloadKey`, `PayloadKeyID`, `PreviousPayloadKeys` (ADR-0038 (c)): `TEMPORAL_PAYLOAD_KEY` (base64, 32 bytes, required when the group is requested), `TEMPORAL_PAYLOAD_KEY_ID` (default `k1`), `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` (`id=base64,...`). The published placeholder and low-entropy keys are refused outside `APP_ENV=development`; no message echoes a key. Course and identity binaries (course-api, course-worker, identity-api, identity-worker, identity-admin) ask for it.
 - `JobsConfig.PendingUsersInterval` (`JOBS_PENDING_USERS_INTERVAL`, default 1m) and `PendingUserGrace` (`PENDING_USER_GRACE`, default 2m, 30s to 24h): identity-worker's pending-user sweeper (ADR-0038).
 

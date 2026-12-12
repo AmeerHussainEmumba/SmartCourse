@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- The publish flow's steps are served on `course-api`'s internal listener (`internalapi/internal_api.go`, ADR-0039); the publish activities, their tests (moved to the internal API) and the MinIO settings leave `course-worker`; the workflow packages moved to `libs/contracts`.
+
 - Every binary that connects to Temporal (`course-api`, `course-worker`) now requires `TEMPORAL_PAYLOAD_KEY` (the payload codec, ADR-0038): what Temporal stores about a flow is encrypted. See `libs/temporal` and `env.example`.
 - **Breaking, ADR-0038 (PR 2 of part (a)):** `DELETE /enrollments/{id}` and `PUT /enrollments/{id}/lessons/{lessonKey}/complete` answer `202 Accepted`, not `204`. The API checks from its own schema that the enrollment exists and is the caller's (and, for a lesson, that the enrollment can progress and the lesson is in the published version) and starts the workflow without waiting; withdraw has `Location` of the enrollment (poll until `withdrawn`), complete lesson has `Location` of the progress resource. Already withdrawn/completed enrollments, and a completed enrollment re-confirming a lesson, are accepted and start nothing. `Service.Withdraw` and `Service.MarkComplete` keep their names and now accept; `progress.Service.WithRunner` takes an `eventflow.Dispatcher`.
 

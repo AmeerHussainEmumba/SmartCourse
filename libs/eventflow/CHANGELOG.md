@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `SetPublishActivityQueue`: the publish activity can run on a queue of its own (ADR-0039). One start-without-waiting API: `Starter.Start(..., opts...)` with `WithMemo` and `RetryFailedRuns`, `Flows` (Runner + Starter) and `ResolveStartOptions`; `Dispatcher`, `RetryStarter` and `StartRetrying` are gone.
+
 - `Dispatcher` (a `Runner` with `Accept`) and `TemporalRunner.Accept`: start a flow without waiting for it (bounded by `StartTimeout`, 503 when Temporal is unreachable, memo stored with the run, an id that already ran is not an error). `TemporalRunner.Lookup` and `FlowStatus` (`FlowNotFound`, `FlowRunning`, `FlowCompleted`, `FlowRejected` with the refusal, `FlowFailed`) report how a started flow stands, for the status read of ADR-0038; `TemporalRunner.Converter` decodes the memo when the client has a payload codec. `IsRejection`. `eventflowtest.Inline` implements `Accept` by running the flow to completion in process.
 - `RetryStarter` and `TemporalRunner.StartRetrying` (and `eventflowtest.Inline.StartRetrying`): start a flow without waiting, bounded by `StartTimeout`, restarting an id whose earlier run closed without completing (`ALLOW_DUPLICATE_FAILED_ONLY`) and attaching to one still running (ADR-0038).
 

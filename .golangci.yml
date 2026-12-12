@@ -13,7 +13,7 @@
 # a consumer-declared interface; cross-package writes go through events. A
 # violation here fails the build, not review vigilance. depguard matches a
 # package by prefix, so ".../services/course/course" would also match
-# ".../services/course/courseflow" (the workflow contract the request-driven
+# ".../libs/contracts/courseflow" (the workflow contract the request-driven
 # services start flows by, imported by enrollment and progress): the trailing $
 # on those entries makes the match exact.
 #
