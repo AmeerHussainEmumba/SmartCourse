@@ -1,7 +1,8 @@
 // What this checks: identity-worker loads its configuration with only the variables of
 // the groups it needs (requirements), and names the missing variable of each of
 // them at startup; the variables of the groups it does not need are never
-// required.
+// required. It hosts no Temporal worker and publishes no event (ADR-0039), so it
+// needs neither Kafka nor the Schema Registry.
 package main
 
 import (
@@ -15,8 +16,6 @@ var ownEnv = map[string]string{
 	"POSTGRES_DSN":         "postgres://u:p@127.0.0.1:1/db",
 	"POSTGRES_SEARCH_PATH": "x,public",
 	"REDIS_ADDR":           "127.0.0.1:1",
-	"KAFKA_BROKERS":        "127.0.0.1:1",
-	"SCHEMA_REGISTRY_URL":  "http://127.0.0.1:2",
 }
 
 // allGroupVars are the variables of every group some binary requires.
@@ -38,6 +37,16 @@ func TestLoadConfig_OnlyOwnVariables(t *testing.T) {
 	setOnly(t, ownEnv, "")
 	if _, err := loadConfig(); err != nil {
 		t.Fatalf("identity-worker must start with only its own variables set: %v", err)
+	}
+}
+
+// The worker needs no Kafka: dropping its variables must not stop it.
+func TestLoadConfig_NeedsNoKafka(t *testing.T) {
+	setOnly(t, ownEnv, "")
+	t.Setenv("KAFKA_BROKERS", "")
+	t.Setenv("SCHEMA_REGISTRY_URL", "")
+	if _, err := loadConfig(); err != nil {
+		t.Fatalf("identity-worker must start without Kafka settings: %v", err)
 	}
 }
 
