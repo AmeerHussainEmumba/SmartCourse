@@ -296,7 +296,7 @@ func TestEnroll_OverHTTP_ConcurrentSeats_NeverOversold(t *testing.T) {
 	var created, full, other int
 	for range tokens {
 		switch c := <-done; c {
-		case 201:
+		case 202: // accepted: with the in-process runner the seat is taken before the answer
 			created++
 		case 409:
 			full++

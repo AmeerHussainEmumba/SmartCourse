@@ -221,7 +221,7 @@ func (w *world) publish(courseID uuid.UUID, owner int) {
 
 func (w *world) enroll(student int, courseID uuid.UUID) uuid.UUID {
 	w.t.Helper()
-	e, err := w.esvc.Enroll(context.Background(), uuid.NewString(), w.actors[student].id, courseID)
+	e, err := flowtest.Enroll(context.Background(), w.esvc, w.actors[student].id, courseID)
 	if err != nil {
 		w.t.Fatalf("Enroll: %v", err)
 	}

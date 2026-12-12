@@ -23,7 +23,7 @@ A role change must make the revocation visible right away. `SetTokenVersion` run
 
 ## Sensitive data in workflow history
 
-Temporal stores every workflow input, activity argument and result in its database (the event history) for the namespace's retention period, readable in the Temporal UI. These identity fields are stored there:
+Temporal stores every workflow input, activity argument and result in its database (the event history) for the namespace's retention period, These identity fields are stored there (encrypted, see below):
 
 | Field | Where | Note |
 |---|---|---|
@@ -31,6 +31,8 @@ Temporal stores every workflow input, activity argument and result in its databa
 | `UserID`, `Role`, `Status`, token version | every input and result | ids, not personal data on their own |
 
 Not stored: the plaintext password, the password hash, the raw verification token, its hash, refresh tokens, JWTs. Since ADR-0038 the API saves the user (hash, email, verification token) in Postgres as `pending` and starts the registration workflow with the user id alone, so `ActivateInput` and `BootstrapInput` carry nothing personal (`TestRegistrationInputs_CarryOnlyTheUserID`). The email and the name still pass through history inside the event payload; the payload codec of ADR-0038 (c) encrypts them. Until that lands, treat access to Temporal and its UI like access to the identity database, and do not add a field to an input without adding it to this table.
+
+**Encrypted at rest in Temporal (ADR-0038).** The Temporal client and every worker carry the payload codec (`libs/temporal`): inputs, results and failure messages are AES-256-GCM ciphertext in Temporal's database, so the fields above are not readable from the Temporal UI or the database without `TEMPORAL_PAYLOAD_KEY`. What the codec does not protect: workflow ids (they contain user ids), search attributes, memos, workflow and activity type names, and call headers (the actor id). There is no codec server, so the UI shows ciphertext on purpose; to read a payload an operator decodes it with the key. Do not put anything secret in a workflow id. Do not add a field to an input without adding it to this table.
 
 ## Wire format
 

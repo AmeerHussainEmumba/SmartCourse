@@ -74,6 +74,11 @@ x-env-temporal: &env-temporal
   TEMPORAL_COURSE_TASK_QUEUE: course-flows
   TEMPORAL_IDENTITY_TASK_QUEUE: identity-flows
   TEMPORAL_MAX_CONCURRENT_ACTIVITIES: "16"
+  # Payload codec (ADR-0038): a local-dev-only placeholder like the keys above;
+  # outside APP_ENV=development the binaries refuse it. Generate a real one with
+  # openssl rand -base64 32.
+  TEMPORAL_PAYLOAD_KEY: c21hcnRjb3Vyc2UtZGV2LXBheWxvYWQta2V5LTAwMDE=
+  TEMPORAL_PAYLOAD_KEY_ID: k1
 
 # Readiness probe: the internal listener's /health/ready answers 200 when the
 # binary's fatal dependencies are up (200 "degraded" when only an optional one,

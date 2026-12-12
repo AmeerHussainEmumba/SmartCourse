@@ -103,7 +103,7 @@ func TestEnroll_SeatLimit_NeverExceededUnderConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(sid uuid.UUID) {
 			defer wg.Done()
-			_, err := svc.Enroll(ctx, uuid.NewString(), sid, courseID)
+			_, err := flowtest.Enroll(ctx, svc, sid, courseID)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -173,7 +173,7 @@ func TestEnroll_DuplicateAttempt_ExactlyOneSucceeds(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
+			_, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -208,7 +208,7 @@ func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 	courseID := seedCourse(t, env, nil)
 	studentID := seedStudent(t, env)
 
-	e, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
+	e, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err != nil {
 		t.Fatalf("initial enroll: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 
 	// A plain unique constraint would block this; the partial index
 	// (WHERE status IN ('active','completed')) must permit it.
-	if _, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, studentID, courseID); err != nil {
 		t.Fatalf("expected re-enrollment after withdrawal to succeed, got: %v", err)
 	}
 }
@@ -234,7 +234,7 @@ func TestEnroll_UnpublishedCourse_Rejected(t *testing.T) {
 	env.DB.Exec(`INSERT INTO courses (id, instructor_id, slug) VALUES (?, ?, ?)`, courseID, instructorID, courseID.String())
 	studentID := seedStudent(t, env)
 
-	_, err := svc.Enroll(ctx, uuid.NewString(), studentID, courseID)
+	_, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err == nil {
 		t.Fatal("expected enrollment in an unpublished course to be rejected")
 	}
@@ -258,7 +258,7 @@ func TestGetByID_ReturnsOwnEnrollment_RejectsOthers(t *testing.T) {
 	owner := seedStudent(t, env)
 	other := seedStudent(t, env)
 
-	e, err := svc.Enroll(ctx, uuid.NewString(), owner, courseID)
+	e, err := flowtest.Enroll(ctx, svc, owner, courseID)
 	if err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
@@ -298,15 +298,15 @@ func TestListMine_ReturnsOnlyCallersOwnEnrollments(t *testing.T) {
 	mine := seedStudent(t, env)
 	someoneElse := seedStudent(t, env)
 
-	eA, err := svc.Enroll(ctx, uuid.NewString(), mine, courseA)
+	eA, err := flowtest.Enroll(ctx, svc, mine, courseA)
 	if err != nil {
 		t.Fatalf("Enroll courseA: %v", err)
 	}
-	eB, err := svc.Enroll(ctx, uuid.NewString(), mine, courseB)
+	eB, err := flowtest.Enroll(ctx, svc, mine, courseB)
 	if err != nil {
 		t.Fatalf("Enroll courseB: %v", err)
 	}
-	if _, err := svc.Enroll(ctx, uuid.NewString(), someoneElse, courseA); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, someoneElse, courseA); err != nil {
 		t.Fatalf("Enroll someoneElse: %v", err)
 	}
 

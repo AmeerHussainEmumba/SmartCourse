@@ -65,6 +65,34 @@ func lockCourseForEnrollment(ctx context.Context, tx *gorm.DB, courseID uuid.UUI
 	return &row, nil
 }
 
+// ReadCourse reads the course row without locking it, for the cheap checks the API
+// makes before it starts an enrollment. The authoritative read is the locked one
+// in the workflow's database step.
+func (r *Repository) ReadCourse(ctx context.Context, courseID uuid.UUID) (*courseLockRow, error) {
+	var row courseLockRow
+	err := r.db.WithContext(ctx).Raw(
+		`SELECT id, instructor_id, published_version_id, archived_at, enrollment_limit, enrollment_count
+		 FROM courses WHERE id = ?`, courseID,
+	).Row().Scan(&row.ID, &row.InstructorID, &row.PublishedVersionID, &row.ArchivedAt, &row.EnrollmentLimit, &row.EnrollmentCount)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCourseNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read course: %w", err)
+	}
+	return &row, nil
+}
+
+// HasEnrollment reports whether studentID holds an active or completed enrollment
+// in courseID (the rows idx_one_active_enrollment covers).
+func (r *Repository) HasEnrollment(ctx context.Context, studentID, courseID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(
+		`SELECT count(*) FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('active','completed')`,
+		studentID, courseID).Row().Scan(&n)
+	return n > 0, err
+}
+
 func prerequisitesSatisfied(ctx context.Context, tx *gorm.DB, studentID, courseID uuid.UUID) (bool, error) {
 	var unmetCount int64
 	err := tx.WithContext(ctx).Raw(`

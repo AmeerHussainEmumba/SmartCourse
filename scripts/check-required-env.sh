@@ -55,6 +55,7 @@ group_vars() {
     Kafka)        echo KAFKA_BROKERS SCHEMA_REGISTRY_URL ;;
     KafkaBrokers) echo KAFKA_BROKERS ;;
     Mongo)        echo MONGO_URI ;;
+    TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
     Argon|Relay)  ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac

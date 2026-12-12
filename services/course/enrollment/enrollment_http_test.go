@@ -145,15 +145,18 @@ func TestEnrollmentRoutes_FullAuthenticatedRoundTrip(t *testing.T) {
 	}
 
 	rec := doRequest(t, r, http.MethodPost, "/api/v1/enrollments", token, enrollment.EnrollRequest{CourseID: courseID.String()})
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("expected 201 on successful enroll, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 on a started enroll, got %d: %s", rec.Code, rec.Body.String())
 	}
 	var created enrollment.EnrollmentResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created enrollment: %v", err)
 	}
-	if created.CourseID != courseID.String() || created.Status != "active" {
-		t.Fatalf("unexpected created enrollment response: %+v", created)
+	if created.CourseID != courseID.String() || created.Status != "pending" || created.ID == "" {
+		t.Fatalf("unexpected 202 response: %+v", created)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/api/v1/enrollments/"+created.ID {
+		t.Fatalf("Location = %q, want the status URL of the enrollment", loc)
 	}
 
 	// Confirm it actually landed in Postgres, not just in the HTTP response echo.
@@ -164,6 +167,13 @@ func TestEnrollmentRoutes_FullAuthenticatedRoundTrip(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected the enrollment created over HTTP to exist in Postgres, found %d matching rows", count)
+	}
+
+	// The status read answers from the row once the workflow has created it.
+	rec = doRequest(t, r, http.MethodGet, "/api/v1/enrollments/"+created.ID, token, nil)
+	var polled enrollment.EnrollmentResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &polled) != nil || polled.Status != "active" || polled.CourseID != courseID.String() {
+		t.Fatalf("GET /enrollments/{id} = %d %s, want 200 active", rec.Code, rec.Body.String())
 	}
 
 	// GET /enrollments (listMine) over the same real engine confirms the read path too.

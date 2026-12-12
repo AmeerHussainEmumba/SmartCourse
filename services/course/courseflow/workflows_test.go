@@ -145,11 +145,14 @@ func TestWorkflows_AnInfrastructureErrorIsRetriedUntilTheActivityAnswers(t *test
 }
 
 func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
-	s, c := uuid.New(), uuid.New()
-	a := courseflow.EnrollWorkflowID(s, c, "key-1")
-	require.Equal(t, a, courseflow.EnrollWorkflowID(s, c, "key-1"), "the same request key is the same run")
-	require.NotEqual(t, a, courseflow.EnrollWorkflowID(s, c, "key-2"), "a later request for the same student and course is a new run (re-enrollment after a withdrawal)")
-	require.NotEqual(t, a, courseflow.EnrollWorkflowID(uuid.New(), c, "key-1"))
+	// An enroll run is named for the enrollment id the API generated for the
+	// request: one id, one run. A later request (even for the same student and
+	// course, such as a re-enrollment after a withdrawal) has a new enrollment id
+	// and so a new run.
+	a, b := uuid.New(), uuid.New()
+	require.Equal(t, "enroll-"+a.String(), courseflow.EnrollWorkflowID(a))
+	require.Equal(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(a), "the same enrollment id is the same run")
+	require.NotEqual(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(b))
 
 	ev := uuid.New()
 	require.Equal(t, courseflow.IssueCertificateWorkflowID(ev), courseflow.IssueCertificateWorkflowID(ev), "a redelivered course_completed event names the same workflow")

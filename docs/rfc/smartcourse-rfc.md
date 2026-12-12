@@ -157,7 +157,7 @@ The 60 s figures are goals for this phase, not measured SLOs. They exist so that
 
 Stated plainly, because these are the behaviours a reviewer will probe:
 
-- Enroll returns `201`; the enrollment is immediately visible in "my courses"
+- Enroll returns `202` with an enrollment id; the enrollment shows as `pending` at `GET /enrollments/{id}` and, within a moment, as `active` (or `rejected`, for example `course_full`), and then in "my courses" (ADR-0038)
 - The enrollment count shown on a course card may lag by seconds
 - Publishing returns `202`; the course becomes searchable within seconds of reaching `Ready`
 - Completing a lesson updates progress immediately; the completion-rate dashboard lags
@@ -370,14 +370,16 @@ sequenceDiagram
     participant Q as Asynq
 
     C->>A: POST /enrollments (Idempotency-Key)
-    A->>T: start EnrollWorkflow (id from the Idempotency-Key)
+    A->>P: cheap checks: course open, not already enrolled
+    A->>T: start EnrollWorkflow enroll-<enrollmentID> (the API chose the id)
+    A-->>C: 202 Accepted {id, status pending} + Location
+    Note over C,A: the call ends here; the client polls GET /enrollments/{id}
     T->>W: DB step: EnrollWorkflow's Enroll activity
     W->>P: BEGIN; lock course row; insert enrollment + progress + counter + flow_results row; take event_seq
     W->>P: COMMIT
     W-->>T: result + StudentEnrolled event
-    T-->>A: result (the DB step is done)
-    A-->>C: 201 Created
-    Note over C,A: user is done waiting
+    C->>A: GET /enrollments/{id} (until it is no longer pending)
+    A-->>C: 200 {status active} (or rejected with its code, e.g. course_full)
     W->>T: HandOff: start a detached PublishEventWorkflow
     T->>W: PublishEvent activity (retried with no attempt limit)
     W->>K: publish StudentEnrolled; success after the broker ack
@@ -387,7 +389,7 @@ sequenceDiagram
     Q-->>C: email (retried independently)
 ```
 
-The commit boundary is the contract: everything before it is guaranteed, everything after it is guaranteed *eventually* (the publish retries until Kafka accepts the event, so a Kafka outage delays the consequences and loses none). The user's 201 depends on none of the downstream work, and on Temporal only for starting the workflow and running its first step.
+The commit boundary is the contract: everything before it is guaranteed, everything after it is guaranteed *eventually* (the publish retries until Kafka accepts the event, so a Kafka outage delays the consequences and loses none). The user's 202 depends on none of the downstream work, and on Temporal only for starting the workflow; the enrollment itself exists once the workflow's first step has run.
 
 **Path 2 — Course publishing (durable orchestration)**
 
@@ -1185,28 +1187,35 @@ The workflow and its activities run in one process, `course-worker`, on one task
 
 ### 8.1 Enrollment path
 
-Synchronous from the caller's point of view: `course-api` starts `EnrollWorkflow` and waits for its first step, which is one transaction (p95 target 200 ms for the request, workflow start included; not measured since ADR-0037):
+Asynchronous from the caller's point of view (ADR-0038): `course-api` does the cheap checks from its own schema, starts `EnrollWorkflow` without waiting and answers `202` with the enrollment id; the workflow's first step is one transaction. The client reads the outcome from `GET /enrollments/{id}`: `pending`, then `active`, or `rejected` with the refusal's code (`course_full`, `prerequisite_not_met`), or `failed`. Before the row exists the status comes from Temporal (the run `enroll-<id>`, whose memo names the student, so an id is never confirmed to anyone else).
 
 ```
+In the API (course-api):
 1. Authenticate; extract user; the role must be student (instructors and admins: 403 forbidden)
-2. Idempotency-Key present? → check; replay stored response if completed
-2b. Start EnrollWorkflow (id from the Idempotency-Key); the steps below are its first activity,
-    run inside eventflow.Run (the result is stored in flow_results with the change)
-3. BEGIN
-4.   SELECT * FROM courses WHERE id = ? FOR UPDATE
-4b.  Assert: the caller is not the course's instructor (403 instructor_cannot_enroll)
-5.   Assert: published, not archived
-6.   Assert: enrollment_count < enrollment_limit (if set)
-7.   Assert: prerequisites satisfied
-8.   INSERT enrollment
-9.   INSERT lesson_progress rows for the published version
-10.  UPDATE courses SET enrollment_count = enrollment_count + 1
-11.  take event_seq; INSERT flow_results (the enrollment and the StudentEnrolled event)
-12. COMMIT
-13. Return 201; the workflow then hands StudentEnrolled to a detached publish
+2. Idempotency-Key present? → check; replay the stored 202 (same enrollment id) if completed
+3. Cheap checks from the API's own schema, without a lock: course exists (404), the caller is
+   not its instructor (403 instructor_cannot_enroll), published and not archived (409
+   course_not_published), not already actively enrolled (409 already_enrolled)
+4. Generate the enrollment id; start EnrollWorkflow enroll-<enrollmentID> (memo: student, course);
+   the start is bounded at 5 s and answers 503 when Temporal cannot be reached
+5. Return 202 {id, course_id, status: pending} with Location: /api/v1/enrollments/{id}
+
+In the workflow's first activity (course-worker), inside eventflow.Run (the result is stored in
+flow_results with the change); these are authoritative:
+6. BEGIN
+7.   SELECT * FROM courses WHERE id = ? FOR UPDATE
+7b.  Assert: the caller is not the course's instructor (403 instructor_cannot_enroll)
+8.   Assert: published, not archived
+9.   Assert: enrollment_count < enrollment_limit (if set)
+10.  Assert: prerequisites satisfied
+11.  INSERT enrollment (with the id the API chose)
+12.  INSERT lesson_progress rows for the published version
+13.  UPDATE courses SET enrollment_count = enrollment_count + 1
+14.  take event_seq; INSERT flow_results (the enrollment and the StudentEnrolled event)
+15. COMMIT; the workflow then hands StudentEnrolled to a detached publish
 ```
 
-**Step 4 is the correctness linchpin.** Without the row lock, two students racing for the final seat both read `count = 49`, both pass step 6, and both insert. The limit is silently violated with no error anywhere. Alternatives considered: a `CHECK` constraint with atomic increment (works, but produces an opaque constraint violation rather than a meaningful error) and `SERIALIZABLE` isolation with retry (correct, but imposes retry handling on every transaction in the system). Row-level locking is the narrowest correct mechanism, and the lock is held for microseconds.
+**Step 7 is the correctness linchpin.** Without the row lock, two students racing for the final seat both read `count = 49`, both pass step 9, and both insert. The limit is silently violated with no error anywhere. Alternatives considered: a `CHECK` constraint with atomic increment (works, but produces an opaque constraint violation rather than a meaningful error) and `SERIALIZABLE` isolation with retry (correct, but imposes retry handling on every transaction in the system). Row-level locking is the narrowest correct mechanism, and the lock is held for microseconds.
 
 This behaviour is verified by an explicit concurrency test (§18.3), not by inspection.
 
@@ -1255,7 +1264,7 @@ ADR-0012 states the row lock on `courses` is "always locked first" without enume
 
 | Transaction | Touches `courses`? | Touches `enrollments`/`lesson_progress`? | Order |
 |---|---|---|---|
-| Enroll (§8.1; the database step of `EnrollWorkflow`) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction) |
+| Enroll (§8.1 steps 6 to 15; the database step of `EnrollWorkflow`) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction) |
 | Withdraw (§8.2) | Yes — `FOR UPDATE` | Yes | `courses` first (by construction, as of this revision) |
 | Mark lesson complete / course completion (§8.3) | No | Yes only | No conflict — never locks `courses` |
 | Publish / `PromoteAndPublish` (§7.4) | Yes — `FOR UPDATE`, swaps `published_version_id` | No | No conflict — never touches `enrollments` |
@@ -1458,6 +1467,8 @@ Uploads use pre-signed S3 `PUT` URLs (`POST /assets/upload-url`, course-api), ex
 ### 11.8 Secrets and transport
 
 Configuration from environment variables, validated at startup with fail-fast. No secret has a default value — a missing JWT signing key must prevent boot, not silently fall back to a development constant. Secrets never enter logs, traces, or error messages. `env.example` documents required variables with placeholder values only; each service connects with its own Postgres DSN and role (§4.2).
+
+**Temporal payloads are encrypted.** Everything Temporal stores about a flow (workflow and activity inputs and results, failure messages and stack traces) is encrypted with AES-256-GCM by a payload codec in `libs/temporal`, on every client and worker, so access to the Temporal database or UI shows ciphertext, not an email address or a name (ADR-0038). The key is `TEMPORAL_PAYLOAD_KEY` (base64 of 32 random bytes, `openssl rand -base64 32`), required by every binary that connects to Temporal; `TEMPORAL_PAYLOAD_KEY_ID` names it and is written into each payload so keys can rotate (the old key moves to `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` and keeps decrypting). The published development placeholder is refused outside `APP_ENV=development`, like the JWT key. A payload written before the codec existed still decodes. Not protected: workflow ids, search attributes, memos, workflow and activity type names, and the call headers (the actor id). There is no codec server, so the Temporal UI shows ciphertext on purpose; a lost key makes the history of running workflows unreadable.
 
 TLS terminates at the load balancer, outside this system's boundary. The API assumes it is not directly internet-facing and validates `X-Forwarded-For` only from trusted proxies.
 

@@ -50,7 +50,7 @@ func main() {
 // (the service writes the user and the token-version key) and Argon (it hashes
 // the password). It signs no token, so JWT_SIGNING_KEY is not required, and it
 // neither reads nor writes Kafka or the object store.
-var requirements = config.Requirements{Postgres: true, Redis: true, Argon: true}
+var requirements = config.Requirements{Postgres: true, Redis: true, Argon: true, TemporalCodec: true}
 
 // The Temporal settings are optional and defaulted (TEMPORAL_HOST_PORT, TEMPORAL_IDENTITY_TASK_QUEUE).
 

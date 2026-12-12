@@ -139,7 +139,7 @@ func (a *Activities) ReleaseStalePublish(ctx context.Context, in publishflow.Rel
 // Enroll is the database step of courseflow.EnrollWorkflow. A rejection ("course
 // full", "already enrolled") ends the workflow without retry (eventflow.Fail).
 func (a *Activities) Enroll(ctx context.Context, in courseflow.EnrollInput) (eventflow.Outcome, error) {
-	e, ev, err := a.enrollment.DoEnroll(ctx, a.flow(ctx), in.StudentID, in.CourseID)
+	e, ev, err := a.enrollment.DoEnroll(ctx, a.flow(ctx), in.EnrollmentID, in.StudentID, in.CourseID)
 	if err != nil {
 		return eventflow.Outcome{}, eventflow.Fail(err)
 	}
