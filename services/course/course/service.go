@@ -73,8 +73,11 @@ type Service struct {
 	rdb       *redis.Client
 	temporal  temporalclient.Client
 	taskQueue string
-	assets    AssetStore // nil until WithAssetStore; see assets.go
-	runner    eventflow.Runner
+	// courseQueue is the task queue of the course flows the service starts and
+	// waits for (archive): served by the orchestrator, not the publish queue.
+	courseQueue string
+	assets      AssetStore // nil until WithAssetStore; see assets.go
+	runner      eventflow.Runner
 }
 
 // temporal and taskQueue are nil/empty-safe for callers that never publish
@@ -99,7 +102,23 @@ func (s *Service) flows() eventflow.Runner {
 	if s.temporal == nil {
 		return unavailableRunner{}
 	}
-	return eventflow.TemporalRunner{Client: s.temporal, Queue: s.taskQueue}
+	return eventflow.TemporalRunner{Client: s.temporal, Queue: s.flowQueue()}
+}
+
+// WithCourseQueue sets the task queue of the course flows (archive) the service
+// runs through flows(). The publish workflow keeps using taskQueue: the two queues
+// are served by different workers of the orchestrator, and a workflow started on a
+// queue that does not register it never runs.
+func (s *Service) WithCourseQueue(queue string) *Service {
+	s.courseQueue = queue
+	return s
+}
+
+func (s *Service) flowQueue() string {
+	if s.courseQueue != "" {
+		return s.courseQueue
+	}
+	return s.taskQueue
 }
 
 // --- course & draft lifecycle ------------------------------------------------
