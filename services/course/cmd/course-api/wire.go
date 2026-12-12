@@ -129,7 +129,7 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
+	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 	if store, err := assets.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {

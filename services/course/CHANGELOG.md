@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `Service.WithCourseQueue`: the course flows the service starts and waits for (archive) use the course queue, publish keeps the publish queue. Once the publish workflow moved to its own queue, archive was started on a queue nothing served and timed out as a 503 (found by E13 and F7 of the first full E2E run of the orchestrator stack).
+
 - The publish flow's steps are served on `course-api`'s internal listener (`internalapi/internal_api.go`, ADR-0039); the publish activities, their tests (moved to the internal API) and the MinIO settings leave `course-worker`; the workflow packages moved to `libs/contracts`.
 
 - Every binary that connects to Temporal (`course-api`, `course-worker`) now requires `TEMPORAL_PAYLOAD_KEY` (the payload codec, ADR-0038): what Temporal stores about a flow is encrypted. See `libs/temporal` and `env.example`.

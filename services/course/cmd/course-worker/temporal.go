@@ -69,7 +69,7 @@ func registerActivities(r activityRegistry, a *activities.Activities) {
 // and the stale-publish job use. It needs no object storage: the publish steps
 // that read it run behind course-api's internal API (ADR-0039).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
+	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 }
 
 // temporalState is the connected client, once the worker has started on it. It
