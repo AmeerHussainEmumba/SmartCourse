@@ -4,32 +4,36 @@ import (
 	"context"
 	"fmt"
 
+	temporalclient "go.temporal.io/sdk/client"
+
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
 
-// wire registers course-worker's components (see main.go). Every component is
-// non-critical except the Temporal worker (see runTemporal): a failure is
-// logged, shown in /health/ready as degraded and leaves the others running.
-// Readiness: Postgres and Redis are fatal (the runtime adds them), Kafka is
-// non-fatal because workflows keep retrying publishes through an outage (ADR-0037), and so is Temporal.
-//
-// Start-up fails (and nothing runs) when the topics cannot be provisioned or a
-// schema subject is missing from the registry: a misconfigured worker stops at
-// start instead of failing row by row.
+// wire registers course-worker's components (see main.go): the Kafka consumers
+// of the service and its scheduled jobs. It runs no Temporal worker and publishes
+// no events: the course workflows and the Kafka publish run in the orchestrator
+// (ADR-0039), and this process only STARTS workflows (the certificate issuer
+// consumer, the stale-publish reconciler) through a lazily dialled Temporal client.
+// Every component is non-critical: a failure is logged, shown in /health/ready as
+// degraded and leaves the others running. Readiness: Postgres and Redis are fatal
+// (the runtime adds them); Kafka and Temporal are non-fatal because the consumers
+// retry and a Temporal outage fails only the handler or the tick that needs it.
 func wire(p *runtime.Process) error {
 	cfg, logger, deps, obs := p.Config, p.Logger, infra.Of(p.Deps), p.Obs
 	k := cfg.Kafka
 
-	// Temporal clients (the jobs' and the worker's) get the tracing and
-	// workflow_* metrics interceptors only when built after this call.
-	libtemporal.Observe(libtemporal.Observability{Tracing: obs.TracingEnabled(), Metrics: obs.Metrics})
+	// Temporal clients get the tracing interceptor only when built after this call
+	// (the trace context of a consumer's span reaches the workflow it starts). The
+	// workflow_* counters belong to the process that runs workflows: the orchestrator.
+	libtemporal.Observe(libtemporal.Observability{Tracing: obs.TracingEnabled()})
 
 	// Dead letters: parked in MongoDB only when it is configured. Without a
 	// store a sink would keep every poison event unpublished forever; with none
@@ -45,11 +49,8 @@ func wire(p *runtime.Process) error {
 		logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event whose retries are spent is logged and dropped")
 	}
 
-	// Kafka: topics, schema ids and the producer are set up on the first publish
-	// and retried, so a worker starts while Kafka or the schema registry is down
-	// and events flow once they are back (a failed publish step is retried).
-	pub := &eventbus.LazyPublisher{New: eventbus.KafkaPublisherFactory(k, obs.TracingEnabled())}
-	p.OnShutdown("kafka-producer", func(context.Context) error { pub.Close(); return nil })
+	// Kafka is consumed only: a worker starts while Kafka is down and its consumers
+	// retry until it is back.
 	p.Ready("kafka", kafka.HealthCheck(k.Brokers), runtime.NonFatal())
 
 	// Temporal client of the consumers and the jobs: lazily dialled, so a Temporal
@@ -59,6 +60,7 @@ func wire(p *runtime.Process) error {
 		return fmt.Errorf("build temporal client for the consumers and jobs: %w", err)
 	}
 	p.OnShutdown("temporal-jobs-client", func(context.Context) error { tc.Close(); return nil })
+	p.Ready("temporal", temporalReachable(tc), runtime.NonFatal())
 	runner := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue}
 
 	// (b) the consumers: one set for every handler this service owns.
@@ -87,12 +89,22 @@ func wire(p *runtime.Process) error {
 		return runJobs(ctx, logger, cfg, servers, scheduler, len(js), obs.Metrics)
 	})
 
-	// (d) the Temporal worker: the publish workflow and its activities.
-	// Temporal is non-fatal for readiness: the other components keep running.
-	ts := &temporalState{}
-	p.Ready("temporal", ts.check, runtime.NonFatal())
-	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, logger, deps, cfg, ts, &eventflow.Activities{Pub: pub, Sink: sink, Metrics: obs.Metrics, Logger: logger})
-	}, runtime.Critical())
 	return nil
+}
+
+// temporalReachable is the non-fatal "temporal" readiness check: the client this
+// process starts workflows with can reach the server.
+func temporalReachable(tc temporalclient.Client) func(context.Context) error {
+	return func(ctx context.Context) error {
+		_, err := tc.CheckHealth(ctx, &temporalclient.CheckHealthRequest{})
+		return err
+	}
+}
+
+// newCourseService builds the course service the stale-publish job uses: the
+// repository and Redis for its reads, and the Temporal client that starts the
+// release workflow. It needs no object storage (the publish steps that read it run
+// behind course-api's internal API, ADR-0039).
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
+	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue)
 }
