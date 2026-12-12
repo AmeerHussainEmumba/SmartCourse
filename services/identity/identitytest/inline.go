@@ -20,16 +20,16 @@ import (
 // WithRunner, usually the same service.
 func NewInline(svc *identity.Service) *eventflowtest.Inline {
 	in := eventflowtest.NewInline()
-	in.On(identityflow.RegisterWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
-		var inp identityflow.RegisterInput
+	in.On(identityflow.ActivateWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		var inp identityflow.ActivateInput
 		if err := json.Unmarshal(raw, &inp); err != nil {
 			return eventflow.Outcome{}, err
 		}
-		u, ev, err := svc.DoRegister(ctx, f, inp)
+		ev, err := svc.DoActivateUser(ctx, f, inp.UserID)
 		if err != nil {
 			return eventflow.Outcome{}, err
 		}
-		return eventflow.NewOutcome(u, ev)
+		return eventflow.NewOutcome(map[string]string{"user_id": inp.UserID.String()}, ev)
 	})
 	in.On(identityflow.RoleChangeWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 		var inp identityflow.RoleChangeInput
@@ -56,7 +56,7 @@ func NewInline(svc *identity.Service) *eventflowtest.Inline {
 		}
 		// Two changes under one workflow id: each gets its own flow key, as the two
 		// activities of the real workflow do.
-		_, ev, err := svc.DoRegister(ctx, eventflow.Flow{Key: f.Key + "/register", WorkflowID: f.WorkflowID}, inp.Register)
+		ev, err := svc.DoActivateUser(ctx, eventflow.Flow{Key: f.Key + "/activate", WorkflowID: f.WorkflowID}, inp.UserID)
 		if err != nil {
 			return eventflow.Outcome{}, err
 		}
@@ -64,7 +64,7 @@ func NewInline(svc *identity.Service) *eventflowtest.Inline {
 			in.Record(*ev)
 		}
 		return changeRole(ctx, svc, eventflow.Flow{Key: f.Key + "/role", WorkflowID: f.WorkflowID},
-			identityflow.RoleChangeInput{TargetUserID: inp.Register.UserID, Role: "admin", Status: "active"})
+			identityflow.RoleChangeInput{TargetUserID: inp.UserID, Role: "admin", Status: "active"})
 	})
 	return in
 }

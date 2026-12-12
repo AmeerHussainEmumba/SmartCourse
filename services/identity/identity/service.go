@@ -5,7 +5,6 @@ package identity
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -102,26 +101,25 @@ func (s *Service) addressBudgetExceeded(ctx context.Context, scope, email string
 // (nil error) whether or not the email already has an account, so the
 // endpoint cannot be used to enumerate accounts (F-32): a new address gets a
 // verification email, an existing one gets a password-reset email instead.
-// No session is issued; the client signs in with /auth/login.
+// No session is issued; the client signs in with /auth/login once the account is
+// active, which the registration workflow does a moment after this returns.
+//
+// The user is saved here as pending, with its verification token, in one
+// transaction; the workflow is started with the user id alone, so the email and
+// the password hash never travel through Temporal (ADR-0038). If the workflow
+// cannot be started (Temporal down) the request answers 503 and the pending row
+// stays: a retry of the same registration finds it, and the sweeper starts the
+// activation for it in any case.
 func (s *Service) RegisterPublic(ctx context.Context, req RegisterRequest) error {
-	user, verifyRaw, err := s.createUser(ctx, req)
+	user, verifyRaw, err := s.createPendingUser(ctx, req, false)
 	if errors.Is(err, errEmailTaken) {
-		// Existing account: same response, different (best-effort) email.
-		// The per-address budget bounds how many emails one address can
-		// be sent; exceeding it is silent so it cannot be probed either.
-		if s.addressBudgetExceeded(ctx, "register", req.Email) {
-			return nil
-		}
-		existing, gerr := s.repo.GetUserByEmail(ctx, req.Email)
-		if gerr != nil {
-			return nil
-		}
-		if gerr := s.sendPasswordReset(ctx, existing); gerr != nil {
-			slog.Error("register (existing email): reset email failed", slog.Any("error", gerr))
-		}
+		s.registerExisting(ctx, req.Email)
 		return nil
 	}
 	if err != nil {
+		return err
+	}
+	if err := s.startActivation(ctx, user.ID); err != nil {
 		return err
 	}
 	if err := s.email.SendEmailVerification(ctx, user.Email, verifyRaw); err != nil {
@@ -131,13 +129,51 @@ func (s *Service) RegisterPublic(ctx context.Context, req RegisterRequest) error
 	return nil
 }
 
-// Register creates the account and returns a session. It still reports
-// email_taken (409) to direct Go callers such as tools/seed; the HTTP route
-// uses RegisterPublic so the API does not leak which emails exist.
+// registerExisting is the answer of a registration for an address that already has
+// an account, so that the response stays the same as for a new address. An account
+// that is still pending has no verified owner yet: it gets no email, and its
+// activation is started again (it attaches if it is running). Any other account
+// gets a password-reset email, bounded by the per-address budget so one address
+// cannot be mailed without limit; exceeding it is silent.
+func (s *Service) registerExisting(ctx context.Context, email string) {
+	existing, err := s.repo.GetUserByEmail(ctx, email)
+	if err != nil {
+		return
+	}
+	if existing.Status == StatusPending {
+		// Logged, not returned: the answer must not differ from a new address's.
+		if err := s.startActivation(ctx, existing.ID); err != nil {
+			slog.Error("register (pending email): activation not started", slog.String("user_id", existing.ID.String()), slog.Any("error", err))
+		}
+		return
+	}
+	if s.addressBudgetExceeded(ctx, "register", email) {
+		return
+	}
+	if err := s.sendPasswordReset(ctx, existing); err != nil {
+		slog.Error("register (existing email): reset email failed", slog.Any("error", err))
+	}
+}
+
+// Register creates the account and returns a session. It is for callers that run
+// the workflows in process (the service and route tests, which use
+// identitytest.NewInline): there the activation has finished when startActivation
+// returns. Against Temporal the account may still be pending, and Register
+// answers 503 instead of a session; HTTP clients use RegisterPublic and /auth/login.
 func (s *Service) Register(ctx context.Context, req RegisterRequest) (*AuthResponse, error) {
-	user, verifyRawToken, err := s.createUser(ctx, req)
+	user, verifyRawToken, err := s.createPendingUser(ctx, req, false)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.startActivation(ctx, user.ID); err != nil {
+		return nil, err
+	}
+	active, err := s.repo.GetUserByID(ctx, user.ID)
+	if err != nil {
+		return nil, apperrors.ErrInternal.Wrap(err)
+	}
+	if active.Status != StatusActive {
+		return nil, apperrors.ErrUnavailable.Wrap(errors.New("the account is not active yet"))
 	}
 
 	// Best-effort, outside the transaction: delivery is not yet queued
@@ -145,46 +181,106 @@ func (s *Service) Register(ctx context.Context, req RegisterRequest) (*AuthRespo
 	// which has already durably committed. A failed send just means the
 	// user doesn't get their verification email promptly;
 	// ResendEmailVerification exists to recover from that.
-	if err := s.email.SendEmailVerification(ctx, user.Email, verifyRawToken); err != nil {
+	if err := s.email.SendEmailVerification(ctx, active.Email, verifyRawToken); err != nil {
 		slog.Error("registration succeeded but verification email failed",
-			slog.String("user_id", user.ID.String()), slog.Any("error", err))
+			slog.String("user_id", active.ID.String()), slog.Any("error", err))
 	}
 
-	return s.issueAuthResponse(ctx, user)
+	return s.issueAuthResponse(ctx, active)
 }
 
-// createUser registers the user by running RegisterUserWorkflow and waiting for
-// its database step, which persists the user and a verification token in one
-// transaction. The password is hashed here, before the workflow, and the
-// verification token is generated here: only their hashes travel through Temporal
-// (identityflow/README.md, "Sensitive data in workflow history"), and the raw token
-// stays in this process for the email. It returns errEmailTaken for a duplicate
-// email.
-func (s *Service) createUser(ctx context.Context, req RegisterRequest) (*User, string, error) {
+// createPendingUser saves a pending student and, unless verified, its
+// email-verification token, in one transaction. The password is hashed here and
+// the verification token is generated here: the hash is stored in Postgres only
+// and the raw token stays in this process for the email. verified creates an
+// account whose email is already confirmed (the first-admin bootstrap, where the
+// operator vouches for the address). It returns errEmailTaken for a duplicate
+// email, pending or not.
+func (s *Service) createPendingUser(ctx context.Context, req RegisterRequest, verified bool) (*User, string, error) {
 	hash, err := s.gate.Hash(ctx, s.argon, req.Password)
 	if err != nil {
 		return nil, "", argonErr(err)
 	}
-	rawToken, tokenHash, err := auth.GenerateOpaqueToken()
-	if err != nil {
-		return nil, "", apperrors.ErrInternal.Wrap(fmt.Errorf("generate verification token: %w", err))
+	var rawToken string
+	var tokenHash []byte
+	if !verified {
+		rawToken, tokenHash, err = auth.GenerateOpaqueToken()
+		if err != nil {
+			return nil, "", apperrors.ErrInternal.Wrap(fmt.Errorf("generate verification token: %w", err))
+		}
 	}
-	userID := uuid.Must(uuid.NewV7())
-	res, err := s.runner.Run(ctx, identityflow.RegisterWorkflowName, identityflow.RegisterWorkflowID(userID), identityflow.RegisterInput{
-		UserID: userID, Email: req.Email, PasswordHash: hash, FullName: req.FullName,
-		VerifyTokenHash: tokenHash, VerifyExpiresAt: time.Now().UTC().Add(emailVerifyTokenTTL),
+	user := &User{
+		ID: uuid.Must(uuid.NewV7()), Email: req.Email, PasswordHash: hash, FullName: req.FullName,
+		Role: RoleStudent, Status: StatusPending, TokenVersion: 1,
+	}
+	if verified {
+		now := time.Now().UTC()
+		user.EmailVerifiedAt = &now
+	}
+	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		txRepo := s.repo.WithTx(tx)
+		if err := txRepo.CreateUser(ctx, user); err != nil {
+			return err
+		}
+		if verified {
+			return nil
+		}
+		return txRepo.CreateEmailVerificationToken(ctx, &EmailVerificationToken{
+			ID: uuid.Must(uuid.NewV7()), UserID: user.ID, TokenHash: tokenHash,
+			ExpiresAt: time.Now().UTC().Add(emailVerifyTokenTTL),
+		})
 	})
 	if err != nil {
-		if isRejection(err, errEmailTaken) {
+		if isUniqueViolation(err) {
 			return nil, "", errEmailTaken
 		}
-		return nil, "", err
-	}
-	var user User
-	if err := json.Unmarshal(res, &user); err != nil {
 		return nil, "", apperrors.ErrInternal.Wrap(err)
 	}
-	return &user, rawToken, nil
+	user.PasswordHash = ""
+	return user, rawToken, nil
+}
+
+// startActivation starts the workflow that activates a pending user, without
+// waiting for it. The id names the user, so the API and the sweeper starting it
+// twice attach to one run, and a run that failed or was terminated is started
+// again (eventflow.RetryStarter). The start is bounded: with Temporal unreachable
+// the error is a 503.
+func (s *Service) startActivation(ctx context.Context, userID uuid.UUID) error {
+	rs, ok := s.runner.(eventflow.RetryStarter)
+	if !ok {
+		return apperrors.ErrInternal.Wrap(errors.New("identity: the runner cannot start a workflow without waiting for it"))
+	}
+	return rs.StartRetrying(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(userID),
+		identityflow.ActivateInput{UserID: userID})
+}
+
+// ActivatePendingUsers is the sweeper's step: it starts the activation workflow
+// for every user that has been pending longer than grace (at most limit per call,
+// oldest first), and returns how many it found stale before starting (for the
+// identity_pending_users_stale gauge) and how many starts it issued. A start that
+// fails is logged and does not stop the others; the first error is returned.
+func (s *Service) ActivatePendingUsers(ctx context.Context, grace time.Duration, limit int) (stale int64, started int, err error) {
+	cutoff := time.Now().UTC().Add(-grace)
+	stale, err = s.repo.CountPendingBefore(ctx, cutoff)
+	if err != nil {
+		return 0, 0, apperrors.ErrInternal.Wrap(err)
+	}
+	ids, err := s.repo.PendingBefore(ctx, cutoff, limit)
+	if err != nil {
+		return stale, 0, apperrors.ErrInternal.Wrap(err)
+	}
+	var first error
+	for _, id := range ids {
+		if serr := s.startActivation(ctx, id); serr != nil {
+			slog.Error("pending-user sweeper: activation not started", slog.String("user_id", id.String()), slog.Any("error", serr))
+			if first == nil {
+				first = serr
+			}
+			continue
+		}
+		started++
+	}
+	return stale, started, first
 }
 
 // isRejection reports whether err is the rejection want, which crossed Temporal
@@ -194,60 +290,39 @@ func isRejection(err error, want *apperrors.AppError) bool {
 	return ok && ae.Code == want.Code && ae.HTTPStatus == want.HTTPStatus
 }
 
-// registered is what the registration step stores and returns.
-type registered struct {
-	User  *User
-	Event *eventflow.EventInput
-}
-
-// DoRegister is the database step of RegisterUserWorkflow: the user, its email
-// verification token (unless the account is created verified) and the description
-// of identity.user_registered, in one eventflow.Run so Temporal retrying the
-// activity gets its own committed result back. A duplicate email is the rejection
-// errEmailTaken.
-func (s *Service) DoRegister(ctx context.Context, f eventflow.Flow, in identityflow.RegisterInput) (*User, *eventflow.EventInput, error) {
-	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (registered, error) {
-		user := &User{
-			ID: in.UserID, Email: in.Email, PasswordHash: in.PasswordHash, FullName: in.FullName,
-			Role: RoleStudent, Status: StatusActive, TokenVersion: 1,
-		}
-		if in.EmailVerified {
-			now := time.Now().UTC()
-			user.EmailVerifiedAt = &now
-		}
+// DoActivateUser is the database step of ActivateUserWorkflow: it moves the user
+// from pending to active and describes identity.user_registered from the row (the
+// email and name are read here, in the database, not passed in), in one
+// eventflow.Run so Temporal retrying the activity gets its own committed result
+// back. The change is guarded on the pending status, so a second activation of a
+// user that is already active (the sweeper starting a finished flow again) changes
+// nothing and describes no event. An unknown user is a rejection.
+func (s *Service) DoActivateUser(ctx context.Context, f eventflow.Flow, userID uuid.UUID) (*eventflow.EventInput, error) {
+	return eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		txRepo := s.repo.WithTx(tx)
-		if err := txRepo.CreateUser(ctx, user); err != nil {
-			if isUniqueViolation(err) {
-				return registered{}, errEmailTaken
-			}
-			return registered{}, apperrors.ErrInternal.Wrap(err)
+		changed, err := txRepo.ActivatePending(ctx, userID)
+		if err != nil {
+			return nil, apperrors.ErrInternal.Wrap(err)
 		}
-		if !in.EmailVerified {
-			if err := txRepo.CreateEmailVerificationToken(ctx, &EmailVerificationToken{
-				ID:        uuid.Must(uuid.NewV7()),
-				UserID:    user.ID,
-				TokenHash: in.VerifyTokenHash,
-				ExpiresAt: in.VerifyExpiresAt,
-			}); err != nil {
-				return registered{}, apperrors.ErrInternal.Wrap(fmt.Errorf("create verification token: %w", err))
-			}
+		user, err := txRepo.GetUserByID(ctx, userID)
+		if errors.Is(err, ErrNotFound) {
+			return nil, apperrors.ErrNotFound
+		}
+		if err != nil {
+			return nil, apperrors.ErrInternal.Wrap(err)
+		}
+		if !changed {
+			return nil, nil
 		}
 		// full_name lets course.instructor_mirror seed itself without a
 		// cross-schema join into identity.users (ADR-0024).
 		ev, err := f.Event(ctx, tx, "identity.user_registered", "user", user.ID,
 			map[string]any{"user_id": user.ID, "email": user.Email, "role": user.Role, "full_name": user.FullName}, nil)
 		if err != nil {
-			return registered{}, apperrors.ErrInternal.Wrap(err)
+			return nil, apperrors.ErrInternal.Wrap(err)
 		}
-		// The hash is already in the workflow input; keep it out of the result
-		// and out of flow_results.
-		user.PasswordHash = ""
-		return registered{User: user, Event: &ev}, nil
+		return &ev, nil
 	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return out.User, out.Event, nil
 }
 
 func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, error) {
@@ -293,9 +368,9 @@ func (s *Service) Login(ctx context.Context, req LoginRequest) (*AuthResponse, e
 	if err != nil {
 		return nil, argonErr(err)
 	}
-	// A suspended/deleted account answers exactly like a wrong password
-	// (F-32), so login is never an oracle for password correctness.
-	if !ok || user.Status == StatusSuspended || user.Status == StatusDeleted {
+	// A pending, suspended or deleted account answers exactly like a wrong
+	// password (F-32), so login is never an oracle for password correctness.
+	if !ok || user.Status != StatusActive {
 		return fail()
 	}
 
@@ -355,7 +430,7 @@ func (s *Service) Refresh(ctx context.Context, req RefreshRequest) (*AuthRespons
 		if err != nil {
 			return apperrors.ErrInternal.Wrap(err)
 		}
-		if user.Status == StatusSuspended || user.Status == StatusDeleted {
+		if user.Status != StatusActive {
 			return errAccountSuspended
 		}
 

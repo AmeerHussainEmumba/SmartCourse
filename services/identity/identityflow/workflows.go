@@ -17,18 +17,19 @@ type Registry interface {
 
 // Register registers every workflow of this package under its contract name.
 func Register(r Registry) {
-	r.RegisterWorkflowWithOptions(RegisterUserWorkflow, workflow.RegisterOptions{Name: RegisterWorkflowName})
+	r.RegisterWorkflowWithOptions(ActivateUserWorkflow, workflow.RegisterOptions{Name: ActivateWorkflowName})
 	r.RegisterWorkflowWithOptions(ChangeRoleWorkflow, workflow.RegisterOptions{Name: RoleChangeWorkflowName})
 	r.RegisterWorkflowWithOptions(UpdateProfileWorkflow, workflow.RegisterOptions{Name: ProfileWorkflowName})
 	r.RegisterWorkflowWithOptions(BootstrapAdminWorkflow, workflow.RegisterOptions{Name: BootstrapAdminWorkflowName})
 }
 
-// RegisterUserWorkflow creates the account: RegisterUser writes the user and its
-// email-verification token in one transaction and returns the user and
-// identity.user_registered. A taken email ends the workflow without retry
-// (a rejection, before anything is committed).
-func RegisterUserWorkflow(ctx workflow.Context, in RegisterInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, ActivityRegisterUser, in)
+// ActivateUserWorkflow completes a registration: the API has saved the user as
+// pending (with its email-verification token) and started this workflow with the
+// user id alone. ActivateUser moves the user to active and returns
+// identity.user_registered, which is handed to a detached publish. Nobody waits on
+// it: the sweeper starts it again for a user that stays pending.
+func ActivateUserWorkflow(ctx workflow.Context, in ActivateInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, ActivityActivateUser, in)
 }
 
 // ChangeRoleWorkflow changes a user's role and status, then writes the new token
@@ -56,13 +57,13 @@ func UpdateProfileWorkflow(ctx workflow.Context, in ProfileInput) (json.RawMessa
 	return eventflow.Change(ctx, ActivityUpdateProfile, in)
 }
 
-// BootstrapAdminWorkflow registers the first admin as a verified account, then
-// promotes it, in two steps with an event each, in that order.
+// BootstrapAdminWorkflow activates the first admin's pending, verified account,
+// then promotes it, in two steps with an event each, in that order.
 func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMessage, error) {
-	if _, err := eventflow.Change(ctx, ActivityRegisterUser, in.Register); err != nil {
+	if _, err := eventflow.Change(ctx, ActivityActivateUser, ActivateInput{UserID: in.UserID}); err != nil {
 		return nil, err
 	}
-	res, err := eventflow.Change(ctx, ActivityChangeRole, RoleChangeInput{TargetUserID: in.Register.UserID, Role: "admin", Status: "active"})
+	res, err := eventflow.Change(ctx, ActivityChangeRole, RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +71,7 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMe
 	if err := json.Unmarshal(res, &changed); err != nil {
 		return nil, err
 	}
-	if err := setTokenVersion(ctx, in.Register.UserID, changed.TokenVersion); err != nil {
+	if err := setTokenVersion(ctx, in.UserID, changed.TokenVersion); err != nil {
 		return nil, err
 	}
 	return res, nil
