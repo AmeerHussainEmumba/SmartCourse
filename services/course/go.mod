@@ -3,6 +3,7 @@ module github.com/AmeerHussainEmumba/SmartCourse/services/course
 go 1.26.12
 
 require (
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang-migrate/migrate/v4 v4.20.1 // indirect
@@ -146,7 +147,7 @@ require (
 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/grpc v1.83.2 // indirect
-	google.golang.org/protobuf v1.36.12
+	google.golang.org/protobuf v1.36.12 // indirect
 )
 
 require (
@@ -168,7 +169,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.1
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.115.0
 	github.com/aws/smithy-go v1.28.9
-	github.com/stretchr/testify v1.12.1
+	github.com/stretchr/testify v1.12.1 // indirect
 	github.com/testcontainers/testcontainers-go/modules/minio v0.44.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.temporal.io/api v1.63.5
@@ -180,6 +181,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth => ../../libs/auth
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache => ../../libs/cache
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../../libs/config
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts => ../../libs/contracts
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow

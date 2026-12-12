@@ -8,10 +8,10 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 // NewInline returns a runner whose steps are svc's database steps. It records the

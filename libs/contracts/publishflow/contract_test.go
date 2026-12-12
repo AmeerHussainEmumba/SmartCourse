@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 )
 
 // The names are wire format (workflow history, queue routing): pin them.

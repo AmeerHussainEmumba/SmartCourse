@@ -13,6 +13,8 @@ import (
 	temporalworker "go.temporal.io/sdk/worker"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -20,10 +22,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // activityRegistry is the part of a Temporal worker that registers activities.

@@ -19,7 +19,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 )
 
 type Repository struct {

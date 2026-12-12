@@ -5,6 +5,7 @@ use (
 	./libs/auth
 	./libs/cache
 	./libs/config
+	./libs/contracts
 	./libs/db
 	./libs/eventbus
 	./libs/errors
