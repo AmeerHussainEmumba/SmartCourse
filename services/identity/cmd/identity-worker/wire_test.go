@@ -18,10 +18,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/activities"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 func testConfig(redisAddr string) *config.Config {

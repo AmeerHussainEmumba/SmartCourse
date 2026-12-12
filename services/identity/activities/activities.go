@@ -7,9 +7,9 @@ package activities
 import (
 	"context"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 // Activities wraps the identity service. Each method does nothing but forward, so

@@ -2,7 +2,7 @@
 
 // PUT /enrollments/{id}/lessons/{lessonKey}/complete answers 202 (ADR-0038): what
 // the service checks from its own schema before it starts the workflow, and what
-// it starts. Against real Postgres with a fake Dispatcher.
+// it starts. Against real Postgres with a fake Flows.
 package progress_test
 
 import (
@@ -14,9 +14,10 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/progress"
 )
 
@@ -36,7 +37,7 @@ func (f *fakeDispatcher) Run(context.Context, string, string, any) (json.RawMess
 	return nil, errors.New("fakeDispatcher: completing a lesson must not wait for the workflow")
 }
 
-func (f *fakeDispatcher) Accept(_ context.Context, name, id string, in any, _ map[string]any) error {
+func (f *fakeDispatcher) Start(_ context.Context, name, id string, in any, _ ...eventflow.StartOption) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.acceptErr != nil {

@@ -7,6 +7,10 @@ go run ./services/course/cmd/course-api
 docker compose --profile core up -d   # or containerized, alongside the other services
 ```
 
+## Internal listener (ADR-0039)
+
+A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the publish flow's steps to the orchestrator from `services/course/internalapi/internal_api.go`: the same hardened router, a signed service token (`INTERNAL_API_SIGNING_KEY`) on every route, a 4 MiB body cap and timeouts. It is never published to the host in compose; the orchestrator reaches it as `http://course-api:8191`. A bind failure stops the process (critical component).
+
 ## What's here
 
 `main.go` is one `runtime.Main` call (`libs/runtime`); `wire.go` builds the lazy Temporal client, the public router (`newRouter`) and the HTTP server as a critical component, and registers the course, enrollment, progress and certificate routes together (`registerRoutes`). The bootstrap (config, Postgres as `svc_course`, Redis, telemetry, signals, graceful shutdown) is the runtime's. The background half is `cmd/course-worker`.

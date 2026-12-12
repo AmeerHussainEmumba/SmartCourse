@@ -12,36 +12,19 @@
 // first result under the activity's identity. No Temporal here: the activities are
 // called directly the way a retry calls them, with a fixed Flow standing for the
 // activity's identity.
-package activities_test
+package internalapi_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
-
-// fixedFlow is the identity of one activity run: every call with it is a retry of
-// the same run.
-func fixedFlow(id string) func(context.Context) eventflow.Flow {
-	return func(context.Context) eventflow.Flow { return eventflow.Flow{Key: id, WorkflowID: id} }
-}
-
-func count(t *testing.T, db *gorm.DB, query string, args ...any) int {
-	t.Helper()
-	var n int
-	if err := db.Raw(query, args...).Row().Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
-}
 
 // Every activity of the graph is repeated after it succeeded (its ack "lost"):
 // the repeat succeeds and the observable state is exactly what one run left:
@@ -50,7 +33,7 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc).WithFlow(fixedFlow("publish-wf"))
+	acts := newSteps(t, svc).withWorkflow("publish-wf")
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-lost-ack")
 	ctx := context.Background()
 	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
@@ -100,7 +83,7 @@ func TestActivities_LostAck_MarkPublishFailedRepeatedWritesOneEvent(t *testing.T
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc).WithFlow(fixedFlow("publish-wf"))
+	acts := newSteps(t, svc).withWorkflow("publish-wf")
 	ctx := context.Background()
 	instr := seedInstructor(t, env)
 	cResp, vResp, err := svc.CreateCourse(ctx, instr, course.CreateCourseRequest{Title: "Lost Ack Fail", Slug: "acts-lost-ack-fail", Description: "d"})

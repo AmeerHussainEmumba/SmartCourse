@@ -14,10 +14,10 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/courseflow"
 )
 
 // What this file checks, with Temporal's in-process test environment and stub

@@ -101,3 +101,11 @@ scrape_configs:
         labels:
           service: audit
           binary: audit-worker
+
+  - job_name: orchestrator-worker
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["orchestrator-worker:9100"] # host port 127.0.0.1:9117
+        labels:
+          service: orchestrator
+          binary: orchestrator-worker

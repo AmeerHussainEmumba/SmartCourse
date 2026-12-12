@@ -15,10 +15,10 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/identity/identityflow"
 )
 
 // recPub is a eventing.Publisher that records what the publish step sends.
@@ -227,7 +227,8 @@ func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
 }
 
 // The first-admin bootstrap runs its steps in order, one event each: the account is
-// registered, then promoted, then the token version is written.
+// registered, then promoted, then the token version is written (the activities run
+// in that order; the two events are published independently).
 func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) {
 	s := newStubs(t)
 	in := identityflow.BootstrapInput{UserID: uuid.New()}
@@ -250,7 +251,9 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 	s.env.ExecuteWorkflow(identityflow.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
-	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	// Each event goes out through its own detached publish workflow, and the design
+	// does not order events across workflows (ADR-0037): compare as a set.
+	require.ElementsMatch(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
 }
 
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {

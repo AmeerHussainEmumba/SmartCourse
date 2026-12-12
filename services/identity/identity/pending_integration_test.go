@@ -40,7 +40,7 @@ type startRecord struct {
 // but has not run yet), which is the state the API leaves a pending user in.
 type recordingRunner struct {
 	eventflow.Runner
-	inline eventflow.RetryStarter
+	inline eventflow.Flows
 
 	mu     sync.Mutex
 	starts []startRecord
@@ -53,7 +53,7 @@ func newRecordingRunner(svc *identity.Service) *recordingRunner {
 	return &recordingRunner{Runner: in, inline: in}
 }
 
-func (r *recordingRunner) StartRetrying(ctx context.Context, name, id string, in any) error {
+func (r *recordingRunner) Start(ctx context.Context, name, id string, in any, opts ...eventflow.StartOption) error {
 	r.mu.Lock()
 	r.starts = append(r.starts, startRecord{name, id, in})
 	fail, hold := r.fail, r.hold
@@ -64,7 +64,7 @@ func (r *recordingRunner) StartRetrying(ctx context.Context, name, id string, in
 	if hold {
 		return nil
 	}
-	return r.inline.StartRetrying(ctx, name, id, in)
+	return r.inline.Start(ctx, name, id, in, opts...)
 }
 
 func (r *recordingRunner) recorded() []startRecord {
@@ -125,7 +125,7 @@ func TestRegisterPublic_SavesAPendingUserAndStartsTheWorkflowWithOnlyTheUserID(t
 	require.Empty(t, rr.Runner.(interface{ Events() []eventflow.EventInput }).Events(), "no event before the workflow has run")
 
 	// The workflow runs: the user is active and identity.user_registered is described.
-	require.NoError(t, rr.inline.StartRetrying(context.Background(), starts[0].WorkflowName, starts[0].WorkflowID, starts[0].Input))
+	require.NoError(t, rr.inline.Start(context.Background(), starts[0].WorkflowName, starts[0].WorkflowID, starts[0].Input))
 	_, status = statusOf(t, env, regReq.Email)
 	require.Equal(t, "active", status)
 	evs := rr.Runner.(interface{ Events() []eventflow.EventInput }).Events()
@@ -197,7 +197,7 @@ func TestLogin_PendingUser_IsRefusedLikeAWrongPassword(t *testing.T) {
 
 	rr.set(nil, false)
 	id, _ := statusOf(t, env, regReq.Email)
-	require.NoError(t, rr.inline.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-"+id.String(), map[string]string{"UserID": id.String()}))
+	require.NoError(t, rr.inline.Start(context.Background(), "ActivateUserWorkflow", "activate-"+id.String(), map[string]string{"UserID": id.String()}))
 	_, err := svc.Login(context.Background(), identity.LoginRequest{Email: regReq.Email, Password: regReq.Password})
 	require.NoError(t, err, "once active the same credentials log in")
 }

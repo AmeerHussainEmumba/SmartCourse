@@ -65,6 +65,13 @@ x-env-kafka: &env-kafka
   KAFKA_BROKERS: kafka:9092
   SCHEMA_REGISTRY_URL: http://schema-registry:8081
 
+# The internal API between the orchestrator and the services (ADR-0039): the shared
+# signing key (a local-dev-only placeholder like the keys above, refused outside
+# APP_ENV=development; generate one with openssl rand -base64 32).
+x-env-internal-api: &env-internal-api
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWludGVybmFsLWFwaS1rZXk=
+  INTERNAL_API_KEY_ID: k1
+
 x-env-mongo: &env-mongo
   MONGO_URI: mongodb://mongodb:27017
 
@@ -73,7 +80,12 @@ x-env-temporal: &env-temporal
   TEMPORAL_NAMESPACE: default
   TEMPORAL_COURSE_TASK_QUEUE: course-flows
   TEMPORAL_IDENTITY_TASK_QUEUE: identity-flows
+  # The publish flow is hosted by the orchestrator (ADR-0039): its workflows on
+  # one queue, the Kafka publish activity on another with its own worker pool.
+  TEMPORAL_PUBLISH_FLOW_TASK_QUEUE: publish-flows
+  TEMPORAL_PUBLISH_TASK_QUEUE: publish-events
   TEMPORAL_MAX_CONCURRENT_ACTIVITIES: "16"
+  TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES: "16"
   # Payload codec (ADR-0038): a local-dev-only placeholder like the keys above;
   # outside APP_ENV=development the binaries refuse it. Generate a real one with
   # openssl rand -base64 32.
@@ -387,9 +399,13 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api]
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
+      # The internal listener (the publish flow's steps, called by the
+      # orchestrator): reachable on the compose network only, never published to
+      # the host.
+      INTERNAL_API_ADDR: ":8191"
       # Pre-signed URLs are meant for browsers on the host, not for the
       # compose network, so they carry the host-published MinIO address.
       MINIO_PUBLIC_ENDPOINT: http://localhost:9002
@@ -405,10 +421,10 @@ services:
       minio-init:
         condition: service_completed_successfully
 
-  # course-worker: the course relay, consumers (instructor mirror, enrollment
-  # archival, certificate issuer), jobs, and the Temporal worker that runs the
-  # publish workflow and its activities on TEMPORAL_COURSE_TASK_QUEUE (publishing itself
-  # needs the `workflow` profile).
+  # course-worker: the consumers (instructor mirror, enrollment archival,
+  # certificate issuer), the jobs, and the Temporal worker that runs the course
+  # flows (enroll, withdraw, complete lesson, archive, issue certificate) on
+  # TEMPORAL_COURSE_TASK_QUEUE. The publish flow runs in orchestrator-worker.
   course-worker:
     build:
       context: .
@@ -416,10 +432,9 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-minio, *env-kafka, *env-mongo, *env-temporal]
+      <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-temporal]
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
-      RELAY_WORKERS: "4"
       FLOW_RESULTS_RETENTION: 168h
       PROCESSED_EVENTS_RETENTION: 336h
       JOBS_RECONCILE_PUBLISHES_INTERVAL: 1m
@@ -433,8 +448,6 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      minio-init:
-        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
       schema-init:
@@ -558,6 +571,30 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+
+  # orchestrator-worker (ADR-0039): hosts the publish flow's workflows and the
+  # activities that call course-api's internal API, and publishes the events they
+  # describe to Kafka. It has no database: no Postgres or Redis settings reach it.
+  orchestrator-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.orchestrator-worker
+    profiles: *profiles-core
+    restart: *restart-dev
+    environment:
+      <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api]
+      INTERNAL_API_COURSE_URL: http://course-api:8191
+    ports: ["127.0.0.1:9117:9100"]
+    healthcheck: *healthcheck-internal
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      schema-init:
+        condition: service_completed_successfully
+      course-api:
+        condition: service_healthy
 
   # --- Temporal (core) and its UI (workflow profile) --------------------------
 

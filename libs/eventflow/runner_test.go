@@ -128,16 +128,16 @@ func TestDefaultResultTimeout_IsBelowTheHTTPWriteTimeout(t *testing.T) {
 	require.Greater(t, eventflow.DefaultResultTimeout, eventflow.StartTimeout)
 }
 
-// StartRetrying asks for ALLOW_DUPLICATE_FAILED_ONLY: a run of the id that closed
+// Start with RetryFailedRuns asks for ALLOW_DUPLICATE_FAILED_ONLY: a run of the id that closed
 // without completing may start again, a running one is attached to (USE_EXISTING).
-func TestStartRetrying_AllowsARestartAfterAFailedRunOnly(t *testing.T) {
+func TestStart_RetryFailedRuns_AllowsARestartAfterAFailedRunOnly(t *testing.T) {
 	c := mocks.NewClient(t)
 	var opts client.StartWorkflowOptions
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).
 		Run(func(args mock.Arguments) { opts = args.Get(1).(client.StartWorkflowOptions) }).
 		Return(mocks.NewWorkflowRun(t), nil).Once() // Get is never called: nobody waits
 
-	err := eventflow.TemporalRunner{Client: c, Queue: "identity-flows"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{})
+	err := eventflow.TemporalRunner{Client: c, Queue: "identity-flows"}.Start(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{}, eventflow.RetryFailedRuns())
 
 	require.NoError(t, err)
 	require.Equal(t, enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY, opts.WorkflowIDReusePolicy)
@@ -147,16 +147,16 @@ func TestStartRetrying_AllowsARestartAfterAFailedRunOnly(t *testing.T) {
 
 // A completed run of the id is refused as already started; the work is done, so
 // that is not an error.
-func TestStartRetrying_ACompletedRunIsNotAnError(t *testing.T) {
+func TestStart_RetryFailedRuns_ACompletedRunIsNotAnError(t *testing.T) {
 	c := mocks.NewClient(t)
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).Return(nil, alreadyStarted()).Once()
 
-	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{}))
+	require.NoError(t, eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{}, eventflow.RetryFailedRuns()))
 }
 
 // With Temporal unreachable the start is bounded and the error is a 503, so the
 // request that wanted the flow answers quickly.
-func TestStartRetrying_TemporalUnreachableIsA503Within_StartTimeout(t *testing.T) {
+func TestStart_RetryFailedRuns_TemporalUnreachableIsA503Within_StartTimeout(t *testing.T) {
 	c := mocks.NewClient(t)
 	var deadline time.Time
 	c.On("ExecuteWorkflow", mock.Anything, mock.Anything, "ActivateUserWorkflow", mock.Anything).
@@ -168,7 +168,7 @@ func TestStartRetrying_TemporalUnreachableIsA503Within_StartTimeout(t *testing.T
 		Return(nil, errors.New("connection refused")).Once()
 
 	before := time.Now()
-	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.StartRetrying(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{})
+	err := eventflow.TemporalRunner{Client: c, Queue: "q"}.Start(context.Background(), "ActivateUserWorkflow", "activate-1", struct{}{}, eventflow.RetryFailedRuns())
 
 	var ae *apperrors.AppError
 	require.ErrorAs(t, err, &ae)

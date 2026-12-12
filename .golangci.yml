@@ -12,10 +12,7 @@
 # another's repository, domain, or GORM models. Cross-package reads go through
 # a consumer-declared interface; cross-package writes go through events. A
 # violation here fails the build, not review vigilance. depguard matches a
-# package by prefix, so ".../services/course/course" would also match
-# ".../services/course/courseflow" (the workflow contract the request-driven
-# services start flows by, imported by enrollment and progress): the trailing $
-# on those entries makes the match exact.
+# package by prefix; the trailing $ on an entry makes the match exact.
 #
 # Run per module (scripts/for-each-module.sh golangci-lint run ./...).
 

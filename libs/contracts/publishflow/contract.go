@@ -28,10 +28,11 @@ const (
 	ActivityReleaseStalePublish = "ReleaseStalePublish"
 )
 
-// TaskQueue is the one task queue of the publish flow: the workflow and every
-// activity run on it, served by course-worker. TEMPORAL_COURSE_TASK_QUEUE (libs/config)
-// overrides it per deployment.
-const TaskQueue = "course-flows"
+// TaskQueue is the default task queue of the publish flow: the workflow and its
+// steps run on it, served by the orchestrator (ADR-0039). TEMPORAL_PUBLISH_FLOW_TASK_QUEUE
+// (libs/config) overrides it per deployment. The orchestrator's Kafka publish
+// activity runs on a queue of its own (TEMPORAL_PUBLISH_TASK_QUEUE).
+const TaskQueue = "publish-flows"
 
 // The activity names, as registered by the activity worker and as the workflow
 // calls them. They equal the method names of the activity implementation, so a

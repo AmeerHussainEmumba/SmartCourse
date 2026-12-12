@@ -26,16 +26,46 @@ type Runner interface {
 	Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error)
 }
 
-// Dispatcher is a Runner that can also start a flow for a caller that does not
-// wait for it: the API answers 202 and the client reads the outcome from a status
-// resource (ADR-0038).
-type Dispatcher interface {
-	Runner
-	// Accept starts workflowName as workflowID and returns once Temporal has
+// Starter starts a flow for a caller that does not wait for it: the API answers
+// 202 and the client reads the outcome from a status resource (ADR-0038), a Kafka
+// consumer starts a flow and moves on, a sweeper starts a flow again.
+type Starter interface {
+	// Start starts workflowName as workflowID and returns once Temporal has
 	// accepted the start, bounded by StartTimeout (503 when Temporal cannot be
-	// reached). memo is stored with the run and can be read back with Lookup.
-	// Starting an id that already ran or is running attaches to it and returns nil.
-	Accept(ctx context.Context, workflowName, workflowID string, in any, memo map[string]any) error
+	// reached). Starting an id that is running, or one that has already run to
+	// the end, attaches to it and returns nil: a redelivered event or a retried
+	// request starts nothing new. The error is handler-ready (see Decode).
+	Start(ctx context.Context, workflowName, workflowID string, in any, opts ...StartOption) error
+}
+
+// Flows is what a service holds to run its flows: wait for one (Runner) or start
+// one without waiting (Starter). TemporalRunner and eventflowtest.Inline implement it.
+type Flows interface {
+	Runner
+	Starter
+}
+
+// StartOption adjusts Start.
+type StartOption func(*startOptions)
+
+type startOptions struct {
+	memo        map[string]any
+	retryFailed bool
+}
+
+// WithMemo stores memo with the run, readable later with Lookup (the status
+// resource of the 202 flows keeps the caller's id there).
+func WithMemo(memo map[string]any) StartOption {
+	return func(o *startOptions) { o.memo = memo }
+}
+
+// RetryFailedRuns lets a run of the id that closed without completing (failed,
+// terminated, timed out) be started again; a run that completed is still not
+// repeated. For flows that must end up done, such as the activation of a pending
+// user, which the API starts and a sweeper starts again (ADR-0038). Without it a
+// finished run of the id, whatever its outcome, stands.
+func RetryFailedRuns() StartOption {
+	return func(o *startOptions) { o.retryFailed = true }
 }
 
 // StartTimeout bounds starting a workflow, so a request fails fast (503) when
@@ -118,85 +148,50 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 	return out, nil
 }
 
-// Accept implements Dispatcher.
-func (r TemporalRunner) Accept(ctx context.Context, workflowName, workflowID string, in any, memo map[string]any) error {
+// StartSettings is what a list of StartOptions asks for, for implementations of
+// Starter other than TemporalRunner (in-process runners, test fakes).
+type StartSettings struct {
+	Memo        map[string]any
+	RetryFailed bool
+}
+
+// ResolveStartOptions applies opts and returns what they ask for.
+func ResolveStartOptions(opts ...StartOption) StartSettings {
+	var o startOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed}
+}
+
+// Start implements Starter.
+func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID string, in any, opts ...StartOption) error {
+	var o startOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if r.Actor != nil {
 		if id, ok := r.Actor(ctx); ok {
 			ctx = WithActor(ctx, id)
 		}
 	}
+	reuse := enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE
+	if o.retryFailed {
+		reuse = enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY
+	}
 	sctx, cancel := context.WithTimeout(ctx, StartTimeout)
 	defer cancel()
 	_, err := r.Client.ExecuteWorkflow(sctx, client.StartWorkflowOptions{
 		ID:                       workflowID,
 		TaskQueue:                r.Queue,
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-		Memo:                     memo,
+		WorkflowIDReusePolicy:    reuse,
+		Memo:                     o.memo,
 	}, workflowName, in)
 	if err != nil {
 		var already *serviceerror.WorkflowExecutionAlreadyStarted
 		if errors.As(err, &already) {
-			return nil // the id has run: the first start stands
-		}
-		return Decode(fmt.Errorf("start %s: %w", workflowName, err))
-	}
-	return nil
-}
-
-// Starter starts a flow nobody waits on (a flow a Kafka consumer starts and moves
-// on from). Starting an id that is already running or has run attaches to it, so
-// a redelivered event starts nothing new.
-type Starter interface {
-	Start(ctx context.Context, workflowName, workflowID string, in any) error
-}
-
-// Start implements Starter. The error is handler-ready (see Decode).
-func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID string, in any) error {
-	_, err := r.Client.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
-		ID:                       workflowID,
-		TaskQueue:                r.Queue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		WorkflowIDReusePolicy:    enumspb.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
-	}, workflowName, in)
-	if err != nil {
-		var already *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &already) {
-			return nil // a finished run of this id: the event was handled
-		}
-		return Decode(fmt.Errorf("start %s: %w", workflowName, err))
-	}
-	return nil
-}
-
-// RetryStarter starts a flow that must end up done even when an earlier run of the
-// same id closed without completing (failed, terminated, timed out). A run that
-// is still running is attached to, and a run that completed is not repeated, so
-// starting the same id again and again is safe. The activation of a pending user
-// is such a flow (ADR-0038): the API starts it, and a sweeper starts it again for
-// every user still pending. TemporalRunner and eventflowtest.Inline implement it.
-type RetryStarter interface {
-	StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error
-}
-
-// StartRetrying implements RetryStarter. The start is bounded by StartTimeout, so
-// a caller answers 503 quickly when Temporal cannot be reached. The error is
-// handler-ready (see Decode).
-func (r TemporalRunner) StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error {
-	sctx, cancel := context.WithTimeout(ctx, StartTimeout)
-	defer cancel()
-	_, err := r.Client.ExecuteWorkflow(sctx, client.StartWorkflowOptions{
-		ID:                       workflowID,
-		TaskQueue:                r.Queue,
-		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
-		// A failed, terminated or timed-out run of this id may be started again; a
-		// completed one may not.
-		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
-	}, workflowName, in)
-	if err != nil {
-		var already *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &already) {
-			return nil // a completed run of this id: the work is done
+			return nil // the id has run to the end: the first start stands
 		}
 		return Decode(fmt.Errorf("start %s: %w", workflowName, err))
 	}

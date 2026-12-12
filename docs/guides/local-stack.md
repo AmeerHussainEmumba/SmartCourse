@@ -1,6 +1,6 @@
 # The local stack
 
-How `docker-compose.yml` runs the nine-binary topology (the nine long-running binaries; `identity-admin` is a one-shot CLI) (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
+How `docker-compose.yml` runs the ten-process topology (the ten long-running binaries; `identity-admin` is a one-shot CLI) (`docs/plans/microservices-split.md` sections 2 and 6) on one machine: profiles, ports, per-service Postgres roles, memory and known issues. Everything is published on `127.0.0.1` only and uses local-dev placeholder credentials.
 
 ## Profiles
 
@@ -43,7 +43,7 @@ The `identity-admin` binary ships in the identity-api image; `--entrypoint ident
 | 8088 | Temporal UI | 9112 | course-worker internal listener |
 | 8025 / 1025 | Mailpit web+API / SMTP | 9113 | analytics-worker internal listener |
 | 8081 | Schema Registry | 9114 | notification-worker internal listener |
-| 8094 | Kafka UI (read-only) | | |
+| 8094 | Kafka UI (read-only) | 9117 | orchestrator-worker internal listener |
 | 8095 | pgAdmin (Postgres; local superuser, session opened read-only) | | |
 | 8096 | Redis Commander (read-only) | | |
 | 8097 | Mongo Express (read-only) | | |
@@ -130,3 +130,8 @@ Compose projects keep their volumes. A stack started under the default project n
 ## Search-index and cache repair job
 
 `course-worker` runs `maintenance:repair-derived-data` every `JOBS_REPAIR_DERIVED_INTERVAL` (default 15m; whole minutes dividing 60 or whole hours dividing 24; the compose file does not set it, so the default applies). It re-derives `course_search_index` rows and `course:detail:*` Redis entries from Postgres. What it did shows only in the `course-worker` log: a WARN line per repair (`search index repaired`, `search index row removed`, `course cache entry repaired`, `course cache entry evicted`) and an INFO line `derived data repaired` with counts per kind when something changed. No counter metric exists. To see it work locally: publish a course, then `UPDATE course_search_index SET title = 'x' WHERE ...` in the `course` schema (as `svc_course`) or `SET` a bad value on its `course:detail:{id}:v1` key, and wait for the next tick (set the interval to `1m` in the worker's environment to shorten it). Not run against the compose stack by the author of the job; the tests use testcontainers.
+
+## The orchestrator and the internal API (ADR-0039)
+
+`orchestrator-worker` runs in the `core` profile (host port 9117 for its internal listener). It hosts the publish flow and has no database: no `POSTGRES_DSN` or `REDIS_ADDR` reaches it. It calls `course-api`'s internal listener (`INTERNAL_API_ADDR`, `:8191` inside the compose network, **not** published to the host) with a signed service token; both sides read the same `INTERNAL_API_SIGNING_KEY` (a dev placeholder in `env.example` and `docker-compose.yml`, refused outside `APP_ENV=development`; generate a real one with `openssl rand -base64 32`). If the orchestrator is down, a publish is accepted (202) and waits in Temporal until it is back; `GET /courses/{id}/publish-status` shows `publishing`. `make dev-core` starts it with everything else.
+

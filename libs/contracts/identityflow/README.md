@@ -1,4 +1,6 @@
-# services/identity/identityflow
+# libs/contracts/identityflow
+
+> Moved here from the service module (ADR-0039) so the orchestrator can host workflows without importing a service. In phase O1 these flows still run in `course-worker` / `identity-worker`; later phases move them.
 
 The identity service's request-driven Temporal workflows (ADR-0037): registration, role and status change, profile update and the first-admin bootstrap. Each follows the shape of `libs/eventflow`: a database activity (an `identity.Service` method, one transaction, returns the event it produced), then a detached publish of that event. There is no outbox.
 

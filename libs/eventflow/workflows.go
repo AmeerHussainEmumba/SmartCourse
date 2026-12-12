@@ -25,8 +25,20 @@ var PublishRetry = &temporal.RetryPolicy{
 // publishOptions are the activity options of one publish attempt: a produce
 // timeout that fails a hung connection fast so the next attempt can start.
 func publishOptions() workflow.ActivityOptions {
-	return workflow.ActivityOptions{StartToCloseTimeout: 30 * time.Second, RetryPolicy: PublishRetry}
+	return workflow.ActivityOptions{TaskQueue: publishActivityQueue, StartToCloseTimeout: 30 * time.Second, RetryPolicy: PublishRetry}
 }
+
+// publishActivityQueue is the task queue the publish activity is scheduled on;
+// empty means the queue of the workflow calling it.
+var publishActivityQueue string
+
+// SetPublishActivityQueue makes every publish activity run on queue, served by a
+// worker of its own with its own concurrency cap, so a Kafka outage (publish
+// attempts that each hold a slot until the produce times out) cannot take the slots
+// of the steps that change the database (ADR-0039). The orchestrator sets it once
+// at start-up, before it serves any workflow. The name is part of what a running
+// workflow has scheduled: change it only after a drain.
+func SetPublishActivityQueue(queue string) { publishActivityQueue = queue }
 
 // PublishEventWorkflow publishes one event and nothing else. It is what HandOff
 // starts; a workflow that is already asynchronous can call Publish directly.

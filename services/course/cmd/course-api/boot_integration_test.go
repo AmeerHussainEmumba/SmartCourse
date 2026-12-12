@@ -46,8 +46,10 @@ func bootConfig(t *testing.T, env *testenv.Env, publicAddr, internalAddr string)
 		JWT: config.JWTConfig{
 			SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute,
 		},
-		Temporal:  config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows"},
-		Telemetry: config.TelemetryConfig{MetricsAddr: internalAddr, MetricsEnabled: true, SampleRatio: 1},
+		Temporal: config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows", PublishFlowTaskQueue: "publish-flows"},
+		// The internal listener (ADR-0039) binds an ephemeral port on loopback.
+		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef")},
+		Telemetry:   config.TelemetryConfig{MetricsAddr: internalAddr, MetricsEnabled: true, SampleRatio: 1},
 	}
 }
 

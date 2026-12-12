@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 )
 
 // Repair of the derived data (ADR-0025's reconciliation gap, closed by ADR-0025's

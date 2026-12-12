@@ -44,15 +44,26 @@ func weakPayloadKey(raw string, key []byte) string {
 	return ""
 }
 
-// loadPayloadKeys reads and validates TEMPORAL_PAYLOAD_KEY_ID, TEMPORAL_PAYLOAD_KEY
-// and TEMPORAL_PAYLOAD_PREVIOUS_KEYS into cfg.Temporal and returns the problems it
-// found. No message contains a key or any part of one.
-func loadPayloadKeys(cfg *Config) []string {
+// keyRing is a current key with its id and the previous keys that only decrypt
+// or verify, as read from three environment variables.
+type keyRing struct {
+	ID       string
+	Key      []byte
+	Previous map[string][]byte
+}
+
+// loadKeyRing reads and validates one key family: the id (default "k1"), the
+// current key (base64, 32 bytes, required, the published placeholder refused
+// outside development) and the previous keys ("id=base64,..."). No message
+// contains a key or any part of one. It serves the Temporal payload codec and the
+// internal API signing key alike, so both follow one rule.
+func loadKeyRing(env, idVar, keyVar, prevVar string) (keyRing, []string) {
 	var errs []string
-	id := envOr("TEMPORAL_PAYLOAD_KEY_ID", "k1")
-	cfg.Temporal.PayloadKeyID = id
+	var out keyRing
+	id := envOr(idVar, "k1")
+	out.ID = id
 	if !payloadKeyIDPattern.MatchString(id) {
-		errs = append(errs, "TEMPORAL_PAYLOAD_KEY_ID must be 1 to 32 characters of letters, digits, '.', '_' or '-'")
+		errs = append(errs, idVar+" must be 1 to 32 characters of letters, digits, '.', '_' or '-'")
 	}
 
 	decode := func(name, raw string) []byte {
@@ -68,43 +79,52 @@ func loadPayloadKeys(cfg *Config) []string {
 		return key
 	}
 
-	raw := os.Getenv("TEMPORAL_PAYLOAD_KEY")
+	raw := os.Getenv(keyVar)
 	if raw == "" {
-		errs = append(errs, "TEMPORAL_PAYLOAD_KEY is required")
-	} else if key := decode("TEMPORAL_PAYLOAD_KEY", raw); key != nil {
-		cfg.Temporal.PayloadKey = key
-		if cfg.Env != "development" {
+		errs = append(errs, keyVar+" is required")
+	} else if key := decode(keyVar, raw); key != nil {
+		out.Key = key
+		if env != "development" {
 			if reason := weakPayloadKey(raw, key); reason != "" {
-				errs = append(errs, "TEMPORAL_PAYLOAD_KEY is not acceptable outside APP_ENV=development: "+reason)
+				errs = append(errs, keyVar+" is not acceptable outside APP_ENV=development: "+reason)
 			}
 		}
 	}
 
-	if prev := strings.TrimSpace(os.Getenv("TEMPORAL_PAYLOAD_PREVIOUS_KEYS")); prev != "" {
-		cfg.Temporal.PreviousPayloadKeys = map[string][]byte{}
+	if prev := strings.TrimSpace(os.Getenv(prevVar)); prev != "" {
+		out.Previous = map[string][]byte{}
 		for _, item := range strings.Split(prev, ",") {
 			pid, praw, ok := strings.Cut(strings.TrimSpace(item), "=")
 			if !ok || pid == "" || praw == "" {
-				errs = append(errs, "TEMPORAL_PAYLOAD_PREVIOUS_KEYS must be a comma-separated list of id=base64key")
+				errs = append(errs, prevVar+" must be a comma-separated list of id=base64key")
 				continue
 			}
 			if !payloadKeyIDPattern.MatchString(pid) {
-				errs = append(errs, "TEMPORAL_PAYLOAD_PREVIOUS_KEYS has an id with characters outside letters, digits, '.', '_' and '-' (or longer than 32)")
+				errs = append(errs, prevVar+" has an id with characters outside letters, digits, '.', '_' and '-' (or longer than 32)")
 				continue
 			}
 			if pid == id {
-				errs = append(errs, fmt.Sprintf("TEMPORAL_PAYLOAD_PREVIOUS_KEYS lists the current key id %q", pid))
+				errs = append(errs, fmt.Sprintf("%s lists the current key id %q", prevVar, pid))
 				continue
 			}
-			if _, dup := cfg.Temporal.PreviousPayloadKeys[pid]; dup {
-				errs = append(errs, fmt.Sprintf("TEMPORAL_PAYLOAD_PREVIOUS_KEYS lists id %q twice", pid))
+			if _, dup := out.Previous[pid]; dup {
+				errs = append(errs, fmt.Sprintf("%s lists id %q twice", prevVar, pid))
 				continue
 			}
-			if key := decode(fmt.Sprintf("TEMPORAL_PAYLOAD_PREVIOUS_KEYS key %q", pid), praw); key != nil {
-				cfg.Temporal.PreviousPayloadKeys[pid] = key
+			if key := decode(fmt.Sprintf("%s key %q", prevVar, pid), praw); key != nil {
+				out.Previous[pid] = key
 			}
 		}
 	}
+	return out, errs
+}
+
+// loadPayloadKeys reads and validates TEMPORAL_PAYLOAD_KEY_ID, TEMPORAL_PAYLOAD_KEY
+// and TEMPORAL_PAYLOAD_PREVIOUS_KEYS into cfg.Temporal and returns the problems it
+// found.
+func loadPayloadKeys(cfg *Config) []string {
+	ring, errs := loadKeyRing(cfg.Env, "TEMPORAL_PAYLOAD_KEY_ID", "TEMPORAL_PAYLOAD_KEY", "TEMPORAL_PAYLOAD_PREVIOUS_KEYS")
+	cfg.Temporal.PayloadKeyID, cfg.Temporal.PayloadKey, cfg.Temporal.PreviousPayloadKeys = ring.ID, ring.Key, ring.Previous
 	sort.Strings(errs) // stable order for the same input
 	return errs
 }

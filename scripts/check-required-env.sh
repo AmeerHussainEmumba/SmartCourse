@@ -3,7 +3,7 @@
 # variable, when unset, stops the process at start-up with an error that names
 # it, and no server is started.
 #
-# For each of the eleven binaries the script
+# For each of the twelve binaries the script
 #   1. builds it (GOWORK=off, in its own module, into a temp dir),
 #   2. reads the groups the binary asks libs/config for from its
 #      config.Requirements{...} literal (so the list cannot drift from the code)
@@ -42,7 +42,8 @@ binaries="identity-api:services/identity identity-worker:services/identity ident
 course-api:services/course course-worker:services/course
 analytics-api:services/analytics analytics-worker:services/analytics
 notification-worker:services/notification
-audit-api:services/audit audit-worker:services/audit"
+audit-api:services/audit audit-worker:services/audit
+orchestrator-worker:services/orchestrator"
 
 # Variables each libs/config group requires (libs/config/config.go, Requirements).
 # Kafka implies KafkaBrokers; Argon only validates optional ARGON2_* settings.
@@ -56,6 +57,8 @@ group_vars() {
     KafkaBrokers) echo KAFKA_BROKERS ;;
     Mongo)        echo MONGO_URI ;;
     TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
+    InternalAPIServer) echo INTERNAL_API_SIGNING_KEY ;;
+    InternalAPIClient) echo INTERNAL_API_SIGNING_KEY INTERNAL_API_COURSE_URL ;;
     Argon|Relay)  ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac

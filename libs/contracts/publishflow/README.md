@@ -1,4 +1,6 @@
-# services/course/publishflow
+# libs/contracts/publishflow
+
+> **Where it runs (ADR-0039, phase O1).** The workflows here run in `orchestrator-worker` (`services/orchestrator`), on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`). Each database step is an HTTP call to `course-api`'s internal API (`internal.go` lists the paths and the request/response types; the handlers are `services/course/internalapi/internal_api.go`), so the orchestrator has no database access. The Kafka publish activity runs on its own queue (`TEMPORAL_PUBLISH_TASK_QUEUE`) and worker pool. Older text below that says `course-worker` runs the workflow or the activities describes the state before this move.
 
 `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow`, their registration, and the contract `course-api` and `course-worker` share. The request-driven flows (enroll, withdraw, ...) are the sibling package `courseflow`. Not a domain module and not a binary: `course-worker` registers it, together with the activities in `services/course/activities`, on one Temporal worker (ADR-0036; it replaced the separate `services/publishing` module and `publishing-worker` of ADR-0035). ADR-0009 and ADR-0025 say why publishing is the one Temporal workflow.
 
@@ -13,7 +15,7 @@ The workflow calls every activity BY NAME and imports no database, Redis or serv
 
 ## The one queue
 
-Workflow and activities run on one task queue, `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`, `publishflow.TaskQueue`), shared with every `courseflow` workflow. `course-api` starts the workflow on it; `course-worker` polls it. Activities are scheduled without a task queue of their own, so they inherit the workflow's. `TEMPORAL_ACTIVITY_QUEUE`, `PublishWorkflowInput.ActivityQueue` and `Service.WithActivityQueue` no longer exist; an old input that still carries an `ActivityQueue` field decodes fine (unknown JSON field).
+Workflow and steps run on one task queue, `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (default `publish-flows`, `publishflow.TaskQueue`), served by the orchestrator, shared with every `courseflow` workflow. `course-api` starts the workflow on it; `course-worker` polls it. Activities are scheduled without a task queue of their own, so they inherit the workflow's. `TEMPORAL_ACTIVITY_QUEUE`, `PublishWorkflowInput.ActivityQueue` and `Service.WithActivityQueue` no longer exist; an old input that still carries an `ActivityQueue` field decodes fine (unknown JSON field).
 
 ## Wire format: do not rename
 

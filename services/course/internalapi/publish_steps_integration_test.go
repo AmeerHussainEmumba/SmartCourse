@@ -1,6 +1,6 @@
 //go:build integration
 
-package activities_test
+package internalapi_test
 
 import (
 	"bytes"
@@ -12,40 +12,20 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/publishflow"
 )
 
 // The real Activities against real Postgres and Redis, called directly in the
 // order of the publish graph. The workflow that sequences them lives in
 // services/course/publishflow; the combined path is proven by the container E2E tests.
 
-func draftWithOneLesson(t *testing.T, env *testenv.Env, svc *course.Service, slug string) (courseID, versionID, instr uuid.UUID) {
-	t.Helper()
-	ctx := context.Background()
-	instr = seedInstructor(t, env)
-	cResp, vResp, err := svc.CreateCourse(ctx, instr, course.CreateCourseRequest{Title: "Go Concurrency", Slug: slug, Description: "d"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	courseID, versionID = uuid.MustParse(cResp.ID), uuid.MustParse(vResp.ID)
-	mod, err := svc.AddModule(ctx, courseID, instr, course.CreateModuleRequest{Title: "M", Position: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.AddLesson(ctx, courseID, instr, uuid.MustParse(mod.ID), course.CreateLessonRequest{Title: "L", Position: 1, ContentType: "text", Content: map[string]any{"b": "x"}, DurationS: 5}); err != nil {
-		t.Fatal(err)
-	}
-	return courseID, versionID, instr
-}
-
 func TestActivities_FullGraph_PromotesIndexesAndCachesTheCourse(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-happy")
 
 	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
@@ -76,7 +56,7 @@ func TestActivities_PromoteAndPublish_RetryIsANoOp(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-retry")
 
 	in := publishflow.PublishWorkflowInput{CourseID: courseID, VersionID: versionID, Title: "Go Concurrency"}
@@ -99,7 +79,7 @@ func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testi
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := newSteps(t, svc)
 	instr := seedInstructor(t, env)
 	cResp, vResp, err := svc.CreateCourse(context.Background(), instr, course.CreateCourseRequest{Title: "Empty", Slug: "acts-empty", Description: "d"})
 	if err != nil {
@@ -132,7 +112,7 @@ func TestActivities_Publish_WarmsTheVersionScopedRedisKey(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := course.NewService(course.NewRepository(env.DB), env.RDB, nil, "")
-	acts := activities.NewActivities(svc)
+	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-cache-key")
 	ctx := context.Background()
 

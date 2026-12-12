@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"testing"
+
+	"go.temporal.io/sdk/activity"
+	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
+)
+
+// recorder is a worker that notes what is registered on it.
+type recorder struct {
+	workflows  []string
+	activities []string
+}
+
+func (r *recorder) RegisterWorkflowWithOptions(_ any, o workflow.RegisterOptions) {
+	r.workflows = append(r.workflows, o.Name)
+}
+
+func (r *recorder) RegisterActivityWithOptions(a any, o activity.RegisterOptions) {
+	if reflect.TypeOf(a).Kind() != reflect.Func {
+		panic("registered a non-function")
+	}
+	r.activities = append(r.activities, o.Name)
+}
+
+// The publish-flow worker answers to both publish workflows, the detached publish
+// workflow their events go to, and every step of the contract (the graph in order,
+// then the stale release): a missing registration would strand a task on the queue,
+// an extra one would take tasks of a workflow this worker does not host.
+func TestRegisterPublishFlow_WorkflowsAndEveryStepOnTheFlowWorker(t *testing.T) {
+	rec := &recorder{}
+	registerPublishFlow(rec, activities.NewPublish(nil))
+	wantWorkflows := []string{publishflow.WorkflowName, publishflow.ReleaseStaleWorkflowName, eventflow.PublishEventWorkflowName}
+	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
+	}
+	wantActivities := append(publishflow.ActivityNames(), publishflow.ActivityReleaseStalePublish)
+	if !reflect.DeepEqual(rec.activities, wantActivities) {
+		t.Fatalf("activities = %v, want the contract's %v", rec.activities, wantActivities)
+	}
+}
+
+// The publish worker runs the Kafka publish activity and nothing else, so its
+// slots are only ever held by publish attempts.
+func TestRegisterPublisher_OnlyThePublishActivity(t *testing.T) {
+	rec := &recorder{}
+	registerPublisher(rec, &eventflow.Activities{})
+	if !reflect.DeepEqual(rec.activities, []string{eventflow.ActivityPublishEvent}) || len(rec.workflows) != 0 {
+		t.Fatalf("registered activities %v workflows %v, want only %s", rec.activities, rec.workflows, eventflow.ActivityPublishEvent)
+	}
+}
+
+type fakeTemporal struct {
+	temporalclient.Client
+	err error
+}
+
+func (f fakeTemporal) CheckHealth(context.Context, *temporalclient.CheckHealthRequest) (*temporalclient.CheckHealthResponse, error) {
+	return &temporalclient.CheckHealthResponse{}, f.err
+}
+
+func TestTemporalState_Check(t *testing.T) {
+	ctx := context.Background()
+	s := &temporalState{}
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed before the workers started")
+	}
+	s.set(fakeTemporal{})
+	if err := s.check(ctx); err != nil {
+		t.Fatalf("healthy Temporal: %v", err)
+	}
+	s.set(fakeTemporal{err: errors.New("unavailable")})
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed while Temporal reports unhealthy")
+	}
+	s.set(nil)
+	if err := s.check(ctx); err == nil {
+		t.Fatal("check passed after the workers stopped")
+	}
+}
+
+// The readiness probe of the course internal API passes when anything answers (the
+// listener answers 404 to a path it does not serve) and fails when nothing does.
+func TestReachable(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	if err := reachable(srv.URL)(context.Background()); err != nil {
+		t.Fatalf("a listener that answers 404 is reachable: %v", err)
+	}
+	url := srv.URL
+	srv.Close()
+	if err := reachable(url)(context.Background()); err == nil {
+		t.Fatal("a closed listener passed the probe")
+	}
+}

@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-// The nine service binaries (docs/plans/microservices-split.md section 2).
+// The ten service binaries (docs/plans/microservices-split.md section 2, ADR-0039).
 // identity-admin is a CLI, not a process of the stack: Start runs it once.
 const (
 	IdentityAPI        = "identity-api"
@@ -17,11 +17,13 @@ const (
 	NotificationWorker = "notification-worker"
 	AuditAPI           = "audit-api"
 	AuditWorker        = "audit-worker"
+	// OrchestratorWorker hosts the publish flow and calls course-api's internal API.
+	OrchestratorWorker = "orchestrator-worker"
 )
 
-// Binaries lists the nine binaries in start order.
+// Binaries lists the ten binaries in start order.
 var Binaries = []string{
-	IdentityAPI, IdentityWorker, CourseAPI, CourseWorker, AnalyticsAPI, AnalyticsWorker,
+	IdentityAPI, IdentityWorker, CourseAPI, CourseWorker, OrchestratorWorker, AnalyticsAPI, AnalyticsWorker,
 	NotificationWorker, AuditAPI, AuditWorker,
 }
 
@@ -48,6 +50,11 @@ type spec struct {
 	// (the API starts a workflow on its service's queue, the worker runs the
 	// workflow and its activities from it).
 	temporal bool
+	// internalServer exposes the steps the orchestrator calls on INTERNAL_API_ADDR
+	// (course-api), internalClient calls them (the orchestrator); both carry the
+	// signing key.
+	internalServer bool
+	internalClient bool
 	// groups is how many Kafka consumer groups the process starts: its
 	// readiness waits for that many "kafka consumer started" log lines.
 	groups int
@@ -59,8 +66,9 @@ type spec struct {
 var specs = map[string]spec{
 	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, pgConns: 8},
 	IdentityWorker:     {schema: "identity", redis: true, kafka: true, registry: true, mongo: true, temporal: true, pgConns: 20},
-	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, pgConns: 8},
-	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
+	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
+	CourseWorker:       {schema: "course", redis: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
+	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
 	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
 	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, groups: 1, pgConns: 20},
@@ -148,7 +156,14 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 	}
 	if sp.temporal {
 		env = append(env, "TEMPORAL_PAYLOAD_KEY="+s.payloadKey, "TEMPORAL_PAYLOAD_KEY_ID=e2e",
-			"TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue)
+			"TEMPORAL_HOST_PORT="+s.TemporalAddr, "TEMPORAL_NAMESPACE=default", "TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
+			"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue)
+	}
+	if sp.internalServer {
+		env = append(env, "INTERNAL_API_ADDR="+s.internalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+	}
+	if sp.internalClient {
+		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

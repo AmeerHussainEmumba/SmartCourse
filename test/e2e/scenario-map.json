@@ -1,129 +1,129 @@
 {
-  "_comment": "Scenario to services map for the E2E suite. Read by scripts/ci-select.sh (which scenarios a service-only PR runs); checked by scripts/check-e2e-map.sh (every e2e-tagged Test function has an entry, no entry names a missing function). A service is listed when the scenario drives or asserts on any of its binaries; when in doubt, list it. Services: identity, course, analytics, notification, audit. See docs/guides/ci.md.",
-  "services": ["identity", "course", "analytics", "notification", "audit"],
+  "_comment": "Scenario to services map for the E2E suite. Read by scripts/ci-select.sh (which scenarios a service-only PR runs); checked by scripts/check-e2e-map.sh (every e2e-tagged Test function has an entry, no entry names a missing function). A service is listed when the scenario drives or asserts on any of its binaries; when in doubt, list it. Services: identity, course, analytics, notification, audit, orchestrator. See docs/guides/ci.md.",
+  "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
   "tests": {
     "TestE2E_E01_HappyPath": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "whole pipeline: register, publish, enroll, complete, certificate, mail, audit"
     },
     "TestE2E_E02_OneTraceAcrossPipeline": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "one trace id across every binary"
     },
     "TestE2E_E03_DuplicateDelivery": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "duplicate Kafka delivery consumed by analytics, notification, audit"
     },
     "TestE2E_E04_PoisonMessage": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "poison event parked by analytics-worker, failed_events in the audit store"
     },
     "TestE2E_E05_KafkaDownThenUp": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "broker outage while publishes and enrollments flow"
     },
     "TestE2E_E06_ConsumerKilledMidFlow": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "consumer SIGKILL mid flow"
     },
     "TestE2E_E07_SMTPProviderDown": {
-      "services": ["identity", "course", "analytics", "notification"],
+      "services": ["identity", "course", "analytics", "notification", "orchestrator"],
       "note": "SMTP outage, notification retries"
     },
     "TestE2E_E08_CounterDrift": {
-      "services": ["identity", "course", "analytics", "notification"],
+      "services": ["identity", "course", "analytics", "notification", "orchestrator"],
       "note": "scheduled jobs repair drifted counters"
     },
     "TestE2E_E09_EnrollmentUnderLoad": {
-      "services": ["identity", "course", "analytics"],
+      "services": ["identity", "course", "analytics", "orchestrator"],
       "note": "seat limit under concurrent enrollments"
     },
     "TestE2E_E10_RedisFlushWithNewServices": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "FLUSHALL: token versions re-seeded across the APIs"
     },
     "TestE2E_E11_SchemaIncompatibility": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "schema registry bootstrap and incompatible schema; every binary registers subjects"
     },
     "TestE2E_E12_PublishUnderFault": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "publish workflow under Temporal and worker faults"
     },
     "TestE2E_E13_ArchiveAndAudit": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "audit archive of every event, replay, graceful restart"
     },
     "TestE2E_E14_AuthAndAccessOnNewSurface": {
-      "services": ["identity", "course", "analytics", "audit"],
+      "services": ["identity", "course", "analytics", "audit", "orchestrator"],
       "note": "authorization matrix over audit-api, analytics, certificates, admin routes"
     },
     "TestE2E_InstructorAfterRedisRestart_LoginReseedsAndCourseAPIWorks": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "F-38: token version re-seed after a Redis restart"
     },
     "TestE2E_DataIndependence_RolesAndEventTables": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "per-service roles and outboxes through the real stack"
     },
     "TestE2E_Adversarial_Surface": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "security pass over every binary's surface"
     },
     "TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "certificate issuer vs instructor-mirror consumer stall"
     },
     "TestAdversarial_MongoOutage_BeyondDefaultRetryBudget_NothingLost": {
-      "services": ["identity", "course", "analytics", "audit"],
+      "services": ["identity", "course", "analytics", "audit", "orchestrator"],
       "note": "MongoDB outage beyond the retry budget"
     },
     "TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "two replicas of every stateful worker killed in turn"
     },
     "TestE2E_F1_EventsKeepTheirActor": {
-      "services": ["identity", "course", "audit"],
+      "services": ["identity", "course", "audit", "orchestrator"],
       "note": "actor_id of events travels through the workflows"
     },
     "TestE2E_F2_TemporalDown": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "a flow write is refused cleanly while Temporal is unreachable"
     },
     "TestE2E_F3_WorkerKilledBetweenCommitAndPublish": {
-      "services": ["identity", "course", "analytics", "notification", "audit"],
+      "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
       "note": "worker killed after the commit and before the publish"
     },
     "TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "a repeated request makes one enrollment and one event"
     },
     "TestE2E_F5_ConcurrentEnrollAndWithdrawConverge": {
-      "services": ["identity", "course", "analytics"],
+      "services": ["identity", "course", "analytics", "orchestrator"],
       "note": "mirrors converge under concurrent enroll and withdraw"
     },
     "TestE2E_F7_DeadWorkerNeverHangsARequest": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "with no worker, enroll is accepted (202) and completes later; archive answers 503 within the result bound and still runs"
     },
     "TestE2E_F8_RejectedRequestIsNotAWorkflowFailure": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "a rejected request counts as workflow_rejected_total, not workflow_failed_total"
     },
     "TestE2E_F11_EnrollmentStatusLifecycle": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "the 202 names an enrollment: pending while queued (404 for another student), active, or rejected with course_full"
     },
     "TestE2E_F9_FailedPublishLeavesNothingBehind": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "a failed publish removes its search-index row and cache key and leaves the live version intact"
     },
     "TestE2E_F10_OnlyStudentsEnroll": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "an instructor or an admin cannot enroll; a student can"
     },
     "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
-      "services": ["identity", "course"],
+      "services": ["identity", "course", "orchestrator"],
       "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"
     }
   }

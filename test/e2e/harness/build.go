@@ -20,7 +20,7 @@ type binary struct {
 	pkg  string // package inside that module
 }
 
-// binaries are the nine service binaries, the first-admin CLI (identity-admin,
+// binaries are the ten service binaries, the first-admin CLI (identity-admin,
 // run once per stack, never a long-running process) and the schema tool the
 // harness runs against the shared registry.
 var binaries = []binary{
@@ -29,6 +29,7 @@ var binaries = []binary{
 	{"identity-admin", "services/identity", "./cmd/identity-admin"},
 	{"course-api", "services/course", "./cmd/course-api"},
 	{"course-worker", "services/course", "./cmd/course-worker"},
+	{"orchestrator-worker", "services/orchestrator", "./cmd/orchestrator-worker"},
 	{"analytics-api", "services/analytics", "./cmd/analytics-api"},
 	{"analytics-worker", "services/analytics", "./cmd/analytics-worker"},
 	{"notification-worker", "services/notification", "./cmd/notification-worker"},

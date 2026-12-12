@@ -1,0 +1,132 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	temporalclient "go.temporal.io/sdk/client"
+	temporalworker "go.temporal.io/sdk/worker"
+	"go.temporal.io/sdk/workflow"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
+)
+
+// flowRegistry is what registerPublishFlow needs of the publish-flow worker.
+type flowRegistry interface {
+	publishflow.Registry
+	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
+}
+
+// registerPublishFlow puts the publish workflows, the detached publish workflow
+// their events are handed to, and the steps that call the course service on the
+// publish-flow worker. The steps are registered under the NAME the contract gives
+// them (libs/contracts/publishflow), not the Go method name: the workflow calls them
+// by those strings.
+func registerPublishFlow(r flowRegistry, a *activities.Publish) {
+	publishflow.Register(r)
+	r.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
+	for _, e := range []struct {
+		name string
+		fn   any
+	}{
+		{publishflow.ActivityValidateMetadata, a.ValidateMetadata},
+		{publishflow.ActivityVerifyAssets, a.VerifyAssets},
+		{publishflow.ActivityComputeMetadata, a.ComputeMetadata},
+		{publishflow.ActivityBuildOutline, a.BuildOutline},
+		{publishflow.ActivityIndexSearch, a.IndexSearch},
+		{publishflow.ActivityWarmCache, a.WarmCache},
+		{publishflow.ActivityPromoteAndPublish, a.PromoteAndPublish},
+		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
+		{publishflow.ActivityCleanupFailedPublish, a.CleanupFailedPublish},
+		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
+	} {
+		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
+	}
+}
+
+// registerPublisher puts the Kafka publish activity on the publish worker. It is
+// the only thing that worker runs.
+func registerPublisher(r interface {
+	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
+}, ev *eventflow.Activities) {
+	r.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+}
+
+// temporalState is the connected client, once the workers have started on it. It
+// backs the non-fatal "temporal" readiness check.
+type temporalState struct {
+	mu sync.RWMutex
+	c  temporalclient.Client
+}
+
+func (s *temporalState) set(c temporalclient.Client) { s.mu.Lock(); s.c = c; s.mu.Unlock() }
+
+func (s *temporalState) check(ctx context.Context) error {
+	s.mu.RLock()
+	c := s.c
+	s.mu.RUnlock()
+	if c == nil {
+		return errors.New("temporal workers not started")
+	}
+	_, err := c.CheckHealth(ctx, &temporalclient.CheckHealthRequest{})
+	return err
+}
+
+// runTemporal runs the two Temporal workers until ctx is cancelled: the publish
+// flow on cfg.Temporal.PublishFlowTaskQueue and the Kafka publish activity on
+// cfg.Temporal.PublishTaskQueue, each with its own concurrency cap. It builds a
+// fresh client and workers on every attempt and retries with capped exponential
+// backoff (Start can fail on Temporal being reachable before its namespace
+// exists). It returns an error only for a configuration that can never work.
+func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, ev *eventflow.Activities) error {
+	backoff := time.Second
+	const maxBackoff = 30 * time.Second
+	for {
+		tc, err := libtemporal.Connect(cfg)
+		if err != nil {
+			return fmt.Errorf("build temporal client: %w", err)
+		}
+		flows := temporalworker.New(tc, cfg.Temporal.PublishFlowTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		registerPublishFlow(flows, acts)
+		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
+		registerPublisher(publisher, ev)
+
+		err = flows.Start()
+		if err == nil {
+			if err = publisher.Start(); err != nil {
+				flows.Stop()
+			}
+		}
+		if err != nil {
+			tc.Close()
+			logger.Error("temporal workers failed to start, will retry", slog.Any("error", err), slog.Duration("retry_in", backoff))
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(backoff):
+			}
+			if backoff *= 2; backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+			continue
+		}
+		ts.set(tc)
+		logger.Info("temporal workers started",
+			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
+		<-ctx.Done()
+		publisher.Stop()
+		flows.Stop()
+		ts.set(nil)
+		tc.Close()
+		return nil
+	}
+}
