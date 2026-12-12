@@ -1682,7 +1682,7 @@ The owner decided the first two on 2026-12-11 and asked for the codec as the ans
 ### Implementation order
 
 1. The 202 contract and the status read for enroll (then withdraw and complete lesson), with OpenAPI, seed, E2E and demo changes in the same change.
-2. Pending-user signup, the sweeper, bootstrap admin, and the migration.
+2. Pending-user signup, the sweeper, bootstrap admin, and the migration. *Built (signup PR, 2026-12-12; local E2E pending):* the workflow input is `{UserID}`, the old `RegisterUserWorkflow` and `RegisterUser` are removed rather than kept for draining (registrations last seconds), the sweeper skips pending accounts whose email is already verified (the bootstrap command's own, resumed by running the command again), and the workflow id is `activate-<userID>`.
 3. The codec, enabled everywhere in one change with the key configured in compose and CI.
 
 ### Reversal trigger
