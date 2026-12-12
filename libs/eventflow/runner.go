@@ -125,3 +125,37 @@ func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID stri
 	}
 	return nil
 }
+
+// RetryStarter starts a flow that must end up done even when an earlier run of the
+// same id closed without completing (failed, terminated, timed out). A run that
+// is still running is attached to, and a run that completed is not repeated, so
+// starting the same id again and again is safe. The activation of a pending user
+// is such a flow (ADR-0038): the API starts it, and a sweeper starts it again for
+// every user still pending. TemporalRunner and eventflowtest.Inline implement it.
+type RetryStarter interface {
+	StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error
+}
+
+// StartRetrying implements RetryStarter. The start is bounded by StartTimeout, so
+// a caller answers 503 quickly when Temporal cannot be reached. The error is
+// handler-ready (see Decode).
+func (r TemporalRunner) StartRetrying(ctx context.Context, workflowName, workflowID string, in any) error {
+	sctx, cancel := context.WithTimeout(ctx, StartTimeout)
+	defer cancel()
+	_, err := r.Client.ExecuteWorkflow(sctx, client.StartWorkflowOptions{
+		ID:                       workflowID,
+		TaskQueue:                r.Queue,
+		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
+		// A failed, terminated or timed-out run of this id may be started again; a
+		// completed one may not.
+		WorkflowIDReusePolicy: enumspb.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE_FAILED_ONLY,
+	}, workflowName, in)
+	if err != nil {
+		var already *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &already) {
+			return nil // a completed run of this id: the work is done
+		}
+		return Decode(fmt.Errorf("start %s: %w", workflowName, err))
+	}
+	return nil
+}
