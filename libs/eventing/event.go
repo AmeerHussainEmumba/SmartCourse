@@ -10,15 +10,10 @@
 package eventing
 
 import (
-	"context"
 	"encoding/json"
-	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
-
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/logging"
 )
 
 // DecodedEvent is an outbox row, decoded for handler consumption.
@@ -38,37 +33,4 @@ type DecodedEvent struct {
 	TraceID string
 	SpanID  string
 	ActorID *uuid.UUID
-}
-
-// HandlerFunc processes one event for one named consumer. It receives tx
-// so the handler's effect and the processed_events idempotency marker
-// commit in the same transaction (RFC §6.6) — exactly-once from the
-// consumer's perspective despite the outbox's at-least-once delivery.
-type HandlerFunc func(ctx context.Context, tx *gorm.DB, evt DecodedEvent) error
-
-// Handler is one named consumer's reaction to a set of event types.
-// Multiple Handlers can register for the same event type — RFC §6.5's
-// consumer table shows real events read by several consumers each. The relay
-// does not run them: libs/eventbus builds one Kafka consumer group per
-// ConsumerName and runs the handler through Deliver.
-type Handler struct {
-	ConsumerName string
-	EventTypes   map[string]bool
-	Handle       HandlerFunc
-}
-
-func NewHandler(consumerName string, eventTypes []string, fn HandlerFunc) Handler {
-	set := make(map[string]bool, len(eventTypes))
-	for _, t := range eventTypes {
-		set[t] = true
-	}
-	return Handler{ConsumerName: consumerName, EventTypes: set, Handle: fn}
-}
-
-// eventLog is the logger for a line about one event: event_id (RFC §12.4) plus
-// the trace_id and span_id of the active span when the observer started one.
-// The observer's context logger already carries event_id; EventLogger does not
-// add it twice.
-func eventLog(ctx context.Context, evt DecodedEvent) *slog.Logger {
-	return logging.EventLogger(ctx, evt.EventID.String())
 }

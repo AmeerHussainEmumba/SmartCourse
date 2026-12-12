@@ -88,6 +88,27 @@ func TestCheckG(t *testing.T) {
 	}
 }
 
+func TestCheckH(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yml  string
+		want string
+	}{
+		{"internal listener on the compose network only", "services:\n  a:\n    expose: [\"8191\"]\n", "ok"},
+		{"other ports are fine", "services:\n  a:\n    ports: [\"127.0.0.1:8091:8091\"]\n", "ok"},
+		{"identity internal published on loopback", "services:\n  a:\n    ports: [\"127.0.0.1:8190:8190\"]\n", "FAIL"},
+		{"course internal published", "services:\n  a:\n    ports: [\"8191:8191\"]\n", "FAIL"},
+		{"published under another host port", "services:\n  a:\n    ports: [\"9000:8191/tcp\"]\n", "FAIL"},
+		{"container port only", "services:\n  a:\n    ports: [8190]\n", "FAIL"},
+		{"long syntax", "services:\n  a:\n    ports:\n      - target: 8191\n        published: 9000\n        host_ip: 127.0.0.1\n", "FAIL"},
+		{"port range covering it", "services:\n  a:\n    ports: [\"8189-8192:8189-8192\"]\n", "FAIL"},
+	} {
+		if got := checkH(compose(t, tc.yml)); got.Level != tc.want {
+			t.Errorf("%s: %s, want %s: %s", tc.name, got.Level, tc.want, got.Msg)
+		}
+	}
+}
+
 func levels(fs []Finding) string {
 	var out []string
 	for _, f := range fs {

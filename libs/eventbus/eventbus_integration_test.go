@@ -3,7 +3,7 @@
 // The Kafka transport end to end (ADR-0029), against real Postgres and a real
 // broker (the apache/kafka image docker-compose pins): Publisher -> encoded
 // Envelope on a topic -> consumer group -> the registered handler in an
-// eventing.Deliver transaction -> offset commit. Each test builds its own broker,
+// delivery.Deliver transaction -> offset commit. Each test builds its own broker,
 // because the topics are fixed by RFC §6.5 and a second test's group would
 // otherwise read the first test's records.
 //

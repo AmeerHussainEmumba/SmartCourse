@@ -3,7 +3,7 @@
 // What this file checks, against real Postgres as svc_analytics: that this
 // module's relay handlers (handlers.go) decode the JSON payload each event is
 // published with and apply the right effect, driven through the consumer's own
-// path (eventing.Deliver: handler plus the processed_events marker in one
+// path (delivery.Deliver: handler plus the processed_events marker in one
 // transaction), not a direct call to the repository upsert, which only proves
 // the SQL is right. The payload shapes are the ones the producing services
 // publish (libs/events), asserted here as literals because analytics may not
@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
 )
@@ -29,7 +30,7 @@ import (
 var outboxSeq atomic.Int64
 
 // writeEvent delivers one event the way the analytics-worker's Kafka consumer
-// does: every handler registered for the event type runs through eventing.Deliver,
+// does: every handler registered for the event type runs through delivery.Deliver,
 // which commits its effect and the analytics.processed_events marker in one
 // transaction. Analytics has no outbox, so there is nothing to write to one.
 func writeEvent(t *testing.T, env *testenv.Env, aggType string, aggID uuid.UUID, eventType string, payload map[string]any) {
@@ -48,7 +49,7 @@ func writeEvent(t *testing.T, env *testenv.Env, aggType string, aggID uuid.UUID,
 			continue
 		}
 		n++
-		if err := eventing.Deliver(context.Background(), env.DB, h, evt); err != nil {
+		if err := delivery.Deliver(context.Background(), env.DB, h, evt); err != nil {
 			t.Fatalf("deliver %s event: %v", eventType, err)
 		}
 	}

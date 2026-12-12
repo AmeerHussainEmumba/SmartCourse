@@ -11,7 +11,7 @@
 - **`ReleaseStalePublishWorkflow`** (in `workflow.go`): started by the stale-publish reconciler (`course.Service.ReconcileStalePublishes`) per stale claim, with an id naming the claim: its one activity releases the claim to `publish_failed` (guarded on the claim that was read) and returns `course.publish_failed`, handed to a detached publish so the reconciler can read the outcome without waiting for Kafka. Starting it, not committing first, is what keeps a crash between the release and the event from losing the event.
 - **`register.go`**: `Register` registers the workflow under `WorkflowName`, the same string `course.Service.Publish` passes to `ExecuteWorkflow`.
 
-The workflow calls every activity BY NAME and imports no database, Redis or service code; the activities run in the same process (`course-worker`) and reach the data through `course.Service`. Unlike ADR-0035's layout, no Go module boundary enforces that: it holds by what the package imports (`go.temporal.io/sdk`, `uuid`, and `libs/eventflow` for the publish step), and `imports_test.go` fails if it imports any other package of this repository or a data-access package.
+The workflow calls every activity BY NAME and imports no database, Redis or service code; the activities run in `orchestrator-worker` and reach the data only through the course service's internal API (ADR-0039), never a database. The package holds that by what it imports (`go.temporal.io/sdk`, `uuid`, and `libs/eventflow` for the publish step), and `imports_test.go` fails if it imports any other package of this repository or a data-access package.
 
 ## The one queue
 

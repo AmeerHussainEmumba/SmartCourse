@@ -1,4 +1,4 @@
-package eventbus
+package consume
 
 import (
 	"context"
@@ -18,7 +18,9 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/logging"
@@ -96,17 +98,17 @@ func WithMetrics(m *telemetry.Metrics) ConsumerOption {
 // deliverFunc runs one handler for one decoded event and reports whether the
 // event had already been processed (the handler did not run). It is the one
 // thing the two modes differ in.
-type deliverFunc func(ctx context.Context, h eventing.Handler, evt eventing.DecodedEvent) (duplicate bool, err error)
+type deliverFunc func(ctx context.Context, h delivery.Handler, evt eventing.DecodedEvent) (duplicate bool, err error)
 
 // Consumers runs one Kafka consumer group per consumer name: the group id is the
 // ConsumerName and it subscribes to the topics of its handlers' event types and
 // to its own retry topic, retry.<ConsumerName> (docs/plans/microservices-split.md
 // §4.1: the audit service republishes a parked event there). Records from the
-// retry topic take exactly the same path as any other: decode, eventing.Deliver,
+// retry topic take exactly the same path as any other: decode, delivery.Deliver,
 // offset commit, so a replay that was already applied is absorbed by
 // processed_events.
 // Each record is decoded to a eventing.DecodedEvent and given to
-// eventing.Deliver, so the handler runs in a
+// delivery.Deliver, so the handler runs in a
 // transaction that also writes processed_events, and only when that commits does
 // libs/kafka commit the offset. A handler that fails past MaxAttempts is parked
 // through the sink and the offset advances, so a poison record never stalls its
@@ -141,7 +143,7 @@ type Consumers struct {
 // consumer, so they are one group subscribed to the union of their topics.
 type group struct {
 	name     string
-	handlers []eventing.Handler
+	handlers []delivery.Handler
 	topics   []string
 }
 
@@ -151,21 +153,21 @@ type group struct {
 // event types map to a topic. cfg supplies the brokers and the tuning
 // (KAFKA_CONSUMER_*). It starts nothing.
 //
-// Each handler runs through eventing.DeliverEvent on db: in one transaction with
+// Each handler runs through delivery.DeliverEvent on db: in one transaction with
 // its processed_events marker, so a redelivery or a replay is absorbed.
-func NewConsumers(cfg config.KafkaConfig, handlers []eventing.Handler, db *gorm.DB, opts ...ConsumerOption) (*Consumers, error) {
+func NewConsumers(cfg config.KafkaConfig, handlers []delivery.Handler, db *gorm.DB, opts ...ConsumerOption) (*Consumers, error) {
 	if db == nil {
 		return nil, fmt.Errorf("eventbus: consumers need a database")
 	}
-	return newConsumers(cfg, handlers, func(ctx context.Context, h eventing.Handler, evt eventing.DecodedEvent) (bool, error) {
-		return eventing.DeliverEvent(ctx, db, h, evt)
+	return newConsumers(cfg, handlers, func(ctx context.Context, h delivery.Handler, evt eventing.DecodedEvent) (bool, error) {
+		return delivery.DeliverEvent(ctx, db, h, evt)
 	}, opts)
 }
 
 // NewStreamConsumers is NewConsumers for a service with no Postgres, whose
 // idempotency lives elsewhere (the audit archiver dedups by event id in
 // MongoDB). A handler is delivered WITHOUT a transaction and without a
-// processed_events marker: eventing.Handler.Handle receives a nil *gorm.DB, so a
+// processed_events marker: delivery.Handler.Handle receives a nil *gorm.DB, so a
 // handler registered here must not use it, and it must be safe to run more than
 // once for one event (Kafka delivers at least once, and a replay through the
 // retry topic redelivers an event that was already handled). A handler panic is
@@ -174,11 +176,11 @@ func NewConsumers(cfg config.KafkaConfig, handlers []eventing.Handler, db *gorm.
 // bounded in-flight, the retry budget, parking through the sink with one history
 // entry per attempt, the eventing.Source in the handler's context, tracing and
 // metrics (the "duplicate" outcome never occurs).
-func NewStreamConsumers(cfg config.KafkaConfig, handlers []eventing.Handler, opts ...ConsumerOption) (*Consumers, error) {
+func NewStreamConsumers(cfg config.KafkaConfig, handlers []delivery.Handler, opts ...ConsumerOption) (*Consumers, error) {
 	return newConsumers(cfg, handlers, deliverStream, opts)
 }
 
-func newConsumers(cfg config.KafkaConfig, handlers []eventing.Handler, deliver deliverFunc, opts []ConsumerOption) (*Consumers, error) {
+func newConsumers(cfg config.KafkaConfig, handlers []delivery.Handler, deliver deliverFunc, opts []ConsumerOption) (*Consumers, error) {
 	s := consumerSettings{
 		Brokers: cfg.Brokers, MaxInFlight: cfg.ConsumerMaxInFlight, MaxAttempts: cfg.ConsumerMaxAttempts,
 		BackoffBase: cfg.ConsumerBackoffBase, BackoffMax: cfg.ConsumerBackoffMax, ShutdownTimeout: cfg.ConsumerShutdownTimeout,
@@ -298,12 +300,12 @@ func (r *Consumers) runGroup(ctx context.Context, g group) {
 
 // handle is the kafka.Handler for one consumer group: decode, then run every
 // handler of the group that registered for the event type through
-// eventing.Deliver (a record whose type no handler of
+// delivery.Deliver (a record whose type no handler of
 // the group registered for is skipped, since the topic carries other types). One
 // handler's failure does not stop the others for this record; a retry re-runs
 // them all, and Deliver's processed_events check makes the finished ones no-ops.
 func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err error) {
-	evt, schemaID, err := decodeFramed(rec)
+	evt, schemaID, err := eventbus.DecodeFramed(rec)
 	if err != nil {
 		r.count(g.name, telemetry.OutcomeFailed)
 		return err
@@ -311,7 +313,7 @@ func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err 
 	ctx, cancel := context.WithTimeout(ctx, handleTimeout)
 	defer cancel()
 	// Where the record came from, for handlers that keep it (eventing.SourceFrom).
-	ctx = eventing.WithSource(ctx, SourceOf(rec, schemaID))
+	ctx = eventing.WithSource(ctx, eventbus.SourceOf(rec, schemaID))
 	ctx = logging.ContextWithEventID(logging.WithContext(ctx, r.log), evt.EventID.String())
 	if r.cfg.Tracing {
 		var span trace.Span
@@ -347,8 +349,8 @@ func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err 
 }
 
 // deliverStream runs h with no transaction (NewStreamConsumers), recovering a
-// panic into an error like eventing.DeliverEvent does.
-func deliverStream(ctx context.Context, h eventing.Handler, evt eventing.DecodedEvent) (duplicate bool, err error) {
+// panic into an error like delivery.DeliverEvent does.
+func deliverStream(ctx context.Context, h delivery.Handler, evt eventing.DecodedEvent) (duplicate bool, err error) {
 	defer func() {
 		if p := recover(); p != nil {
 			logging.Correlated(ctx).Error("event handler panicked",
@@ -436,7 +438,7 @@ func (r *Consumers) LagGauges(m *telemetry.Metrics) (telemetry.GaugeCollector, f
 func (r *Consumers) exhausted(ctx context.Context, g group, rec kafka.Record, cause error) error {
 	// The sink sees the record's coordinates as a handler does (the audit sink
 	// stores them with the parked event).
-	ctx = eventing.WithSource(ctx, recordSource(rec))
+	ctx = eventing.WithSource(ctx, eventbus.RecordSource(rec))
 	d := eventing.DeadLetter{Event: stubEvent(rec), Consumer: g.name, Err: cause, History: kafka.AttemptErrors(cause), Attempts: r.attempts()}
 	if r.cfg.Sink == nil {
 		r.log.Error("kafka consumer gave up on a record; no dead-letter sink is configured, the record is dropped",
@@ -527,14 +529,14 @@ func parkSafely(ctx context.Context, s eventing.DeadLetterSink, d eventing.DeadL
 // bytes (base64) with their coordinates, so an undecodable record is parked with
 // everything needed to look at it.
 func stubEvent(rec kafka.Record) eventing.DecodedEvent {
-	if evt, err := Decode(rec); err == nil {
+	if evt, err := eventbus.Decode(rec); err == nil {
 		return evt
 	}
 	var evt eventing.DecodedEvent
-	if v, ok := rec.Header(HeaderEventID); ok {
+	if v, ok := rec.Header(eventbus.HeaderEventID); ok {
 		evt.EventID, _ = uuid.Parse(string(v))
 	}
-	if v, ok := rec.Header(HeaderEventType); ok {
+	if v, ok := rec.Header(eventbus.HeaderEventType); ok {
 		evt.EventType = string(v)
 	}
 	if len(rec.Key) > 0 {

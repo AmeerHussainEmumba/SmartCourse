@@ -1,5 +1,5 @@
 // Relay handler registration (RFC §6.5's consumer table, §8.4). The function has
-// the libs/eventing.HandlerFunc signature; unlike the other consumers it writes
+// the libs/delivery.HandlerFunc signature; unlike the other consumers it writes
 // nothing in the idempotency transaction, because the effect happens in a
 // workflow started idempotently from the event id (ADR-0037).
 //
@@ -19,6 +19,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 )
 
 const consumerName = "certificate-issuer"
@@ -27,9 +28,9 @@ const consumerName = "certificate-issuer"
 // starts IssueCertificateWorkflow, whose id comes from the incoming event's id, so
 // a redelivered event attaches to the run already in flight (ADR-0037). The
 // certificate, its event and the retries are the workflow's.
-func Handlers(starter eventflow.Starter) []eventing.Handler {
-	return []eventing.Handler{
-		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted(starter)),
+func Handlers(starter eventflow.Starter) []delivery.Handler {
+	return []delivery.Handler{
+		delivery.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted(starter)),
 	}
 }
 
@@ -42,7 +43,7 @@ func Handlers(starter eventflow.Starter) []eventing.Handler {
 // the workflow, whose step skips it with a logged reason: retrying cannot help,
 // and failing it would hold the partition for no gain. Temporal being
 // unreachable is an error too, so the consumer's own retry and parking apply.
-func handleCourseCompleted(starter eventflow.Starter) eventing.HandlerFunc {
+func handleCourseCompleted(starter eventflow.Starter) delivery.HandlerFunc {
 	return func(ctx context.Context, _ *gorm.DB, evt eventing.DecodedEvent) error {
 		var payload struct {
 			EnrollmentID uuid.UUID `json:"enrollment_id"`

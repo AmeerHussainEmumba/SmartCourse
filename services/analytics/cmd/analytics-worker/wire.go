@@ -14,6 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -60,7 +61,7 @@ func wire(p *runtime.Process) error { return wireWith(p, prepareKafka) }
 //
 //   - mongo (only with MONGO_URI): the background MongoDB connection for
 //     dead-letter parking. Non-fatal readiness "mongodb".
-//   - consumers: eventbus.NewConsumers over analytics.Handlers(). Non-fatal
+//   - consumers: consume.NewConsumers over analytics.Handlers(). Non-fatal
 //     readiness "kafka".
 //   - asynq: the scheduler and the low-queue servers that run the jobs.
 //
@@ -134,20 +135,20 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 	return nil
 }
 
-// buildConsumers is eventbus.NewConsumers over analytics.Handlers(): one
+// buildConsumers is consume.NewConsumers over analytics.Handlers(): one
 // consumer group per consumer name the handlers declare ("analytics-aggregator"),
 // subscribed to the handlers' source topics and its retry topic. sink is nil
 // without MongoDB (log and drop). Nothing is started.
-func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*eventbus.Consumers, error) {
-	opts := []eventbus.ConsumerOption{
-		eventbus.WithLogger(logger),
-		eventbus.WithTracing(obs.TracingEnabled()),
-		eventbus.WithMetrics(obs.Metrics),
+func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*consume.Consumers, error) {
+	opts := []consume.ConsumerOption{
+		consume.WithLogger(logger),
+		consume.WithTracing(obs.TracingEnabled()),
+		consume.WithMetrics(obs.Metrics),
 	}
 	if sink != nil {
-		opts = append(opts, eventbus.WithSink(sink))
+		opts = append(opts, consume.WithSink(sink))
 	}
-	c, err := eventbus.NewConsumers(k, analytics.Handlers(), db, opts...)
+	c, err := consume.NewConsumers(k, analytics.Handlers(), db, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("build consumers: %w", err)
 	}
@@ -157,7 +158,7 @@ func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterS
 // runConsumers provisions the topics (retrying while Kafka is down, so a broker
 // outage at start degrades readiness instead of crash-looping the pod), then
 // runs the consumer groups until ctx is cancelled.
-func runConsumers(ctx context.Context, logger *slog.Logger, k config.KafkaConfig, c *eventbus.Consumers, m *telemetry.Metrics, prepare prepareFunc) error {
+func runConsumers(ctx context.Context, logger *slog.Logger, k config.KafkaConfig, c *consume.Consumers, m *telemetry.Metrics, prepare prepareFunc) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {

@@ -21,6 +21,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 )
 
@@ -282,12 +283,12 @@ func (s *Service) ActivatePendingUsers(ctx context.Context, grace time.Duration,
 // DoActivateUser is the database step of ActivateUserWorkflow: it moves the user
 // from pending to active and describes identity.user_registered from the row (the
 // email and name are read here, in the database, not passed in), in one
-// eventflow.Run so Temporal retrying the activity gets its own committed result
+// step.Run so Temporal retrying the activity gets its own committed result
 // back. The change is guarded on the pending status, so a second activation of a
 // user that is already active (the sweeper starting a finished flow again) changes
 // nothing and describes no event. An unknown user is a rejection.
-func (s *Service) DoActivateUser(ctx context.Context, f eventflow.Flow, userID uuid.UUID) (*eventflow.EventInput, error) {
-	return eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+func (s *Service) DoActivateUser(ctx context.Context, f step.Flow, userID uuid.UUID) (*eventflow.EventInput, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		txRepo := s.repo.WithTx(tx)
 		changed, err := txRepo.ActivatePending(ctx, userID)
 		if err != nil {
@@ -510,8 +511,8 @@ func (s *Service) UpdateMe(ctx context.Context, userID uuid.UUID, req UpdateProf
 
 // DoUpdateProfile is the database step of UpdateProfileWorkflow: the rename and
 // the description of identity.user_profile_updated in one transaction.
-func (s *Service) DoUpdateProfile(ctx context.Context, f eventflow.Flow, in identityflow.ProfileInput) (*eventflow.EventInput, error) {
-	ev, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+func (s *Service) DoUpdateProfile(ctx context.Context, f step.Flow, in identityflow.ProfileInput) (*eventflow.EventInput, error) {
+	ev, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		if err := s.repo.WithTx(tx).UpdateProfile(ctx, in.UserID, in.FullName); err != nil {
 			return nil, apperrors.ErrInternal.Wrap(err)
 		}
@@ -545,9 +546,9 @@ func (s *Service) UpdateUserRole(ctx context.Context, targetUserID uuid.UUID, ro
 // token_version bump, and the description of identity.user_role_changed). It
 // returns the committed token version for the Redis write that follows
 // (SeedTokenVersion), which the workflow runs as its own activity.
-func (s *Service) DoChangeRole(ctx context.Context, f eventflow.Flow, in identityflow.RoleChangeInput) (identityflow.RoleChanged, *eventflow.EventInput, error) {
+func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow.RoleChangeInput) (identityflow.RoleChanged, *eventflow.EventInput, error) {
 	role, status := Role(in.Role), UserStatus(in.Status)
-	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (roleChanged, error) {
+	out, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (roleChanged, error) {
 		txRepo := s.repo.WithTx(tx)
 		// Existence first: nothing below (token version, event) may happen for an
 		// id that is not a user (F-33).

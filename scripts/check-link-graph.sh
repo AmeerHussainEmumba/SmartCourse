@@ -49,15 +49,15 @@ rules=(
   "services/audit     audit-api     services/identity,services/course,services/analytics,libs/temporal,libs/asynqx   yes 655"
   "services/audit     audit-worker  services/identity,services/course,services/analytics,libs/temporal,libs/asynqx   yes 630"
   "services/notification notification-worker services/identity,services/course,services/analytics,libs/temporal  yes 695"
-  "services/orchestrator orchestrator-worker services/identity,services/course,services/analytics,services/audit,services/notification,libs/db,libs/cache,libs/auth,libs/idempotency,libs/asynqx,libs/jobs no 760 github\.com/AmeerHussainEmumba/SmartCourse/libs/infra$|github\.com/jackc/|gorm\.io/driver/|github\.com/redis/|github\.com/go-redis/"
+  "services/orchestrator orchestrator-worker services/identity,services/course,services/analytics,services/audit,services/notification,libs/db,libs/cache,libs/auth,libs/idempotency,libs/asynqx,libs/jobs no 760 github\.com/AmeerHussainEmumba/SmartCourse/libs/infra$|github\.com/jackc/|gorm\.io/|github\.com/redis/|github\.com/go-redis/"
 )
 # The orchestrator has no database access (ADR-0039): it links no Postgres driver
-# (jackc/pgx, gorm.io/driver), none of this repo's connector packages (libs/db,
-# libs/cache, the root of libs/infra: the observe sub-package is what libs/runtime
-# uses and is fine) and no Redis client. gorm's core types do reach it through
-# libs/eventing and libs/eventbus, exactly as they reach audit-worker, and cannot
-# open a connection without a driver; splitting those two libraries so no gorm
-# package is linked at all is a follow-up (docs/adr, ADR-0039).
+# (jackc/pgx), no gorm package at all (the handler/delivery code, the consumers and
+# the database step helpers live in eventing/delivery, eventbus/consume and
+# eventflow/step, which it does not import), none of this repo's connector
+# packages (libs/db, libs/cache, the root of libs/infra: the observe sub-package is
+# what libs/runtime uses and is fine) and no Redis client. database/sql from the
+# standard library is linked through Prometheus's collectors; it is not a driver.
 # The last column of a rule is an optional extra regex for third-party packages.
 # audit-api and audit-worker dropped (650 -> 624, 651 -> 600) but still link
 # go-redis and gorm through libs/eventbus and libs/eventing, so they do not forbid

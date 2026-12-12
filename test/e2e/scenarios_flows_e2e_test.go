@@ -372,9 +372,14 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	if len(rows) != 1 || rows[0] != id.String() {
 		t.Fatalf("enrollment rows %v, want exactly the accepted id %s", rows, id)
 	}
-	if evs := eventsOf(t, s, "enrollment.student_enrolled", "student_id", student.ID.String()); len(evs) != 1 {
-		t.Errorf("%d student_enrolled events, want 1", len(evs))
-	}
+	// The event reaches the topic a moment after the system settles: poll, then
+	// check that it is exactly one.
+	harness.Eventually(t, time.Minute, "the accepted enrollment's event on its topic", func() error {
+		if n := len(eventsOf(t, s, "enrollment.student_enrolled", "student_id", student.ID.String())); n != 1 {
+			return harness.Errf("%d student_enrolled events, want 1", n)
+		}
+		return nil
+	})
 }
 
 // TestE2E_F8_RejectedRequestIsNotAWorkflowFailure: a request the flow rejects is

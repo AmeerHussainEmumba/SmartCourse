@@ -15,10 +15,8 @@ package eventbus
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 )
 
@@ -43,24 +41,4 @@ func TopicFor(eventType string) (string, error) {
 		return "", fmt.Errorf("eventbus: event type %q has no topic (unknown prefix %q)", eventType, prefix)
 	}
 	return topic, nil
-}
-
-// TopicsFor returns the sorted, de-duplicated topics a handler's event types
-// live on: what its consumer group subscribes to.
-func TopicsFor(h eventing.Handler) ([]string, error) {
-	var out []string
-	for et := range h.EventTypes {
-		t, err := TopicFor(et)
-		if err != nil {
-			return nil, fmt.Errorf("handler %s: %w", h.ConsumerName, err)
-		}
-		if !slices.Contains(out, t) {
-			out = append(out, t)
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("handler %s registers no event types", h.ConsumerName)
-	}
-	slices.Sort(out)
-	return out, nil
 }

@@ -11,8 +11,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -104,16 +106,16 @@ func TestTopicFor_AgreesWithEventCatalogAndTopicList(t *testing.T) {
 }
 
 func TestTopicsFor_HandlerSubscribesToItsEventTypesTopics(t *testing.T) {
-	h := eventing.NewHandler("c", []string{"enrollment.student_enrolled", "enrollment.student_withdrawn", "course.course_archived", "progress.course_completed"}, nil)
-	got, err := eventbus.TopicsFor(h)
+	h := delivery.NewHandler("c", []string{"enrollment.student_enrolled", "enrollment.student_withdrawn", "course.course_archived", "progress.course_completed"}, nil)
+	got, err := consume.TopicsFor(h)
 	want := []string{topics.Course, topics.Enrollment, topics.Progress}
 	if err != nil || strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("TopicsFor = %v, %v; want %v", got, err, want)
 	}
-	if _, err := eventbus.TopicsFor(eventing.NewHandler("c", []string{"nope.x"}, nil)); err == nil {
+	if _, err := consume.TopicsFor(delivery.NewHandler("c", []string{"nope.x"}, nil)); err == nil {
 		t.Error("an event type with no topic must be an error")
 	}
-	if _, err := eventbus.TopicsFor(eventing.NewHandler("c", nil, nil)); err == nil {
+	if _, err := consume.TopicsFor(delivery.NewHandler("c", nil, nil)); err == nil {
 		t.Error("a handler with no event types must be an error")
 	}
 }

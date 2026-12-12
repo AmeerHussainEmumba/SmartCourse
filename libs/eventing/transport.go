@@ -3,11 +3,6 @@ package eventing
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
-	"runtime/debug"
-
-	"gorm.io/gorm"
 )
 
 // PublishConsumer is the DeadLetter.Consumer of an event the publish step gave up
@@ -75,52 +70,4 @@ func Transient(err error) error {
 func IsTransient(err error) bool {
 	var t transientError
 	return errors.As(err, &t)
-}
-
-// Handles reports whether h is registered for eventType.
-func (h Handler) Handles(eventType string) bool { return h.EventTypes[eventType] }
-
-// Deliver runs h for evt on db: RFC §6.6's idempotency rule, the code path
-// the Kafka consumers use. In one transaction it skips an event the consumer
-// already processed, otherwise runs the handler and writes the processed_events
-// marker, so a replay cannot apply twice. A handler panic is recovered and
-// returned as an error (the transaction rolls back). The Kafka consumers call
-// this.
-func Deliver(ctx context.Context, db *gorm.DB, h Handler, evt DecodedEvent) error {
-	_, err := DeliverEvent(ctx, db, h, evt)
-	return err
-}
-
-// DeliverEvent is Deliver that also reports whether the consumer had already
-// processed the event (duplicate), in which case the handler did not run. The
-// Kafka consumers count that as the "duplicate" outcome of event_processed_total.
-func DeliverEvent(ctx context.Context, db *gorm.DB, h Handler, evt DecodedEvent) (duplicate bool, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			eventLog(ctx, evt).Error("relay handler panicked",
-				slog.String("consumer", h.ConsumerName), slog.Int64("event_seq", evt.Seq),
-				slog.Any("panic", p), slog.String("stack", string(debug.Stack())))
-			duplicate, err = false, fmt.Errorf("handler panic: %v", p)
-		}
-	}()
-	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var already int64
-		if err := tx.Raw(`SELECT count(*) FROM processed_events WHERE consumer_name = ? AND event_id = ?`,
-			h.ConsumerName, evt.EventID).Scan(&already).Error; err != nil {
-			return err
-		}
-		if already > 0 {
-			duplicate = true
-			return nil // this consumer has already handled this event — no-op
-		}
-		if err := h.Handle(ctx, tx, evt); err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO processed_events (consumer_name, event_id) VALUES (?, ?)`,
-			h.ConsumerName, evt.EventID).Error
-	})
-	if err != nil {
-		duplicate = false
-	}
-	return duplicate, err
 }

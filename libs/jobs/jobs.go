@@ -22,7 +22,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 )
 
@@ -160,13 +160,13 @@ func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, e
 // PruneProcessedEvents deletes the service's processed_events rows older than
 // retention. The retention is the duplicate-absorption window: it must exceed
 // both the Kafka topic retention and the longest park-to-replay delay, or a
-// redelivered event could be applied twice (eventbus.PruneProcessed).
+// redelivered event could be applied twice (consume.PruneProcessed).
 func PruneProcessedEvents(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
 	if retention <= 0 {
 		return Job{}, errors.New("jobs: processed_events retention must be positive")
 	}
 	return Job{Name: TypeProcessedPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := eventbus.PruneProcessed(ctx, db, retention)
+		n, err := consume.PruneProcessed(ctx, db, retention)
 		if err == nil && n > 0 {
 			slog.Info("processed_events pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
 		}

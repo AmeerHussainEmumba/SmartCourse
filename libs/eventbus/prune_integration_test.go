@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -45,7 +45,7 @@ func TestPruneProcessed_RespectsTheRetentionBoundary(t *testing.T) {
 	youngA := addMarker(t, env.DB, "a", retention-time.Minute)
 	youngB := addMarker(t, env.DB, "b", time.Second)
 
-	n, err := eventbus.PruneProcessed(context.Background(), env.DB, retention)
+	n, err := consume.PruneProcessed(context.Background(), env.DB, retention)
 	if err != nil {
 		t.Fatalf("PruneProcessed: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestPruneProcessed_ClearsABacklogInBatches(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		addMarker(t, env.DB, "c", time.Hour)
 	}
-	n, err := eventbus.PruneProcessed(context.Background(), env.DB, 24*time.Hour, eventbus.WithPruneBatch(4))
+	n, err := consume.PruneProcessed(context.Background(), env.DB, 24*time.Hour, consume.WithPruneBatch(4))
 	if err != nil {
 		t.Fatalf("PruneProcessed: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestPruneProcessed_ClearsABacklogInBatches(t *testing.T) {
 		t.Fatalf("deleted %d (want 23), %d remain (want 5)", n, markers(t, env.DB))
 	}
 	// Idempotent: nothing left to do.
-	if n, err := eventbus.PruneProcessed(context.Background(), env.DB, 24*time.Hour); err != nil || n != 0 {
+	if n, err := consume.PruneProcessed(context.Background(), env.DB, 24*time.Hour); err != nil || n != 0 {
 		t.Fatalf("second run deleted %d (%v), want 0", n, err)
 	}
 }
@@ -95,11 +95,11 @@ func TestPruneProcessed_RefusesANonPositiveRetentionAndBatch(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course") // as the consuming service: its processed_events
 	addMarker(t, env.DB, "d", 365*24*time.Hour)
 	for _, r := range []time.Duration{0, -time.Hour} {
-		if _, err := eventbus.PruneProcessed(context.Background(), env.DB, r); err == nil {
+		if _, err := consume.PruneProcessed(context.Background(), env.DB, r); err == nil {
 			t.Errorf("retention %v accepted", r)
 		}
 	}
-	if _, err := eventbus.PruneProcessed(context.Background(), env.DB, time.Hour, eventbus.WithPruneBatch(0)); err == nil {
+	if _, err := consume.PruneProcessed(context.Background(), env.DB, time.Hour, consume.WithPruneBatch(0)); err == nil {
 		t.Error("batch 0 accepted")
 	}
 	if markers(t, env.DB) != 1 {
@@ -115,7 +115,7 @@ func TestPruneProcessed_StopsWhenTheContextIsCancelled(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := eventbus.PruneProcessed(ctx, env.DB, time.Hour, eventbus.WithPruneBatch(2)); err == nil {
+	if _, err := consume.PruneProcessed(ctx, env.DB, time.Hour, consume.WithPruneBatch(2)); err == nil {
 		t.Fatal("a cancelled context must return an error")
 	}
 }
