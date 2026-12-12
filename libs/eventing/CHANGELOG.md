@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- ADR-0039 (O4): `Handler`, `NewHandler`, `HandlerFunc`, `Deliver` and `DeliverEvent` moved to the package `libs/eventing/delivery`; the root package no longer imports gorm, so a binary that only publishes links no database library.
+
 - Breaking (ADR-0037): renamed from `libs/relay` (module path, package `eventing`, `eventingtest`). The outbox relay engine is removed together with `libs/outbox`: `Relay`, `New`, `Run`, the `With*` options, `Observer`, `ModePublish`, `Stats`/`ParkFailures`. Kept: `DecodedEvent`, `Handler`/`NewHandler`/`HandlerFunc`, `Deliver`/`DeliverEvent`, `Publisher`, `Transient`/`IsTransient`, `DeadLetter`/`DeadLetterSink`, `Source`/`WithSource`/`SourceFrom`, `eventingtest.DeliverTo`. `DecodedEvent.OutboxID` is now `Seq` (the producer's `event_seq`), `RelayConsumer` is now `PublishConsumer` (value `"relay"` unchanged). README rewritten. The entries below are the history of the relay.
 
 - Logs (B-6.2): fixed `event_id` appearing twice in the relay's failure lines (the observer's context logger already carries it; `eventLog` now uses `logging.EventLogger`). A successful publish logs one DEBUG line `relay published event` (outbox_id, event_type, event_id, trace_id and span_id when a span is active). Test: `TestPublish_LogLinesCarryEventIDOnce`. `go.mod`: `otel/trace` is a direct dependency (test).
