@@ -4,7 +4,7 @@ The identity service's request-driven Temporal workflows (ADR-0037): registratio
 
 | Workflow | Started by | Steps |
 |---|---|---|
-| `RegisterUserWorkflow` | `POST /auth/register`, `Service.Register` | `RegisterUser` (user + email-verification token, `identity.user_registered`) |
+| `ActivateUserWorkflow` | `POST /auth/register` (after it saved the user as `pending`), the pending-user sweeper | `ActivateUser` (`pending` to `active`, `identity.user_registered` described from the row). Nobody waits on it; the input is the user id alone |
 | `ChangeRoleWorkflow` | `PATCH /admin/users/:id/role` | `ChangeRole` (role, status, `token_version`, `identity.user_role_changed`), then `SetTokenVersion` (Redis) |
 | `UpdateProfileWorkflow` | `PATCH /users/me` | `UpdateProfile` (`identity.user_profile_updated`) |
 | `BootstrapAdminWorkflow` | the `identity-admin` command | `RegisterUser` (verified), `ChangeRole` (admin), `SetTokenVersion` |
@@ -27,18 +27,14 @@ Temporal stores every workflow input, activity argument and result in its databa
 
 | Field | Where | Note |
 |---|---|---|
-| `Email`, `FullName` | `RegisterInput`, `ProfileInput`, the event payload | personal data; the same values already go to Kafka in the event |
-| `PasswordHash` | `RegisterInput` (registration, bootstrap) | an Argon2id hash, never the plaintext; kept out of the activity's result and of `flow_results` |
-| `VerifyTokenHash` | `RegisterInput` | the SHA-256 of the verification token; the raw token is never sent |
-| `UserID`, `Role`, `Status`, token version | role-change inputs and results | |
+| `Email`, `FullName`, `Role` | the `identity.user_registered` event payload (the activity's result), `ProfileInput`, the profile event | personal data; the same values already go to Kafka in the event |
+| `UserID`, `Role`, `Status`, token version | every input and result | ids, not personal data on their own |
 
-Not stored: the plaintext password, the raw verification token, refresh tokens, JWTs.
-
-This is a known gap, not a control: nothing encrypts these payloads at rest in Temporal. A Temporal payload codec (encrypting `Payload.Data` with a key held by the services, with a codec server for the UI) is a goal for future work, to be done before real users or production use (ADR-0037); until then restrict access to the Temporal UI and its database like the identity database, and keep the namespace retention short. Do not add a field to an input without adding it to this table.
+Not stored: the plaintext password, the password hash, the raw verification token, its hash, refresh tokens, JWTs. Since ADR-0038 the API saves the user (hash, email, verification token) in Postgres as `pending` and starts the registration workflow with the user id alone, so `ActivateInput` and `BootstrapInput` carry nothing personal (`TestRegistrationInputs_CarryOnlyTheUserID`). The email and the name still pass through history inside the event payload; the payload codec of ADR-0038 (c) encrypts them. Until that lands, treat access to Temporal and its UI like access to the identity database, and do not add a field to an input without adding it to this table.
 
 ## Wire format
 
-Workflow and activity names and the JSON shape of the inputs are stored in workflow history: never rename one without a versioning plan (running workflows replay against this code).
+Workflow and activity names and the JSON shape of the inputs are stored in workflow history: never rename one without a versioning plan (running workflows replay against this code). ADR-0038 replaced `RegisterUserWorkflow` and the `RegisterUser` activity (input: email, hash, verification token) with `ActivateUserWorkflow` and `ActivateUser` (input: the user id); the old names are not registered any more. Registrations last seconds, so there is nothing to drain; a registration still running at the deploy would be stuck and the sweeper activates its user once it is saved. `replay_test.go` replays hand-built histories of the new workflows.
 
 ## Tests
 
