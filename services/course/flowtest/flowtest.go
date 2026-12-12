@@ -1,7 +1,7 @@
 // Package flowtest lets the tests of this module run the course workflows without
 // Temporal: Runner returns an eventflow runner whose steps are the services'
 // database steps (DoEnroll, DoWithdraw, DoMarkComplete, DoArchiveCourse,
-// DoIssue), run in process with the same eventflow.Run transaction the activities
+// DoIssue), run in process with the same step.Run transaction the activities
 // use, and which records the events instead of publishing them. A rejection comes
 // back exactly as TemporalRunner returns it.
 //
@@ -20,6 +20,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
@@ -35,7 +36,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 	crs := course.NewService(course.NewRepository(db), nil, nil, "")
 
 	return eventflowtest.NewInline().
-		On(courseflow.EnrollWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		On(courseflow.EnrollWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 			var in courseflow.EnrollInput
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
@@ -46,7 +47,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 			}
 			return eventflow.NewOutcome(e, ev)
 		}).
-		On(courseflow.WithdrawWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		On(courseflow.WithdrawWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 			var in courseflow.WithdrawInput
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
@@ -57,7 +58,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 			}
 			return eventflow.NewOutcome(nil, ev)
 		}).
-		On(courseflow.CompleteLessonWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		On(courseflow.CompleteLessonWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 			var in courseflow.CompleteLessonInput
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
@@ -72,7 +73,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 			}
 			return out, nil
 		}).
-		On(courseflow.ArchiveCourseWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		On(courseflow.ArchiveCourseWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 			var in courseflow.ArchiveInput
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
@@ -83,7 +84,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 			}
 			return eventflow.NewOutcome(nil, ev)
 		}).
-		On(courseflow.IssueCertificateWorkflowName, func(ctx context.Context, f eventflow.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
+		On(courseflow.IssueCertificateWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {
 			var in courseflow.IssueCertificateInput
 			if err := json.Unmarshal(raw, &in); err != nil {
 				return eventflow.Outcome{}, err
@@ -129,7 +130,7 @@ func Produced(svc *course.Service, eventType string, aggregateID uuid.UUID) []ev
 // course, with a fresh Flow, and returns only its error (the event it returns is
 // kept for Produced).
 func Promote(svc *course.Service, ctx context.Context, courseID, versionID uuid.UUID, oldVersionID *uuid.UUID, title string) error {
-	ev, err := svc.PromoteAndPublish(ctx, eventflow.NewFlow(), courseID, versionID, oldVersionID, title)
+	ev, err := svc.PromoteAndPublish(ctx, step.NewFlow(), courseID, versionID, oldVersionID, title)
 	record(svc, ev)
 	return err
 }
@@ -137,7 +138,7 @@ func Promote(svc *course.Service, ctx context.Context, courseID, versionID uuid.
 // MarkFailed runs the failure step of a publish with a fresh Flow and returns only
 // its error (the event it returns is kept for Produced).
 func MarkFailed(svc *course.Service, ctx context.Context, versionID uuid.UUID, reason, failedActivity string) error {
-	ev, err := svc.MarkPublishFailed(ctx, eventflow.NewFlow(), versionID, reason, failedActivity)
+	ev, err := svc.MarkPublishFailed(ctx, step.NewFlow(), versionID, reason, failedActivity)
 	record(svc, ev)
 	return err
 }

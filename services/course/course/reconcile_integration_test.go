@@ -18,6 +18,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
@@ -59,7 +60,7 @@ func (f *reconcileFake) ExecuteWorkflow(ctx context.Context, o temporalclient.St
 	f.mu.Lock()
 	f.starts = append(f.starts, o.ID)
 	f.mu.Unlock()
-	ev, err := f.svc.ReleaseStalePublish(ctx, eventflow.NewFlow(),
+	ev, err := f.svc.ReleaseStalePublish(ctx, step.NewFlow(),
 		course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
 	if err != nil {
 		return nil, err

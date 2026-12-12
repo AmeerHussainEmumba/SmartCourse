@@ -11,6 +11,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 )
 
@@ -21,7 +22,7 @@ import (
 func TestRunner_HandlerSeesTheRecordSource(t *testing.T) {
 	s := newStack(t)
 	got := make(chan eventing.Source, 1)
-	h := eventing.NewHandler("source-consumer", []string{effectType}, func(ctx context.Context, _ *gorm.DB, _ eventing.DecodedEvent) error {
+	h := delivery.NewHandler("source-consumer", []string{effectType}, func(ctx context.Context, _ *gorm.DB, _ eventing.DecodedEvent) error {
 		src, ok := eventing.SourceFrom(ctx)
 		if !ok {
 			t.Error("the handler's context carries no eventing.Source")

@@ -15,7 +15,7 @@ import (
 
 // Request headers of an internal call. They carry the identity of the workflow
 // activity making the call, so the service can run the step exactly once per
-// activity (eventflow.Run keys its stored result on them) and stamp the actor and
+// activity (step.Run keys its stored result on them) and stamp the actor and
 // the trace on what the step produces.
 const (
 	HeaderWorkflowID = "X-Flow-Workflow-Id"

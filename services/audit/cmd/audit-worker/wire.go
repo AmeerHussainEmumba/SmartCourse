@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
@@ -34,7 +34,7 @@ const topicsTimeout = 30 * time.Second
 //     archiver catches up when it is back).
 //
 // Postgres is not used (no runtime.WithDependencies): the archive is
-// idempotent by event id in MongoDB, and the consumer is eventbus.NewStreamConsumers.
+// idempotent by event id in MongoDB, and the consumer is consume.NewStreamConsumers.
 func wire(p *rt.Process) error {
 	cfg := p.Config
 	mongo := store.New(cfg.Mongo)
@@ -47,8 +47,8 @@ func wire(p *rt.Process) error {
 	// The stream mode: no Postgres transaction and no processed_events marker. The
 	// archiver is idempotent by event id in MongoDB (first write wins), which is
 	// what makes the at-least-once delivery and a replay safe.
-	runner, err := eventbus.NewStreamConsumers(cfg.Kafka, handlers,
-		eventbus.WithSink(sink), eventbus.WithLogger(p.Logger), eventbus.WithTracing(p.Obs.TracingEnabled()), eventbus.WithMetrics(p.Obs.Metrics))
+	runner, err := consume.NewStreamConsumers(cfg.Kafka, handlers,
+		consume.WithSink(sink), consume.WithLogger(p.Logger), consume.WithTracing(p.Obs.TracingEnabled()), consume.WithMetrics(p.Obs.Metrics))
 	if err != nil {
 		return fmt.Errorf("archiver: %w", err)
 	}

@@ -7,7 +7,7 @@
 //
 // A step is a business step, not table access: one POST runs one existing
 // course.Service method, in one transaction of the course schema, under the flow
-// identity of the calling activity (so eventflow.Run's stored result and lock stay
+// identity of the calling activity (so step.Run's stored result and lock stay
 // here, and a retried call returns the first answer). The routes are mounted on an
 // internal listener that is never published to the host, behind the service token.
 package internalapi
@@ -21,6 +21,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
@@ -53,14 +54,14 @@ func Register(r gin.IRoutes, s Services) {
 // result of a retry) and returns the Outcome the workflow publishes from. A
 // refusal is the AppError's own status and code (409 course_full, 404 ...).
 func registerEnrollment(r gin.IRoutes, svc *enrollment.Service) {
-	r.POST(courseflow.PathEnroll, server.Handle(func(ctx context.Context, f eventflow.Flow, in courseflow.EnrollInput) (eventflow.Outcome, error) {
+	r.POST(courseflow.PathEnroll, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.EnrollInput) (eventflow.Outcome, error) {
 		e, ev, err := svc.DoEnroll(ctx, f, in.EnrollmentID, in.StudentID, in.CourseID)
 		if err != nil {
 			return eventflow.Outcome{}, err
 		}
 		return eventflow.NewOutcome(e, ev)
 	}))
-	r.POST(courseflow.PathWithdraw, server.Handle(func(ctx context.Context, f eventflow.Flow, in courseflow.WithdrawInput) (eventflow.Outcome, error) {
+	r.POST(courseflow.PathWithdraw, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.WithdrawInput) (eventflow.Outcome, error) {
 		ev, err := svc.DoWithdraw(ctx, f, in.StudentID, in.EnrollmentID)
 		if err != nil {
 			return eventflow.Outcome{}, err
@@ -73,7 +74,7 @@ func registerEnrollment(r gin.IRoutes, svc *enrollment.Service) {
 // course produces a second event (course_completed) in the same transaction; both
 // travel back in the Outcome.
 func registerProgress(r gin.IRoutes, svc *progress.Service) {
-	r.POST(courseflow.PathCompleteLesson, server.Handle(func(ctx context.Context, f eventflow.Flow, in courseflow.CompleteLessonInput) (eventflow.Outcome, error) {
+	r.POST(courseflow.PathCompleteLesson, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CompleteLessonInput) (eventflow.Outcome, error) {
 		evs, err := svc.DoMarkComplete(ctx, f, in.StudentID, in.EnrollmentID, in.LessonKey)
 		if err != nil {
 			return eventflow.Outcome{}, err
@@ -90,7 +91,7 @@ func registerProgress(r gin.IRoutes, svc *progress.Service) {
 // registerCourse mounts the archive step (the ownership check, archived_at and the
 // description of course.course_archived in one transaction).
 func registerCourse(r gin.IRoutes, svc *course.Service) {
-	r.POST(courseflow.PathArchiveCourse, server.Handle(func(ctx context.Context, f eventflow.Flow, in courseflow.ArchiveInput) (eventflow.Outcome, error) {
+	r.POST(courseflow.PathArchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.ArchiveInput) (eventflow.Outcome, error) {
 		ev, err := svc.DoArchiveCourse(ctx, f, in.CourseID, in.InstructorID)
 		if err != nil {
 			return eventflow.Outcome{}, err
@@ -102,7 +103,7 @@ func registerCourse(r gin.IRoutes, svc *course.Service) {
 // registerCertificates mounts the issue-certificate step. Issuing is idempotent per
 // enrollment: a repeat changes nothing and describes no event.
 func registerCertificates(r gin.IRoutes, svc *certificate.Service) {
-	r.POST(courseflow.PathIssueCertificate, server.Handle(func(ctx context.Context, f eventflow.Flow, in courseflow.IssueCertificateInput) (eventflow.Outcome, error) {
+	r.POST(courseflow.PathIssueCertificate, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.IssueCertificateInput) (eventflow.Outcome, error) {
 		outcome, ev, err := svc.DoIssue(ctx, f, in.EnrollmentID, in.StudentID)
 		if err != nil {
 			return eventflow.Outcome{}, err
@@ -113,37 +114,37 @@ func registerCertificates(r gin.IRoutes, svc *certificate.Service) {
 }
 
 func registerPublish(r gin.IRoutes, svc *course.Service) {
-	r.POST(publishflow.PathValidateMetadata, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
+	r.POST(publishflow.PathValidateMetadata, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
 		return publishflow.Empty{}, publishStep(ctx, "ValidateMetadata", svc.ValidateMetadata(ctx, in.VersionID))
 	}))
-	r.POST(publishflow.PathVerifyAssets, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
+	r.POST(publishflow.PathVerifyAssets, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
 		return publishflow.Empty{}, publishStep(ctx, "VerifyAssets", svc.VerifyAssets(ctx, in.VersionID))
 	}))
-	r.POST(publishflow.PathComputeMetadata, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
+	r.POST(publishflow.PathComputeMetadata, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
 		return publishflow.Empty{}, publishStep(ctx, "ComputeMetadata", svc.ComputeMetadata(ctx, in.VersionID))
 	}))
-	r.POST(publishflow.PathBuildOutline, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.BuildOutlineRequest) (*publishflow.PublishOutline, error) {
+	r.POST(publishflow.PathBuildOutline, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.BuildOutlineRequest) (*publishflow.PublishOutline, error) {
 		outline, err := svc.BuildOutline(ctx, in.CourseID, in.VersionID)
 		return outline, publishStep(ctx, "BuildOutline", err)
 	}))
-	r.POST(publishflow.PathIndexSearch, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.PublishOutline) (publishflow.Empty, error) {
+	r.POST(publishflow.PathIndexSearch, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.PublishOutline) (publishflow.Empty, error) {
 		return publishflow.Empty{}, publishStep(ctx, "IndexSearch", svc.IndexSearch(ctx, &in))
 	}))
-	r.POST(publishflow.PathWarmCache, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.PublishOutline) (publishflow.Empty, error) {
+	r.POST(publishflow.PathWarmCache, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.PublishOutline) (publishflow.Empty, error) {
 		return publishflow.Empty{}, publishStep(ctx, "WarmCache", svc.WarmCache(ctx, &in))
 	}))
-	r.POST(publishflow.PathPromoteAndPublish, server.Handle(func(ctx context.Context, f eventflow.Flow, in publishflow.PromoteRequest) (publishflow.EventResponse, error) {
+	r.POST(publishflow.PathPromoteAndPublish, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.PromoteRequest) (publishflow.EventResponse, error) {
 		ev, err := svc.PromoteAndPublish(ctx, f, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
 		return publishflow.EventResponse{Event: ev}, publishStep(ctx, "PromoteAndPublish", err)
 	}))
-	r.POST(publishflow.PathMarkPublishFailed, server.Handle(func(ctx context.Context, f eventflow.Flow, in publishflow.MarkFailedRequest) (publishflow.EventResponse, error) {
+	r.POST(publishflow.PathMarkPublishFailed, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.MarkFailedRequest) (publishflow.EventResponse, error) {
 		ev, err := svc.MarkPublishFailed(ctx, f, in.VersionID, in.Reason, in.FailedActivity)
 		return publishflow.EventResponse{Event: ev}, err
 	}))
-	r.POST(publishflow.PathCleanupFailedPublish, server.Handle(func(ctx context.Context, _ eventflow.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
+	r.POST(publishflow.PathCleanupFailedPublish, server.Handle(func(ctx context.Context, _ step.Flow, in publishflow.VersionRequest) (publishflow.Empty, error) {
 		return publishflow.Empty{}, svc.CleanupFailedPublish(ctx, in.VersionID)
 	}))
-	r.POST(publishflow.PathReleaseStalePublish, server.Handle(func(ctx context.Context, f eventflow.Flow, in publishflow.ReleaseStaleInput) (publishflow.EventResponse, error) {
+	r.POST(publishflow.PathReleaseStalePublish, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.ReleaseStaleInput) (publishflow.EventResponse, error) {
 		ev, err := svc.ReleaseStalePublish(ctx, f, course.StalePublish{VersionID: in.VersionID, WorkflowID: in.WorkflowID, StartedAt: in.StartedAt}, in.Reason)
 		return publishflow.EventResponse{Event: ev}, err
 	}))

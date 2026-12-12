@@ -165,6 +165,20 @@ if tidy_offline "$d/services/orchestrator"; then
 else skp "orchestrator-worker imports libs/db (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
+echo "== inject: cmd/orchestrator-worker imports gorm (no gorm package may be linked, ADR-0039) =="
+d=$(fresh c5c)
+cat >"$d/services/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<'EOF'
+package main
+
+import _ "gorm.io/gorm"
+EOF
+gormv=$(awk '$1=="gorm.io/gorm" {print $2; exit}' "$d/services/course/go.mod")
+(cd "$d/services/orchestrator" && GOWORK=off go mod edit -require="gorm.io/gorm@$gormv")
+if tidy_offline "$d/services/orchestrator"; then
+  expect_fail "link graph rejects orchestrator-worker -> gorm" "FAIL orchestrator-worker links packages it must not" "$d" scripts/check-link-graph.sh
+else skp "orchestrator-worker imports gorm (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
+
+echo
 echo "== inject: service module loses the replace for a transitive lib =="
 d=$(fresh c6)
 grep -v "libs/ratelimit => " "$d/services/identity/go.mod" >"$d/services/identity/go.mod.new" && mv "$d/services/identity/go.mod.new" "$d/services/identity/go.mod"

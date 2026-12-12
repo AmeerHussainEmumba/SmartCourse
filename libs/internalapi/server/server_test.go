@@ -15,6 +15,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 )
@@ -28,7 +29,7 @@ type out struct {
 	Key, Workflow, Actor string
 }
 
-func router(t *testing.T, fn func(context.Context, eventflow.Flow, in) (out, error)) (*gin.Engine, *internalapi.Signer) {
+func router(t *testing.T, fn func(context.Context, step.Flow, in) (out, error)) (*gin.Engine, *internalapi.Signer) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
@@ -59,13 +60,13 @@ func do(r *gin.Engine, token string, headers map[string]string, body any) *httpt
 
 var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3"}
 
-func ok(_ context.Context, f eventflow.Flow, i in) (out, error) {
+func ok(_ context.Context, f step.Flow, i in) (out, error) {
 	return out{Key: f.Key, Workflow: f.WorkflowID}, nil
 }
 
 func TestRequireToken_NoTokenAndBadTokenAre401_AndTheStepDoesNotRun(t *testing.T) {
 	ran := false
-	r, s := router(t, func(context.Context, eventflow.Flow, in) (out, error) { ran = true; return out{}, nil })
+	r, s := router(t, func(context.Context, step.Flow, in) (out, error) { ran = true; return out{}, nil })
 	require.Equal(t, 401, do(r, "", ids, in{Name: "x"}).Code)
 	require.Equal(t, 401, do(r, "not-a-token", ids, in{Name: "x"}).Code)
 	require.Equal(t, 401, do(r, s.Token("identity"), ids, in{Name: "x"}).Code, "a token for another service")
@@ -74,7 +75,7 @@ func TestRequireToken_NoTokenAndBadTokenAre401_AndTheStepDoesNotRun(t *testing.T
 
 func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 	var gotActor uuid.UUID
-	r, s := router(t, func(ctx context.Context, f eventflow.Flow, i in) (out, error) {
+	r, s := router(t, func(ctx context.Context, f step.Flow, i in) (out, error) {
 		gotActor, _ = eventflow.ActorFrom(ctx)
 		return out{Key: f.Key, Workflow: f.WorkflowID, Actor: gotActor.String()}, nil
 	})
@@ -89,7 +90,7 @@ func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var o out
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &o))
-	require.Equal(t, "wf/run/3", o.Key, "eventflow.Run keys its stored result on the activity's identity")
+	require.Equal(t, "wf/run/3", o.Key, "step.Run keys its stored result on the activity's identity")
 	require.Equal(t, "wf", o.Workflow)
 	require.Equal(t, actor, gotActor)
 }
@@ -111,7 +112,7 @@ func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
 		"anything else is 500":            {errors.New("pq: password authentication failed for user svc_course"), 500, "internal"},
 	}
 	for name, c := range cases {
-		r, s := router(t, func(context.Context, eventflow.Flow, in) (out, error) { return out{}, c.err })
+		r, s := router(t, func(context.Context, step.Flow, in) (out, error) { return out{}, c.err })
 		w := do(r, s.Token("course"), ids, in{Name: "x"})
 		require.Equal(t, c.status, w.Code, name)
 		require.Contains(t, w.Body.String(), c.code, name)

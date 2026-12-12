@@ -23,8 +23,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -169,8 +171,8 @@ func (s *stack) archived(id uuid.UUID) *mongostore.Event {
 func (s *stack) startArchiver(st archive.Store) func() {
 	s.t.Helper()
 	handlers := archive.Handlers(st)
-	r, err := eventbus.NewStreamConsumers(s.kafkaCfg(), handlers,
-		eventbus.WithLogger(quiet), eventbus.WithSink(deadletter.ForRelay(deadletter.NewSink(s.wiring))))
+	r, err := consume.NewStreamConsumers(s.kafkaCfg(), handlers,
+		consume.WithLogger(quiet), consume.WithSink(deadletter.ForRelay(deadletter.NewSink(s.wiring))))
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -369,15 +371,15 @@ func (s *stack) effectsOf(consumer string, eventID uuid.UUID) int64 {
 	return s.count(`SELECT count(*) FROM public.test_effects WHERE consumer = ? AND event_id = ?`, consumer, eventID)
 }
 
-func effectHandler(consumer string) eventing.Handler {
-	return eventing.NewHandler(consumer, []string{"identity.user_profile_updated"}, func(_ context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+func effectHandler(consumer string) delivery.Handler {
+	return delivery.NewHandler(consumer, []string{"identity.user_profile_updated"}, func(_ context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return tx.Exec(`INSERT INTO public.test_effects (consumer, event_id) VALUES (?, ?)`, consumer, evt.EventID).Error
 	})
 }
 
-func (s *stack) startConsumers(handlers ...eventing.Handler) {
+func (s *stack) startConsumers(handlers ...delivery.Handler) {
 	s.t.Helper()
-	c, err := eventbus.NewConsumers(s.kafkaCfg(), handlers, s.pg.DB, eventbus.WithLogger(quiet))
+	c, err := consume.NewConsumers(s.kafkaCfg(), handlers, s.pg.DB, consume.WithLogger(quiet))
 	if err != nil {
 		s.t.Fatal(err)
 	}

@@ -14,6 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 var (
@@ -116,7 +117,7 @@ type enrolled struct {
 }
 
 // DoEnroll is the database step of EnrollWorkflow: RFC §8.1's transaction,
-// verbatim, in one eventflow.Run so Temporal retrying the activity gets its own
+// verbatim, in one step.Run so Temporal retrying the activity gets its own
 // committed result back. Step 4 — locking the course row before reading
 // enrollment_count — is the correctness linchpin (ADR-0012): without it, two
 // students racing for the last seat both read count=49 against a limit of 50,
@@ -125,11 +126,11 @@ type enrolled struct {
 // catch a regression here — a regression that no sequential/functional test can
 // catch. It returns the enrollment and student_enrolled for the workflow to
 // publish.
-func (s *Service) DoEnroll(ctx context.Context, f eventflow.Flow, enrollmentID, studentID, courseID uuid.UUID) (*Enrollment, *eventflow.EventInput, error) {
+func (s *Service) DoEnroll(ctx context.Context, f step.Flow, enrollmentID, studentID, courseID uuid.UUID) (*Enrollment, *eventflow.EventInput, error) {
 	if enrollmentID == uuid.Nil { // a run started before the API chose the id
 		enrollmentID = uuid.Must(uuid.NewV7())
 	}
-	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (enrolled, error) {
+	out, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (enrolled, error) {
 		course, err := lockCourseForEnrollment(ctx, tx, courseID)
 		if errors.Is(err, ErrCourseNotFound) {
 			return enrolled{}, errCourseNotFound
@@ -231,8 +232,8 @@ func (s *Service) Withdraw(ctx context.Context, studentID, enrollmentID uuid.UUI
 // doc and RFC §8.5's audit table for why this matters even though a single
 // decrement UPDATE would be safe in isolation. The returned event is nil when the
 // call changed nothing (already withdrawn or completed).
-func (s *Service) DoWithdraw(ctx context.Context, f eventflow.Flow, studentID, enrollmentID uuid.UUID) (*eventflow.EventInput, error) {
-	return eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
+func (s *Service) DoWithdraw(ctx context.Context, f step.Flow, studentID, enrollmentID uuid.UUID) (*eventflow.EventInput, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (*eventflow.EventInput, error) {
 		// Read on the step's own transaction: a second connection here, with every
 		// activity slot holding one, could starve the pool.
 		var e Enrollment

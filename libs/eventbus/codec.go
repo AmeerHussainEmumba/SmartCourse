@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -27,6 +28,9 @@ const (
 	HeaderEventID   = "event_id"
 	HeaderEventType = "event_type"
 	HeaderEventSeq  = "event_seq"
+	// HeaderTraceparent is the Kafka record header the producer puts the W3C
+	// traceparent of its produce span in and the consumer continues from.
+	HeaderTraceparent = telemetry.TraceparentHeader
 )
 
 // Schemas is what encoding needs from the registry, read once at start.
@@ -91,7 +95,7 @@ func (c *Codec) Encode(evt eventing.DecodedEvent) (kafka.Message, error) {
 //
 // The record is for the named consumer only in the sense that it lands on that
 // consumer's retry topic: the consumer group runs it through the same idempotent
-// eventing.Deliver path as any record, so a replay of an event it already processed
+// delivery.Deliver path as any record, so a replay of an event it already processed
 // is absorbed by processed_events. An event that cannot be framed is an
 // ErrUnencodable error and must stay parked.
 func EncodeForRetry(consumer string, schemaID uint32, evt eventing.DecodedEvent) (kafka.Message, error) {
@@ -185,7 +189,7 @@ func encodeTo(topic string, schemaID uint32, version int32, evt eventing.Decoded
 // relay) decodes with Seq 0, which the mirror handlers' last_event_id guard
 // treats as older than anything already applied.
 func Decode(rec kafka.Record) (eventing.DecodedEvent, error) {
-	evt, _, err := decodeFramed(rec)
+	evt, _, err := DecodeFramed(rec)
 	return evt, err
 }
 
@@ -197,9 +201,9 @@ func SourceOf(rec kafka.Record, schemaID uint32) eventing.Source {
 	return eventing.Source{Topic: rec.Topic, Partition: rec.Partition, Offset: rec.Offset, Key: string(rec.Key), SchemaID: schemaID}
 }
 
-// recordSource is SourceOf for a record whose frame may not decode: the schema
+// RecordSource is SourceOf for a record whose frame may not decode: the schema
 // id is 0 then.
-func recordSource(rec kafka.Record) eventing.Source {
+func RecordSource(rec kafka.Record) eventing.Source {
 	var id uint32
 	if f, err := events.Decode(rec.Value); err == nil {
 		id = f.SchemaID
@@ -207,8 +211,8 @@ func recordSource(rec kafka.Record) eventing.Source {
 	return SourceOf(rec, id)
 }
 
-// decodeFramed is Decode that also returns the schema id from the frame header.
-func decodeFramed(rec kafka.Record) (eventing.DecodedEvent, uint32, error) {
+// DecodeFramed is Decode that also returns the schema id from the frame header.
+func DecodeFramed(rec kafka.Record) (eventing.DecodedEvent, uint32, error) {
 	var env events.Envelope
 	schemaID, err := events.DecodeInto(rec.Value, &env)
 	if err != nil {

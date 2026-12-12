@@ -1,5 +1,5 @@
 // Relay handler registrations (RFC §6.5's consumer table, "analytics-
-// aggregator"). Each function has the libs/eventing.HandlerFunc
+// aggregator"). Each function has the libs/delivery.HandlerFunc
 // signature: it receives the transaction the idempotency marker will
 // commit in, so its effect and "I've processed this" become atomic
 // together (RFC §6.6).
@@ -21,21 +21,22 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 )
 
 const consumerName = "analytics-aggregator"
 
-// Handlers returns every eventing.Handler this module registers. Called once
+// Handlers returns every delivery.Handler this module registers. Called once
 // at worker startup (analytics-worker's consumers, services/analytics/cmd/analytics-worker — ADR-0022, ADR-0033) — wiring lives there, not
 // here, so a binary only links the modules it actually runs.
-func Handlers() []eventing.Handler {
-	return []eventing.Handler{
-		eventing.NewHandler(consumerName, []string{"identity.user_registered", "identity.user_role_changed"}, handlePlatformCounts),
-		eventing.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
-		eventing.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
-		eventing.NewHandler(consumerName, []string{"enrollment.student_withdrawn"}, handleStudentWithdrawn),
-		eventing.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
-		eventing.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
+func Handlers() []delivery.Handler {
+	return []delivery.Handler{
+		delivery.NewHandler(consumerName, []string{"identity.user_registered", "identity.user_role_changed"}, handlePlatformCounts),
+		delivery.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
+		delivery.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
+		delivery.NewHandler(consumerName, []string{"enrollment.student_withdrawn"}, handleStudentWithdrawn),
+		delivery.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
+		delivery.NewHandler(consumerName, []string{"course.publish_failed"}, handlePublishFailed),
 	}
 }
 

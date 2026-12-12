@@ -25,6 +25,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -119,7 +120,7 @@ func publishViaService(t *testing.T, svc *course.Service, in publishflow.Publish
 	must("BuildOutline", err)
 	must("IndexSearch", svc.IndexSearch(ctx, outline))
 	must("WarmCache", svc.WarmCache(ctx, outline))
-	_, err = svc.PromoteAndPublish(ctx, eventflow.NewFlow(), in.CourseID, in.VersionID, in.OldVersionID, in.Title)
+	_, err = svc.PromoteAndPublish(ctx, step.NewFlow(), in.CourseID, in.VersionID, in.OldVersionID, in.Title)
 	must("PromoteAndPublish", err)
 }
 

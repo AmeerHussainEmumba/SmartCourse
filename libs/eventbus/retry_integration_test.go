@@ -2,7 +2,7 @@
 
 // The retry topic (docs/plans/microservices-split.md §4.1) against real Kafka and
 // Postgres: a consumer group also reads retry.<its name>, and a record from
-// there goes through the same idempotent eventing.Deliver path as any other. A
+// there goes through the same idempotent delivery.Deliver path as any other. A
 // service builds its consumers from its own handlers (no *eventing.Relay) and its
 // relay publishes with no handler registered.
 package eventbus_test

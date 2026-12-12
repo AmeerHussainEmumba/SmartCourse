@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- ADR-0039 (O4): the database side of a step (`Flow`, `NewFlow`, `Run`, `NextSeq`, `NewEvent`) moved to the package `libs/eventflow/step` so the rest of the module links no gorm; `FlowOf` (built a flow from a Temporal activity context, no remaining user) is removed.
+
 - `SetPublishActivityQueue`: the publish activity can run on a queue of its own (ADR-0039). One start-without-waiting API: `Starter.Start(..., opts...)` with `WithMemo` and `RetryFailedRuns`, `Flows` (Runner + Starter) and `ResolveStartOptions`; `Dispatcher`, `RetryStarter` and `StartRetrying` are gone.
 
 - `Dispatcher` (a `Runner` with `Accept`) and `TemporalRunner.Accept`: start a flow without waiting for it (bounded by `StartTimeout`, 503 when Temporal is unreachable, memo stored with the run, an id that already ran is not an error). `TemporalRunner.Lookup` and `FlowStatus` (`FlowNotFound`, `FlowRunning`, `FlowCompleted`, `FlowRejected` with the refusal, `FlowFailed`) report how a started flow stands, for the status read of ADR-0038; `TemporalRunner.Converter` decodes the memo when the client has a payload codec. `IsRejection`. `eventflowtest.Inline` implements `Accept` by running the flow to completion in process.

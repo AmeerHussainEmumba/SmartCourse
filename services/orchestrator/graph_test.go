@@ -13,9 +13,11 @@ import (
 // same rule in CI; this test makes it fail in a plain `go test` too, so a change
 // that adds a database dependency is caught where it is written.
 //
-// gorm's core types do reach the binary through libs/eventing and libs/eventbus
-// (as they reach audit-worker); without a driver and without the connectors above
-// they cannot open a connection.
+// That includes gorm itself: the producer side of libs/eventing, libs/eventbus and
+// libs/eventflow is split from the code that runs a handler or a step in a database
+// transaction (eventing/delivery, eventbus/consume, eventflow/step), so no gorm
+// package is linked at all. database/sql from the standard library does appear
+// (Prometheus's collectors import it); it is not a driver.
 func TestOrchestratorWorkerLinksNoDatabaseAccess(t *testing.T) {
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go is not on PATH")
@@ -27,7 +29,7 @@ func TestOrchestratorWorkerLinksNoDatabaseAccess(t *testing.T) {
 		t.Fatalf("go list: %v", err)
 	}
 	const mod = `github\.com/AmeerHussainEmumba/SmartCourse/`
-	forbidden := regexp.MustCompile(`^(` + mod + `services/(identity|course|analytics|audit|notification)(/|$)|` + mod + `libs/(db|cache|auth|idempotency|asynqx|jobs)(/|$)|` + mod + `libs/infra$|github\.com/jackc/|gorm\.io/driver/|github\.com/redis/|github\.com/go-redis/)`)
+	forbidden := regexp.MustCompile(`^(` + mod + `services/(identity|course|analytics|audit|notification)(/|$)|` + mod + `libs/(db|cache|auth|idempotency|asynqx|jobs)(/|$)|` + mod + `libs/infra$|github\.com/jackc/|gorm\.io/|github\.com/redis/|github\.com/go-redis/)`)
 	var hits []string
 	for _, pkg := range strings.Fields(string(out)) {
 		if forbidden.MatchString(pkg) {

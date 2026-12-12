@@ -26,6 +26,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
@@ -251,7 +252,7 @@ func TestAnalyticsWorker_ReconcileTaskRunsTheRealReconciler(t *testing.T) {
 				continue
 			}
 			evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: typ, Payload: raw, OccurredAt: time.Now().UTC()}
-			if err := eventing.Deliver(context.Background(), s.env.DB, h, evt); err != nil {
+			if err := delivery.Deliver(context.Background(), s.env.DB, h, evt); err != nil {
 				t.Fatal(err)
 			}
 		}

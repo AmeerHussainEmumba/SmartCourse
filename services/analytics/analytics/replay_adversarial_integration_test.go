@@ -19,6 +19,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
 )
@@ -37,7 +38,7 @@ func ev(id int64, typ string, payload map[string]any) advEvent {
 	return advEvent{outboxID: id, eventID: uuid.New(), typ: typ, payload: payload}
 }
 
-// deliver runs one delivery of e through eventing.Deliver, the path the
+// deliver runs one delivery of e through delivery.Deliver, the path the
 // analytics-worker's Kafka consumers use: the handler and the
 // analytics.processed_events marker commit in one transaction, and an event id
 // already marked is skipped.
@@ -48,7 +49,7 @@ func deliver(env *testenv.Env, e advEvent) error {
 			continue
 		}
 		evt := eventing.DecodedEvent{Seq: e.outboxID, EventID: e.eventID, EventType: e.typ, Payload: raw, OccurredAt: time.Now()}
-		if err := eventing.Deliver(context.Background(), env.DB, h, evt); err != nil {
+		if err := delivery.Deliver(context.Background(), env.DB, h, evt); err != nil {
 			return err
 		}
 	}

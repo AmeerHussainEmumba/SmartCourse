@@ -8,7 +8,7 @@
 // services/course/publishflow/faults_test.go. This is the data-side half: the
 // real activities run a second time over their own committed effect and
 // change nothing, and the activities that return an event return the SAME event
-// (same id, same ordering number) both times, because eventflow.Run stores the
+// (same id, same ordering number) both times, because step.Run stores the
 // first result under the activity's identity. No Temporal here: the activities are
 // called directly the way a retry calls them, with a fixed Flow standing for the
 // activity's identity.

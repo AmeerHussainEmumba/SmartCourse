@@ -54,9 +54,11 @@ func main() {
 		// be evaluated: that is a failure, not a pass.
 		all = append(all, fail("A", "cannot evaluate docker-compose.yml: %v", err))
 		all = append(all, fail("G", "cannot evaluate docker-compose.yml: %v", err))
+		all = append(all, fail("H", "cannot evaluate docker-compose.yml: %v", err))
 	} else {
 		all = append(all, checkA(compose))
 		all = append(all, checkG(compose)...)
+		all = append(all, checkH(compose))
 	}
 	all = append(all, checkB(*root, compose))
 	all = append(all, checkC(*root)...)

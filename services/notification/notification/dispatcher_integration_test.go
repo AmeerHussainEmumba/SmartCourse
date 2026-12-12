@@ -26,6 +26,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -94,7 +95,7 @@ func (p *recordingProvider) sends() []Message {
 	return append([]Message(nil), p.sent...)
 }
 
-func handlerFor(t *testing.T, eventType string) eventing.Handler {
+func handlerFor(t *testing.T, eventType string) delivery.Handler {
 	t.Helper()
 	for _, h := range Handlers() {
 		if h.EventTypes[eventType] {
@@ -102,7 +103,7 @@ func handlerFor(t *testing.T, eventType string) eventing.Handler {
 		}
 	}
 	t.Fatalf("no handler registered for %s", eventType)
-	return eventing.Handler{}
+	return delivery.Handler{}
 }
 
 func evt(eventType string, outboxID int64, payload map[string]any) eventing.DecodedEvent {
@@ -112,7 +113,7 @@ func evt(eventType string, outboxID int64, payload map[string]any) eventing.Deco
 
 // apply runs the handler in its own transaction, the way the relay does.
 func apply(db *gorm.DB, e eventing.DecodedEvent) error {
-	var h eventing.Handler
+	var h delivery.Handler
 	for _, c := range Handlers() {
 		if c.EventTypes[e.EventType] {
 			h = c
@@ -531,7 +532,7 @@ func TestSweep_FailsRowsThatExhaustedTheirAttempts(t *testing.T) {
 	}
 }
 
-// End to end: events -> consumer path (eventing.DeliverEvent: handler and
+// End to end: events -> consumer path (delivery.DeliverEvent: handler and
 // notification.processed_events marker in one transaction, as the Kafka
 // consumers run it) -> sweep -> delivery task -> real SMTP provider -> fake SMTP
 // server. The recipient's name carries a header-injection attempt. The service
@@ -554,7 +555,7 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 		t.Helper()
 		seq++
 		e := evt(eventType, seq, payload)
-		if _, err := eventing.DeliverEvent(ctx, env.DB, handlerFor(t, eventType), e); err != nil {
+		if _, err := delivery.DeliverEvent(ctx, env.DB, handlerFor(t, eventType), e); err != nil {
 			t.Fatalf("deliver %s: %v", eventType, err)
 		}
 		return e
@@ -571,7 +572,7 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 	if n := count(t, env.Owner, `SELECT count(*) FROM notification.processed_events`); n != 5 {
 		t.Fatalf("notification.processed_events has %d markers, want 5", n)
 	}
-	if dup, err := eventing.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_registered"), first); err != nil || !dup {
+	if dup, err := delivery.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_registered"), first); err != nil || !dup {
 		t.Fatalf("redelivery: duplicate=%v err=%v, want a recognised duplicate", dup, err)
 	}
 

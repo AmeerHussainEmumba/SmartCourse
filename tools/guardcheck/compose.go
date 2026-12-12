@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -281,4 +282,71 @@ func checkG(cf *composeFile) []Finding {
 	}
 	out = append(out, Finding{level, "G", msg})
 	return out
+}
+
+// internalListenerPorts are the container ports of the services' internal API
+// listeners (ADR-0039: identity-api 8190, course-api 8191). The orchestrator
+// reaches them over the compose network; nothing else may, so they are never
+// published to the host.
+var internalListenerPorts = []int{8190, 8191}
+
+// containerPorts returns the container port(s) one compose port entry exposes.
+func containerPorts(p any) []int {
+	parse := func(s string) []int {
+		if i := strings.IndexByte(s, '/'); i >= 0 {
+			s = s[:i]
+		}
+		if i := strings.LastIndexByte(s, ':'); i >= 0 {
+			s = s[i+1:]
+		}
+		lo, hi := s, s
+		if i := strings.IndexByte(s, '-'); i >= 0 {
+			lo, hi = s[:i], s[i+1:]
+		}
+		a, errA := strconv.Atoi(strings.TrimSpace(lo))
+		b, errB := strconv.Atoi(strings.TrimSpace(hi))
+		if errA != nil || errB != nil {
+			return nil
+		}
+		var out []int
+		for n := a; n <= b && n-a < 1000; n++ {
+			out = append(out, n)
+		}
+		return out
+	}
+	switch e := p.(type) {
+	case int:
+		return []int{e}
+	case string:
+		return parse(e)
+	case map[string]any:
+		switch t := e["target"].(type) {
+		case int:
+			return []int{t}
+		case string:
+			return parse(t)
+		}
+	}
+	return nil
+}
+
+// checkH: the internal API listeners must not be published to the host in any
+// syntax (short, long, with or without a host address).
+func checkH(cf *composeFile) Finding {
+	var lines []string
+	for _, s := range cf.services {
+		for _, p := range s.ports {
+			for _, cp := range containerPorts(p) {
+				for _, internal := range internalListenerPorts {
+					if cp == internal {
+						lines = append(lines, fmt.Sprintf("%s: %v publishes the internal listener port %d", s.name, p, internal))
+					}
+				}
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return ok("H", "no internal API listener port (8190, 8191) is published to the host")
+	}
+	return Finding{"FAIL", "H", "docker-compose publishes an internal API listener; the orchestrator reaches it over the compose network only (ADR-0039):\n" + indent(lines)}
 }

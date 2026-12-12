@@ -17,8 +17,10 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
@@ -97,7 +99,7 @@ type runnerCfg struct {
 	MaxInFlight     int
 	ShutdownTimeout time.Duration
 	Sink            eventing.DeadLetterSink
-	// Stream runs eventbus.NewStreamConsumers (no database) instead of NewConsumers.
+	// Stream runs consume.NewStreamConsumers (no database) instead of NewConsumers.
 	Stream  bool
 	Tracing bool
 	Metrics *telemetry.Metrics
@@ -105,7 +107,7 @@ type runnerCfg struct {
 
 // startRunner runs consumer groups for handlers and returns a stop func that
 // waits for them to drain.
-func (s *stack) startRunner(cfg runnerCfg, handlers ...eventing.Handler) (*eventbus.Consumers, func()) {
+func (s *stack) startRunner(cfg runnerCfg, handlers ...delivery.Handler) (*consume.Consumers, func()) {
 	s.t.Helper()
 	k := config.KafkaConfig{
 		Brokers: s.kafka.Brokers, ConsumerMaxInFlight: cfg.MaxInFlight, ConsumerMaxAttempts: 3,
@@ -115,17 +117,17 @@ func (s *stack) startRunner(cfg runnerCfg, handlers ...eventing.Handler) (*event
 	if k.ConsumerShutdownTimeout == 0 {
 		k.ConsumerShutdownTimeout = 5 * time.Second
 	}
-	opts := []eventbus.ConsumerOption{eventbus.WithLogger(quiet), eventbus.WithParkBackoff(50*time.Millisecond, 200*time.Millisecond)}
+	opts := []consume.ConsumerOption{consume.WithLogger(quiet), consume.WithParkBackoff(50*time.Millisecond, 200*time.Millisecond)}
 	if cfg.Sink != nil {
-		opts = append(opts, eventbus.WithSink(cfg.Sink))
+		opts = append(opts, consume.WithSink(cfg.Sink))
 	}
-	opts = append(opts, eventbus.WithTracing(cfg.Tracing), eventbus.WithMetrics(cfg.Metrics))
-	var r *eventbus.Consumers
+	opts = append(opts, consume.WithTracing(cfg.Tracing), consume.WithMetrics(cfg.Metrics))
+	var r *consume.Consumers
 	var err error
 	if cfg.Stream {
-		r, err = eventbus.NewStreamConsumers(k, handlers, opts...)
+		r, err = consume.NewStreamConsumers(k, handlers, opts...)
 	} else {
-		r, err = eventbus.NewConsumers(k, handlers, s.env.DB, opts...)
+		r, err = consume.NewConsumers(k, handlers, s.env.DB, opts...)
 	}
 	if err != nil {
 		s.t.Fatalf("new consumers (stream=%v): %v", cfg.Stream, err)
@@ -202,11 +204,11 @@ func publishUntilSent(ctx context.Context, pub eventing.Publisher, evt eventing.
 	}
 }
 
-// effectHandler records one row per event, in the handler's own (eventing.Deliver)
+// effectHandler records one row per event, in the handler's own (delivery.Deliver)
 // transaction, keyed (consumer, event_id): a second effect for one event is a
 // primary-key violation, so "one effect" is enforced by the schema.
-func effectHandler(consumer string, before func(ctx context.Context, evt eventing.DecodedEvent) error) eventing.Handler {
-	return eventing.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+func effectHandler(consumer string, before func(ctx context.Context, evt eventing.DecodedEvent) error) delivery.Handler {
+	return delivery.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`

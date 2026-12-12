@@ -16,12 +16,12 @@ pub, _ := eventbus.NewPublisherFor(k, schemas, obs.TracingEnabled())
 ev := &eventflow.Activities{Pub: pub, Sink: sink, Metrics: obs.Metrics, Logger: logger}
 
 // Consuming: built from the service's own handlers.
-consumers, _ := eventbus.NewConsumers(k, handlers, db,
-    eventbus.WithSink(sink), eventbus.WithLogger(logger), eventbus.WithTracing(obs.TracingEnabled()), eventbus.WithMetrics(obs.Metrics))
+consumers, _ := consume.NewConsumers(k, handlers, db,
+    consume.WithSink(sink), consume.WithLogger(logger), eventbus.WithTracing(obs.TracingEnabled()), eventbus.WithMetrics(obs.Metrics))
 go consumers.Run(ctx)
 
 // Consuming with no Postgres (idempotency lives in the handler's own store):
-consumers, _ := eventbus.NewStreamConsumers(k, handlers, eventbus.WithSink(sink), eventbus.WithLogger(logger))
+consumers, _ := consume.NewStreamConsumers(k, handlers, consume.WithSink(sink), consume.WithLogger(logger))
 ```
 
 `k` is `config.KafkaConfig`. `Prepare` creates the missing topics (`topics.Ensure`, which includes `retry.<consumer>` for every known consumer) and reads the schema ids and versions the producer frames records with; it fails with a message naming the broker or the missing subject. It does not register schemas (`libs/events/cmd/register-schemas` does, at deploy).
@@ -33,6 +33,8 @@ A worker whose writes must not wait for Kafka does not call `Prepare` at start. 
 `Publisher.Publish` (`eventing.Publisher`) encodes a `DecodedEvent` into a registry-framed Envelope, keys it by aggregate id and returns nil only after the broker acknowledged it (`acks=all`); the publish activity treats that as "sent". With tracing on it starts a PRODUCER span (a child of the activity's span) and puts its `traceparent` in the record header. An event that cannot be encoded returns its error unmarked, so the publish activity parks it in `failed_events` instead of retrying; a broker problem is `eventing.Transient` (the activity retries it without limit: an outage must not park good events), except records the broker rejects itself. `Publisher.PublishRetry` produces a stored event to a consumer's retry topic (below). `Codec.Encode` refuses an empty payload (one that sets none of the event's fields) as `ErrUnencodable`, so a malformed event is parked at the producer (B-04).
 
 ## Consumers
+
+The consumers and `PruneProcessed` are in the package `libs/eventbus/consume` (they run handlers in a database transaction through gorm); the producer side in this package (`Publisher`, `LazyPublisher`, `Prepare`, the codec) links no database library, so `orchestrator-worker` can import it (ADR-0039).
 
 `NewConsumers(cfg, handlers, db, opts...)` starts one consumer group per `ConsumerName` (group id = consumer name; several handlers under one name become one group on the union of their topics). Each record is decoded to a `eventing.DecodedEvent` and run through `eventing.DeliverEvent`: the handler and the `processed_events` marker commit in one transaction, and only then does `libs/kafka` commit the offset. At most `KAFKA_CONSUMER_MAX_IN_FLIGHT` handlers run per group. A handler that fails past `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked through the `eventing.DeadLetterSink` (one history entry per attempt) and the offset advances, so a poison record never stalls its partition. **If the sink refuses the record (MongoDB down), the record is held, not dropped** (B-06, B-07): the consumer keeps retrying the sink with a doubling pause (200 ms up to 30 s, `WithParkBackoff`), the offset does not advance and the records behind it on that partition wait (order is kept), until the sink accepts the record or the consumer stops; on shutdown the record stays uncommitted and the next consumer of the group gets it again with a fresh budget. Every refused try is counted (`ParkFailures()`) and logged at ERROR with the hold time, `HeldRecords()` is the number held now, and consumer lag grows meanwhile. The cost is that a sink outage stalls the partitions that hit a poison record, and a held record keeps a `KAFKA_CONSUMER_MAX_IN_FLIGHT` slot. With no sink the record is logged in full and dropped (the documented gap). The handler's context carries the record's `eventing.Source` (topic, partition, offset, key, schema id) for handlers that keep it (`eventing.SourceFrom`).
 

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- ADR-0039 (O4): the consumers (`NewConsumers`, `NewStreamConsumers`, the options), `PruneProcessed` and `TopicsFor` moved to the package `libs/eventbus/consume`; the root package no longer imports gorm. `DecodeFramed`, `RecordSource` and `HeaderTraceparent` are exported from the root for it.
+
 - `LazyPublisher`, `PublisherFactory`, `KafkaPublisherFactory`: the producer is built on the first publish (`Prepare` included), so a worker starts while Kafka or the Schema Registry is down. A failed build is `eventing.Transient`, so the publish step retries it. Moved here from `identity-worker`; `course-worker` uses it too (ADR-0037, E2E scenario F6).
 
 - ADR-0037: follows `libs/relay` becoming `libs/eventing` (imports, `DecodedEvent.Seq`, `PublishConsumer`). The record header `outbox_id` is now `event_seq` (`HeaderEventSeq`) and the consumer's `event handled` log field is `event_seq`. `RelayObserver` is removed with the relay engine; the publisher is called by the publish activity of `libs/eventflow` instead of a relay. The relay-driven integration tests were rewritten to publish through `Publisher.Publish`. README updated.

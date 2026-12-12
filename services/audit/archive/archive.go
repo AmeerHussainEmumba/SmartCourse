@@ -25,6 +25,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
@@ -65,7 +66,7 @@ type archiver struct {
 // Handlers returns the audit-archiver's relay handlers: one that consumes
 // every event type in the catalogue (libs/events). A nil store yields a
 // handler that fails every event with ErrNoStore instead of panicking.
-func Handlers(store Store, opts ...Option) []eventing.Handler {
+func Handlers(store Store, opts ...Option) []delivery.Handler {
 	a := &archiver{store: store, schemaID: func(string, int) int32 { return 0 }, now: func() time.Time { return time.Now().UTC() }}
 	for _, o := range opts {
 		o(a)
@@ -75,7 +76,7 @@ func Handlers(store Store, opts ...Option) []eventing.Handler {
 	for _, t := range types {
 		names = append(names, t.EventType)
 	}
-	return []eventing.Handler{eventing.NewHandler(Consumer, names, a.handle)}
+	return []delivery.Handler{delivery.NewHandler(Consumer, names, a.handle)}
 }
 
 // handle archives one event. The Postgres transaction is not used: MongoDB is

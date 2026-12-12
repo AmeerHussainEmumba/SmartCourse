@@ -9,10 +9,11 @@ import (
 	"sync"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 // Step is the database step of one workflow, as its activity wrapper would run it.
-type Step func(ctx context.Context, f eventflow.Flow, in json.RawMessage) (eventflow.Outcome, error)
+type Step func(ctx context.Context, f step.Flow, in json.RawMessage) (eventflow.Outcome, error)
 
 // Inline is an eventflow.Runner that runs each workflow's database step in
 // process and records the event it returns instead of publishing it. A rejection
@@ -40,7 +41,7 @@ func (i *Inline) On(workflowName string, s Step) *Inline {
 // repeat with the same id returns the stored result like a retried activity.
 func (i *Inline) Run(ctx context.Context, workflowName, workflowID string, in any) (json.RawMessage, error) {
 	i.mu.Lock()
-	step, ok := i.steps[workflowName]
+	fn, ok := i.steps[workflowName]
 	i.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("eventflowtest: no step registered for %s", workflowName)
@@ -49,7 +50,7 @@ func (i *Inline) Run(ctx context.Context, workflowName, workflowID string, in an
 	if err != nil {
 		return nil, err
 	}
-	out, err := step(ctx, eventflow.Flow{Key: workflowID, WorkflowID: workflowID}, raw)
+	out, err := fn(ctx, step.Flow{Key: workflowID, WorkflowID: workflowID}, raw)
 	if err != nil {
 		return nil, eventflow.Decode(eventflow.Fail(err))
 	}

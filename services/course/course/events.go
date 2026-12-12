@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 // EventPublishFailed is the event_type of the event published when a version ends in
@@ -56,7 +57,7 @@ func truncateRunes(s string, n int) string {
 // moved to publish_failed. It runs on the transaction that performed the
 // transition, so the transition and the event's ordering number and payload are
 // one atomic fact; the workflow publishes the event afterwards (ADR-0037).
-func (s *Service) publishFailedEvent(ctx context.Context, tx *gorm.DB, f eventflow.Flow, versionID uuid.UUID, failedActivity, reason string) (eventflow.EventInput, error) {
+func (s *Service) publishFailedEvent(ctx context.Context, tx *gorm.DB, f step.Flow, versionID uuid.UUID, failedActivity, reason string) (eventflow.EventInput, error) {
 	txRepo := s.repo.WithTx(tx)
 	v, err := txRepo.GetVersionByID(ctx, versionID)
 	if err != nil {

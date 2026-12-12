@@ -1,6 +1,6 @@
 // Relay handler registrations (RFC §6.5's consumer table). Same shape as
 // services/analytics/analytics/handlers.go: each function has the
-// libs/eventing.HandlerFunc signature, receiving the transaction
+// libs/delivery.HandlerFunc signature, receiving the transaction
 // the idempotency marker will commit in, so the effect and "I've processed
 // this" become atomic together (RFC §6.6).
 package enrollment
@@ -16,13 +16,14 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 )
 
 const consumerName = "enrollment-course-archival"
 
-func Handlers() []eventing.Handler {
-	return []eventing.Handler{
-		eventing.NewHandler(consumerName, []string{"course.course_archived"}, handleCourseArchived),
+func Handlers() []delivery.Handler {
+	return []delivery.Handler{
+		delivery.NewHandler(consumerName, []string{"course.course_archived"}, handleCourseArchived),
 	}
 }
 

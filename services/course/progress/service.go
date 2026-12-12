@@ -10,6 +10,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 var errNotYourEnrollment = apperrors.New(403, "not_your_enrollment", "This enrollment does not belong to you.")
@@ -75,8 +76,8 @@ type completed struct{ Events []eventflow.EventInput }
 // check whether every lesson in the CURRENT published version is now complete —
 // evaluated in the same transaction so completion status can never be read
 // mid-update. It returns the events to publish.
-func (s *Service) DoMarkComplete(ctx context.Context, f eventflow.Flow, studentID, enrollmentID, lessonKey uuid.UUID) ([]eventflow.EventInput, error) {
-	out, err := eventflow.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (completed, error) {
+func (s *Service) DoMarkComplete(ctx context.Context, f step.Flow, studentID, enrollmentID, lessonKey uuid.UUID) ([]eventflow.EventInput, error) {
+	out, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (completed, error) {
 		var res completed
 		// Row lock: serialises concurrent completions of one enrollment so
 		// the last two lessons cannot each miss the other (F-06).
