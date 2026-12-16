@@ -39,17 +39,17 @@ mod=github.com/AmeerHussainEmumba/SmartCourse
 # course-api serves HTTP only and must not link Kafka (libs/kafka, libs/eventbus),
 # Asynq, MongoDB or libs/jobs; those are course-worker's (docs/plans/microservices-split.md §6).
 rules=(
-  "services/identity  identity-api  services/course,services/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
-  "services/identity  identity-admin services/course,services/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
-  "services/identity  identity-worker services/course,services/analytics                                                 no  805"
-  "services/analytics analytics-api services/identity,services/course,libs/temporal,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs   yes 650"
-  "services/analytics analytics-worker services/identity,services/course,libs/temporal                             yes 695"
-  "services/course    course-api    services/identity,services/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  765"
-  "services/course    course-worker services/identity,services/analytics                no  875"
-  "services/audit     audit-api     services/identity,services/course,services/analytics,libs/temporal,libs/asynqx   yes 655"
-  "services/audit     audit-worker  services/identity,services/course,services/analytics,libs/temporal,libs/asynqx   yes 630"
-  "services/notification notification-worker services/identity,services/course,services/analytics,libs/temporal  yes 695"
-  "services/orchestrator orchestrator-worker services/identity,services/course,services/analytics,services/audit,services/notification,libs/db,libs/cache,libs/auth,libs/idempotency,libs/asynqx,libs/jobs no 760 github\.com/AmeerHussainEmumba/SmartCourse/libs/infra$|github\.com/jackc/|gorm\.io/|github\.com/redis/|github\.com/go-redis/"
+  "core/identity  identity-api  core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
+  "core/identity  identity-admin core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
+  "core/identity  identity-worker core/course,core/analytics                                                 no  805"
+  "core/analytics analytics-api core/identity,core/course,libs/temporal,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs   yes 650"
+  "core/analytics analytics-worker core/identity,core/course,libs/temporal                             yes 695"
+  "core/course    course-api    core/identity,core/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  765"
+  "core/course    course-worker core/identity,core/analytics                no  875"
+  "core/audit     audit-api     core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 655"
+  "core/audit     audit-worker  core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 630"
+  "core/notification notification-worker core/identity,core/course,core/analytics,libs/temporal  yes 695"
+  "core/orchestrator orchestrator-worker core/identity,core/course,core/analytics,core/audit,core/notification,libs/db,libs/cache,libs/auth,libs/idempotency,libs/asynqx,libs/jobs no 760 github\.com/AmeerHussainEmumba/SmartCourse/libs/infra$|github\.com/jackc/|gorm\.io/|github\.com/redis/|github\.com/go-redis/"
 )
 # The orchestrator has no database access (ADR-0039): it links no Postgres driver
 # (jackc/pgx), no gorm package at all (the handler/delivery code, the consumers and

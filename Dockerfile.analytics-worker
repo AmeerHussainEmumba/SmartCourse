@@ -1,7 +1,7 @@
 # The analytics-worker image (docs/plans/microservices-split.md): the analytics
 # Kafka consumers, the reconciler job and processed_events pruning. No public
 # port; /metrics and health on the internal listener :9100.
-# Both analytics binaries build from the one services/analytics module, so both
+# Both analytics binaries build from the one core/analytics module, so both
 # images copy the same module set: the COPY list must equal the module's go.mod
 # `replace` directives (scripts/check-dockerfile-modules.sh). GOWORK=off below
 # means a missing module fails this build instead of being papered over by
@@ -31,8 +31,8 @@ COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/testenv ./libs/testenv
-COPY services/analytics ./services/analytics
-WORKDIR /src/services/analytics
+COPY core/analytics ./core/analytics
+WORKDIR /src/core/analytics
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/analytics-worker ./cmd/analytics-worker
 

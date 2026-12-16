@@ -69,12 +69,12 @@ closure() {
 fail=0
 for df in Dockerfile.*; do
   bin=${df#Dockerfile.}
-  module=$(awk '$1=="WORKDIR" && $2 ~ /^\/src\/(services|tools|libs)\// {w=$2} END {sub("^/src/","",w); print w}' "$df")
+  module=$(awk '$1=="WORKDIR" && $2 ~ /^\/src\/(core|tools|libs)\// {w=$2} END {sub("^/src/","",w); print w}' "$df")
   if [ -z "$module" ] || [ ! -f "$module/go.mod" ]; then
-    echo "FAIL $df: cannot determine the built module (expected a final 'WORKDIR /src/services/<m>')"; fail=1; continue
+    echo "FAIL $df: cannot determine the built module (expected a final 'WORKDIR /src/core/<m>')"; fail=1; continue
   fi
 
-  copied=$(awk '$1=="COPY" && $2 ~ /^(libs|services|tools)\// {print $2}' "$df" | sed 's#/$##' | sort -u)
+  copied=$(awk '$1=="COPY" && $2 ~ /^(libs|core|tools)\// {print $2}' "$df" | sed 's#/$##' | sort -u)
   replaced=$( (replaces "$module"; echo "$module") | sort -u)
   closed=$(closure "$module")
 

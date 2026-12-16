@@ -24,17 +24,17 @@ type binary struct {
 // run once per stack, never a long-running process) and the schema tool the
 // harness runs against the shared registry.
 var binaries = []binary{
-	{"identity-api", "services/identity", "./cmd/identity-api"},
-	{"identity-worker", "services/identity", "./cmd/identity-worker"},
-	{"identity-admin", "services/identity", "./cmd/identity-admin"},
-	{"course-api", "services/course", "./cmd/course-api"},
-	{"course-worker", "services/course", "./cmd/course-worker"},
-	{"orchestrator-worker", "services/orchestrator", "./cmd/orchestrator-worker"},
-	{"analytics-api", "services/analytics", "./cmd/analytics-api"},
-	{"analytics-worker", "services/analytics", "./cmd/analytics-worker"},
-	{"notification-worker", "services/notification", "./cmd/notification-worker"},
-	{"audit-api", "services/audit", "./cmd/audit-api"},
-	{"audit-worker", "services/audit", "./cmd/audit-worker"},
+	{"identity-api", "core/identity", "./cmd/identity-api"},
+	{"identity-worker", "core/identity", "./cmd/identity-worker"},
+	{"identity-admin", "core/identity", "./cmd/identity-admin"},
+	{"course-api", "core/course", "./cmd/course-api"},
+	{"course-worker", "core/course", "./cmd/course-worker"},
+	{"orchestrator-worker", "core/orchestrator", "./cmd/orchestrator-worker"},
+	{"analytics-api", "core/analytics", "./cmd/analytics-api"},
+	{"analytics-worker", "core/analytics", "./cmd/analytics-worker"},
+	{"notification-worker", "core/notification", "./cmd/notification-worker"},
+	{"audit-api", "core/audit", "./cmd/audit-api"},
+	{"audit-worker", "core/audit", "./cmd/audit-worker"},
 	{"register-schemas", "libs/events", "./cmd/register-schemas"},
 }
 

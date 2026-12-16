@@ -214,7 +214,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 			}
 		}
 		if len(missing) > 0 {
-			t.Errorf("PRODUCT DEFECT: the archive document has no %s of the Kafka record (services/audit/archive eventDoc); E13's spec and RFC 6.8 ask for the topic, key, partition and offset. Document keys: %v, headers: %v", strings.Join(missing, ", "), keysOf(docs[0]), keysOf(h))
+			t.Errorf("PRODUCT DEFECT: the archive document has no %s of the Kafka record (core/audit/archive eventDoc); E13's spec and RFC 6.8 ask for the topic, key, partition and offset. Document keys: %v, headers: %v", strings.Join(missing, ", "), keysOf(docs[0]), keysOf(h))
 		}
 	})
 

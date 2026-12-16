@@ -31,7 +31,7 @@ For a module that is being tagged, the owner decides, using this rule: it is a *
    ```
    or run the **Release module** workflow from the GitHub Actions tab (manual only).
 
-Tags use the directory as a prefix, which is how Go finds nested modules: `libs/auth/v0.1.0`, `services/course/v0.3.0`. **A pushed tag cannot be cleanly retracted** (the Go module proxy caches it), so release only what you are ready to keep. If a bad version goes out, publish a fixed one and add a `retract` directive to the module's `go.mod`.
+Tags use the directory as a prefix, which is how Go finds nested modules: `libs/auth/v0.1.0`, `core/course/v0.3.0`. **A pushed tag cannot be cleanly retracted** (the Go module proxy caches it), so release only what you are ready to keep. If a bad version goes out, publish a fixed one and add a `retract` directive to the module's `go.mod`.
 
 ## Switching a consumer from `replace` to a pinned version
 

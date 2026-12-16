@@ -1,5 +1,5 @@
 // Payloads of identity.events (RFC §6.5), keyed by user_id. Fields mirror
-// what services/identity writes to the outbox.
+// what core/identity writes to the outbox.
 syntax = "proto3";
 
 package smartcourse.identity.v1;

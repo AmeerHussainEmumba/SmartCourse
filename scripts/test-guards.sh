@@ -65,7 +65,7 @@ expect_pass() {
 
 # add a require+replace for another module of this repo to <modroot>/go.mod,
 # the way `go get` / `go mod edit` would (a normal require-block entry)
-add_dep() { # <modroot> <depdir e.g. services/course> <relpath e.g. ../course>
+add_dep() { # <modroot> <depdir e.g. core/course> <relpath e.g. ../course>
   (cd "$1" && GOWORK=off go mod edit -require="$mod/$2@v0.0.0" -replace="$mod/$2=$3")
 }
 TIDY_ERR=""
@@ -78,43 +78,43 @@ expect_pass "check-link-graph on the clean tree"        "$work/base" scripts/che
 expect_pass "check-orchestrator-only on the clean tree" "$work/base" scripts/check-orchestrator-only.sh
 expect_pass "check-dockerfile-modules on the clean tree" "$work/base" scripts/check-dockerfile-modules.sh
 expect_pass "check-dev-defaults on the clean tree (S-12f: it used to exit 1 here)" "$work/base" scripts/check-dev-defaults.sh
-for m in services/identity services/course services/analytics services/notification services/audit services/orchestrator; do
+for m in core/identity core/course core/analytics core/notification core/audit core/orchestrator; do
   expect_pass "standalone build of $m (GOWORK=off)" "$work/base/$m" env GOWORK=off go build ./...
 done
 
 echo
-echo "== inject: identity's go.mod requires services/course =="
-d=$(fresh c1); add_dep "$d/services/identity" services/course ../course
-expect_fail "module graph rejects identity -> course" "FAIL services/identity requires services/course" "$d" scripts/check-module-graph.sh
+echo "== inject: identity's go.mod requires core/course =="
+d=$(fresh c1); add_dep "$d/core/identity" core/course ../course
+expect_fail "module graph rejects identity -> course" "FAIL core/identity requires core/course" "$d" scripts/check-module-graph.sh
 
 echo
 echo "== inject: a library requires a service =="
-d=$(fresh c2); add_dep "$d/libs/auth" services/identity ../../services/identity
-expect_fail "module graph rejects libs/auth -> services/identity" "FAIL libs/auth .*references a service or tool module" "$d" scripts/check-module-graph.sh
+d=$(fresh c2); add_dep "$d/libs/auth" core/identity ../../core/identity
+expect_fail "module graph rejects libs/auth -> core/identity" "FAIL libs/auth .*references a service or tool module" "$d" scripts/check-module-graph.sh
 
 echo
 echo "== inject: analytics requires identity (service -> service) =="
-d=$(fresh c3); add_dep "$d/services/analytics" services/identity ../identity
-expect_fail "module graph rejects analytics -> identity" "FAIL services/analytics requires services/identity" "$d" scripts/check-module-graph.sh
+d=$(fresh c3); add_dep "$d/core/analytics" core/identity ../identity
+expect_fail "module graph rejects analytics -> identity" "FAIL core/analytics requires core/identity" "$d" scripts/check-module-graph.sh
 
 echo
 echo "== inject: analytics-api imports the Temporal SDK =="
 d=$(fresh c4)
-cat >"$d/services/analytics/cmd/analytics-api/zz_inject.go" <<'EOF'
+cat >"$d/core/analytics/cmd/analytics-api/zz_inject.go" <<'EOF'
 package main
 
 import _ "go.temporal.io/sdk/client"
 EOF
-tsdk=$(awk '$1=="go.temporal.io/sdk" {print $2; exit}' "$d/services/course/go.mod")
-(cd "$d/services/analytics" && GOWORK=off go mod edit -require="go.temporal.io/sdk@$tsdk")
-if tidy_offline "$d/services/analytics"; then
+tsdk=$(awk '$1=="go.temporal.io/sdk" {print $2; exit}' "$d/core/course/go.mod")
+(cd "$d/core/analytics" && GOWORK=off go mod edit -require="go.temporal.io/sdk@$tsdk")
+if tidy_offline "$d/core/analytics"; then
   expect_fail "link graph rejects analytics-api -> go.temporal.io" "FAIL analytics-api links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "analytics-api imports temporal (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: identity-worker hosts a Temporal worker again =="
 d=$(fresh c4b)
-cat >"$d/services/identity/cmd/identity-worker/zz_inject.go" <<'EOF2'
+cat >"$d/core/identity/cmd/identity-worker/zz_inject.go" <<'EOF2'
 package main
 
 import _ "go.temporal.io/sdk/worker"
@@ -124,7 +124,7 @@ expect_fail "orchestrator-only rejects a Temporal worker outside the orchestrato
 echo
 echo "== inject: analytics-worker builds an event publisher =="
 d=$(fresh c4c)
-cat >"$d/services/analytics/cmd/analytics-worker/zz_inject.go" <<'EOF2'
+cat >"$d/core/analytics/cmd/analytics-worker/zz_inject.go" <<'EOF2'
 package main
 
 import "github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
@@ -134,79 +134,79 @@ EOF2
 expect_fail "orchestrator-only rejects a Kafka event producer outside the orchestrator" "FAIL a service other than the orchestrator builds a Kafka producer" "$d" scripts/check-orchestrator-only.sh
 
 echo
-echo "== inject: cmd/identity-api imports services/course =="
+echo "== inject: cmd/identity-api imports core/course =="
 d=$(fresh c5)
-cat >"$d/services/identity/cmd/identity-api/zz_inject.go" <<EOF
+cat >"$d/core/identity/cmd/identity-api/zz_inject.go" <<EOF
 package main
 
-import _ "$mod/services/course/course"
+import _ "$mod/core/course/course"
 EOF
-add_dep "$d/services/identity" services/course ../course
+add_dep "$d/core/identity" core/course ../course
 # course also needs libs/eventing and libs/temporal; without their replaces the standalone build already
 # fails (a second guard layer), so give identity the full closure to test the link-graph rule itself
-add_dep "$d/services/identity" libs/eventing ../../libs/eventing
-add_dep "$d/services/identity" libs/temporal ../../libs/temporal
-if tidy_offline "$d/services/identity"; then
-  expect_fail "link graph rejects identity-api -> services/course" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh
-  expect_fail "module graph also rejects the go.mod edge"            "FAIL services/identity requires services/course" "$d" scripts/check-module-graph.sh
-else skp "identity-api imports services/course (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
+add_dep "$d/core/identity" libs/eventing ../../libs/eventing
+add_dep "$d/core/identity" libs/temporal ../../libs/temporal
+if tidy_offline "$d/core/identity"; then
+  expect_fail "link graph rejects identity-api -> core/course" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh
+  expect_fail "module graph also rejects the go.mod edge"            "FAIL core/identity requires core/course" "$d" scripts/check-module-graph.sh
+else skp "identity-api imports core/course (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: cmd/orchestrator-worker imports libs/db (the orchestrator has no database access, ADR-0039) =="
 d=$(fresh c5b)
-cat >"$d/services/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<EOF
+cat >"$d/core/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<EOF
 package main
 
 import _ "$mod/libs/db"
 EOF
-add_dep "$d/services/orchestrator" libs/db ../../libs/db
-if tidy_offline "$d/services/orchestrator"; then
+add_dep "$d/core/orchestrator" libs/db ../../libs/db
+if tidy_offline "$d/core/orchestrator"; then
   expect_fail "link graph rejects orchestrator-worker -> libs/db (a Postgres driver)" "FAIL orchestrator-worker links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "orchestrator-worker imports libs/db (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: cmd/orchestrator-worker imports gorm (no gorm package may be linked, ADR-0039) =="
 d=$(fresh c5c)
-cat >"$d/services/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<'EOF'
+cat >"$d/core/orchestrator/cmd/orchestrator-worker/zz_inject.go" <<'EOF'
 package main
 
 import _ "gorm.io/gorm"
 EOF
-gormv=$(awk '$1=="gorm.io/gorm" {print $2; exit}' "$d/services/course/go.mod")
-(cd "$d/services/orchestrator" && GOWORK=off go mod edit -require="gorm.io/gorm@$gormv")
-if tidy_offline "$d/services/orchestrator"; then
+gormv=$(awk '$1=="gorm.io/gorm" {print $2; exit}' "$d/core/course/go.mod")
+(cd "$d/core/orchestrator" && GOWORK=off go mod edit -require="gorm.io/gorm@$gormv")
+if tidy_offline "$d/core/orchestrator"; then
   expect_fail "link graph rejects orchestrator-worker -> gorm" "FAIL orchestrator-worker links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "orchestrator-worker imports gorm (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
 echo
 echo "== inject: service module loses the replace for a transitive lib =="
 d=$(fresh c6)
-grep -v "libs/ratelimit => " "$d/services/identity/go.mod" >"$d/services/identity/go.mod.new" && mv "$d/services/identity/go.mod.new" "$d/services/identity/go.mod"
-expect_fail "standalone build of identity fails without the replace" "ratelimit|no required module|cannot find|reading|missing" "$d/services/identity" env GOWORK=off go build ./...
+grep -v "libs/ratelimit => " "$d/core/identity/go.mod" >"$d/core/identity/go.mod.new" && mv "$d/core/identity/go.mod.new" "$d/core/identity/go.mod"
+expect_fail "standalone build of identity fails without the replace" "ratelimit|no required module|cannot find|reading|missing" "$d/core/identity" env GOWORK=off go build ./...
 expect_fail "dockerfile check reports the REPLACE-GAP"          "REPLACE-GAP" "$d" scripts/check-dockerfile-modules.sh
 
 echo
 echo "== inject: Dockerfile misses a COPY / copies an extra module =="
 d=$(fresh c7); grep -v "^COPY libs/ratelimit" "$d/Dockerfile.identity-api" >"$d/Dockerfile.new" && mv "$d/Dockerfile.new" "$d/Dockerfile.identity-api"
 expect_fail "dockerfile check reports the MISSING copy" "MISSING from the Dockerfile" "$d" scripts/check-dockerfile-modules.sh
-d=$(fresh c8); sed -i.bak 's#^COPY services/identity ./services/identity#COPY services/course ./services/course\nCOPY services/identity ./services/identity#' "$d/Dockerfile.identity-api" && rm -f "$d/Dockerfile.identity-api.bak"
+d=$(fresh c8); sed -i.bak 's#^COPY core/identity ./core/identity#COPY core/course ./core/course\nCOPY core/identity ./core/identity#' "$d/Dockerfile.identity-api" && rm -f "$d/Dockerfile.identity-api.bak"
 expect_fail "dockerfile check reports the EXTRA copy" "EXTRA COPY" "$d" scripts/check-dockerfile-modules.sh
 
 echo
 echo "== inject: go.work lists a module whose replace target is gone =="
 d=$(fresh c9); rm -rf "$d/libs/ratelimit"
-expect_fail "standalone build of identity fails when a replaced lib is missing" "ratelimit|no such file|reading" "$d/services/identity" env GOWORK=off go build ./...
+expect_fail "standalone build of identity fails when a replaced lib is missing" "ratelimit|no such file|reading" "$d/core/identity" env GOWORK=off go build ./...
 
 echo
 echo "== inject: identity-api imports libs/mongostore (still forbidden) =="
 d=$(fresh c11)
-cat >"$d/services/identity/cmd/identity-api/zz_inject.go" <<EOF
+cat >"$d/core/identity/cmd/identity-api/zz_inject.go" <<EOF
 package main
 
 import _ "$mod/libs/mongostore"
 EOF
-add_dep "$d/services/identity" libs/mongostore ../../libs/mongostore
-if tidy_offline "$d/services/identity"; then
+add_dep "$d/core/identity" libs/mongostore ../../libs/mongostore
+if tidy_offline "$d/core/identity"; then
   expect_fail "link graph rejects identity-api -> libs/mongostore" "FAIL identity-api links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "identity-api imports mongostore (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
@@ -215,13 +215,13 @@ echo "== inject: analytics-api imports libs/mongostore (allowed, ADR-0031) and l
 d=$(fresh c12)
 out=$(cd "$d" && scripts/check-link-graph.sh 2>&1)
 if grep -q "^ok   analytics-api" <<<"$out"; then ok "link graph lets analytics-api link libs/mongostore (it does on the clean tree)"; else bad "link graph rejects analytics-api"; echo "$out" | tail -5 | sed 's/^/        /'; fi
-cat >"$d/services/analytics/cmd/analytics-api/zz_inject.go" <<EOF
+cat >"$d/core/analytics/cmd/analytics-api/zz_inject.go" <<EOF
 package main
 
 import _ "$mod/libs/asynqx"
 EOF
-add_dep "$d/services/analytics" libs/asynqx ../../libs/asynqx
-if tidy_offline "$d/services/analytics"; then
+add_dep "$d/core/analytics" libs/asynqx ../../libs/asynqx
+if tidy_offline "$d/core/analytics"; then
   expect_fail "link graph rejects analytics-api -> libs/asynqx" "FAIL analytics-api links packages it must not" "$d" scripts/check-link-graph.sh
 else skp "analytics-api imports asynqx (go mod tidy offline failed: ${TIDY_ERR##*$'\n'})"; fi
 
@@ -293,10 +293,10 @@ expect_output "dev-defaults G: a port without credentials in its service is a WA
 echo
 echo "== known weakness probe (informational, not counted as pass/fail) =="
 d=$(fresh c10)
-printf '\nrequire %s/services/course v0.0.0\n' "$mod" >>"$d/services/identity/go.mod"
+printf '\nrequire %s/core/course v0.0.0\n' "$mod" >>"$d/core/identity/go.mod"
 if (cd "$d" && scripts/check-module-graph.sh >/dev/null 2>&1); then
   echo "  GAP   check-module-graph.sh does not see a single-line 'require <mod> <ver>' directive (it only scans"
-  echo "        'require (' blocks): identity -> services/course slipped through. go get/go mod edit write block"
+  echo "        'require (' blocks): identity -> core/course slipped through. go get/go mod edit write block"
   echo "        entries, so this needs a hand-edited go.mod, but the guard should still handle it."
 else
   echo "  ok    single-line require directives are detected"

@@ -62,7 +62,7 @@ func TestHarnessImagesAreNotFloatingTags(t *testing.T) {
 	imageConst := regexp.MustCompile(`(?m)^\s*(?:const\s+)?\w*[iI]mage\w*\s*=\s*"([^"]+)"`)
 	for _, f := range []string{
 		"harness/infra.go", "harness/mailpit.go", "harness/jaeger.go", "harness/mongocontainer.go",
-		"../../libs/testenv/kafka.go", "../../services/course/internal/miniotest/miniotest.go",
+		"../../libs/testenv/kafka.go", "../../core/course/internal/miniotest/miniotest.go",
 	} {
 		b, err := os.ReadFile(f)
 		if err != nil {

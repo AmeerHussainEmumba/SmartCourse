@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags a release of one Go module in this monorepo. Nested modules are tagged
 # with their directory as a prefix, which is how the Go toolchain finds them:
-#   libs/auth/v1.2.0   services/course/v0.3.0
+#   libs/auth/v1.2.0   core/course/v0.3.0
 # See docs/guides/versioning.md for when to tag and how services pin versions.
 #
 # Usage: scripts/release-module.sh <module-dir> <vX.Y.Z> [--dry-run] [--push]

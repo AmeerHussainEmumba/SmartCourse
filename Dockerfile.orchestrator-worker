@@ -35,8 +35,8 @@ COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv
-COPY services/orchestrator ./services/orchestrator
-WORKDIR /src/services/orchestrator
+COPY core/orchestrator ./core/orchestrator
+WORKDIR /src/core/orchestrator
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/orchestrator-worker ./cmd/orchestrator-worker
 

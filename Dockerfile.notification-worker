@@ -30,8 +30,8 @@ COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/testenv ./libs/testenv
-COPY services/notification ./services/notification
-WORKDIR /src/services/notification
+COPY core/notification ./core/notification
+WORKDIR /src/core/notification
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/notification-worker ./cmd/notification-worker
 

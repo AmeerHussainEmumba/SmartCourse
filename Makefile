@@ -10,7 +10,7 @@ MIGRATE := go run -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migr
 # one), so without this, `go run` here would see none of it. `include`
 # parses KEY=value lines as Make variables; `export` re-exports every
 # variable Make knows (not just ones from this file) to child processes,
-# which is what makes `go run ./services/identity/cmd/identity-api` (or the other services/*/cmd/*)
+# which is what makes `go run ./core/identity/cmd/identity-api` (or the other core/*/cmd/*)
 # actually see them.
 ifneq (,$(wildcard .env))
     include .env
@@ -260,7 +260,7 @@ test-e2e-adversarial:
 
 # `make seed` has two steps (tools/seed/README.md). First the first admin is
 # created inside the identity-api image with its identity-admin CLI
-# (/usr/local/bin/identity-admin, services/identity/README.md); it is the one
+# (/usr/local/bin/identity-admin, core/identity/README.md); it is the one
 # account the HTTP API cannot create, and it needs the stack's own database and
 # Redis settings, which is why it runs through `docker compose run` against the
 # identity-api service. Then tools/seed runs on the HOST as a plain HTTP client
@@ -287,11 +287,11 @@ BINARIES := identity/identity-api identity/identity-worker identity/identity-adm
 
 # `make build` builds every binary into bin/; `make build-course-api` builds one.
 build:
-	@for b in $(BINARIES); do go build -o bin/$${b##*/} ./services/$${b%%/*}/cmd/$${b##*/} || exit 1; done
+	@for b in $(BINARIES); do go build -o bin/$${b##*/} ./core/$${b%%/*}/cmd/$${b##*/} || exit 1; done
 
 build-%:
-	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go build -o bin/$* ./services/$${b%%/*}/cmd/$*
+	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go build -o bin/$* ./core/$${b%%/*}/cmd/$*
 
 # `make run-course-api` runs one binary natively (its environment comes from your shell or .env).
 run-%:
-	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go run ./services/$${b%%/*}/cmd/$*
+	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go run ./core/$${b%%/*}/cmd/$*

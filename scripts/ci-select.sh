@@ -46,7 +46,7 @@ done
 
 modules=$(awk '/^\t/ && $1 != ")" {sub(/^\.\//, "", $1); print $1} $1 == "use" && $2 != "(" {sub(/^\.\//, "", $2); print $2}' go.work)
 [ -n "$modules" ] || { echo "ci-select: no modules in go.work" >&2; exit 1; }
-services=$(echo "$modules" | sed -n 's#^services/##p')
+services=$(echo "$modules" | sed -n 's#^core/##p')
 
 # Changed files.
 if [ "$full" -eq 0 ]; then
@@ -85,11 +85,11 @@ classify() {
     docs/*|*.md|LICENSE*|.gitignore|.gitattributes|.editorconfig) echo docs; return ;;
     Dockerfile.*)
       name=${f#Dockerfile.}; svc=${name%%-*}
-      if in_list "$svc" "$services"; then echo "module services/$svc"; else echo "full shared Dockerfile $f"; fi
+      if in_list "$svc" "$services"; then echo "module core/$svc"; else echo "full shared Dockerfile $f"; fi
       return ;;
     migrations/*/*)
       svc=${f#migrations/}; svc=${svc%%/*}
-      if in_list "$svc" "$services"; then echo "module services/$svc"; else echo "full migrations of every service ($f)"; fi
+      if in_list "$svc" "$services"; then echo "module core/$svc"; else echo "full migrations of every service ($f)"; fi
       return ;;
   esac
   for m in $modules; do
@@ -156,7 +156,7 @@ elif [ "$docs_only" -eq 0 ]; then
   svcs=""
   for m in $changed_modules; do
     case $m in
-      services/*) svcs="$svcs${svcs:+ }${m#services/}" ;;
+      core/*) svcs="$svcs${svcs:+ }${m#core/}" ;;
       libs/*|test/e2e) [ -n "$all_reason" ] || all_reason="all scenarios: $m changed" ;;
     esac
   done

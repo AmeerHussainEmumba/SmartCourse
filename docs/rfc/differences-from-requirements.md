@@ -208,7 +208,7 @@ Not applicable — this is a deployment-artifact change with no architectural do
 
 ### Update 2026-11-26 — the single worker is superseded by per-service workers
 
-Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service. *Update 2026-12-09 (ADR-0036): `publishing-worker` was folded into `course-worker`, so the count is now nine long-running binaries, ten with the `identity-admin` CLI.* *Update 2026-12-13 (ADR-0039): the `orchestrator-worker` (`services/orchestrator`) was added; it hosts every Temporal workflow and is the only Kafka event publisher, so the count is now ten long-running binaries, eleven with the `identity-admin` CLI. `course-worker` and `identity-worker` run only Kafka consumers and scheduled jobs.*
+Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service. *Update 2026-12-09 (ADR-0036): `publishing-worker` was folded into `course-worker`, so the count is now nine long-running binaries, ten with the `identity-admin` CLI.* *Update 2026-12-13 (ADR-0039): the `orchestrator-worker` (`core/orchestrator`) was added; it hosts every Temporal workflow and is the only Kafka event publisher, so the count is now ten long-running binaries, eleven with the `identity-admin` CLI. `course-worker` and `identity-worker` run only Kafka consumers and scheduled jobs.*
 
 ---
 
@@ -326,13 +326,13 @@ The same reasoning DR-006 already established and ADR-0021 already acted on: the
 
 ### If this turns out to be wrong
 
-If `internal/search` lands in M3 as its own module with its own schema and ranking strategy (the same way `services/analytics/analytics` was rebuilt rather than merely relocated when ADR-0024 landed), this entry's `IndexSearch` write path is superseded by that module's own relay-driven handler — not a reversal, an upgrade path already anticipated in ADR-0025's reversal trigger.
+If `internal/search` lands in M3 as its own module with its own schema and ranking strategy (the same way `core/analytics/analytics` was rebuilt rather than merely relocated when ADR-0024 landed), this entry's `IndexSearch` write path is superseded by that module's own relay-driven handler — not a reversal, an upgrade path already anticipated in ADR-0025's reversal trigger.
 
 ---
 
 ## DR-015 — DR-008's "existing Asynq notification path" was inaccurate
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `services/identity/clients/email/email_interface.go`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `core/identity/clients/email/email_interface.go`
 
 ### What was wrongly asserted
 
@@ -372,11 +372,11 @@ If a genuine read-heavy/write-rare shared-state need emerges (the in-process con
 
 ## DR-017 — `course_stats` and `daily_enrollments` were computed but unreadable
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** ADR-0024, DR-014, `services/analytics/analytics`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** ADR-0024, DR-014, `core/analytics/analytics`
 
 ### What was wrongly asserted
 
-RFC §21.0 and `services/analytics/analytics/README.md` both claimed analytics closed "5 of 10" SmartCourse.md FR-5 metrics, counting per-course completion rate, average time to complete, and new enrollments over time among them. `course_stats` and `daily_enrollments` were genuinely written by the relay's handlers (since ADR-0024) — but neither had a repository read method, a `Service` method, or an HTTP route. "Computed and stored" was reported as "live"; a baseline-compliance audit comparing the brief's metric list against what's actually reachable by a client found the three metrics above were not.
+RFC §21.0 and `core/analytics/analytics/README.md` both claimed analytics closed "5 of 10" SmartCourse.md FR-5 metrics, counting per-course completion rate, average time to complete, and new enrollments over time among them. `course_stats` and `daily_enrollments` were genuinely written by the relay's handlers (since ADR-0024) — but neither had a repository read method, a `Service` method, or an HTTP route. "Computed and stored" was reported as "live"; a baseline-compliance audit comparing the brief's metric list against what's actually reachable by a client found the three metrics above were not.
 
 ### Why this is logged, and what changed
 
@@ -471,7 +471,7 @@ The counts in this entry are historical (13 library modules, 19 `go.mod` files, 
 
 ### What was wrongly asserted
 
-The PRD (FR-5 and its traceability row), RFC §21.0 and §A, `services/analytics/analytics/README.md` and `services/README.md` all described SmartCourse.md FR-5 as "ten metrics" and reported progress as "7 of 10". The baseline names **nine** metrics (total students, total instructors, total courses published, new enrollments over time, course completion rate, average time to complete, most popular courses, average courses per student, failed events / workflow issues) followed by an empty tenth bullet. The PRD's own enumeration and RFC §9.1's table both list nine; only the prose count said ten. DR-017's earlier "5 of 10" carried the same miscount and is left as written, since entries are never edited.
+The PRD (FR-5 and its traceability row), RFC §21.0 and §A, `core/analytics/analytics/README.md` and `core/README.md` all described SmartCourse.md FR-5 as "ten metrics" and reported progress as "7 of 10". The baseline names **nine** metrics (total students, total instructors, total courses published, new enrollments over time, course completion rate, average time to complete, most popular courses, average courses per student, failed events / workflow issues) followed by an empty tenth bullet. The PRD's own enumeration and RFC §9.1's table both list nine; only the prose count said ten. DR-017's earlier "5 of 10" carried the same miscount and is left as written, since entries are never edited.
 
 ### Why this is logged, and what changed
 
@@ -543,7 +543,7 @@ Storing 4xx responses is a change to one predicate in `libs/idempotency` (`stora
 
 ## DR-024 — Analytics ownership and the metric count after Week 3
 
-**Category:** Clarification · **Date:** 2026-11-19 · **Related:** DR-017, DR-021, DR-022 (F-18), RFC §9, `services/analytics/analytics/README.md`
+**Category:** Clarification · **Date:** 2026-11-19 · **Related:** DR-017, DR-021, DR-022 (F-18), RFC §9, `core/analytics/analytics/README.md`
 
 ### What was chosen
 
@@ -568,7 +568,7 @@ The ownership rule is one predicate in the service; a republish of existing cour
 
 ## DR-025 — Certificates and notification design choices
 
-**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `services/course/certificate/README.md`, `services/notification/README.md` (was `services/worker/notification/README.md` when written)
+**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `core/course/certificate/README.md`, `core/notification/README.md` (was `services/worker/notification/README.md` when written)
 
 ### What was chosen
 
@@ -595,7 +595,7 @@ Each choice is local: the certificate columns are one migration, the enqueue pat
 
 ## DR-026 — Workflow Issues source and the three event-catalogue gaps
 
-**Category:** Clarification · **Date:** 2026-11-24 · **Related:** DR-024, DR-025, RFC §4.6, §6.5, §7.4, §9, ADR-0024, ADR-0030, ADR-0031, `libs/events/README.md`, `services/analytics/analytics/README.md`
+**Category:** Clarification · **Date:** 2026-11-24 · **Related:** DR-024, DR-025, RFC §4.6, §6.5, §7.4, §9, ADR-0024, ADR-0030, ADR-0031, `libs/events/README.md`, `core/analytics/analytics/README.md`
 
 ### What was chosen
 
@@ -670,7 +670,7 @@ If reviewers read the actor description as a requirement, a read-only `GET /cour
 
 ### What differs
 
-PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `services/course/course/service.go`).
+PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `core/course/course/service.go`).
 
 ### Why
 
@@ -682,7 +682,7 @@ If UC-2 must be demonstrable end to end, the missing piece is one operation that
 
 ### Update (2026-12-01): the entry point is built
 
-The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `services/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
+The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
 
 
 ---

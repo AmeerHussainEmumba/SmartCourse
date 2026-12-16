@@ -4,7 +4,7 @@
 # beside the API: docker compose run --rm identity-api identity-admin
 # (IDENTITY_ADMIN_EMAIL / IDENTITY_ADMIN_PASSWORD, optional IDENTITY_ADMIN_NAME).
 #
-# services/identity is one Go module for all three binaries, so the COPY list is
+# core/identity is one Go module for all three binaries, so the COPY list is
 # the module's go.mod replace set (the same in both identity images; what each
 # binary actually links is budgeted by scripts/check-link-graph.sh: identity-api
 # must not link Kafka, Asynq, Temporal or Mongo). Keep it in step with go.mod:
@@ -39,8 +39,8 @@ COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv
-COPY services/identity ./services/identity
-WORKDIR /src/services/identity
+COPY core/identity ./core/identity
+WORKDIR /src/core/identity
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/identity-api ./cmd/identity-api && \
     go build -trimpath -o /out/identity-admin ./cmd/identity-admin

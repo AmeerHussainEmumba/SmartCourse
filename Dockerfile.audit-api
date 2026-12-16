@@ -27,8 +27,8 @@ COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/testenv ./libs/testenv
-COPY services/audit ./services/audit
-WORKDIR /src/services/audit
+COPY core/audit ./core/audit
+WORKDIR /src/core/audit
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/audit-api ./cmd/audit-api
 

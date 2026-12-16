@@ -26,12 +26,12 @@ use (
 	./libs/telemetry
 	./libs/temporal
 	./libs/testenv
-	./services/analytics
-	./services/audit
-	./services/course
-	./services/identity
-	./services/notification
-	./services/orchestrator
+	./core/analytics
+	./core/audit
+	./core/course
+	./core/identity
+	./core/notification
+	./core/orchestrator
 	./test/e2e
 	./tools/guardcheck
 	./tools/seed

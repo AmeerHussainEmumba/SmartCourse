@@ -172,7 +172,7 @@ jobs:
           version: v2.14.0
           install-only: true
 
-      - name: golangci-lint (boundaries inside services/course, RFC §4.4)
+      - name: golangci-lint (boundaries inside core/course, RFC §4.4)
         if: matrix.lint
         run: golangci-lint run ./...
 

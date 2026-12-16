@@ -14,7 +14,7 @@
 - **Key format:** 1 to 255 printable ASCII characters, one header value; otherwise `400 idempotency_key_invalid`.
 - **Scope:** keys are per authenticated user. A request with no user (`Options.UserID` returns false) is not subject to idempotency handling.
 
-**Used by** `services/course/cmd/course-api` only (the other services have no `idempotency_keys` table). The scheduled `PruneExpired` runs in `course-worker` through `libs/jobs.PruneIdempotencyKeys`.
+**Used by** `core/course/cmd/course-api` only (the other services have no `idempotency_keys` table). The scheduled `PruneExpired` runs in `course-worker` through `libs/jobs.PruneIdempotencyKeys`.
 
 ## Use
 
@@ -27,7 +27,7 @@ r.POST("/enrollments", idem, h.enroll)
 
 ## Testing
 
-`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, invalid keys, takeover of an abandoned key, expiry and pruning. `services/course/enrollment` has HTTP-level tests of `POST /enrollments`.
+`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, invalid keys, takeover of an abandoned key, expiry and pruning. `core/course/enrollment` has HTTP-level tests of `POST /enrollments`.
 
 ## Not covered
 

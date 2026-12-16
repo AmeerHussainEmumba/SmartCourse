@@ -2,7 +2,7 @@
 # background half is Dockerfile.course-worker. /metrics and the health probes
 # are on the internal listener (METRICS_HTTP_ADDR, default :9100), never on
 # the public port 8080.
-# Both course binaries build from the one services/course Go module, so both
+# Both course binaries build from the one core/course Go module, so both
 # images copy the same module set: the one in that module's go.mod `replace`
 # directives, which Go needs on disk even for modules a given binary does not
 # link (GOWORK=off below, so go.work cannot paper over a missing module;
@@ -38,8 +38,8 @@ COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv
-COPY services/course ./services/course
-WORKDIR /src/services/course
+COPY core/course ./core/course
+WORKDIR /src/core/course
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/course-api ./cmd/course-api
 

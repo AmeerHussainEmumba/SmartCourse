@@ -31,8 +31,8 @@ COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
 COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv
-COPY services/identity ./services/identity
-WORKDIR /src/services/identity
+COPY core/identity ./core/identity
+WORKDIR /src/core/identity
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     go build -trimpath -o /out/identity-worker ./cmd/identity-worker
 
