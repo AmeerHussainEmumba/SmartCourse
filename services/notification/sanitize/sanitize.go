@@ -1,4 +1,7 @@
-package notification
+// Package sanitize makes untrusted text safe to put in an email: names, course
+// titles, publish failure reasons and activity names, each with its own
+// character allowlist and length limit.
+package sanitize
 
 import (
 	"strings"
@@ -20,6 +23,12 @@ import (
 // The functions are pure and deterministic. They never fail: an input with
 // nothing left yields "" and the caller substitutes a neutral fallback.
 
+// Length limits for course titles and publish failure reasons.
+const (
+	maxTemplateFieldLength = 200
+	maxPublishReasonLength = 500
+)
+
 const (
 	maxDisplayNameLength = 60
 	maxActivityLength    = 100
@@ -40,15 +49,15 @@ func SafeCourseTitle(s string) string {
 	return sanitizeText(s, allowTitle, maxTemplateFieldLength, true)
 }
 
-// safeReason is the same for a publish-failure reason. The service emits a
+// SafeReason is the same for a publish-failure reason. The service emits a
 // fixed vocabulary ("asset_invalid: asset not found"); this is the guard for
 // an event from an older or different producer.
-func safeReason(s string) string {
+func SafeReason(s string) string {
 	return sanitizeText(s, allowReason, maxPublishReasonLength, false)
 }
 
-// safeActivity is the same for the name of a failed workflow step.
-func safeActivity(s string) string {
+// SafeActivity is the same for the name of a failed workflow step.
+func SafeActivity(s string) string {
 	return sanitizeText(s, allowActivity, maxActivityLength, false)
 }
 

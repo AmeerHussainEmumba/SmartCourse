@@ -15,7 +15,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
 )
@@ -115,7 +115,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	m := miniotest.Setup(t)
-	store, err := assets.New(m.Config)
+	store, err := objectstore.New(m.Config)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,4 +1,4 @@
-package notification
+package sanitize
 
 import (
 	"regexp"
@@ -75,7 +75,7 @@ func TestSanitizers_NeverEmitURLLikeText(t *testing.T) {
 		strings.Repeat("a.", 100), "ex ample.com", "evil.example.", ".evil.example", "https∶//evil.example",
 	}
 	for name, f := range map[string]func(string) string{
-		"DisplayName": DisplayName, "SafeCourseTitle": SafeCourseTitle, "safeReason": safeReason, "safeActivity": safeActivity,
+		"DisplayName": DisplayName, "SafeCourseTitle": SafeCourseTitle, "SafeReason": SafeReason, "SafeActivity": SafeActivity,
 	} {
 		for _, in := range inputs {
 			out := f(in)
@@ -92,59 +92,6 @@ func TestSanitizers_NeverEmitURLLikeText(t *testing.T) {
 					t.Errorf("%s(%q) = %q keeps domain-like text %q", name, in, out, m)
 				}
 			}
-		}
-	}
-}
-
-// S-10 end to end through Render: the phishing line and URL do not reach any
-// kind's text or HTML part, and the greeting keeps working.
-func TestRender_UserControlledTextNeverCarriesAURL(t *testing.T) {
-	evil := "Your account is locked, sign in at https://evil.example/login or evil.example within 24h"
-	for _, kind := range []string{KindWelcome, KindEnrollmentConfirm, KindCourseCompleted, KindCoursePublished, KindCertificateIssued, KindPublishFailed} {
-		subject, text, html, err := Render(kind, TemplateData{Name: evil, CourseTitle: evil, FailedActivity: evil, Reason: evil})
-		if err != nil {
-			t.Fatalf("%s: %v", kind, err)
-		}
-		for _, part := range []string{subject, text, html} {
-			if strings.Contains(part, "evil.example") || strings.Contains(part, "://") || strings.Contains(part, "https") {
-				t.Errorf("%s: a user-controlled URL reached the mail: %q", kind, part)
-			}
-		}
-	}
-	_, text, _, _ := Render(KindWelcome, TemplateData{Name: "https://evil.example/login"})
-	if !strings.Contains(text, "Hi there,") {
-		t.Errorf("a name that is only a URL must fall back to the neutral greeting: %q", text)
-	}
-}
-
-// The recipient's display name is also shown in the To line; it gets the same
-// treatment in the SMTP provider.
-func TestSMTPBuild_ToDisplayNameIsSanitised(t *testing.T) {
-	p := &SMTPProvider{}
-	p.cfg.From = "SmartCourse <noreply@smartcourse.local>"
-	raw, err := p.build(Message{ID: "0b0e9c6a-0000-4000-8000-000000000000", To: "victim@example.com", ToName: "Sign in at https://evil.example now", Subject: "s", Text: "t"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), "evil") {
-		t.Errorf("the To header carries the attacker's URL:\n%s", raw)
-	}
-}
-
-// cleanLine is the only thing between a hostile display name or subject and a
-// header line. It used to be tested only through build(), where the MIME Q
-// encoder also neutralised CR and LF, so making cleanLine the identity function
-// left every test green (found by mutation). These cases pin it directly.
-func TestCleanLine_RemovesControlCharactersAndCollapsesWhitespace(t *testing.T) {
-	for in, want := range map[string]string{
-		"Mallory\r\nBcc: victim@evil.test": "Mallory Bcc: victim@evil.test",
-		"a\x00b\x7fc":                      "a b c",
-		"line sep para":                    "line sep para",
-		"  many \t  spaces  ":              "many spaces",
-		"plain":                            "plain",
-	} {
-		if got := cleanLine(in); got != want {
-			t.Errorf("cleanLine(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

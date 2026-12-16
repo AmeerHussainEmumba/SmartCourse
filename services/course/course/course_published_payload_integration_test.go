@@ -50,7 +50,7 @@ func TestCoursePublishedPayload_CarriesInstructorID(t *testing.T) {
 
 	// Backward compatibility: the analytics handler decodes this event with
 	// json.Unmarshal into a struct holding only course_id
-	// (services/analytics/analytics/handlers.go handleCoursePublished), which
+	// (services/analytics/analytics/consumer.go handleCoursePublished), which
 	// ignores unknown fields. This mirrors that decode so a switch to strict
 	// decoding there, or a type change here, shows up. The end-to-end check
 	// that the real handler still processes the event lives with that module.

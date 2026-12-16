@@ -14,7 +14,7 @@ Kafka (source topics + retry topic) -> eventbus consumers -> Handlers()  --(rows
                           Enqueuer (Asynq)  ->  NewDeliveryHandler  ->  Provider (SMTP)  -> mark sent
 ```
 
-1. **Handlers** (`handlers.go`) run in the consumer's per-event transaction (`eventing.DeliverEvent`), the same one that writes the `notification.processed_events` marker. They write mirror rows and one `deliveries` row, `UNIQUE (event_id, kind, recipient_id)`, so a redelivered event, a replay or two concurrent handlers produce one delivery. They never call the queue.
+1. **Handlers** (`consumer.go`) run in the consumer's per-event transaction (`eventing.DeliverEvent`), the same one that writes the `notification.processed_events` marker. They write mirror rows and one `deliveries` row, `UNIQUE (event_id, kind, recipient_id)`, so a redelivered event, a replay or two concurrent handlers produce one delivery. They never call the queue.
 2. **`EnqueuePending`** (`dispatcher.go`) is the only thing that enqueues. The consumer commits the handler's transaction after the handler returns and has no after-commit hook, so enqueueing from inside a handler could fire for a transaction that rolls back, or before its own commit. This design is not atomic and does not pretend to be: the delivery row is the source of truth, and a crash between commit and enqueue (or Redis being down) leaves a `pending` row that the next sweep enqueues. A row may be enqueued more than once; step 3 makes that harmless.
 3. **`NewDeliveryHandler`** (`delivery.go`) is the task body. It claims the row (`pending` to `sending`, a lease), renders, sends, marks `sent`. Already sent, failed, suppressed, parked or being sent by a live claim: it returns nil without touching the provider.
 

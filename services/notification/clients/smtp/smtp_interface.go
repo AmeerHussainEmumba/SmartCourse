@@ -5,7 +5,7 @@
 //
 // Three stages, deliberately separate:
 //
-//  1. Handlers (handlers.go) run inside the relay's per-event transaction
+//  1. Handlers (consumer.go) run inside the relay's per-event transaction
 //     and only write rows: the recipient mirror and a delivery record
 //     (UNIQUE per event, kind, recipient). No network, nothing to undo if
 //     the transaction rolls back.
@@ -18,7 +18,7 @@
 //
 // Schema-per-service (ADR-0024): every query here is qualified with the
 // `notification` schema and nothing reads identity or course tables.
-package notification
+package smtp
 
 import (
 	"context"

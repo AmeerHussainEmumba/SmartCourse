@@ -49,7 +49,7 @@ func TestGetPlatformSnapshot_ReflectsRecompute(t *testing.T) {
 	env.DB.Exec(`INSERT INTO user_role_mirror (user_id, role) VALUES (?, 'instructor')`, instructorID)
 
 	// This is what the relay's analytics handler does on every relevant
-	// event (services/analytics/analytics/handlers.go) — recompute from source,
+	// event (services/analytics/analytics/consumer.go) — recompute from source,
 	// inside a transaction, exactly as it would in production.
 	if err := env.DB.Transaction(func(tx *gorm.DB) error {
 		return analytics.RecomputePlatformSnapshot(ctx, tx)

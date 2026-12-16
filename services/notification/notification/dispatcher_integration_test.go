@@ -10,6 +10,9 @@
 package notification
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp/smtptest"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -539,9 +542,9 @@ func TestSweep_FailsRowsThatExhaustedTheirAttempts(t *testing.T) {
 // has no outbox: nothing here writes one.
 func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 	env := setup(t)
-	fake := newFakeSMTP(t)
-	host, port := fake.hostPort()
-	prov, err := NewSMTPProvider(config.SMTPConfig{Host: host, Port: port, From: "no-reply@smartcourse.local",
+	fake := smtptest.NewServer(t)
+	host, port := fake.HostPort()
+	prov, err := smtp.New(config.SMTPConfig{Host: host, Port: port, From: "no-reply@smartcourse.local",
 		ConnectTimeout: time.Second, SendTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -604,16 +607,16 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 		t.Fatalf("want exactly %d mails, got %d", wantMails, len(msgs))
 	}
 	for _, m := range msgs {
-		if len(m.to) != 1 {
-			t.Fatalf("recipient list widened: %v", m.to)
+		if len(m.To) != 1 {
+			t.Fatalf("recipient list widened: %v", m.To)
 		}
-		if strings.Contains(m.data, "\r\nBcc:") {
-			t.Fatalf("injected Bcc header: %q", m.data)
+		if strings.Contains(m.Data, "\r\nBcc:") {
+			t.Fatalf("injected Bcc header: %q", m.Data)
 		}
 	}
 	var sawTitle bool
 	for _, m := range msgs {
-		if strings.Contains(m.data, "Go 101") {
+		if strings.Contains(m.Data, "Go 101") {
 			sawTitle = true
 		}
 	}

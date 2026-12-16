@@ -14,6 +14,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 )
 
 // Asset upload and verification (RFC §7.4, §11.7, ADR-0019). The API never
@@ -22,39 +23,21 @@ import (
 // later confirms each referenced key really exists in object storage with an
 // allowed type and size. This package defines only the storage seam
 // (AssetStore) so it stays free of an S3 SDK import, the same way it stays free
-// of the Temporal SDK; services/course/assets implements it.
+// of the Temporal SDK; services/course/clients/objectstore implements it.
 
 // uploadURLExpiry is how long a pre-signed upload URL stays valid (RFC §11.7:
 // 15 minutes).
 const uploadURLExpiry = 15 * time.Minute
 
-// ErrAssetNotFound is what AssetStore.Stat returns when the object does not
-// exist.
-var ErrAssetNotFound = errors.New("asset not found")
+// The storage types live with the client (clients/objectstore); these aliases
+// keep the course package's names.
+var ErrAssetNotFound = objectstore.ErrNotFound
 
-// AssetInfo is what VerifyAssets needs to know about a stored object.
-type AssetInfo struct {
-	Size        int64
-	ContentType string
-}
-
-// PresignedUpload is a pre-signed PUT request. The client must send Headers
-// verbatim (they are part of the signature) and a body of exactly the size it
-// declared.
-type PresignedUpload struct {
-	URL       string
-	Headers   map[string]string
-	ExpiresAt time.Time
-}
-
-// AssetStore is the object-storage seam. Implementations must sign the
-// content type and content length into the URL so storage itself rejects an
-// upload that differs from what was authorised.
-type AssetStore interface {
-	PresignUpload(ctx context.Context, key, contentType string, size int64, expires time.Duration) (PresignedUpload, error)
-	// Stat returns ErrAssetNotFound (possibly wrapped) when the key does not exist.
-	Stat(ctx context.Context, key string) (AssetInfo, error)
-}
+type (
+	AssetInfo       = objectstore.AssetInfo
+	PresignedUpload = objectstore.PresignedUpload
+	AssetStore      = objectstore.Store
+)
 
 // WithAssetStore attaches object storage to the service. Without one,
 // POST /assets/upload-url answers 503 and VerifyAssets fails any lesson that

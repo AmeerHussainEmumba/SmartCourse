@@ -1,5 +1,5 @@
 // Relay handler registrations for the notification-dispatcher (RFC §6.5).
-// Same shape as services/analytics/analytics/handlers.go: each function has
+// Same shape as services/analytics/analytics/consumer.go: each function has
 // the libs/delivery.HandlerFunc signature and runs in the transaction the
 // processed_events marker commits in (RFC §6.6).
 //

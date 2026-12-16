@@ -4,7 +4,7 @@
 // N+1 (RFC §13.2) — joined against instructor_mirror, this module's own
 // denormalized copy of display names (ADR-0024), not identity.users
 // directly: identity and course are different Postgres schemas now, and
-// no foreign key or join crosses that boundary. See handlers.go for how
+// no foreign key or join crosses that boundary. See consumer.go for how
 // the mirror is kept current.
 package course
 
@@ -32,7 +32,7 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx
 
 // UpsertInstructorMirror records (or updates) one user's display name,
 // fed by identity.user_registered and identity.user_profile_updated
-// (handlers.go). eventID (the event's ordering number from the writer's event_seq,
+// (consumer.go). eventID (the event's ordering number from the writer's event_seq,
 // relay.DecodedEvent.Seq) guards against those two events
 // being processed out of order for the same user — same
 // mechanism and same reason as analytics.UpsertUserRoleMirror.
@@ -554,7 +554,7 @@ type CatalogueFilter struct {
 // ListCatalogue returns published, non-archived courses ordered newest
 // first, joined against the instructor's mirrored name in one query (RFC
 // §13.2 — "no N+1"). LEFT JOIN, not JOIN: instructor_mirror is populated
-// asynchronously from identity's events (handlers.go), so a course
+// asynchronously from identity's events (consumer.go), so a course
 // created in the same instant as its instructor's very first request
 // could theoretically outrace the mirror — COALESCE falls back to an
 // empty string rather than silently dropping the course from the

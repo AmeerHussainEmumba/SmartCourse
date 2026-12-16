@@ -1,9 +1,7 @@
-// Package assets implements course.AssetStore on an S3-compatible object store
-// (MinIO locally, ADR-0019) using the AWS SDK for Go v2, the client ADR-0019
-// names: the application is coded against the S3 API, so moving to real S3 is
-// a configuration change. It imports services/course/course for the interface
-// types, never the other way, the same direction services/course/internalapi uses.
-package assets
+// objectstore_client.go implements Store on an S3-compatible object store using
+// the AWS SDK for Go v2, the client ADR-0019 names: the application is coded
+// against the S3 API, so moving to real S3 is a configuration change.
+package objectstore
 
 import (
 	"context"
@@ -19,26 +17,25 @@ import (
 	"github.com/aws/smithy-go"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 )
 
 // region is a placeholder: MinIO ignores it, but SigV4 needs one, and the same
 // value must be used for signing and verifying.
 const region = "us-east-1"
 
-// Store is an S3-backed course.AssetStore.
-type Store struct {
+// Client is the S3-backed Store.
+type Client struct {
 	bucket  string
 	client  *s3.Client        // dials the internal endpoint: Stat
 	presign *s3.PresignClient // signs for the public endpoint: PresignUpload
 }
 
-var _ course.AssetStore = (*Store)(nil)
+var _ Store = (*Client)(nil)
 
-// New builds a Store from the MinIO settings. Pre-signed URLs use
+// New builds a Client from the MinIO settings. Pre-signed URLs use
 // cfg.PublicEndpoint when set (what a browser can reach), otherwise
 // cfg.Endpoint. The bucket must already exist (Compose's minio-init creates it).
-func New(cfg config.MinIOConfig) (*Store, error) {
+func New(cfg config.MinIOConfig) (*Client, error) {
 	if cfg.BucketAssets == "" {
 		return nil, errors.New("assets: bucket name is empty")
 	}
@@ -52,7 +49,7 @@ func New(cfg config.MinIOConfig) (*Store, error) {
 			return nil, err
 		}
 	}
-	return &Store{
+	return &Client{
 		bucket:  cfg.BucketAssets,
 		client:  newClient(internal, cfg),
 		presign: s3.NewPresignClient(newClient(public, cfg)),
@@ -90,7 +87,7 @@ func endpointURL(endpoint string, useSSL bool) (string, error) {
 // PresignUpload returns a PUT URL that storage will only accept with exactly
 // this content type and this content length: both are part of the signature,
 // so a client cannot upload a different type or size under the issued key.
-func (s *Store) PresignUpload(ctx context.Context, key, contentType string, size int64, expires time.Duration) (course.PresignedUpload, error) {
+func (s *Client) PresignUpload(ctx context.Context, key, contentType string, size int64, expires time.Duration) (PresignedUpload, error) {
 	req, err := s.presign.PresignPutObject(ctx, &s3.PutObjectInput{
 		Bucket:        aws.String(s.bucket),
 		Key:           aws.String(key),
@@ -98,9 +95,9 @@ func (s *Store) PresignUpload(ctx context.Context, key, contentType string, size
 		ContentLength: aws.Int64(size),
 	}, s3.WithPresignExpires(expires))
 	if err != nil {
-		return course.PresignedUpload{}, err
+		return PresignedUpload{}, err
 	}
-	return course.PresignedUpload{
+	return PresignedUpload{
 		URL:       req.URL,
 		Headers:   map[string]string{"Content-Type": contentType},
 		ExpiresAt: time.Now().Add(expires).UTC(),
@@ -108,15 +105,15 @@ func (s *Store) PresignUpload(ctx context.Context, key, contentType string, size
 }
 
 // Stat does a HeadObject: existence, size and content type, never the bytes.
-func (s *Store) Stat(ctx context.Context, key string) (course.AssetInfo, error) {
+func (s *Client) Stat(ctx context.Context, key string) (AssetInfo, error) {
 	out, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.bucket), Key: aws.String(key)})
 	if err != nil {
 		var nf *types.NotFound
 		var apiErr smithy.APIError
 		if errors.As(err, &nf) || (errors.As(err, &apiErr) && (apiErr.ErrorCode() == "NotFound" || apiErr.ErrorCode() == "NoSuchKey")) {
-			return course.AssetInfo{}, course.ErrAssetNotFound
+			return AssetInfo{}, ErrNotFound
 		}
-		return course.AssetInfo{}, fmt.Errorf("head object: %w", err)
+		return AssetInfo{}, fmt.Errorf("head object: %w", err)
 	}
-	return course.AssetInfo{Size: aws.ToInt64(out.ContentLength), ContentType: aws.ToString(out.ContentType)}, nil
+	return AssetInfo{Size: aws.ToInt64(out.ContentLength), ContentType: aws.ToString(out.ContentType)}, nil
 }

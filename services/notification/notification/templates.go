@@ -1,6 +1,8 @@
 package notification
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/sanitize"
+
 	"bytes"
 	"fmt"
 	htmltemplate "html/template"
@@ -11,16 +13,14 @@ import (
 // Delivery kinds. A kind picks the template; together with the event id and
 // the recipient it is the delivery's identity (UNIQUE, migration 000001).
 const (
-	KindWelcome            = "welcome"
-	KindEnrollmentConfirm  = "enrollment_confirmation"
-	KindCourseCompleted    = "course_completed"
-	KindCoursePublished    = "course_published"
-	KindCertificateIssued  = "certificate_issued"
-	KindPublishFailed      = "publish_failed"
-	fallbackRecipientName  = "there"
-	fallbackCourseTitle    = "your course"
-	maxTemplateFieldLength = 200
-	maxPublishReasonLength = 500
+	KindWelcome           = "welcome"
+	KindEnrollmentConfirm = "enrollment_confirmation"
+	KindCourseCompleted   = "course_completed"
+	KindCoursePublished   = "course_published"
+	KindCertificateIssued = "certificate_issued"
+	KindPublishFailed     = "publish_failed"
+	fallbackRecipientName = "there"
+	fallbackCourseTitle   = "your course"
 )
 
 // TemplateData is everything a template may interpolate. Every field is
@@ -97,16 +97,16 @@ func Render(kind string, d TemplateData) (subject, text, html string, err error)
 	// Every user-controlled value is reduced to a conservative allowlist
 	// first (sanitize.go, S-10): no URL, address, markup or control character
 	// reaches a template, whatever the producer sent.
-	d.Name = DisplayName(d.Name)
+	d.Name = sanitize.DisplayName(d.Name)
 	if d.Name == "" {
 		d.Name = fallbackRecipientName
 	}
-	d.CourseTitle = SafeCourseTitle(d.CourseTitle)
+	d.CourseTitle = sanitize.SafeCourseTitle(d.CourseTitle)
 	if d.CourseTitle == "" {
 		d.CourseTitle = fallbackCourseTitle
 	}
-	d.FailedActivity = safeActivity(d.FailedActivity)
-	d.Reason = safeReason(d.Reason)
+	d.FailedActivity = sanitize.SafeActivity(d.FailedActivity)
+	d.Reason = sanitize.SafeReason(d.Reason)
 	var tb, hb bytes.Buffer
 	if err := t.text.Execute(&tb, d); err != nil {
 		return "", "", "", fmt.Errorf("%w: render text: %v", ErrPermanent, err)

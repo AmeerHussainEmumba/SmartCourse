@@ -5,9 +5,9 @@
 // RecomputeCourseStats/RecomputePlatformSnapshot actually read — the
 // replacement for this module's pre-ADR-0024 direct reads of
 // course.courses/course.enrollments/identity.users. Drives the same
-// sequence handlers.go's handler functions drive (mirror write, then
+// sequence consumer.go's handler functions drive (mirror write, then
 // recompute), without going through the relay/JSON decoding, which is
-// handlers.go's own concern, not repository.go's.
+// consumer.go's own concern, not repository.go's.
 package analytics_test
 
 import (

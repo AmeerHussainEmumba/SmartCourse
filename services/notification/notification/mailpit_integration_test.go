@@ -3,6 +3,8 @@
 package notification
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -67,7 +69,7 @@ func TestMailpit_RealContainer_ReceivesRenderedMail(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prov, err := NewSMTPProvider(config.SMTPConfig{
+	prov, err := smtp.New(config.SMTPConfig{
 		Host: host, Port: int(smtpPort.Num()), From: "no-reply@smartcourse.local",
 		ConnectTimeout: 5 * time.Second, SendTimeout: 15 * time.Second,
 	})

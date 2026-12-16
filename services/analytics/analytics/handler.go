@@ -1,5 +1,5 @@
 // HTTP — read-only for now (RFC §4.3). This module's real work happens in
-// handlers.go, reacting to events; this file just exposes what's been
+// consumer.go, reacting to events; this file just exposes what's been
 // computed so far. Goes through Service, like every other module's
 // handler — see service.go's doc comment for why that wasn't true before.
 package analytics

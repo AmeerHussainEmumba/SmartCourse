@@ -24,8 +24,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/enrollment"
 	courseia "github.com/AmeerHussainEmumba/SmartCourse/services/course/internalapi"
@@ -138,7 +138,7 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 // publish whose lessons reference an asset (fail closed).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
 	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
-	if store, err := assets.New(cfg.MinIO); err != nil {
+	if store, err := objectstore.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {
 		svc.WithAssetStore(store)

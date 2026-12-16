@@ -1,6 +1,6 @@
 //go:build integration
 
-package assets_test
+package objectstore_test
 
 import (
 	"context"
@@ -10,8 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
 )
 
@@ -19,10 +18,10 @@ import (
 // the content type and length that were signed into it, expires, cannot be
 // pointed at another key, and Stat reports existence, size and type.
 
-func newStore(t *testing.T) (*assets.Store, *miniotest.Env) {
+func newStore(t *testing.T) (*objectstore.Client, *miniotest.Env) {
 	t.Helper()
 	env := miniotest.Setup(t)
-	st, err := assets.New(env.Config)
+	st, err := objectstore.New(env.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,11 +53,11 @@ func TestStore_UploadThenStat(t *testing.T) {
 	}
 }
 
-func TestStore_StatMissingIsErrAssetNotFound(t *testing.T) {
+func TestClient_StatMissingIsErrNotFound(t *testing.T) {
 	st, _ := newStore(t)
 	_, err := st.Stat(context.Background(), key)
-	if !errors.Is(err, course.ErrAssetNotFound) {
-		t.Fatalf("err = %v, want ErrAssetNotFound", err)
+	if !errors.Is(err, objectstore.ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
 
@@ -80,7 +79,7 @@ func TestStore_PresignedURLRejectsWrongSizeAndWrongType(t *testing.T) {
 	if got := miniotest.Upload(t, up.URL, map[string]string{"Content-Type": "text/html"}, []byte(strings.Repeat("x", 10))); got < 400 {
 		t.Errorf("different content type accepted: status %d", got)
 	}
-	if _, err := st.Stat(ctx, key); !errors.Is(err, course.ErrAssetNotFound) {
+	if _, err := st.Stat(ctx, key); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Errorf("a rejected upload left an object behind: %v", err)
 	}
 	// The exact request still works.
@@ -133,7 +132,7 @@ func TestStore_PresignUsesPublicEndpoint(t *testing.T) {
 	env := miniotest.Setup(t)
 	cfg := env.Config
 	cfg.PublicEndpoint = "https://assets.example.test"
-	st, err := assets.New(cfg)
+	st, err := objectstore.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +143,7 @@ func TestStore_PresignUsesPublicEndpoint(t *testing.T) {
 	if !strings.HasPrefix(up.URL, "https://assets.example.test/") {
 		t.Fatalf("URL = %s, want the public endpoint", up.URL)
 	}
-	if _, err := st.Stat(context.Background(), key); !errors.Is(err, course.ErrAssetNotFound) {
+	if _, err := st.Stat(context.Background(), key); !errors.Is(err, objectstore.ErrNotFound) {
 		t.Fatalf("Stat via internal endpoint: %v", err)
 	}
 }

@@ -12,7 +12,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
@@ -38,7 +38,7 @@ func newAssetWorld(t *testing.T) *assetWorld {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	m := miniotest.Setup(t)
-	store, err := assets.New(m.Config)
+	store, err := objectstore.New(m.Config)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestVerifyAssets_StorageUnreachable_IsTransient(t *testing.T) {
 	w.lesson(t, 1, &key)
 	cfg := w.minio.Config
 	cfg.Endpoint = "http://127.0.0.1:1"
-	dead, err := assets.New(cfg)
+	dead, err := objectstore.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

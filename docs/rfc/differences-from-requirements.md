@@ -332,7 +332,7 @@ If `internal/search` lands in M3 as its own module with its own schema and ranki
 
 ## DR-015 — DR-008's "existing Asynq notification path" was inaccurate
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `services/identity/identity/email.go`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `services/identity/clients/email/email_interface.go`
 
 ### What was wrongly asserted
 

@@ -1,7 +1,7 @@
 //go:build integration
 
 // What this file checks, against real Postgres as svc_analytics: that this
-// module's relay handlers (handlers.go) decode the JSON payload each event is
+// module's relay handlers (consumer.go) decode the JSON payload each event is
 // published with and apply the right effect, driven through the consumer's own
 // path (delivery.Deliver: handler plus the processed_events marker in one
 // transaction), not a direct call to the repository upsert, which only proves
@@ -59,7 +59,7 @@ func writeEvent(t *testing.T, env *testenv.Env, aggType string, aggID uuid.UUID,
 }
 
 // pollUntil polls fn every 50ms until it returns true or the deadline
-// passes, same shape as enrollment's handlers_integration_test.go.
+// passes, same shape as enrollment's consumer_integration_test.go.
 func pollUntil(t *testing.T, deadline time.Duration, fn func() bool) {
 	t.Helper()
 	timeout := time.After(deadline)
@@ -204,7 +204,7 @@ func TestHandleStudentWithdrawn_UpdatesEnrollmentMirrorStatus(t *testing.T) {
 }
 
 // TestHandleCourseCompleted_ResolvesCourseIDAndUpdatesStats also proves
-// CourseIDForEnrollment (handlers.go's doc comment: progress.
+// CourseIDForEnrollment (consumer.go's doc comment: progress.
 // course_completed's payload carries enrollment_id/student_id, not
 // course_id, so the handler must resolve it from this module's own
 // enrollment_mirror row, seeded here by a real student_enrolled event

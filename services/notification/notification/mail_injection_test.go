@@ -6,6 +6,8 @@
 package notification
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp"
+
 	"net/mail"
 	"strings"
 	"testing"
@@ -28,12 +30,31 @@ func TestWelcomeMail_NeverCarriesAUserControlledURL(t *testing.T) {
 	}
 }
 
+// S-10 end to end through Render: the phishing line and URL do not reach any
+// kind's text or HTML part, and the greeting keeps working.
+func TestRender_UserControlledTextNeverCarriesAURL(t *testing.T) {
+	evil := "Your account is locked, sign in at https://evil.example/login or evil.example within 24h"
+	for _, kind := range []string{KindWelcome, KindEnrollmentConfirm, KindCourseCompleted, KindCoursePublished, KindCertificateIssued, KindPublishFailed} {
+		subject, text, html, err := Render(kind, TemplateData{Name: evil, CourseTitle: evil, FailedActivity: evil, Reason: evil})
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		for _, part := range []string{subject, text, html} {
+			if strings.Contains(part, "evil.example") || strings.Contains(part, "://") || strings.Contains(part, "https") {
+				t.Errorf("%s: a user-controlled URL reached the mail: %q", kind, part)
+			}
+		}
+	}
+	_, text, _, _ := Render(KindWelcome, TemplateData{Name: "https://evil.example/login"})
+	if !strings.Contains(text, "Hi there,") {
+		t.Errorf("a name that is only a URL must fall back to the neutral greeting: %q", text)
+	}
+}
+
 // HELD: every untrusted field, in every kind, reaches the wire only as an
 // encoded header or an escaped HTML value. The built message is parsed back and
 // must have exactly the headers the provider wrote.
 func TestAdversarial_Message_NoHeaderOrMIMEInjectionFromAnyField(t *testing.T) {
-	p := &SMTPProvider{}
-	p.cfg.From = "SmartCourse <noreply@smartcourse.local>"
 	evil := []string{
 		"x\r\nBcc: attacker@evil.example", "x\nBcc: attacker@evil.example", "x Bcc: a@b.c", "x\u0085Bcc: a@b.c",
 		"x\r\n\r\n<script>alert(1)</script>", "\"><img src=x onerror=alert(1)>", "--sc-deadbeef\r\nContent-Type: text/html",
@@ -45,7 +66,7 @@ func TestAdversarial_Message_NoHeaderOrMIMEInjectionFromAnyField(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s %q: %v", kind, e, err)
 			}
-			raw, err := p.build(Message{ID: "0b0e9c6a-0000-4000-8000-000000000000", To: "victim@example.com", ToName: e, Subject: subj, Text: text, HTML: html})
+			raw, err := smtp.BuildMessage("SmartCourse <noreply@smartcourse.local>", Message{ID: "0b0e9c6a-0000-4000-8000-000000000000", To: "victim@example.com", ToName: e, Subject: subj, Text: text, HTML: html})
 			if err != nil {
 				t.Fatalf("%s %q build: %v", kind, e, err)
 			}

@@ -8,7 +8,7 @@
 // course.enrollments, or identity.users — those are other services' owned
 // data. Instead, three mirror tables (user_role_mirror, course_mirror,
 // enrollment_mirror) hold exactly the fields this module needs, upserted
-// row-by-row from relay events (handlers.go). Every recompute below still
+// row-by-row from relay events (consumer.go). Every recompute below still
 // reads from those mirror "source tables" rather than maintaining fragile
 // increment/decrement pairs (ADR-0017's rebuildability principle,
 // preserved by ADR-0024 — only the source moved, from another service's

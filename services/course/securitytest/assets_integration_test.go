@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/services/course/assets"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/course/internal/miniotest"
 )
 
@@ -28,7 +28,7 @@ type uploadResp struct {
 func TestAssetsHTTP_UploadReferenceVerifyRoundTrip(t *testing.T) {
 	w := newWorld(t)
 	m := miniotest.Setup(t)
-	store, err := assets.New(m.Config)
+	store, err := objectstore.New(m.Config)
 	if err != nil {
 		t.Fatal(err)
 	}

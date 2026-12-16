@@ -1,5 +1,5 @@
 // Relay handler registrations (RFC §6.5's consumer table). Same shape as
-// services/analytics/analytics/handlers.go and services/course/enrollment/handlers.go: each
+// services/analytics/analytics/consumer.go and services/course/enrollment/consumer.go: each
 // function has the libs/delivery.HandlerFunc signature, receiving
 // the transaction the idempotency marker will commit in, so the effect and
 // "I've processed this" become atomic together (RFC §6.6).

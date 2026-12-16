@@ -1,6 +1,8 @@
-package notification
+package smtp
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/sanitize"
+
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -10,7 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/mail"
-	"net/smtp"
+	netsmtp "net/smtp"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -19,33 +21,33 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
-// SMTPProvider sends mail with the standard library's net/smtp. It targets
+// Client sends mail with the standard library's net/netsmtp. It targets
 // the Mailpit sink in development (no auth, no TLS) and supports mandatory
 // STARTTLS and PLAIN authentication when configured; there is deliberately
 // no real mail provider (Week 3 decision D6). One connection per message:
 // delivery volume here does not justify pooling, and it keeps a send's
 // failure modes independent.
-type SMTPProvider struct {
+type Client struct {
 	cfg       config.SMTPConfig
 	tlsConfig *tls.Config
 	helo      string
 }
 
-// SMTPOption customises an SMTPProvider.
-type SMTPOption func(*SMTPProvider)
+// Option customises an Client.
+type Option func(*Client)
 
 // WithTLSConfig overrides the TLS settings used for STARTTLS (tests use it
 // to trust a throwaway CA). ServerName defaults to the configured host and
 // the minimum version to TLS 1.2.
-func WithTLSConfig(c *tls.Config) SMTPOption { return func(p *SMTPProvider) { p.tlsConfig = c } }
+func WithTLSConfig(c *tls.Config) Option { return func(p *Client) { p.tlsConfig = c } }
 
 // WithHelloName sets the name sent in EHLO (default "localhost").
-func WithHelloName(name string) SMTPOption { return func(p *SMTPProvider) { p.helo = name } }
+func WithHelloName(name string) Option { return func(p *Client) { p.helo = name } }
 
-// NewSMTPProvider validates cfg the way config.Load does (so a hand-built
+// New validates cfg the way config.Load does (so a hand-built
 // config cannot bypass the cleartext-credentials rule) and returns a
 // provider.
-func NewSMTPProvider(cfg config.SMTPConfig, opts ...SMTPOption) (*SMTPProvider, error) {
+func New(cfg config.SMTPConfig, opts ...Option) (*Client, error) {
 	if !cfg.Configured() {
 		return nil, errors.New("smtp: host is not configured")
 	}
@@ -68,7 +70,7 @@ func NewSMTPProvider(cfg config.SMTPConfig, opts ...SMTPOption) (*SMTPProvider, 
 	if cfg.SendTimeout <= 0 {
 		cfg.SendTimeout = 30 * time.Second
 	}
-	p := &SMTPProvider{cfg: cfg, helo: "localhost"}
+	p := &Client{cfg: cfg, helo: "localhost"}
 	for _, o := range opts {
 		o(p)
 	}
@@ -82,7 +84,7 @@ func NewSMTPProvider(cfg config.SMTPConfig, opts ...SMTPOption) (*SMTPProvider, 
 // If the connection dies after the final "." of DATA was sent but before the
 // reply arrived, the server may have accepted the message: that ambiguity is
 // inherent to SMTP and is one source of the rare duplicate (README).
-func (p *SMTPProvider) Send(ctx context.Context, msg Message) error {
+func (p *Client) Send(ctx context.Context, msg Message) error {
 	if err := msg.validate(); err != nil {
 		return err
 	}
@@ -117,8 +119,8 @@ func (p *SMTPProvider) Send(ctx context.Context, msg Message) error {
 	return nil
 }
 
-func (p *SMTPProvider) converse(conn net.Conn, msg Message, body []byte) error {
-	c, err := smtp.NewClient(conn, p.cfg.Host)
+func (p *Client) converse(conn net.Conn, msg Message, body []byte) error {
+	c, err := netsmtp.NewClient(conn, p.cfg.Host)
 	if err != nil {
 		return err
 	}
@@ -193,7 +195,7 @@ func classify(err error) error {
 
 type plainAuth struct{ user, pass string }
 
-func (a plainAuth) Start(*smtp.ServerInfo) (string, []byte, error) {
+func (a plainAuth) Start(*netsmtp.ServerInfo) (string, []byte, error) {
 	return "PLAIN", []byte("\x00" + a.user + "\x00" + a.pass), nil
 }
 
@@ -207,11 +209,20 @@ func (a plainAuth) Next(_ []byte, more bool) ([]byte, error) {
 // build renders the RFC 5322 message. Every header value that carries
 // untrusted text is stripped of control characters first (cleanLine) and
 // then encoded, so no input can add a header or end the header block.
+// BuildMessage renders m as the raw RFC 5322 message the client would send
+// from the given From address. Exported so templates and the wire format can be
+// tested together.
+func BuildMessage(from string, m Message) ([]byte, error) {
+	p := &Client{}
+	p.cfg.From = from
+	return p.build(m)
+}
+
 // Header injection is the classic bug here; message_test.go pins it.
-func (p *SMTPProvider) build(m Message) ([]byte, error) {
+func (p *Client) build(m Message) ([]byte, error) {
 	// The display name is user-controlled and shows in the recipient's To line:
 	// the same allowlist as the body (S-10).
-	to := mail.Address{Name: DisplayName(m.ToName), Address: m.To}
+	to := mail.Address{Name: sanitize.DisplayName(m.ToName), Address: m.To}
 	var b strings.Builder
 	h := func(k, v string) { b.WriteString(k + ": " + v + "\r\n") }
 	h("From", p.cfg.From)

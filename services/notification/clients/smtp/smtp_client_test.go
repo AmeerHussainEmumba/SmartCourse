@@ -1,6 +1,8 @@
-package notification
+package smtp
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp/smtptest"
+
 	"context"
 	"crypto/tls"
 	"errors"
@@ -12,8 +14,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
-func smtpCfg(f *fakeSMTP) config.SMTPConfig {
-	h, p := f.hostPort()
+func smtpCfg(f *smtptest.Server) config.SMTPConfig {
+	h, p := f.HostPort()
 	return config.SMTPConfig{
 		Host: h, Port: p, From: "no-reply@smartcourse.local",
 		ConnectTimeout: time.Second, SendTimeout: 3 * time.Second,
@@ -24,17 +26,17 @@ func baseMsg() Message {
 	return Message{ID: "abc-123", To: "ada@example.com", ToName: "Ada", Subject: "Hello", Text: "Hi Ada\n", HTML: "<p>Hi Ada</p>"}
 }
 
-func mustProvider(t *testing.T, cfg config.SMTPConfig, opts ...SMTPOption) *SMTPProvider {
+func mustProvider(t *testing.T, cfg config.SMTPConfig, opts ...Option) *Client {
 	t.Helper()
-	p, err := NewSMTPProvider(cfg, opts...)
+	p, err := New(cfg, opts...)
 	if err != nil {
-		t.Fatalf("NewSMTPProvider: %v", err)
+		t.Fatalf("New: %v", err)
 	}
 	return p
 }
 
 func TestSMTP_SendsPlainDevelopmentMessage(t *testing.T) {
-	f := newFakeSMTP(t)
+	f := smtptest.NewServer(t)
 	p := mustProvider(t, smtpCfg(f))
 	if err := p.Send(context.Background(), baseMsg()); err != nil {
 		t.Fatalf("Send: %v", err)
@@ -44,10 +46,10 @@ func TestSMTP_SendsPlainDevelopmentMessage(t *testing.T) {
 		t.Fatalf("want 1 message, got %d", len(msgs))
 	}
 	m := msgs[0]
-	if m.from != "no-reply@smartcourse.local" || len(m.to) != 1 || m.to[0] != "ada@example.com" {
+	if m.From != "no-reply@smartcourse.local" || len(m.To) != 1 || m.To[0] != "ada@example.com" {
 		t.Fatalf("envelope: %+v", m)
 	}
-	parsed, err := mail.ReadMessage(strings.NewReader(m.data))
+	parsed, err := mail.ReadMessage(strings.NewReader(m.Data))
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
@@ -57,26 +59,26 @@ func TestSMTP_SendsPlainDevelopmentMessage(t *testing.T) {
 	if got := parsed.Header.Get("Message-Id"); got != "<abc-123@smartcourse.local>" {
 		t.Fatalf("message-id %q", got)
 	}
-	if !strings.Contains(parsed.Header.Get("Content-Type"), "multipart/alternative") || !strings.Contains(m.data, "<p>Hi Ada</p>") {
-		t.Fatalf("expected multipart with html part: %s", m.data)
+	if !strings.Contains(parsed.Header.Get("Content-Type"), "multipart/alternative") || !strings.Contains(m.Data, "<p>Hi Ada</p>") {
+		t.Fatalf("expected multipart with html part: %s", m.Data)
 	}
 }
 
 func TestSMTP_ServerRejectionClassification(t *testing.T) {
 	cases := []struct {
 		name      string
-		set       func(*fakeSMTP)
+		set       func(*smtptest.Server)
 		permanent bool
 	}{
-		{"550 on RCPT is permanent", func(f *fakeSMTP) { f.failRcpt = "550 no such user" }, true},
-		{"451 on RCPT is retryable", func(f *fakeSMTP) { f.failRcpt = "451 try later" }, false},
-		{"451 on MAIL is retryable", func(f *fakeSMTP) { f.failMail = "451 greylisted" }, false},
-		{"554 after DATA is permanent", func(f *fakeSMTP) { f.failData = "554 rejected" }, true},
-		{"connection dropped after DATA is retryable", func(f *fakeSMTP) { f.dropAfterData = true }, false},
+		{"550 on RCPT is permanent", func(f *smtptest.Server) { f.FailRcpt = "550 no such user" }, true},
+		{"451 on RCPT is retryable", func(f *smtptest.Server) { f.FailRcpt = "451 try later" }, false},
+		{"451 on MAIL is retryable", func(f *smtptest.Server) { f.FailMail = "451 greylisted" }, false},
+		{"554 after DATA is permanent", func(f *smtptest.Server) { f.FailData = "554 rejected" }, true},
+		{"connection dropped after DATA is retryable", func(f *smtptest.Server) { f.DropAfterData = true }, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFakeSMTP(t)
+			f := smtptest.NewServer(t)
 			c.set(f)
 			err := mustProvider(t, smtpCfg(f)).Send(context.Background(), baseMsg())
 			if err == nil {
@@ -90,9 +92,9 @@ func TestSMTP_ServerRejectionClassification(t *testing.T) {
 }
 
 func TestSMTP_ConnectionRefusedIsRetryable(t *testing.T) {
-	f := newFakeSMTP(t)
+	f := smtptest.NewServer(t)
 	cfg := smtpCfg(f)
-	_ = f.ln.Close()
+	_ = f.Ln.Close()
 	err := mustProvider(t, cfg).Send(context.Background(), baseMsg())
 	if err == nil || errors.Is(err, ErrPermanent) {
 		t.Fatalf("want a retryable error, got %v", err)
@@ -100,8 +102,8 @@ func TestSMTP_ConnectionRefusedIsRetryable(t *testing.T) {
 }
 
 func TestSMTP_HangingServerHitsSendTimeout(t *testing.T) {
-	f := newFakeSMTP(t)
-	f.hang = true
+	f := smtptest.NewServer(t)
+	f.Hang = true
 	cfg := smtpCfg(f)
 	cfg.SendTimeout = 300 * time.Millisecond
 	start := time.Now()
@@ -115,8 +117,8 @@ func TestSMTP_HangingServerHitsSendTimeout(t *testing.T) {
 }
 
 func TestSMTP_ContextCancelStopsSend(t *testing.T) {
-	f := newFakeSMTP(t)
-	f.hang = true
+	f := smtptest.NewServer(t)
+	f.Hang = true
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(100 * time.Millisecond); cancel() }()
 	start := time.Now()
@@ -129,16 +131,16 @@ func TestSMTP_ContextCancelStopsSend(t *testing.T) {
 }
 
 func TestSMTP_StartTLSAndAuth(t *testing.T) {
-	f := newFakeSMTP(t)
-	f.advertiseSTARTTLS, f.advertiseAuth, f.requireTLSForMail = true, true, true
+	f := smtptest.NewServer(t)
+	f.AdvertiseSTARTTLS, f.AdvertiseAuth, f.RequireTLSForMail = true, true, true
 	cfg := smtpCfg(f)
 	cfg.StartTLS, cfg.Username, cfg.Password = true, "svc", "s3cret"
-	p := mustProvider(t, cfg, WithTLSConfig(&tls.Config{RootCAs: f.caPool}))
+	p := mustProvider(t, cfg, WithTLSConfig(&tls.Config{RootCAs: f.CAPool}))
 	if err := p.Send(context.Background(), baseMsg()); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	msgs := f.Messages()
-	if len(msgs) != 1 || !msgs[0].tls {
+	if len(msgs) != 1 || !msgs[0].TLS {
 		t.Fatalf("message must arrive over TLS: %+v", msgs)
 	}
 	if a := f.Auths(); len(a) != 1 || a[0] != "\x00svc\x00s3cret" {
@@ -147,7 +149,7 @@ func TestSMTP_StartTLSAndAuth(t *testing.T) {
 }
 
 func TestSMTP_StartTLSRequestedButNotOffered_NeverFallsBackToCleartext(t *testing.T) {
-	f := newFakeSMTP(t) // advertises no STARTTLS
+	f := smtptest.NewServer(t) // advertises no STARTTLS
 	cfg := smtpCfg(f)
 	cfg.StartTLS = true
 	err := mustProvider(t, cfg).Send(context.Background(), baseMsg())
@@ -160,8 +162,8 @@ func TestSMTP_StartTLSRequestedButNotOffered_NeverFallsBackToCleartext(t *testin
 }
 
 func TestSMTP_StartTLSUntrustedCertificateFails(t *testing.T) {
-	f := newFakeSMTP(t)
-	f.advertiseSTARTTLS = true
+	f := smtptest.NewServer(t)
+	f.AdvertiseSTARTTLS = true
 	cfg := smtpCfg(f)
 	cfg.StartTLS = true
 	// No RootCAs override: the throwaway CA is not trusted.
@@ -175,13 +177,13 @@ func TestSMTP_StartTLSUntrustedCertificateFails(t *testing.T) {
 
 func TestSMTP_CredentialsNeverSentOverCleartext(t *testing.T) {
 	cfg := config.SMTPConfig{Host: "127.0.0.1", Port: 1025, From: "a@b.co", Username: "u", Password: "p"}
-	if _, err := NewSMTPProvider(cfg); err == nil || !strings.Contains(err.Error(), "cleartext") {
+	if _, err := New(cfg); err == nil || !strings.Contains(err.Error(), "cleartext") {
 		t.Fatalf("constructor must refuse, got %v", err)
 	}
 
 	// With AllowInsecureAuth the operator accepted it explicitly.
-	f := newFakeSMTP(t)
-	f.advertiseAuth = true
+	f := smtptest.NewServer(t)
+	f.AdvertiseAuth = true
 	cfg2 := smtpCfg(f)
 	cfg2.Username, cfg2.Password, cfg2.AllowInsecureAuth = "u", "p", true
 	if err := mustProvider(t, cfg2).Send(context.Background(), baseMsg()); err != nil {
@@ -199,7 +201,7 @@ func TestSMTP_MisconfigurationRejected(t *testing.T) {
 		"user no pass":   {Host: "h", Port: 25, From: "a@b.co", Username: "u", StartTLS: true},
 		"port too large": {Host: "h", Port: 99999, From: "a@b.co"},
 	} {
-		if _, err := NewSMTPProvider(cfg); err == nil {
+		if _, err := New(cfg); err == nil {
 			t.Errorf("%s: want error", name)
 		}
 	}
@@ -218,7 +220,7 @@ func TestSMTP_HeaderInjectionIsNeutralised(t *testing.T) {
 	}
 	for _, a := range attacks {
 		t.Run(strings.NewReplacer("\r", "CR", "\n", "LF", "\x00", "NUL", " ", "LS").Replace(a), func(t *testing.T) {
-			f := newFakeSMTP(t)
+			f := smtptest.NewServer(t)
 			m := baseMsg()
 			m.ToName, m.Subject, m.HTML = a, "Welcome "+a, ""
 			if err := mustProvider(t, smtpCfg(f)).Send(context.Background(), m); err != nil {
@@ -228,10 +230,10 @@ func TestSMTP_HeaderInjectionIsNeutralised(t *testing.T) {
 			if len(msgs) != 1 {
 				t.Fatalf("want 1 message, got %d", len(msgs))
 			}
-			if len(msgs[0].to) != 1 {
-				t.Fatalf("recipients widened: %v", msgs[0].to)
+			if len(msgs[0].To) != 1 {
+				t.Fatalf("recipients widened: %v", msgs[0].To)
 			}
-			parsed, err := mail.ReadMessage(strings.NewReader(msgs[0].data))
+			parsed, err := mail.ReadMessage(strings.NewReader(msgs[0].Data))
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
@@ -240,11 +242,11 @@ func TestSMTP_HeaderInjectionIsNeutralised(t *testing.T) {
 					t.Fatalf("injected header %s present: %q", h, parsed.Header.Get(h))
 				}
 			}
-			head := msgs[0].data[:strings.Index(msgs[0].data, "\r\n\r\n")]
+			head := msgs[0].Data[:strings.Index(msgs[0].Data, "\r\n\r\n")]
 			if n := strings.Count(head, "\r\n"); n != 7 {
 				t.Fatalf("header block has %d lines, want 8 (injection added or ended headers): %q", n+1, head)
 			}
-			if body := msgs[0].data[len(head):]; strings.Contains(body, "Injected body") {
+			if body := msgs[0].Data[len(head):]; strings.Contains(body, "Injected body") {
 				t.Fatalf("injected text became the body: %q", body)
 			}
 		})
@@ -252,7 +254,7 @@ func TestSMTP_HeaderInjectionIsNeutralised(t *testing.T) {
 }
 
 func TestSMTP_RecipientAddressInjectionRefused(t *testing.T) {
-	f := newFakeSMTP(t)
+	f := smtptest.NewServer(t)
 	for _, to := range []string{"a@b.co\r\nRCPT TO:<x@y.co>", "a@b.co>\r\nBcc: x@y.co", "a@b.co,x@y.co", ""} {
 		m := baseMsg()
 		m.To = to
@@ -268,7 +270,7 @@ func TestSMTP_RecipientAddressInjectionRefused(t *testing.T) {
 
 // A body line that is just "." must not end DATA early (SMTP smuggling).
 func TestSMTP_BodyDotLineDoesNotTerminateData(t *testing.T) {
-	f := newFakeSMTP(t)
+	f := smtptest.NewServer(t)
 	m := baseMsg()
 	m.HTML = ""
 	m.Text = "line one\r\n.\r\nQUIT\r\nMAIL FROM:<evil@x.co>\r\n"

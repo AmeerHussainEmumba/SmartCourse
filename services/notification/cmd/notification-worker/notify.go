@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/services/notification/clients/smtp"
+
 	"context"
 	"errors"
 	"fmt"
@@ -40,7 +42,7 @@ func newProvider(logger *slog.Logger, cfg *config.Config) notification.Provider 
 	if !cfg.SMTP.Configured() {
 		return nil
 	}
-	p, err := notification.NewSMTPProvider(cfg.SMTP)
+	p, err := smtp.New(cfg.SMTP)
 	if err != nil {
 		logger.Error("smtp provider not built; notification deliveries will stay pending", slog.Any("error", err))
 		return nil

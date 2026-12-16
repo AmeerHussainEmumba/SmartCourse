@@ -1,7 +1,7 @@
 //go:build integration
 
 // Tests for the behaviour added with the F-08/F-10/F-17/F-21/F-23/F-25/F-36
-// fixes, beyond the original reproducers in fixes_integration_test.go.
+// fixes, beyond the original reproducers in search_promote_integration_test.go.
 package course_test
 
 import (

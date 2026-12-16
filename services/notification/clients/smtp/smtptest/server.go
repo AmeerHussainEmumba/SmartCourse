@@ -1,4 +1,6 @@
-package notification
+// Package smtptest is an in-process SMTP server with failure injection, for
+// the SMTP client tests and notification's delivery tests.
+package smtptest
 
 import (
 	"bufio"
@@ -18,78 +20,78 @@ import (
 	"time"
 )
 
-// fakeSMTP is a minimal in-process SMTP server with failure injection. It
+// Server is a minimal in-process SMTP server with failure injection. It
 // speaks just enough of RFC 5321 for net/smtp: EHLO, STARTTLS, AUTH PLAIN,
 // MAIL, RCPT, DATA, QUIT.
-type fakeSMTP struct {
-	ln       net.Listener
+type Server struct {
+	Ln       net.Listener
 	tlsConf  *tls.Config
-	caPool   *x509.CertPool
+	CAPool   *x509.CertPool
 	once     sync.Once
 	mu       sync.Mutex
-	messages []fakeMessage
+	messages []Message
 	auths    []string // decoded AUTH PLAIN payloads, "authzid\x00user\x00pass"
 	commands []string
 
 	// Knobs (set before traffic).
-	advertiseSTARTTLS bool
-	advertiseAuth     bool
-	failMail          string // reply to MAIL, e.g. "451 try later"
-	failRcpt          string
-	failData          string // reply after the final "."
-	dropAfterData     bool   // close the connection instead of replying after the final "."
-	hang              bool   // accept, then never speak
-	requireTLSForMail bool
+	AdvertiseSTARTTLS bool
+	AdvertiseAuth     bool
+	FailMail          string // reply to MAIL, e.g. "451 try later"
+	FailRcpt          string
+	FailData          string // reply after the final "."
+	DropAfterData     bool   // close the connection instead of replying after the final "."
+	Hang              bool   // accept, then never speak
+	RequireTLSForMail bool
 }
 
-type fakeMessage struct {
-	from string
-	to   []string
-	data string
-	tls  bool
+type Message struct {
+	From string
+	To   []string
+	Data string
+	TLS  bool
 }
 
-func newFakeSMTP(t *testing.T) *fakeSMTP {
+func NewServer(t *testing.T) *Server {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
-	f := &fakeSMTP{ln: ln}
-	f.tlsConf, f.caPool = selfSignedTLS(t)
+	f := &Server{Ln: ln}
+	f.tlsConf, f.CAPool = selfSignedTLS(t)
 	t.Cleanup(func() { _ = ln.Close() })
 	return f
 }
 
-// hostPort also starts serving: the knobs are set before the first call, and
+// HostPort also starts serving: the knobs are set before the first call, and
 // starting the goroutine here gives the race detector a happens-before edge.
-func (f *fakeSMTP) hostPort() (string, int) {
+func (f *Server) HostPort() (string, int) {
 	f.once.Do(func() { go f.serve() })
-	a := f.ln.Addr().(*net.TCPAddr)
+	a := f.Ln.Addr().(*net.TCPAddr)
 	return a.IP.String(), a.Port
 }
 
-func (f *fakeSMTP) Messages() []fakeMessage {
+func (f *Server) Messages() []Message {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]fakeMessage(nil), f.messages...)
+	return append([]Message(nil), f.messages...)
 }
 
-func (f *fakeSMTP) Auths() []string {
+func (f *Server) Auths() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.auths...)
 }
 
-func (f *fakeSMTP) Commands() []string {
+func (f *Server) Commands() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.commands...)
 }
 
-func (f *fakeSMTP) serve() {
+func (f *Server) serve() {
 	for {
-		c, err := f.ln.Accept()
+		c, err := f.Ln.Accept()
 		if err != nil {
 			return
 		}
@@ -97,9 +99,9 @@ func (f *fakeSMTP) serve() {
 	}
 }
 
-func (f *fakeSMTP) session(c net.Conn) {
+func (f *Server) session(c net.Conn) {
 	defer func() { _ = c.Close() }()
-	if f.hang {
+	if f.Hang {
 		time.Sleep(10 * time.Second)
 		return
 	}
@@ -107,7 +109,7 @@ func (f *fakeSMTP) session(c net.Conn) {
 	r := bufio.NewReader(c)
 	say := func(s string) { _, _ = fmt.Fprintf(c, "%s\r\n", s) }
 	say("220 fake ESMTP")
-	var cur fakeMessage
+	var cur Message
 	for {
 		line, err := r.ReadString('\n')
 		if err != nil {
@@ -121,10 +123,10 @@ func (f *fakeSMTP) session(c net.Conn) {
 		switch {
 		case strings.HasPrefix(verb, "EHLO"), strings.HasPrefix(verb, "HELO"):
 			_, _ = fmt.Fprintf(c, "250-fake\r\n")
-			if f.advertiseSTARTTLS && !isTLS {
+			if f.AdvertiseSTARTTLS && !isTLS {
 				_, _ = fmt.Fprintf(c, "250-STARTTLS\r\n")
 			}
-			if f.advertiseAuth {
+			if f.AdvertiseAuth {
 				_, _ = fmt.Fprintf(c, "250-AUTH PLAIN\r\n")
 			}
 			_, _ = fmt.Fprintf(c, "250 8BITMIME\r\n")
@@ -143,22 +145,22 @@ func (f *fakeSMTP) session(c net.Conn) {
 			f.mu.Unlock()
 			say("235 ok")
 		case strings.HasPrefix(verb, "MAIL FROM:"):
-			if f.requireTLSForMail && !isTLS {
+			if f.RequireTLSForMail && !isTLS {
 				say("530 must issue STARTTLS first")
 				continue
 			}
-			if f.failMail != "" {
-				say(f.failMail)
+			if f.FailMail != "" {
+				say(f.FailMail)
 				continue
 			}
-			cur = fakeMessage{from: angle(line[len("MAIL FROM:"):]), tls: isTLS}
+			cur = Message{From: angle(line[len("MAIL FROM:"):]), TLS: isTLS}
 			say("250 ok")
 		case strings.HasPrefix(verb, "RCPT TO:"):
-			if f.failRcpt != "" {
-				say(f.failRcpt)
+			if f.FailRcpt != "" {
+				say(f.FailRcpt)
 				continue
 			}
-			cur.to = append(cur.to, angle(line[len("RCPT TO:"):]))
+			cur.To = append(cur.To, angle(line[len("RCPT TO:"):]))
 			say("250 ok")
 		case verb == "DATA":
 			say("354 end with .")
@@ -173,14 +175,14 @@ func (f *fakeSMTP) session(c net.Conn) {
 				}
 				b.WriteString(strings.TrimPrefix(l, ".")) // undo dot-stuffing
 			}
-			if f.dropAfterData {
+			if f.DropAfterData {
 				return
 			}
-			if f.failData != "" {
-				say(f.failData)
+			if f.FailData != "" {
+				say(f.FailData)
 				continue
 			}
-			cur.data = b.String()
+			cur.Data = b.String()
 			f.mu.Lock()
 			f.messages = append(f.messages, cur)
 			f.mu.Unlock()

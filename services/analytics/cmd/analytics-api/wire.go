@@ -16,7 +16,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/analytics"
-	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/failedevents"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/analytics/clients/failedevents"
 )
 
 // shutdownTimeout bounds the HTTP server's drain.

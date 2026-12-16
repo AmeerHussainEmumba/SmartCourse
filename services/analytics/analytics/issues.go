@@ -4,7 +4,7 @@
 // defines only the narrow interfaces it needs; whichever binary assembles the
 // service supplies implementations through Service.WithIssueSources.
 // analytics-api supplies the failed-events one over libs/mongostore
-// (services/analytics/failedevents; ADR-0031 deviation note). The workflow
+// (services/analytics/clients/failedevents; ADR-0031 deviation note). The workflow
 // source reads workflow_issue_stats, fed by course.publish_failed events
 // (workflow_issues.go, DR-026): the failure counts live in the course schema,
 // which this module may not read, so they arrive as events. Until failed events
