@@ -64,7 +64,7 @@ func cleanTree() map[string]string {
 		"docker-compose.yml":    "services:\n  api:\n    environment:\n      APP_ENV: development\n      JWT_SIGNING_KEY: " + unsafeKey + "\n    ports: [\"127.0.0.1:8080:8080\"]\n",
 		"libs/config/config.go": goodConfig,
 		"tools/seed/main.go":    goodSeed,
-		"Dockerfile.x":          "FROM alpine:3.20\nUSER app\n",
+		"core/x/cmd/x/Dockerfile": "FROM alpine:3.20\nUSER app\n",
 	}
 }
 

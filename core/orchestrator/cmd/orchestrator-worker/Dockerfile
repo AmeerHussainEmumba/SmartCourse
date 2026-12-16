@@ -11,7 +11,7 @@
 # of libs/infra) because libs/runtime requires libs/infra as a module; the binary
 # links none of it (scripts/check-link-graph.sh enforces that, and a self-test in
 # scripts/test-guards.sh proves the rule).
-# Build context is the repo root: docker build -f Dockerfile.orchestrator-worker .
+# Build context is the repo root: docker build -f core/orchestrator/cmd/orchestrator-worker/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src

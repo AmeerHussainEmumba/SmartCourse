@@ -48,6 +48,6 @@ Per `libs/config` and `env.example`: `POSTGRES_DSN` (the `svc_analytics` DSN), `
 
 ## Build and test
 
-`Dockerfile.analytics-api`, `Dockerfile.analytics-worker` (both copy the same module set because both build one module; `scripts/check-dockerfile-modules.sh`). Package budgets in `scripts/check-link-graph.sh`: analytics-api must not link Kafka, Asynq, Temporal, `libs/eventbus` or `libs/jobs`.
+`core/analytics/cmd/analytics-api/Dockerfile`, `core/analytics/cmd/analytics-worker/Dockerfile` (both copy the same module set because both build one module; `scripts/check-dockerfile-modules.sh`). Package budgets in `scripts/check-link-graph.sh`: analytics-api must not link Kafka, Asynq, Temporal, `libs/eventbus` or `libs/jobs`.
 
 `go test ./...` (unit) and `go test -race -tags=integration ./...` (Docker: Postgres, Redis, Kafka, MongoDB; the Schema Registry is the `libs/eventbus/transporttest` stand-in). `-tags='integration bugrepro'` adds the adversarial reproducers. Cross-service scenarios (events from the real producers through to these aggregates) are container E2E tests, not part of this module.

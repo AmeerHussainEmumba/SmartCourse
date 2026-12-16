@@ -39,7 +39,7 @@ j=$(sel core/audit/archive/a.go core/audit/store/b.go)
 check "two files of one service select one module" '(.modules | length) == 1 and .modules[0].dir == "core/audit"' "$j"
 j=$(sel core/identity/identity/h.go core/audit/archive/a.go)
 check "two services select exactly those two" '[.modules[].dir] == ["core/audit","core/identity"]' "$j"
-j=$(sel Dockerfile.audit-worker)
+j=$(sel core/audit/cmd/audit-worker/Dockerfile)
 check "a service Dockerfile counts as that service" '[.modules[].dir] == ["core/audit"] and .images == ["audit-api","audit-worker"] and .full == false' "$j"
 j=$(sel migrations/course/000010_x.up.sql)
 check "a service's migration counts as that service and runs the migrations job" '[.modules[].dir] == ["core/course"] and .migrations == true and .full == false' "$j"
@@ -56,7 +56,7 @@ done
 check "  a module that does not require libs/eventing is left out (not a full run)" '[.modules[].dir] | length < '"$all_modules"'' "$j"
 check "  E2E runs everything" '.e2e.run == "all"' "$j"
 j=$(sel libs/events/cmd/register-schemas/main.go)
-check "libs/events change rebuilds the schema-init image" '.images | index("schema-init") != null' "$j"
+check "libs/events change rebuilds the register-schemas (schema-init) image" '.images | index("register-schemas") != null' "$j"
 j=$(sel libs/errors/e.go)
 check "a foundation lib selects (nearly) every module and every service image" '(.modules | length) > 10 and (.images | length) >= 9' "$j"
 
@@ -68,7 +68,7 @@ j=$(sel)
 check "no changed files behaves like docs only" '.modules == [] and .e2e.run == "none"' "$j"
 
 echo "== shared files select everything"
-for f in go.work Makefile scripts/check-link-graph.sh .github/workflows/ci.yml docker-compose.yml Dockerfile.schema-init migrations/platform/000001_x.up.sql migrations/cutover/000001_x.up.sql .golangci.yml some/unknown/file.txt; do
+for f in go.work Makefile scripts/check-link-graph.sh .github/workflows/ci.yml docker-compose.yml migrations/platform/000001_x.up.sql migrations/cutover/000001_x.up.sql .golangci.yml some/unknown/file.txt; do
   j=$(sel "$f")
   check "$f -> full run" '.full == true and (.modules | length) == '"$all_modules"' and .e2e.run == "all" and .migrations == true' "$j"
 done

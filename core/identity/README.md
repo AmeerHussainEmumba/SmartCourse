@@ -4,9 +4,9 @@ SmartCourse's identity service: users, credentials, roles and every token type t
 
 | Binary | What it is | Image |
 |---|---|---|
-| `identity-api` (`cmd/identity-api`) | The public HTTP API (`/api/v1/auth/*`, `/me`, `/admin/users/{id}/role`, public health routes). | `Dockerfile.identity-api` |
-| `identity-worker` (`cmd/identity-worker`) | The token-version re-seeder, the housekeeping jobs (the `flow_results` prune) and the pending-user sweeper, which starts the activation workflow as a client. It hosts no Temporal worker and publishes no event (ADR-0039). | `Dockerfile.identity-worker` |
-| `identity-admin` (`cmd/identity-admin`) | CLI that creates the first admin. Built into the identity-api image (`/usr/local/bin/identity-admin`). | `Dockerfile.identity-api` |
+| `identity-api` (`cmd/identity-api`) | The public HTTP API (`/api/v1/auth/*`, `/me`, `/admin/users/{id}/role`, public health routes). | `core/identity/cmd/identity-api/Dockerfile` |
+| `identity-worker` (`cmd/identity-worker`) | The token-version re-seeder, the housekeeping jobs (the `flow_results` prune) and the pending-user sweeper, which starts the activation workflow as a client. It hosts no Temporal worker and publishes no event (ADR-0039). | `core/identity/cmd/identity-worker/Dockerfile` |
+| `identity-admin` (`cmd/identity-admin`) | CLI that creates the first admin. Built into the identity-api image (`/usr/local/bin/identity-admin`). | `core/identity/cmd/identity-api/Dockerfile` |
 
 Every long-running binary is `libs/runtime.Main`: config, Postgres and Redis, telemetry, signals and graceful shutdown. `/metrics`, `/health/live` and `/health/ready` are on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`); `/metrics` is never on the public API port.
 

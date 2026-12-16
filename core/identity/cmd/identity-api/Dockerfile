@@ -1,5 +1,5 @@
 # The identity-api image (ADR-0023; docs/plans/microservices-split.md §6). One
-# image per binary: identity-worker has Dockerfile.identity-worker. This image
+# image per binary: identity-worker has core/identity/cmd/identity-worker/Dockerfile. This image
 # also carries the identity-admin CLI (first-admin bootstrap), so it can run
 # beside the API: docker compose run --rm identity-api identity-admin
 # (IDENTITY_ADMIN_EMAIL / IDENTITY_ADMIN_PASSWORD, optional IDENTITY_ADMIN_NAME).
@@ -10,7 +10,7 @@
 # must not link Kafka, Asynq, Temporal or Mongo). Keep it in step with go.mod:
 # GOWORK=off below means a missing module fails this build instead of being
 # papered over by go.work. scripts/check-dockerfile-modules.sh checks it.
-# Build context is the repo root: docker build -f Dockerfile.identity-api .
+# Build context is the repo root: docker build -f core/identity/cmd/identity-api/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src

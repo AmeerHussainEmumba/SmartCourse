@@ -1,12 +1,14 @@
-# audit-api (docs/plans/microservices-split.md §2, §4.1, §6): the failed-events
-# admin surface of the audit service (list, inspect, replay by republish).
+# audit-worker (docs/plans/microservices-split.md §2, §6): the audit-archiver,
+# the one consumer of every event topic. Writes the MongoDB archive and
+# audit_log and parks its own failures in failed_events. No HTTP API; /metrics
+# and the probes are on the internal listener (METRICS_HTTP_ADDR).
 # Each service is its own Go module, so this image is built from that module
 # plus only the library modules it depends on; nothing else in the repo is
 # copied in. Keep the COPY list in step with the module's go.mod `replace`
 # directives (scripts/check-dockerfile-modules.sh): GOWORK=off below means a
 # missing module fails this build instead of being papered over by go.work.
-# The image shares the module with Dockerfile.audit-worker.
-# Build context is the repo root: docker build -f Dockerfile.audit-api .
+# The image shares the module with core/audit/cmd/audit-api/Dockerfile.
+# Build context is the repo root: docker build -f core/audit/cmd/audit-worker/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src
@@ -30,12 +32,11 @@ COPY libs/testenv ./libs/testenv
 COPY core/audit ./core/audit
 WORKDIR /src/core/audit
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -o /out/audit-api ./cmd/audit-api
+    go build -trimpath -o /out/audit-worker ./cmd/audit-worker
 
 FROM alpine:3.20
 # Run as an unprivileged user: a compromise of the service should not be root in the container.
 RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
 USER app
-COPY --from=build /out/audit-api /usr/local/bin/audit-api
-EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/audit-api"]
+COPY --from=build /out/audit-worker /usr/local/bin/audit-worker
+ENTRYPOINT ["/usr/local/bin/audit-worker"]

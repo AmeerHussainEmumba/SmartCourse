@@ -11,7 +11,7 @@
 #     .golangci.yml, a Dockerfile that is not one service's, migrations of the
 #     platform or cutover sets, any path nothing else claims) selects EVERYTHING;
 #   - docs (docs/, *.md, LICENSE, ...) select nothing but the cheap guards;
-#   - a file of services/<svc>/, Dockerfile.<svc>-*, migrations/<svc>/ selects
+#   - a file of core/<svc>/ (its Dockerfiles are in cmd/<binary>/), migrations/<svc>/ selects
 #     that service's module; a file of a libs/ or tools/ module or of test/e2e
 #     selects that module;
 #   - every module that requires a selected module, directly or transitively
@@ -83,10 +83,6 @@ classify() {
     .github/*) echo "full .github/ changed ($f)"; return ;;
     go.work|go.work.sum|Makefile|docker-compose*|.golangci.*|.dockerignore|scripts/*) echo "full shared file $f"; return ;;
     docs/*|*.md|LICENSE*|.gitignore|.gitattributes|.editorconfig) echo docs; return ;;
-    Dockerfile.*)
-      name=${f#Dockerfile.}; svc=${name%%-*}
-      if in_list "$svc" "$services"; then echo "module core/$svc"; else echo "full shared Dockerfile $f"; fi
-      return ;;
     migrations/*/*)
       svc=${f#migrations/}; svc=${svc%%/*}
       if in_list "$svc" "$services"; then echo "module core/$svc"; else echo "full migrations of every service ($f)"; fi
@@ -140,9 +136,9 @@ module_json=$(for m in $selected; do
 done | jq -s -c 'sort_by(.dir)')
 [ -n "$module_json" ] || module_json='[]'
 
-# Images: one per Dockerfile.<name>; its module is the last `WORKDIR /src/<dir>`.
-images=$(for df in Dockerfile.*; do
-  img=${df#Dockerfile.}
+# Images: one per <module>/cmd/<name>/Dockerfile; its module is the last `WORKDIR /src/<dir>`.
+images=$(for df in $(ls core/*/cmd/*/Dockerfile libs/*/cmd/*/Dockerfile tools/*/cmd/*/Dockerfile 2>/dev/null); do
+  img=$(basename "$(dirname "$df")")
   dir=$(awk '$1 == "WORKDIR" && $2 ~ /^\/src\/./ { d = substr($2, 6) } END { print d }' "$df")
   if [ -n "$full_reason" ] || { [ -n "$dir" ] && in_list "$dir" "$selected"; }; then echo "$img"; fi
 done | jq -R -s -c 'split("\n") | map(select(. != ""))')

@@ -7,7 +7,7 @@
 # Keep the COPY list in step with the module's go.mod `replace` directives —
 # GOWORK=off below means a missing module fails this build instead of being
 # papered over by go.work.
-# Build context is the repo root: docker build -f Dockerfile.notification-worker .
+# Build context is the repo root: docker build -f core/notification/cmd/notification-worker/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src

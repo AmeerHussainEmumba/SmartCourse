@@ -7,9 +7,9 @@
 | Change | Runs |
 |---|---|
 | Push to `main` | Everything (all modules, all images, migrations, all E2E scenarios). |
-| One service: `services/<svc>/**`, `Dockerfile.<svc>-*`, `migrations/<svc>/**` | That service's module (build, vet, golangci-lint, govulncheck, unit + integration tests with `-race`), its images, E2E scenarios mapped to it (below), the cheap guards. |
+| One service: `core/<svc>/**` (its Dockerfiles are in `cmd/<binary>/`), `migrations/<svc>/**` | That service's module (build, vet, golangci-lint, govulncheck, unit + integration tests with `-race`), its images, E2E scenarios mapped to it (below), the cheap guards. |
 | `libs/**` (or `tools/*`, `test/e2e`) | The changed modules **and every module that requires them**, directly or transitively. The dependents are read from each module's `go.mod`, not from a list. A `libs/**` or `test/e2e` change runs all E2E scenarios. |
-| `go.work`, `go.work.sum`, root `Makefile`, `scripts/**`, `.github/**`, `docker-compose*`, `.golangci.*`, `.dockerignore`, a Dockerfile that belongs to no service (`Dockerfile.schema-init`), `migrations/platform`, `migrations/cutover`, any path nothing else claims | Everything, including all E2E scenarios. |
+| `go.work`, `go.work.sum`, root `Makefile`, `scripts/**`, `.github/**`, `docker-compose*`, `.golangci.*`, `.dockerignore`, `migrations/platform`, `migrations/cutover`, any path nothing else claims | Everything, including all E2E scenarios. |
 | Docs only (`docs/**`, any `*.md`, `LICENSE`, `.gitignore`, ...) | Only the cheap guards and the compose check. E2E does not run (judgement call: see "Decisions to confirm"). |
 
 The cheap guards (`guards` job) always run: link graph, module graph, Dockerfile COPY lists, module hygiene, dev defaults, HTTP hardening, pending E2E, the E2E scenario map, and the unit tests of the selection logic. `make test-guards` (it copies the repo) runs on full runs only. `compose-config` always runs.

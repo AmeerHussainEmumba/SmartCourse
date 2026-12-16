@@ -49,7 +49,7 @@ Folders are by role first, then by subject (course, enrollment, progress, certif
 
 ```
 core/course/
-├── cmd/course-api/, cmd/course-worker/   entry points: main.go and wiring only
+├── cmd/course-api/, cmd/course-worker/   entry points: main.go, wiring and the Dockerfile
 ├── controllers/v1/<subject>/             routes: which URL, which middleware, which handler
 ├── handlers/v1/<subject>/                HTTP handlers: bind the request, call the service, write the response
 ├── handlers/internalapi/                 the internal routes the orchestrator calls (ADR-0039)
@@ -71,8 +71,8 @@ Dependencies point one way: controllers → handlers → services → repository
 ```
 go run ./core/course/cmd/course-api
 go run ./core/course/cmd/course-worker
-docker build -f Dockerfile.course-api .
-docker build -f Dockerfile.course-worker .
+docker build -f core/course/cmd/course-api/Dockerfile .
+docker build -f core/course/cmd/course-worker/Dockerfile .
 ```
 
 Config is `libs/config` (see `env.example`). The worker needs Postgres, Redis and the Kafka brokers at start-up (it exits with a message naming the missing piece; it needs no Schema Registry, since it publishes nothing), and optionally MongoDB (`MONGO_URI`, dead-letter parking). Temporal is a lazily dialled client, so a Temporal outage fails only the handler or the tick that starts a workflow. MinIO (`VerifyAssets`) is `course-api`'s concern: the step runs there.

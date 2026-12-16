@@ -6,7 +6,7 @@
 # libs/events has no sibling-module dependencies, so it is the only module
 # copied in. GOWORK=off means a new dependency fails this build instead of being
 # papered over by go.work (scripts/check-dockerfile-modules.sh checks the list).
-# Build context is the repo root: docker build -f Dockerfile.schema-init .
+# Build context is the repo root: docker build -f libs/events/cmd/register-schemas/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src

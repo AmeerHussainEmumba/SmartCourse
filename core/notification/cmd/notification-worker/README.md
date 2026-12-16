@@ -4,7 +4,7 @@ The notification service's only binary (`docs/plans/microservices-split.md` §6)
 
 ```
 go run ./core/notification/cmd/notification-worker
-docker build -f Dockerfile.notification-worker .
+docker build -f core/notification/cmd/notification-worker/Dockerfile .
 ```
 
 ## Files

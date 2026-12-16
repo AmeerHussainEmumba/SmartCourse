@@ -6,7 +6,7 @@
 # means a missing module fails this build instead of being papered over by
 # go.work. What each binary actually links is budgeted per binary in
 # scripts/check-link-graph.sh (analytics-api links no Kafka, Asynq or Temporal).
-# Build context is the repo root: docker build -f Dockerfile.analytics-api .
+# Build context is the repo root: docker build -f core/analytics/cmd/analytics-api/Dockerfile .
 FROM golang:1.26.12-alpine AS build
 ENV GOWORK=off CGO_ENABLED=0
 WORKDIR /src

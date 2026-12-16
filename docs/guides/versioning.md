@@ -40,7 +40,7 @@ Do this only once the library has a tag and the consumer's owner wants to be ins
 1. In the consumer's `go.mod`, change the `require` line from `v0.0.0` to the released version, e.g. `github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.1.0`.
 2. Delete that library's `replace` line **and the `replace` lines of anything only needed through it**.
 3. Run `GOWORK=off go mod tidy` in the consumer. If the repository is private, set `GOPRIVATE=github.com/AmeerHussainEmumba/*` and make sure the build environment (CI, Docker) can authenticate to GitHub; this is the part that does not work out of the box today.
-4. Update `Dockerfile.<binary>`: a pinned library no longer needs its directory copied.
+4. Update `<module>/cmd/<binary>/Dockerfile`: a pinned library no longer needs its directory copied.
 5. Remove the library from the consumer's expected set in `scripts/check-module-graph.sh` if the rule listed it.
 
 A consumer can mix: pin the libraries it wants stability from and keep `replace` for the rest.

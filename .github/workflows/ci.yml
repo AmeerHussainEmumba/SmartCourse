@@ -261,7 +261,7 @@ jobs:
 
   # Every selected image builds, without pushing: one Dockerfile per binary plus
   # schema-init, the one-shot Schema Registry bootstrap. The matrix is derived
-  # from Dockerfile.* by scripts/ci-select.sh (an image is built when its module
+  # from <module>/cmd/<binary>/Dockerfile by scripts/ci-select.sh (an image is built when its module
   # is selected; every image on a full run), so a new Dockerfile cannot be left
   # out of it. The build context is the repo root and each image compiles its
   # own module with GOWORK=off, so a missing COPY or replace fails here.
@@ -279,11 +279,19 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      # Each image's Dockerfile sits beside its binary: <module>/cmd/<image>/Dockerfile.
+      - name: Find the Dockerfile of ${{ matrix.image }}
+        id: df
+        run: |
+          f=$(ls core/*/cmd/${{ matrix.image }}/Dockerfile libs/*/cmd/${{ matrix.image }}/Dockerfile tools/*/cmd/${{ matrix.image }}/Dockerfile 2>/dev/null)
+          [ "$(echo "$f" | wc -l)" -eq 1 ] && [ -n "$f" ] || { echo "expected exactly one Dockerfile for ${{ matrix.image }}, found: $f"; exit 1; }
+          echo "file=$f" >> "$GITHUB_OUTPUT"
+
       - name: Build ${{ matrix.image }} (no push)
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: Dockerfile.${{ matrix.image }}
+          file: ${{ steps.df.outputs.file }}
           push: false
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max

@@ -187,9 +187,9 @@ expect_fail "dockerfile check reports the REPLACE-GAP"          "REPLACE-GAP" "$
 
 echo
 echo "== inject: Dockerfile misses a COPY / copies an extra module =="
-d=$(fresh c7); grep -v "^COPY libs/ratelimit" "$d/Dockerfile.identity-api" >"$d/Dockerfile.new" && mv "$d/Dockerfile.new" "$d/Dockerfile.identity-api"
+d=$(fresh c7); grep -v "^COPY libs/ratelimit" "$d/core/identity/cmd/identity-api/Dockerfile" >"$d/Dockerfile.new" && mv "$d/Dockerfile.new" "$d/core/identity/cmd/identity-api/Dockerfile"
 expect_fail "dockerfile check reports the MISSING copy" "MISSING from the Dockerfile" "$d" scripts/check-dockerfile-modules.sh
-d=$(fresh c8); sed -i.bak 's#^COPY core/identity ./core/identity#COPY core/course ./core/course\nCOPY core/identity ./core/identity#' "$d/Dockerfile.identity-api" && rm -f "$d/Dockerfile.identity-api.bak"
+d=$(fresh c8); sed -i.bak 's#^COPY core/identity ./core/identity#COPY core/course ./core/course\nCOPY core/identity ./core/identity#' "$d/core/identity/cmd/identity-api/Dockerfile" && rm -f "$d/core/identity/cmd/identity-api/Dockerfile.bak"
 expect_fail "dockerfile check reports the EXTRA copy" "EXTRA COPY" "$d" scripts/check-dockerfile-modules.sh
 
 echo
