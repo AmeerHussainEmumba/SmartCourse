@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
-| Last updated | 2026-12-01 |
+| Last updated | 2026-12-17 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
@@ -54,6 +54,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Accepted by the project owner at the final review (2026-12-01); built (the analytics consumer creates the row) |
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
+| [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
 
 ---
 
@@ -682,6 +683,25 @@ If UC-2 must be demonstrable end to end, the missing piece is one operation that
 ### Update (2026-12-01): the entry point is built
 
 The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `services/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
+
+
+---
+
+## DR-030 — Enrollment history is kept for every course that is not deleted
+
+**Category:** Interpretation · **Date:** 2026-12-17 · **Related:** PRD FR-1, the schema redesign of 2026-12-15 (hosted schema, system and sequence documents)
+
+### What differs
+
+PRD FR-1 says "Enrollment history is retained, including past withdrawals." The redesign keeps that history for every live and archived course: withdrawn and completed enrollments, with their progress, stay in the course schema. It adds one exception the PRD does not mention: when the owning instructor deletes a course, its enrollments and progress are deleted with it, and analytics removes its copies of that course's data. Certificates are the one record that survives, because they hold their own copy of the student's name and the course title and have no foreign keys.
+
+### Why
+
+Deleting a course is a deliberate, owner-only action that the redesign adds (archive remains the reversible option). Keeping enrollments for a course that no longer exists would keep rows nothing can read, which the examiner review of 2026-12-15 asked the design to avoid. FR-1 is read as applying to courses that exist; the certificate keeps the one fact a student needs after a delete.
+
+### If this turns out to be wrong
+
+If enrollment history must outlive a deleted course, the delete would keep the enrollment and progress rows (with the course row reduced to a tombstone) instead of removing them, and analytics would keep its copies. The schema allows that without new tables.
 
 ---
 
