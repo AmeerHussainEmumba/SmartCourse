@@ -19,6 +19,7 @@ import (
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -107,7 +108,7 @@ func insertEnrollment(t *testing.T, env *testenv.Env, student, course uuid.UUID,
 // database step does.
 func TestStartEnroll_StartsTheRunAndCreatesNoRow(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 
 	acc, err := svc.StartEnroll(context.Background(), student, course)
 
@@ -131,7 +132,7 @@ func TestStartEnroll_StartsTheRunAndCreatesNoRow(t *testing.T) {
 	if acc.CourseID != course || acc.ID == uuid.Nil {
 		t.Errorf("accepted = %+v", acc)
 	}
-	if n := courseEnrollmentRows(t, env, course); n != 0 {
+	if n := enrollmenttest.CourseEnrollmentRows(t, env, course); n != 0 {
 		t.Errorf("%d enrollment rows exist after StartEnroll, want 0 (the workflow creates it)", n)
 	}
 }
@@ -141,17 +142,17 @@ func TestStartEnroll_StartsTheRunAndCreatesNoRow(t *testing.T) {
 func TestStartEnroll_CheapRefusals_StartNothing(t *testing.T) {
 	env, svc, f := fakeFixture(t)
 	ctx := context.Background()
-	student := seedStudent(t, env)
+	student := enrollmenttest.SeedStudent(t, env)
 
 	unpublished := uuid.Must(uuid.NewV7())
 	if err := env.DB.Exec(`INSERT INTO courses (id, instructor_id, slug) VALUES (?, ?, ?)`, unpublished, uuid.New(), unpublished.String()).Error; err != nil {
 		t.Fatal(err)
 	}
-	archived := seedCourse(t, env, nil)
+	archived := enrollmenttest.SeedCourse(t, env, nil)
 	env.DB.Exec(`UPDATE courses SET archived_at = now() WHERE id = ?`, archived)
 	instructor := uuid.Must(uuid.NewV7())
-	own := seedCourseOf(t, env, nil, instructor)
-	active, completed := seedCourse(t, env, nil), seedCourse(t, env, nil)
+	own := enrollmenttest.SeedCourseOf(t, env, nil, instructor)
+	active, completed := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedCourse(t, env, nil)
 	insertEnrollment(t, env, student, active, "active")
 	insertEnrollment(t, env, student, completed, "completed")
 
@@ -180,7 +181,7 @@ func TestStartEnroll_CheapRefusals_StartNothing(t *testing.T) {
 // A withdrawn enrollment does not block enrolling again.
 func TestStartEnroll_AfterAWithdrawal_IsAccepted(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	insertEnrollment(t, env, student, course, "withdrawn")
 
 	if _, err := svc.StartEnroll(context.Background(), student, course); err != nil {
@@ -197,10 +198,10 @@ func TestStartEnroll_AfterAWithdrawal_IsAccepted(t *testing.T) {
 func TestStartEnroll_FullCourseIsStillAccepted_TheWorkflowDecides(t *testing.T) {
 	env, svc, f := fakeFixture(t)
 	limit := 1
-	course := seedCourse(t, env, &limit)
+	course := enrollmenttest.SeedCourse(t, env, &limit)
 	env.DB.Exec(`UPDATE courses SET enrollment_count = 1 WHERE id = ?`, course)
 
-	if _, err := svc.StartEnroll(context.Background(), seedStudent(t, env), course); err != nil {
+	if _, err := svc.StartEnroll(context.Background(), enrollmenttest.SeedStudent(t, env), course); err != nil {
 		t.Fatalf("a full course must be accepted and decided by the workflow: %v", err)
 	}
 	if len(f.accepts) != 1 {
@@ -213,7 +214,7 @@ func TestStartEnroll_FullCourseIsStillAccepted_TheWorkflowDecides(t *testing.T) 
 func TestStartEnroll_StartFailureIsReturned(t *testing.T) {
 	env, svc, f := fakeFixture(t)
 	f.acceptErr = apperrors.ErrUnavailable
-	acc, err := svc.StartEnroll(context.Background(), seedStudent(t, env), seedCourse(t, env, nil))
+	acc, err := svc.StartEnroll(context.Background(), enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedCourse(t, env, nil))
 	if err == nil || acc != nil {
 		t.Fatalf("StartEnroll = %v, %v; want the start error and no id", acc, err)
 	}
@@ -227,7 +228,7 @@ func statusOf(t *testing.T, svc *enrollmentsvc.Service, student, id uuid.UUID) (
 // When the row exists, it is the answer and Temporal is never asked.
 func TestStatus_RowExists_NeverAsksTemporal(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := insertEnrollment(t, env, student, course, "active")
 
 	resp, err := statusOf(t, svc, student, id)
@@ -318,7 +319,7 @@ func TestStatus_NoRow_OtherEndIsFailed(t *testing.T) {
 // answer.
 func TestStatus_NoRow_CompletedBeforeTheRowIsVisible(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	student, course, id := seedStudent(t, env), seedCourse(t, env, nil), uuid.Must(uuid.NewV7())
+	student, course, id := enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedCourse(t, env, nil), uuid.Must(uuid.NewV7())
 	f.status = eventflow.FlowStatus{State: eventflow.FlowCompleted, Memo: map[string]string{courseflow.MemoStudentID: student.String(), courseflow.MemoCourseID: course.String()}}
 
 	resp, err := statusOf(t, svc, student, id)
@@ -359,9 +360,9 @@ func TestStatus_NoRow_WithoutALookupIs404(t *testing.T) {
 // nothing for ids that have a row.
 func TestStatus_RowOfAnotherStudent_StaysRefused(t *testing.T) {
 	env, svc, _ := fakeFixture(t)
-	course, owner := seedCourse(t, env, nil), seedStudent(t, env)
+	course, owner := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := insertEnrollment(t, env, owner, course, "active")
-	if _, err := statusOf(t, svc, seedStudent(t, env), id); errCodeOf(err) != "not_your_enrollment" {
+	if _, err := statusOf(t, svc, enrollmenttest.SeedStudent(t, env), id); errCodeOf(err) != "not_your_enrollment" {
 		t.Fatalf("another student's row: %v, want not_your_enrollment", err)
 	}
 }
@@ -372,7 +373,7 @@ func TestDoEnroll_UsesTheGivenEnrollmentID_AndARetryLeavesOneRow(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	runner := flowtest.Runner(env.DB)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := uuid.Must(uuid.NewV7())
 	in := courseflow.EnrollInput{EnrollmentID: id, StudentID: student, CourseID: course}
 
@@ -386,7 +387,7 @@ func TestDoEnroll_UsesTheGivenEnrollmentID_AndARetryLeavesOneRow(t *testing.T) {
 	if err := env.DB.Raw(`SELECT count(*) FROM enrollments WHERE id = ? AND student_id = ? AND course_id = ?`, id, student, course).Row().Scan(&n); err != nil || n != 1 {
 		t.Fatalf("%d rows under the given id (err %v), want 1", n, err)
 	}
-	if total := courseEnrollmentRows(t, env, course); total != 1 {
+	if total := enrollmenttest.CourseEnrollmentRows(t, env, course); total != 1 {
 		t.Fatalf("%d rows for the course after a retried step, want 1", total)
 	}
 	if got := len(runner.Events()); got != 1 {
@@ -399,7 +400,7 @@ func TestDoEnroll_ZeroEnrollmentID_GetsOne(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	runner := flowtest.Runner(env.DB)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 
 	err := runner.Start(context.Background(), courseflow.EnrollWorkflowName, "enroll-legacy",
 		courseflow.EnrollInput{StudentID: student, CourseID: course})

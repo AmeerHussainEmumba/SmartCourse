@@ -24,6 +24,7 @@ import (
 
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -34,7 +35,7 @@ func TestBugrepro_ConcurrentDoubleWithdraw_DriftsEnrollmentCount(t *testing.T) {
 	runner := flowtest.Runner(env.DB)
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
-	courseID := seedCourse(t, env, nil)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
 
 	a, b, c := newStudentID(), newStudentID(), newStudentID()
 	ea, err := flowtest.Enroll(ctx, svc, a, courseID)

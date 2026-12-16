@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -69,8 +70,8 @@ func certificateColumns(t *testing.T, db *gorm.DB) map[string]bool {
 func TestMigration000007_DownThenUpAgain(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 
@@ -86,17 +87,17 @@ func TestMigration000007_DownThenUpAgain(t *testing.T) {
 			t.Errorf("down must not touch 000003's column %s", kept)
 		}
 	}
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); n != 1 {
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); n != 1 {
 		t.Fatalf("down must keep existing certificate rows, got %d", n)
 	}
 
 	execScript(t, env.Owner, "000007_certificates.up.sql")
 	var studentID, courseID string
-	if err := env.DB.Raw(`SELECT student_id::text, course_id::text FROM certificates WHERE enrollment_id = ?`, f.enrollmentID).
+	if err := env.DB.Raw(`SELECT student_id::text, course_id::text FROM certificates WHERE enrollment_id = ?`, f.EnrollmentID).
 		Row().Scan(&studentID, &courseID); err != nil {
 		t.Fatalf("read backfilled row: %v", err)
 	}
-	if studentID != f.studentID.String() || courseID != f.courseID.String() {
+	if studentID != f.StudentID.String() || courseID != f.CourseID.String() {
 		t.Fatalf("up must backfill student_id/course_id from the enrollment, got %s / %s", studentID, courseID)
 	}
 

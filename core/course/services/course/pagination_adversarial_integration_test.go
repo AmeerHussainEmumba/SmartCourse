@@ -17,6 +17,7 @@ import (
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -78,7 +79,7 @@ func TestAdvPagination_DuplicateSortKeys_EveryRowExactlyOnce(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	same := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	var want []string
 	for i := 0; i < 11; i++ { // 11 rows share ONE created_at
@@ -116,7 +117,7 @@ func TestAdvPagination_ChangesBetweenPages_NoDuplicatesNoSkipsOfStableRows(t *te
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Microsecond)
 	ids := map[string]uuid.UUID{}
 	for i := 0; i < 10; i++ { // s09 is the newest, s00 the oldest
@@ -153,8 +154,8 @@ func TestAdvPagination_HTTP_LimitAndCursorEdgeCases(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	r := newTestEngine(svc)
+	instr := coursetest.SeedInstructor(t, env)
+	r := coursetest.NewTestEngine(svc)
 	base := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)
 	for i := 0; i < 130; i++ {
 		insertPublished(t, env, instr, fmt.Sprintf("bulk-%03d", i), base.Add(time.Duration(i)*time.Second))
@@ -162,7 +163,7 @@ func TestAdvPagination_HTTP_LimitAndCursorEdgeCases(t *testing.T) {
 
 	items := func(q string) (int, []any, string) {
 		t.Helper()
-		rec := doJSON(t, r, http.MethodGet, "/api/v1/courses?"+q, "", nil)
+		rec := coursetest.DoJSON(t, r, http.MethodGet, "/api/v1/courses?"+q, "", nil)
 		var body struct {
 			Items      []any  `json:"items"`
 			NextCursor string `json:"next_cursor"`
@@ -224,7 +225,7 @@ func TestAdvPagination_HTTP_LimitAndCursorEdgeCases(t *testing.T) {
 		if cursor != "" {
 			q += "&cursor=" + url.QueryEscape(cursor)
 		}
-		rec := doJSON(t, r, http.MethodGet, "/api/v1/courses?"+q, "", nil)
+		rec := coursetest.DoJSON(t, r, http.MethodGet, "/api/v1/courses?"+q, "", nil)
 		var body apiv1.CatalogueResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != 200 {
 			t.Fatalf("page %d: %d %s", pages, rec.Code, rec.Body.String())

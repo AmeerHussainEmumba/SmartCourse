@@ -18,6 +18,7 @@ import (
 
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -104,7 +105,7 @@ func (f *reconcileFake) DescribeWorkflowExecution(_ context.Context, workflowID,
 // is genuinely claimed) and ages the claim past the grace period.
 func publishingVersion(t *testing.T, env *testenv.Env, svc *coursesvc.Service, instr uuid.UUID, slug string) (courseID, versionID uuid.UUID) {
 	t.Helper()
-	courseID, versionID = newCourse(t, svc, instr, slug, slug)
+	courseID, versionID = coursetest.NewCourse(t, svc, instr, slug, slug)
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if _, err := svc.Publish(context.Background(), courseID, instr); err != nil {
 		t.Fatalf("publish: %v", err)
@@ -147,7 +148,7 @@ func TestReconcile_StateMatrix(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			env := testenv.Setup(t)
 			env.DB = env.ServiceDB(t, "course")
-			instr := seedInstructor(t, env)
+			instr := coursetest.SeedInstructor(t, env)
 			fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) { return tc.status, tc.err }}
 			svc := newReconcileSvc(env, fake)
 			_, vid := publishingVersion(t, env, svc, instr, "rec-"+tc.name[:3])
@@ -179,12 +180,12 @@ func TestReconcile_StateMatrix(t *testing.T) {
 func TestReconcile_FreshClaimNotTouched(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
 	svc := newReconcileSvc(env, fake)
-	courseID, vid := newCourse(t, svc, instr, "rec-fresh", "Fresh")
+	courseID, vid := coursetest.NewCourse(t, svc, instr, "rec-fresh", "Fresh")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if _, err := svc.Publish(context.Background(), courseID, instr); err != nil {
 		t.Fatal(err)
@@ -206,13 +207,13 @@ func TestReconcile_FreshClaimNotTouched(t *testing.T) {
 func TestReconcile_OnlyPublishingVersions(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
 	svc := newReconcileSvc(env, fake)
-	_, draftID := newCourse(t, svc, instr, "rec-draft", "Draft")
-	_, readyID := newCourse(t, svc, instr, "rec-ready", "Ready")
+	_, draftID := coursetest.NewCourse(t, svc, instr, "rec-draft", "Draft")
+	_, readyID := coursetest.NewCourse(t, svc, instr, "rec-ready", "Ready")
 	if err := env.DB.Exec(`UPDATE course_versions SET state = 'ready' WHERE id = ?`, readyID).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func TestReconcile_OnlyPublishingVersions(t *testing.T) {
 func TestReconcile_ReleasesAndRepublishSucceedsWithoutLeaseWait(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return 0, serviceerror.NewNotFound("nope")
 	}}
@@ -268,13 +269,13 @@ func TestReconcile_ReleasesAndRepublishSucceedsWithoutLeaseWait(t *testing.T) {
 func TestReconcile_LegacyRowWithoutTimestampOrWorkflowID(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		t.Fatal("must not describe an empty workflow ID")
 		return 0, nil
 	}}
 	svc := newReconcileSvc(env, fake)
-	_, vid := newCourse(t, svc, instr, "rec-legacy", "Legacy")
+	_, vid := coursetest.NewCourse(t, svc, instr, "rec-legacy", "Legacy")
 	if err := env.DB.Exec(`UPDATE course_versions SET state='publishing', workflow_id=NULL, publish_started_at=NULL WHERE id = ?`, vid).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +295,7 @@ func TestReconcile_LegacyRowWithoutTimestampOrWorkflowID(t *testing.T) {
 func TestReconcile_CompletionBetweenReadAndRelease_NotOverwritten(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	var svc *coursesvc.Service
 	var courseID, vid uuid.UUID
 	fake := &reconcileFake{}
@@ -327,7 +328,7 @@ func TestReconcile_CompletionBetweenReadAndRelease_NotOverwritten(t *testing.T) 
 func TestReconcile_ConcurrentWithCompletion(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil
 	}}

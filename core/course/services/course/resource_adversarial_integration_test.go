@@ -17,6 +17,7 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -35,8 +36,8 @@ func TestAdvResources_CancelledRequests_NoPoolConnectionTransactionOrGoroutineLe
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	r := newTestEngine(svc)
+	instr := coursetest.SeedInstructor(t, env)
+	r := coursetest.NewTestEngine(svc)
 	base := time.Now().UTC().Add(-time.Hour)
 	for i := 0; i < 40; i++ {
 		insertPublished(t, env, instr, "leak-"+string(rune('a'+i/26))+string(rune('a'+i%26)), base.Add(time.Duration(i)*time.Second))
@@ -106,8 +107,8 @@ func TestAdvResources_RedisConnectionsReusedAndBounded(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "redis-reuse", "Redis Reuse")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "redis-reuse", "Redis Reuse")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	ctx := context.Background()

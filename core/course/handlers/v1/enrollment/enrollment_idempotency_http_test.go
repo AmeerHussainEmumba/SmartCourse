@@ -21,6 +21,7 @@ import (
 	enrollmentcontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
@@ -63,8 +64,8 @@ func TestPostEnroll_SameKeyTwice_ReplaysFirstResponse(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newIdempotentEngine(env)
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 
 	first := postEnroll(r, token, "enroll-1", courseID.String())
@@ -95,8 +96,8 @@ func TestPostEnroll_TenConcurrentSameKey_OneRow(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newIdempotentEngine(env)
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 
 	codes := make([]int, 10)
@@ -137,8 +138,8 @@ func TestPostEnroll_TenConcurrentSameKeySameBody_OneExecutionOneStoredResponse(t
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newIdempotentEngine(env)
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 
 	const workers = 10
@@ -205,9 +206,9 @@ func TestPostEnroll_SameKeyDifferentBody_Refused(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newIdempotentEngine(env)
-	courseA := seedCourse(t, env, nil)
-	courseB := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseA := enrollmenttest.SeedCourse(t, env, nil)
+	courseB := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, _ := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 
 	if rec := postEnroll(r, token, "enroll-reuse", courseA.String()); rec.Code != http.StatusAccepted {

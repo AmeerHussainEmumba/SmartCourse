@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
@@ -17,7 +18,7 @@ import (
 // An active enrollment starts one WithdrawWorkflow and the API changes nothing.
 func TestWithdraw_StartsTheWorkflowAndChangesNothing(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := insertEnrollment(t, env, student, course, "active")
 
 	if err := svc.Withdraw(context.Background(), student, id); err != nil {
@@ -41,13 +42,13 @@ func TestWithdraw_StartsTheWorkflowAndChangesNothing(t *testing.T) {
 // What the API can see on its own is refused at once and starts nothing.
 func TestWithdraw_CheapRefusals_StartNothing(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := insertEnrollment(t, env, student, course, "active")
 
 	if err := svc.Withdraw(context.Background(), student, uuid.New()); errCodeOf(err) != apperrors.ErrNotFound.Code {
 		t.Errorf("unknown enrollment: %v, want 404", err)
 	}
-	if err := svc.Withdraw(context.Background(), seedStudent(t, env), id); errCodeOf(err) != "not_your_enrollment" {
+	if err := svc.Withdraw(context.Background(), enrollmenttest.SeedStudent(t, env), id); errCodeOf(err) != "not_your_enrollment" {
 		t.Errorf("another student's enrollment: %v, want not_your_enrollment", err)
 	}
 	if len(f.accepts) != 0 {
@@ -59,9 +60,9 @@ func TestWithdraw_CheapRefusals_StartNothing(t *testing.T) {
 // nothing: the database step was always idempotent.
 func TestWithdraw_NothingToWithdraw_IsAcceptedAndStartsNothing(t *testing.T) {
 	env, svc, f := fakeFixture(t)
-	student := seedStudent(t, env)
+	student := enrollmenttest.SeedStudent(t, env)
 	for _, status := range []string{"withdrawn", "completed"} {
-		id := insertEnrollment(t, env, student, seedCourse(t, env, nil), status)
+		id := insertEnrollment(t, env, student, enrollmenttest.SeedCourse(t, env, nil), status)
 		if err := svc.Withdraw(context.Background(), student, id); err != nil {
 			t.Errorf("%s: %v, want it accepted", status, err)
 		}
@@ -75,7 +76,7 @@ func TestWithdraw_NothingToWithdraw_IsAcceptedAndStartsNothing(t *testing.T) {
 func TestWithdraw_StartFailureIsReturned(t *testing.T) {
 	env, svc, f := fakeFixture(t)
 	f.acceptErr = apperrors.ErrUnavailable
-	course, student := seedCourse(t, env, nil), seedStudent(t, env)
+	course, student := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedStudent(t, env)
 	id := insertEnrollment(t, env, student, course, "active")
 	if err := svc.Withdraw(context.Background(), student, id); err == nil {
 		t.Fatal("want the start error")

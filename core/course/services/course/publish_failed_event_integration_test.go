@@ -19,6 +19,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -49,8 +50,8 @@ func TestMarkPublishFailed_ReturnsPublishFailedWithTheTransition(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "pf-basic", "Failing Course")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "pf-basic", "Failing Course")
 
 	if err := flowtest.MarkFailed(svc, ctx, draft, "asset not found", "VerifyAssets"); err != nil {
 		t.Fatal(err)
@@ -92,8 +93,8 @@ func TestMarkPublishFailed_ASecondFailureAfterARetryIsASecondEvent(t *testing.T)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "pf-twice", "Twice")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "pf-twice", "Twice")
 
 	if err := flowtest.MarkFailed(svc, ctx, draft, "first", "ValidateMetadata"); err != nil {
 		t.Fatal(err)
@@ -115,8 +116,8 @@ func TestMarkPublishFailed_ReasonAndActivityAreBounded(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "pf-long", "Long")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "pf-long", "Long")
 
 	long := strings.Repeat("é", 5000) + string([]byte{0xff}) + "tail"
 	if err := flowtest.MarkFailed(svc, context.Background(), draft, long, strings.Repeat("A", 1000)); err != nil {
@@ -137,7 +138,7 @@ func TestMarkPublishFailed_ReasonAndActivityAreBounded(t *testing.T) {
 func TestReconcile_ReleaseProducesPublishFailedOnce(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &reconcileFake{describe: func(string) (enumspb.WorkflowExecutionStatus, error) {
 		return enumspb.WORKFLOW_EXECUTION_STATUS_TERMINATED, nil
 	}}
@@ -171,7 +172,7 @@ func TestReconcile_ReleaseProducesPublishFailedOnce(t *testing.T) {
 func TestReconcile_LosingToACompletionProducesNoPublishFailed(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	var svc *coursesvc.Service
 	var courseID, vid uuid.UUID
 	fake := &reconcileFake{}
@@ -195,8 +196,8 @@ func TestPublishSuccess_ProducesNoPublishFailed(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "pf-ok", "Fine")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "pf-ok", "Fine")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	if n := len(failedBy(t, svc, courseID)); n != 0 {

@@ -20,6 +20,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -29,7 +30,7 @@ import (
 func issuedEvents(t *testing.T, db *gorm.DB, enrollmentID uuid.UUID) []eventflow.EventInput {
 	t.Helper()
 	var out []eventflow.EventInput
-	for _, e := range runnerFor(db).Events() {
+	for _, e := range certificatetest.RunnerFor(db).Events() {
 		if e.EventType == domain.EventCertificateIssued && e.AggregateID == enrollmentID {
 			out = append(out, e)
 		}
@@ -40,11 +41,11 @@ func issuedEvents(t *testing.T, db *gorm.DB, enrollmentID uuid.UUID) []eventflow
 func TestIssue_WritesCertificateIssuedWithTheCertificate(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatal(err)
 	}
-	evs := issuedEvents(t, env.DB, f.enrollmentID)
+	evs := issuedEvents(t, env.DB, f.EnrollmentID)
 	if len(evs) != 1 {
 		t.Fatalf("certificate_issued events: %d, want 1", len(evs))
 	}
@@ -56,12 +57,12 @@ func TestIssue_WritesCertificateIssuedWithTheCertificate(t *testing.T) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		t.Fatal(err)
 	}
-	list, err := certificatesvc.NewService(certificaterepo.NewRepository(env.DB)).ListMine(context.Background(), f.studentID)
+	list, err := certificatesvc.NewService(certificaterepo.NewRepository(env.DB)).ListMine(context.Background(), f.StudentID)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("certificates: %d (err %v)", len(list), err)
 	}
 	c := list[0]
-	if p.CertificateID != c.ID || p.EnrollmentID != f.enrollmentID || p.StudentID != f.studentID || p.CourseID != f.courseID ||
+	if p.CertificateID != c.ID || p.EnrollmentID != f.EnrollmentID || p.StudentID != f.StudentID || p.CourseID != f.CourseID ||
 		p.CourseTitle != "Go Concurrency" || !p.IssuedAt.Equal(c.IssuedAt) {
 		t.Errorf("payload %+v does not match certificate %+v", p, c)
 	}
@@ -73,30 +74,30 @@ func TestIssue_WritesCertificateIssuedWithTheCertificate(t *testing.T) {
 func TestIssue_ReplayAndSkippedEventsWriteNoCertificateIssued(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	evt := completedEvent(t, f.enrollmentID, f.studentID)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	evt := certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)
 	for range 3 {
-		if err := deliver(t, env.DB, evt); err != nil {
+		if err := certificatetest.Deliver(t, env.DB, evt); err != nil {
 			t.Fatal(err)
 		}
 	}
 	// A producer-side duplicate with a new event id is also a no-op.
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatal(err)
 	}
-	if n := len(issuedEvents(t, env.DB, f.enrollmentID)); n != 1 {
+	if n := len(issuedEvents(t, env.DB, f.EnrollmentID)); n != 1 {
 		t.Fatalf("certificate_issued events after 4 deliveries: %d, want 1", n)
 	}
 
-	w := seedEnrollment(t, env, "withdrawn", "Grace Hopper")
-	if err := deliver(t, env.DB, completedEvent(t, w.enrollmentID, w.studentID)); err != nil {
+	w := certificatetest.SeedEnrollment(t, env, "withdrawn", "Grace Hopper")
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, w.EnrollmentID, w.StudentID)); err != nil {
 		t.Fatal(err)
 	}
-	if err := deliver(t, env.DB, completedEvent(t, uuid.New(), uuid.New())); err != nil {
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, uuid.New(), uuid.New())); err != nil {
 		t.Fatal(err)
 	}
 	total := 0
-	for _, e := range runnerFor(env.DB).Events() {
+	for _, e := range certificatetest.RunnerFor(env.DB).Events() {
 		if e.EventType == domain.EventCertificateIssued {
 			total++
 		}
@@ -109,8 +110,8 @@ func TestIssue_ReplayAndSkippedEventsWriteNoCertificateIssued(t *testing.T) {
 func TestIssue_TwentyConcurrentDeliveriesWriteOneCertificateIssued(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	evt := completedEvent(t, f.enrollmentID, f.studentID)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	evt := certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)
 
 	const n = 20
 	start := make(chan struct{})
@@ -120,14 +121,14 @@ func TestIssue_TwentyConcurrentDeliveriesWriteOneCertificateIssued(t *testing.T)
 		go func() {
 			defer wg.Done()
 			<-start
-			if err := deliver(t, env.DB, evt); err != nil {
+			if err := certificatetest.Deliver(t, env.DB, evt); err != nil {
 				t.Errorf("deliver: %v", err)
 			}
 		}()
 	}
 	close(start)
 	wg.Wait()
-	if got := len(issuedEvents(t, env.DB, f.enrollmentID)); got != 1 {
+	if got := len(issuedEvents(t, env.DB, f.EnrollmentID)); got != 1 {
 		t.Fatalf("certificate_issued events from %d concurrent deliveries: %d, want 1", n, got)
 	}
 }

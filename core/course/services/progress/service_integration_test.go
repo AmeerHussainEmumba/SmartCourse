@@ -11,58 +11,19 @@ import (
 	"context"
 	"testing"
 
-	"github.com/google/uuid"
-
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
-
-// seedEnrollmentWithTwoLessons builds a published course with two lessons
-// and an active enrollment with both lesson_progress rows pre-created —
-// exactly what core/course/enrollment.Enroll does, replicated here via raw SQL
-// so this test file has no dependency on core/course/enrollment or
-// core/course/course (RFC §4.4 applies to test code too).
-func seedEnrollmentWithTwoLessons(t *testing.T, env *testenv.Env) (enrollmentID uuid.UUID, lessonKeys [2]uuid.UUID, studentID uuid.UUID) {
-	t.Helper()
-
-	instructorID := uuid.Must(uuid.NewV7())
-
-	studentID = uuid.Must(uuid.NewV7())
-
-	courseID := uuid.Must(uuid.NewV7())
-	versionID := uuid.Must(uuid.NewV7())
-	moduleID := uuid.Must(uuid.NewV7())
-	lessonKeys = [2]uuid.UUID{uuid.New(), uuid.New()}
-
-	env.DB.Exec(`INSERT INTO courses (id, instructor_id, slug, published_version_id) VALUES (?, ?, ?, NULL)`,
-		courseID, instructorID, courseID.String())
-	env.DB.Exec(`INSERT INTO course_versions (id, course_id, version_number, state, title, tags) VALUES (?, ?, 1, 'ready', 'Course', '{}')`,
-		versionID, courseID)
-	env.DB.Exec(`INSERT INTO modules (id, course_version_id, module_key, position, title) VALUES (?, ?, ?, 1, 'Module 1')`,
-		moduleID, versionID, uuid.New())
-	env.DB.Exec(`INSERT INTO lessons (id, module_id, lesson_key, position, title, content_type) VALUES (?, ?, ?, 1, 'Lesson A', 'text')`,
-		uuid.Must(uuid.NewV7()), moduleID, lessonKeys[0])
-	env.DB.Exec(`INSERT INTO lessons (id, module_id, lesson_key, position, title, content_type) VALUES (?, ?, ?, 2, 'Lesson B', 'text')`,
-		uuid.Must(uuid.NewV7()), moduleID, lessonKeys[1])
-	env.DB.Exec(`UPDATE courses SET published_version_id = ? WHERE id = ?`, versionID, courseID)
-
-	enrollmentID = uuid.Must(uuid.NewV7())
-	env.DB.Exec(`INSERT INTO enrollments (id, student_id, course_id, status) VALUES (?, ?, ?, 'active')`,
-		enrollmentID, studentID, courseID)
-	for _, key := range lessonKeys {
-		env.DB.Exec(`INSERT INTO lesson_progress (id, enrollment_id, lesson_key) VALUES (?, ?, ?)`,
-			uuid.Must(uuid.NewV7()), enrollmentID, key)
-	}
-	return enrollmentID, lessonKeys, studentID
-}
 
 func TestMarkComplete_TransitionsEnrollmentOnlyWhenAllLessonsDone(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
 
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	if err := svc.MarkComplete(ctx, studentID, enrollmentID, lessonKeys[0]); err != nil {
 		t.Fatalf("mark first lesson complete: %v", err)
@@ -93,10 +54,10 @@ func TestMarkComplete_TransitionsEnrollmentOnlyWhenAllLessonsDone(t *testing.T) 
 func TestMarkComplete_IsIdempotent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
 
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	if err := svc.MarkComplete(ctx, studentID, enrollmentID, lessonKeys[0]); err != nil {
 		t.Fatalf("first call: %v", err)
@@ -126,10 +87,10 @@ func TestMarkComplete_IsIdempotent(t *testing.T) {
 func TestGetProgress_ReflectsRealStateAndRejectsNonOwner(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
 
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	before, err := svc.GetProgress(ctx, studentID, enrollmentID)
 	if err != nil {
@@ -185,10 +146,10 @@ func TestGetProgress_ReflectsRealStateAndRejectsNonOwner(t *testing.T) {
 func TestMarkComplete_RejectsNonOwner(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
 
-	enrollmentID, lessonKeys, _ := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, _ := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	someoneElse := uuid.Must(uuid.NewV7())
 
 	err := svc.MarkComplete(ctx, someoneElse, enrollmentID, lessonKeys[0])

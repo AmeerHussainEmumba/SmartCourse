@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -24,21 +25,21 @@ func TestEventContract_CourseEventsConformToLibsEvents(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 
 	// course_published.
-	pubID, draft := newCourse(t, svc, instr, "contract-pub", "Contract Pub")
+	pubID, draft := coursetest.NewCourse(t, svc, instr, "contract-pub", "Contract Pub")
 	authorDraft(t, svc, pubID, instr, 1, 1)
 	if err := flowtest.Promote(svc, ctx, pubID, draft, nil, "Contract Pub"); err != nil {
 		t.Fatal(err)
 	}
 	// course_archived.
-	arcID, _ := newCourse(t, svc, instr, "contract-arc", "Contract Arc")
+	arcID, _ := coursetest.NewCourse(t, svc, instr, "contract-arc", "Contract Arc")
 	if err := svc.ArchiveCourse(ctx, arcID, instr); err != nil {
 		t.Fatal(err)
 	}
 	// publish_failed.
-	_, failDraft := newCourse(t, svc, instr, "contract-fail", "Contract Fail")
+	_, failDraft := coursetest.NewCourse(t, svc, instr, "contract-fail", "Contract Fail")
 	if err := flowtest.MarkFailed(svc, ctx, failDraft, "asset not found", "VerifyAssets"); err != nil {
 		t.Fatal(err)
 	}

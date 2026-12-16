@@ -25,29 +25,16 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
-
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
-
-// seedInstructor seeds course.instructor_mirror (what ListCatalogue joins
-// against), mirroring what the course relay handler does in production in
-// response to identity.user_registered. The course schema has no identity
-// tables (ADR-0024), so nothing else is seeded.
-func seedInstructor(t *testing.T, env *testenv.Env) uuid.UUID {
-	t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	if err := env.DB.Exec(`INSERT INTO instructor_mirror (user_id, full_name) VALUES (?, 'Test Instructor')`, id).Error; err != nil {
-		t.Fatalf("seed instructor_mirror: %v", err)
-	}
-	return id
-}
 
 // newTestService builds a Service with no Temporal client — correct for
 // every test in this file, since none of them call Publish directly (see
@@ -126,7 +113,7 @@ func TestCoursePublish_FullLifecycle(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, versionResp, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{
 		Title: "Intro to Go", Slug: "intro-to-go", Description: "Learn Go",
@@ -213,8 +200,8 @@ func TestUpdateDraft_RejectsNonOwner(t *testing.T) {
 	svc := newTestService(env)
 	ctx := context.Background()
 
-	owner := seedInstructor(t, env)
-	other := seedInstructor(t, env)
+	owner := coursetest.SeedInstructor(t, env)
+	other := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, owner, apiv1.CreateCourseRequest{Title: "Owned Course", Slug: "owned-course"})
 	if err != nil {
@@ -237,7 +224,7 @@ func TestCreateCourse_RejectsInvalidSlug(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	_, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Bad Slug", Slug: "Not A Valid Slug!"})
 	if err == nil {
@@ -252,7 +239,7 @@ func TestUpdateModule_UpdatesTitle_RejectsNonOwner(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Edit Me", Slug: "edit-me"})
 	if err != nil {
@@ -274,7 +261,7 @@ func TestUpdateModule_UpdatesTitle_RejectsNonOwner(t *testing.T) {
 		t.Fatalf("expected title 'Renamed', got %q", updated.Title)
 	}
 
-	other := seedInstructor(t, env)
+	other := coursetest.SeedInstructor(t, env)
 	if _, err := svc.UpdateModule(ctx, courseID, other, moduleID, apiv1.UpdateModuleRequest{Title: "Hijacked"}); err == nil {
 		t.Fatal("expected a non-owning instructor to be rejected")
 	}
@@ -285,7 +272,7 @@ func TestUpdateLesson_UpdatesContentAndRecomputesTotals(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Lesson Edit", Slug: "lesson-edit"})
 	if err != nil {
@@ -344,7 +331,7 @@ func TestUpdateLesson_OmittingContentPreservesIt(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Keep Content", Slug: "keep-content"})
 	if err != nil {
@@ -402,7 +389,7 @@ func TestArchiveCourse_HidesFromCatalogueAndDetail_RejectsNonOwner(t *testing.T)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Archive Me", Slug: "archive-me"})
 	if err != nil {
@@ -421,7 +408,7 @@ func TestArchiveCourse_HidesFromCatalogueAndDetail_RejectsNonOwner(t *testing.T)
 	}
 	runPublishPipeline(t, svc, courseID, instructorID)
 
-	other := seedInstructor(t, env)
+	other := coursetest.SeedInstructor(t, env)
 	if err := svc.ArchiveCourse(ctx, courseID, other); err == nil {
 		t.Fatal("expected a non-owning instructor to be rejected")
 	}
@@ -464,7 +451,7 @@ func TestListCatalogue_FiltersByCategoryLevelAndSearch(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	beginner, backend := "beginner", "backend"
 	publish := func(title, slug string, category, level *string) {

@@ -14,6 +14,7 @@ import (
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -44,9 +45,9 @@ func TestAcceptedLimitation_S09_SuspendedInstructorWriteWindowAfterRedisFlush(t 
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	coursecontroller.RegisterRoutes(r.Group("/api/v1"), svc, testJWTCfg())
-	instr := seedInstructor(t, env)
-	tok, _ := auth.IssueAccessToken(testJWTCfg(), instr, "instructor", 1)
+	coursecontroller.RegisterRoutes(r.Group("/api/v1"), svc, coursetest.TestJWTCfg())
+	instr := coursetest.SeedInstructor(t, env)
+	tok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), instr, "instructor", 1)
 	post := func(slug string) int {
 		body := `{"title":"T","slug":"` + slug + `"}`
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/courses", bytes.NewBufferString(body))

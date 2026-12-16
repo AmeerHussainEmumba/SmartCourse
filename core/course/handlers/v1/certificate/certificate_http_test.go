@@ -14,23 +14,22 @@ package certificate_test
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
-
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
 	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 func testJWTConfig() config.JWTConfig {
@@ -62,31 +61,6 @@ func bearerToken(t *testing.T, userID uuid.UUID) string {
 	return tok
 }
 
-func get(r *gin.Engine, path, token string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	return rec
-}
-
-// issued seeds a completed enrollment, delivers its completion event, and
-// returns the fixture with the certificate's id and code.
-func issued(t *testing.T, env *testenv.Env) (f fixture, id, code string) {
-	t.Helper()
-	f = seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
-		t.Fatalf("deliver: %v", err)
-	}
-	if err := env.DB.Raw(`SELECT id::text, verification_code FROM certificates WHERE enrollment_id = ?`, f.enrollmentID).
-		Row().Scan(&id, &code); err != nil {
-		t.Fatalf("read certificate: %v", err)
-	}
-	return f, id, code
-}
-
 func TestRegisterRoutes_BootsWithoutPanicking(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
@@ -97,13 +71,13 @@ func TestOwnerRoutes_NoOrBadToken_Unauthorized(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 30)
-	_, id, _ := issued(t, env)
+	_, id, _ := certificatetest.Issued(t, env)
 
 	for _, path := range []string{"/api/v1/certificates", "/api/v1/certificates/" + id} {
-		if rec := get(r, path, ""); rec.Code != http.StatusUnauthorized {
+		if rec := certificatetest.Get(r, path, ""); rec.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s with no token: expected 401, got %d: %s", path, rec.Code, rec.Body.String())
 		}
-		if rec := get(r, path, "not-a-jwt"); rec.Code != http.StatusUnauthorized {
+		if rec := certificatetest.Get(r, path, "not-a-jwt"); rec.Code != http.StatusUnauthorized {
 			t.Errorf("GET %s with a bad token: expected 401, got %d", path, rec.Code)
 		}
 	}
@@ -113,10 +87,10 @@ func TestListMine_ReturnsOnlyCallersCertificates(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 30)
-	f, id, code := issued(t, env)
-	_, _, _ = issued(t, env) // another student's certificate
+	f, id, code := certificatetest.Issued(t, env)
+	_, _, _ = certificatetest.Issued(t, env) // another student's certificate
 
-	rec := get(r, "/api/v1/certificates", bearerToken(t, f.studentID))
+	rec := certificatetest.Get(r, "/api/v1/certificates", bearerToken(t, f.StudentID))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -131,7 +105,7 @@ func TestListMine_ReturnsOnlyCallersCertificates(t *testing.T) {
 		t.Fatalf("unexpected list body: %s", rec.Body.String())
 	}
 
-	empty := get(r, "/api/v1/certificates", bearerToken(t, uuid.New()))
+	empty := certificatetest.Get(r, "/api/v1/certificates", bearerToken(t, uuid.New()))
 	if empty.Code != http.StatusOK || !strings.Contains(empty.Body.String(), `"items":[]`) {
 		t.Fatalf("a student with none must get 200 and an empty array, got %d: %s", empty.Code, empty.Body.String())
 	}
@@ -141,16 +115,16 @@ func TestGetByID_Owner200_NonOwnerSameAsUnknown404_Malformed400(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 30)
-	f, id, _ := issued(t, env)
+	f, id, _ := certificatetest.Issued(t, env)
 	stranger := bearerToken(t, uuid.New())
 
-	if rec := get(r, "/api/v1/certificates/"+id, bearerToken(t, f.studentID)); rec.Code != http.StatusOK ||
+	if rec := certificatetest.Get(r, "/api/v1/certificates/"+id, bearerToken(t, f.StudentID)); rec.Code != http.StatusOK ||
 		!strings.Contains(rec.Body.String(), id) {
 		t.Fatalf("owner: expected 200 with the certificate, got %d: %s", rec.Code, rec.Body.String())
 	}
 
-	nonOwner := get(r, "/api/v1/certificates/"+id, stranger)
-	unknown := get(r, "/api/v1/certificates/"+uuid.NewString(), stranger)
+	nonOwner := certificatetest.Get(r, "/api/v1/certificates/"+id, stranger)
+	unknown := certificatetest.Get(r, "/api/v1/certificates/"+uuid.NewString(), stranger)
 	if nonOwner.Code != http.StatusNotFound || unknown.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for both, got %d and %d", nonOwner.Code, unknown.Code)
 	}
@@ -161,7 +135,7 @@ func TestGetByID_Owner200_NonOwnerSameAsUnknown404_Malformed400(t *testing.T) {
 		t.Fatalf("expected the not_found code, got %s", nonOwner.Body.String())
 	}
 
-	if rec := get(r, "/api/v1/certificates/not-a-uuid", stranger); rec.Code != http.StatusBadRequest {
+	if rec := certificatetest.Get(r, "/api/v1/certificates/not-a-uuid", stranger); rec.Code != http.StatusBadRequest {
 		t.Fatalf("malformed id: expected 400, got %d", rec.Code)
 	}
 }
@@ -170,9 +144,9 @@ func TestVerify_PublicRevealsOnlyWhatAVerifierNeeds(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 30)
-	f, id, code := issued(t, env)
+	f, id, code := certificatetest.Issued(t, env)
 
-	rec := get(r, "/api/v1/certificates/verify/"+code, "") // no Authorization header
+	rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+code, "") // no Authorization header
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 without a token, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -191,7 +165,7 @@ func TestVerify_PublicRevealsOnlyWhatAVerifierNeeds(t *testing.T) {
 	if body["course_title"] != "Go Concurrency" || body["student_name"] != "Ada Lovelace" {
 		t.Fatalf("wrong values: %v", body)
 	}
-	for _, secret := range []string{id, f.studentID.String(), f.enrollmentID.String(), f.courseID.String(), code} {
+	for _, secret := range []string{id, f.StudentID.String(), f.EnrollmentID.String(), f.CourseID.String(), code} {
 		if strings.Contains(rec.Body.String(), secret) {
 			t.Fatalf("the public response leaks %s: %s", secret, rec.Body.String())
 		}
@@ -202,10 +176,10 @@ func TestVerify_UnknownCode404_MalformedCode400(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 100)
-	_, _, code := issued(t, env)
+	_, _, code := certificatetest.Issued(t, env)
 
 	unknown := strings.Repeat("A", 26)
-	if rec := get(r, "/api/v1/certificates/verify/"+unknown, ""); rec.Code != http.StatusNotFound {
+	if rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+unknown, ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown well-formed code: expected 404, got %d: %s", rec.Code, rec.Body.String())
 	}
 	for name, bad := range map[string]string{
@@ -217,7 +191,7 @@ func TestVerify_UnknownCode404_MalformedCode400(t *testing.T) {
 		"sql-ish":     "%27%20OR%201%3D1%20--",
 		"uuid":        uuid.NewString(),
 	} {
-		if rec := get(r, "/api/v1/certificates/verify/"+bad, ""); rec.Code != http.StatusBadRequest {
+		if rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+bad, ""); rec.Code != http.StatusBadRequest {
 			t.Errorf("%s: expected 400, got %d: %s", name, rec.Code, rec.Body.String())
 		}
 	}
@@ -227,11 +201,11 @@ func TestVerify_IsRateLimited(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 3)
-	_, _, code := issued(t, env)
+	_, _, code := certificatetest.Issued(t, env)
 
 	var last int
 	for i := 0; i < 10; i++ {
-		last = get(r, "/api/v1/certificates/verify/"+code, "").Code
+		last = certificatetest.Get(r, "/api/v1/certificates/verify/"+code, "").Code
 	}
 	if last != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 once the per-IP budget is spent, last status was %d", last)

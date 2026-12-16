@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -30,7 +31,7 @@ func TestDeleteModule_RemovesModule_RejectsNonOwner(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Delete Module", Slug: "delete-module"})
 	if err != nil {
@@ -44,7 +45,7 @@ func TestDeleteModule_RemovesModule_RejectsNonOwner(t *testing.T) {
 	}
 	moduleID := uuid.MustParse(mod.ID)
 
-	other := seedInstructor(t, env)
+	other := coursetest.SeedInstructor(t, env)
 	if err := svc.DeleteModule(ctx, courseID, other, moduleID); err == nil {
 		t.Fatal("expected a non-owning instructor to be rejected")
 	} else if appErr, ok := apperrors.As(err); !ok || appErr.Code != "not_found" {
@@ -64,7 +65,7 @@ func TestDeleteLesson_RemovesLesson_RecomputesTotals(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Delete Lesson", Slug: "delete-lesson"})
 	if err != nil {
@@ -121,7 +122,7 @@ func TestGetPublishStatus_RejectsNonOwner_And_NotFound(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Status Check", Slug: "status-check"})
 	if err != nil {
@@ -129,7 +130,7 @@ func TestGetPublishStatus_RejectsNonOwner_And_NotFound(t *testing.T) {
 	}
 	courseID := uuid.MustParse(courseResp.ID)
 
-	other := seedInstructor(t, env)
+	other := coursetest.SeedInstructor(t, env)
 	if _, err := svc.GetPublishStatus(ctx, courseID, other); err == nil {
 		t.Fatal("expected a non-owning instructor to be rejected")
 	} else if appErr, ok := apperrors.As(err); !ok || appErr.Code != "not_found" {
@@ -155,7 +156,7 @@ func TestGetPublishedDetail_CacheMissFallsBackToPostgresAndRefillsCache(t *testi
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Cache Miss", Slug: "cache-miss"})
 	if err != nil {

@@ -21,6 +21,7 @@ import (
 	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
 	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -83,19 +84,19 @@ func TestAdversarial_Verify_FormatAbuseAndFieldMinimisation(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 1000)
-	_, id, code := issued(t, env)
+	_, id, code := certificatetest.Issued(t, env)
 	hostile := []string{
 		strings.ToLower(code), code + "A", code[:25], code + "%20", "%20" + code, code + "%00", "%00" + code,
 		"0O1I89" + strings.Repeat("A", 20), strings.Repeat("A", 26) + "%0d%0a", "%27%20OR%201%3D1--", "%25", "..%2f" + code,
 		code + "/", "a%C3%A9" + strings.Repeat("A", 20), strings.Repeat("A", 100000/50),
 	}
 	for _, c := range hostile {
-		rec := get(r, "/api/v1/certificates/verify/"+c, "")
+		rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+c, "")
 		if rec.Code != 400 && rec.Code != 404 && (rec.Code != 301 || !strings.HasSuffix(c, "/")) {
 			t.Errorf("%.40q: status %d (want 400/404): %.200s", c, rec.Code, rec.Body.String())
 		}
 	}
-	rec := get(r, "/api/v1/certificates/verify/"+code, "")
+	rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+code, "")
 	if rec.Code != 200 {
 		t.Fatalf("control: %d", rec.Code)
 	}
@@ -113,7 +114,7 @@ func TestAdversarial_Verify_FormatAbuseAndFieldMinimisation(t *testing.T) {
 	var first string
 	for i := 0; i < 40; i++ {
 		c := certificateRandomCode(i)
-		rec := get(r, "/api/v1/certificates/verify/"+c, "")
+		rec := certificatetest.Get(r, "/api/v1/certificates/verify/"+c, "")
 		if rec.Code != 404 {
 			t.Fatalf("unknown code answered %d", rec.Code)
 		}
@@ -141,24 +142,24 @@ func TestAdversarial_Certificates_OwnerRoutesAbuse(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env, 1000)
-	a, aID, _ := issued(t, env)
-	b, bID, _ := issued(t, env)
-	atok, btok := bearerToken(t, a.studentID), bearerToken(t, b.studentID)
+	a, aID, _ := certificatetest.Issued(t, env)
+	b, bID, _ := certificatetest.Issued(t, env)
+	atok, btok := bearerToken(t, a.StudentID), bearerToken(t, b.StudentID)
 	for _, tc := range []struct{ tok, id string }{{atok, bID}, {btok, aID}} {
-		rec := get(r, "/api/v1/certificates/"+tc.id, tc.tok)
-		unk := get(r, "/api/v1/certificates/"+uuid.NewString(), tc.tok)
+		rec := certificatetest.Get(r, "/api/v1/certificates/"+tc.id, tc.tok)
+		unk := certificatetest.Get(r, "/api/v1/certificates/"+uuid.NewString(), tc.tok)
 		if rec.Code != 404 || rec.Body.String() != unk.Body.String() {
 			t.Errorf("cross-tenant read: %d vs unknown %d", rec.Code, unk.Code)
 		}
 	}
 	for _, id := range []string{"%00", "' OR 1=1", "../" + aID, strings.ToUpper(aID) + "%20", "{" + aID + "}", "urn:uuid:" + aID} {
-		rec := get(r, "/api/v1/certificates/"+strings.ReplaceAll(id, " ", "%20"), btok)
+		rec := certificatetest.Get(r, "/api/v1/certificates/"+strings.ReplaceAll(id, " ", "%20"), btok)
 		if rec.Code >= 500 || (rec.Code == 200 && strings.Contains(rec.Body.String(), aID)) {
 			t.Errorf("id %q: %d %.200s", id, rec.Code, rec.Body.String())
 		}
 	}
 	// B's list never contains A's certificate.
-	rec := get(r, "/api/v1/certificates", btok)
+	rec := certificatetest.Get(r, "/api/v1/certificates", btok)
 	if strings.Contains(rec.Body.String(), aID) {
 		t.Error("list leaks another student's certificate")
 	}

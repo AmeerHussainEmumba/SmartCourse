@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -18,7 +19,7 @@ import (
 func TestReconcile_ReclaimedBetweenReadAndRelease_NotOverwritten(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	var vid uuid.UUID
 	fake := &reconcileFake{}
 	fake.describe = func(string) (enumspb.WorkflowExecutionStatus, error) {

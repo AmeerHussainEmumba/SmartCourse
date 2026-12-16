@@ -17,74 +17,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-
-	certificateconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate"
 	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
-
-type fixture struct {
-	studentID    uuid.UUID
-	courseID     uuid.UUID
-	versionID    uuid.UUID
-	enrollmentID uuid.UUID
-}
-
-// seedCompletedEnrollment builds a published course titled "Go Concurrency"
-// and a completed enrollment for a student whose mirrored name is "Ada
-// Lovelace", via raw SQL so this file depends on no other module (RFC §4.4
-// applies to test code too).
-func seedCompletedEnrollment(t *testing.T, env *testenv.Env) fixture {
-	t.Helper()
-	return seedEnrollment(t, env, "completed", "Ada Lovelace")
-}
-
-// seedEnrollment seeds with the given enrollment status; studentName "" means
-// no instructor_mirror row (the name has not been mirrored yet).
-func seedEnrollment(t *testing.T, env *testenv.Env, status, studentName string) fixture {
-	t.Helper()
-	f := fixture{
-		studentID:    uuid.Must(uuid.NewV7()),
-		courseID:     uuid.Must(uuid.NewV7()),
-		versionID:    uuid.Must(uuid.NewV7()),
-		enrollmentID: uuid.Must(uuid.NewV7()),
-	}
-	instructorID := uuid.Must(uuid.NewV7())
-	if studentName != "" {
-		mustExec(t, env.DB, `INSERT INTO instructor_mirror (user_id, full_name) VALUES (?, ?)`, f.studentID, studentName)
-	}
-	mustExec(t, env.DB, `INSERT INTO courses (id, instructor_id, slug) VALUES (?, ?, ?)`, f.courseID, instructorID, f.courseID.String())
-	mustExec(t, env.DB, `INSERT INTO course_versions (id, course_id, version_number, state, title, tags) VALUES (?, ?, 1, 'ready', 'Go Concurrency', '{}')`,
-		f.versionID, f.courseID)
-	mustExec(t, env.DB, `UPDATE courses SET published_version_id = ? WHERE id = ?`, f.versionID, f.courseID)
-	switch status {
-	case "completed":
-		mustExec(t, env.DB, `INSERT INTO enrollments (id, student_id, course_id, status, completed_at) VALUES (?, ?, ?, 'completed', now())`,
-			f.enrollmentID, f.studentID, f.courseID)
-	case "withdrawn":
-		mustExec(t, env.DB, `INSERT INTO enrollments (id, student_id, course_id, status, withdrawn_at) VALUES (?, ?, ?, 'withdrawn', now())`,
-			f.enrollmentID, f.studentID, f.courseID)
-	default:
-		mustExec(t, env.DB, `INSERT INTO enrollments (id, student_id, course_id, status) VALUES (?, ?, ?, ?)`,
-			f.enrollmentID, f.studentID, f.courseID, status)
-	}
-	return f
-}
-
-func mustExec(t *testing.T, db *gorm.DB, sql string, args ...any) {
-	t.Helper()
-	if err := db.Exec(sql, args...).Error; err != nil {
-		t.Fatalf("exec %q: %v", sql, err)
-	}
-}
 
 func countCertificates(t *testing.T, db *gorm.DB, where string, args ...any) int64 {
 	t.Helper()
@@ -95,53 +36,16 @@ func countCertificates(t *testing.T, db *gorm.DB, where string, args ...any) int
 	return n
 }
 
-func completedEvent(t *testing.T, enrollmentID, studentID uuid.UUID) eventing.DecodedEvent {
-	t.Helper()
-	payload, err := json.Marshal(map[string]any{
-		"enrollment_id": enrollmentID, "student_id": studentID, "completed_at": time.Now().UTC(),
-	})
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	return eventing.DecodedEvent{
-		EventID: uuid.New(), AggregateType: "enrollment", AggregateID: enrollmentID,
-		EventType: "progress.course_completed", SchemaVersion: 1, Payload: payload,
-	}
-}
-
-// runners holds one in-process flow runner per database connection, so the events
-// a test's deliveries produce can be read back with issuedEvents.
-var runners sync.Map
-
-func runnerFor(db *gorm.DB) *eventflowtest.Inline {
-	r, _ := runners.LoadOrStore(db, flowtest.Runner(db))
-	return r.(*eventflowtest.Inline)
-}
-
-// deliver runs the registered handler for evt the way the consumer does, with the
-// certificate workflow run in process: the handler starts the workflow with an id
-// taken from the event id, and the workflow's database step issues the
-// certificate. The database guarantee (UNIQUE enrollment_id) is exercised on its
-// own: no processed_events marker is involved.
-func deliver(t *testing.T, db *gorm.DB, evt eventing.DecodedEvent) error {
-	t.Helper()
-	hs := certificateconsumer.Handlers(runnerFor(db))
-	if len(hs) != 1 || !hs[0].EventTypes["progress.course_completed"] {
-		t.Fatalf("Handlers() should register exactly one handler for progress.course_completed, got %+v", hs)
-	}
-	return hs[0].Handle(context.Background(), nil, evt)
-}
-
 func TestHandler_IssuesCertificateWithSnapshot(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
 
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 
-	list, err := certificatesvc.NewService(certificaterepo.NewRepository(env.DB)).ListMine(context.Background(), f.studentID)
+	list, err := certificatesvc.NewService(certificaterepo.NewRepository(env.DB)).ListMine(context.Background(), f.StudentID)
 	if err != nil || len(list) != 1 {
 		t.Fatalf("expected exactly 1 certificate, got %d (err %v)", len(list), err)
 	}
@@ -149,11 +53,11 @@ func TestHandler_IssuesCertificateWithSnapshot(t *testing.T) {
 	if c.StudentName != "Ada Lovelace" || c.CourseTitle != "Go Concurrency" {
 		t.Fatalf("snapshot wrong: name %q title %q", c.StudentName, c.CourseTitle)
 	}
-	if c.EnrollmentID != f.enrollmentID || c.CourseID != f.courseID || c.StudentID != f.studentID {
+	if c.EnrollmentID != f.EnrollmentID || c.CourseID != f.CourseID || c.StudentID != f.StudentID {
 		t.Fatalf("certificate points at the wrong ids: %+v", c)
 	}
-	if c.CourseVersionID == nil || *c.CourseVersionID != f.versionID {
-		t.Fatalf("expected the completed version %s pinned, got %v", f.versionID, c.CourseVersionID)
+	if c.CourseVersionID == nil || *c.CourseVersionID != f.VersionID {
+		t.Fatalf("expected the completed version %s pinned, got %v", f.VersionID, c.CourseVersionID)
 	}
 	if len(c.VerificationCode) != 26 || strings.ToUpper(c.VerificationCode) != c.VerificationCode {
 		t.Fatalf("unexpected verification code shape %q", c.VerificationCode)
@@ -166,16 +70,16 @@ func TestHandler_IssuesCertificateWithSnapshot(t *testing.T) {
 func TestHandler_SnapshotSurvivesRenameAndRetitle(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 
-	mustExec(t, env.DB, `UPDATE instructor_mirror SET full_name = 'Someone Else' WHERE user_id = ?`, f.studentID)
-	mustExec(t, env.DB, `UPDATE course_versions SET title = 'Renamed Course' WHERE id = ?`, f.versionID)
+	certificatetest.MustExec(t, env.DB, `UPDATE instructor_mirror SET full_name = 'Someone Else' WHERE user_id = ?`, f.StudentID)
+	certificatetest.MustExec(t, env.DB, `UPDATE course_versions SET title = 'Renamed Course' WHERE id = ?`, f.VersionID)
 
 	svc := certificatesvc.NewService(certificaterepo.NewRepository(env.DB))
-	list, _ := svc.ListMine(context.Background(), f.studentID)
+	list, _ := svc.ListMine(context.Background(), f.StudentID)
 	if len(list) != 1 || list[0].StudentName != "Ada Lovelace" || list[0].CourseTitle != "Go Concurrency" {
 		t.Fatalf("certificate must keep its issue-time snapshot, got %+v", list)
 	}
@@ -184,29 +88,29 @@ func TestHandler_SnapshotSurvivesRenameAndRetitle(t *testing.T) {
 func TestHandler_ReplayProducesNoSecondRow(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	evt := completedEvent(t, f.enrollmentID, f.studentID)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	evt := certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)
 
 	for i := 0; i < 3; i++ {
-		if err := deliver(t, env.DB, evt); err != nil {
+		if err := certificatetest.Deliver(t, env.DB, evt); err != nil {
 			t.Fatalf("delivery %d: %v", i, err)
 		}
 	}
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); n != 1 {
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); n != 1 {
 		t.Fatalf("expected 1 certificate after replays, got %d", n)
 	}
 	var code1 string
-	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.enrollmentID).Row().Scan(&code1)
+	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.EnrollmentID).Row().Scan(&code1)
 
 	// A second event with a different event_id for the same enrollment (a
 	// producer-side duplicate, which processed_events cannot catch) must
 	// also leave the original row untouched.
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("duplicate-with-new-id delivery: %v", err)
 	}
 	var code2 string
-	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.enrollmentID).Row().Scan(&code2)
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); n != 1 || code1 != code2 {
+	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.EnrollmentID).Row().Scan(&code2)
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); n != 1 || code1 != code2 {
 		t.Fatalf("duplicate event changed state: rows=%d code %q -> %q", n, code1, code2)
 	}
 }
@@ -219,8 +123,8 @@ func TestHandler_ReplayProducesNoSecondRow(t *testing.T) {
 func TestHandler_TwentyConcurrentDeliveries_ExactlyOneCertificate(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	evt := completedEvent(t, f.enrollmentID, f.studentID)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	evt := certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)
 
 	const n = 20
 	start := make(chan struct{})
@@ -231,7 +135,7 @@ func TestHandler_TwentyConcurrentDeliveries_ExactlyOneCertificate(t *testing.T) 
 		go func() {
 			defer wg.Done()
 			<-start
-			errs <- deliver(t, env.DB, evt)
+			errs <- certificatetest.Deliver(t, env.DB, evt)
 		}()
 	}
 	close(start)
@@ -242,7 +146,7 @@ func TestHandler_TwentyConcurrentDeliveries_ExactlyOneCertificate(t *testing.T) 
 			t.Errorf("a concurrent delivery failed (it must be a clean no-op): %v", err)
 		}
 	}
-	if got := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); got != 1 {
+	if got := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); got != 1 {
 		t.Fatalf("expected exactly 1 certificate from %d concurrent deliveries, got %d", n, got)
 	}
 }
@@ -250,11 +154,11 @@ func TestHandler_TwentyConcurrentDeliveries_ExactlyOneCertificate(t *testing.T) 
 func TestDatabase_UniqueEnrollmentAndCodeFormatAreEnforced(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
+	f := certificatetest.SeedCompletedEnrollment(t, env)
 
 	insert := func(code string) error {
 		return env.DB.Exec(`INSERT INTO certificates (id, enrollment_id, student_id, course_id, verification_code, student_name, course_title)
-			VALUES (?, ?, ?, ?, ?, 'n', 't')`, uuid.New(), f.enrollmentID, f.studentID, f.courseID, code).Error
+			VALUES (?, ?, ?, ?, ?, 'n', 't')`, uuid.New(), f.EnrollmentID, f.StudentID, f.CourseID, code).Error
 	}
 	if err := insert("SHORT"); err == nil {
 		t.Fatal("a short verification code must violate the format CHECK")
@@ -270,7 +174,7 @@ func TestDatabase_UniqueEnrollmentAndCodeFormatAreEnforced(t *testing.T) {
 func TestHandler_UnknownEnrollment_AcknowledgedNotFailed(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	if err := deliver(t, env.DB, completedEvent(t, uuid.New(), uuid.New())); err != nil {
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, uuid.New(), uuid.New())); err != nil {
 		t.Fatalf("an event for an unknown enrollment must be acknowledged, got error: %v", err)
 	}
 	if n := countCertificates(t, env.DB, `true`); n != 0 {
@@ -281,8 +185,8 @@ func TestHandler_UnknownEnrollment_AcknowledgedNotFailed(t *testing.T) {
 func TestHandler_WithdrawnEnrollment_AcknowledgedNotIssued(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedEnrollment(t, env, "withdrawn", "Ada Lovelace")
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedEnrollment(t, env, "withdrawn", "Ada Lovelace")
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("an event for a withdrawn enrollment must be acknowledged, got error: %v", err)
 	}
 	if n := countCertificates(t, env.DB, `true`); n != 0 {
@@ -293,8 +197,8 @@ func TestHandler_WithdrawnEnrollment_AcknowledgedNotIssued(t *testing.T) {
 func TestHandler_StudentMismatch_AcknowledgedNotIssued(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, uuid.New())); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, uuid.New())); err != nil {
 		t.Fatalf("a mismatched student_id must be acknowledged, got error: %v", err)
 	}
 	if n := countCertificates(t, env.DB, `true`); n != 0 {
@@ -312,7 +216,7 @@ func TestHandler_MalformedPayload_ReturnsError(t *testing.T) {
 		"only the enrol": `{"enrollment_id":"` + uuid.NewString() + `"}`,
 	} {
 		evt := eventing.DecodedEvent{EventID: uuid.New(), EventType: "progress.course_completed", Payload: json.RawMessage(payload)}
-		if err := deliver(t, env.DB, evt); err == nil {
+		if err := certificatetest.Deliver(t, env.DB, evt); err == nil {
 			t.Errorf("%s: expected an error so the relay records the bad event", name)
 		}
 	}
@@ -323,8 +227,8 @@ func TestHandler_MalformedPayload_ReturnsError(t *testing.T) {
 func TestHandler_NameNotMirroredYet_ErrorsAndIssuesNothing(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedEnrollment(t, env, "completed", "")
-	err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID))
+	f := certificatetest.SeedEnrollment(t, env, "completed", "")
+	err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID))
 	if err == nil {
 		t.Fatal("expected an error while no display name is mirrored")
 	}
@@ -333,11 +237,11 @@ func TestHandler_NameNotMirroredYet_ErrorsAndIssuesNothing(t *testing.T) {
 	}
 
 	// Once the mirror catches up, a redelivery succeeds.
-	mustExec(t, env.DB, `INSERT INTO instructor_mirror (user_id, full_name) VALUES (?, 'Ada Lovelace')`, f.studentID)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	certificatetest.MustExec(t, env.DB, `INSERT INTO instructor_mirror (user_id, full_name) VALUES (?, 'Ada Lovelace')`, f.StudentID)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("redelivery after the mirror caught up: %v", err)
 	}
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); n != 1 {
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); n != 1 {
 		t.Fatalf("expected 1 certificate after redelivery, got %d", n)
 	}
 }
@@ -349,26 +253,26 @@ func TestHandler_NameNotMirroredYet_ErrorsAndIssuesNothing(t *testing.T) {
 func TestCertificate_SurvivesCompletionBeingRevoked(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 
 	// Simulate the regression: enrollment goes back to active.
-	mustExec(t, env.DB, `UPDATE enrollments SET status = 'active', completed_at = NULL WHERE id = ?`, f.enrollmentID)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	certificatetest.MustExec(t, env.DB, `UPDATE enrollments SET status = 'active', completed_at = NULL WHERE id = ?`, f.EnrollmentID)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("redelivery after regression: %v", err)
 	}
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.enrollmentID); n != 1 {
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, f.EnrollmentID); n != 1 {
 		t.Fatalf("issued certificate must remain (exactly one), got %d", n)
 	}
 
 	// And an event that is first handled after the regression still issues.
-	g := seedEnrollment(t, env, "active", "Grace Hopper")
-	if err := deliver(t, env.DB, completedEvent(t, g.enrollmentID, g.studentID)); err != nil {
+	g := certificatetest.SeedEnrollment(t, env, "active", "Grace Hopper")
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, g.EnrollmentID, g.StudentID)); err != nil {
 		t.Fatalf("late event for a regressed enrollment: %v", err)
 	}
-	if n := countCertificates(t, env.DB, `enrollment_id = ?`, g.enrollmentID); n != 1 {
+	if n := countCertificates(t, env.DB, `enrollment_id = ?`, g.EnrollmentID); n != 1 {
 		t.Fatalf("a completion event handled after the enrollment regressed must still issue, got %d", n)
 	}
 }
@@ -376,25 +280,25 @@ func TestCertificate_SurvivesCompletionBeingRevoked(t *testing.T) {
 func TestService_GetByIDAndList_OwnerOnly(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	other := seedCompletedEnrollment(t, env)
-	for _, x := range []fixture{f, other} {
-		if err := deliver(t, env.DB, completedEvent(t, x.enrollmentID, x.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	other := certificatetest.SeedCompletedEnrollment(t, env)
+	for _, x := range []certificatetest.Fixture{f, other} {
+		if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, x.EnrollmentID, x.StudentID)); err != nil {
 			t.Fatalf("deliver: %v", err)
 		}
 	}
 	svc := certificatesvc.NewService(certificaterepo.NewRepository(env.DB))
 	ctx := context.Background()
 
-	mine, err := svc.ListMine(ctx, f.studentID)
-	if err != nil || len(mine) != 1 || mine[0].StudentID != f.studentID {
+	mine, err := svc.ListMine(ctx, f.StudentID)
+	if err != nil || len(mine) != 1 || mine[0].StudentID != f.StudentID {
 		t.Fatalf("ListMine must return only the caller's certificates, got %+v (err %v)", mine, err)
 	}
-	if _, err := svc.GetByID(ctx, f.studentID, mine[0].ID); err != nil {
+	if _, err := svc.GetByID(ctx, f.StudentID, mine[0].ID); err != nil {
 		t.Fatalf("owner GetByID: %v", err)
 	}
-	_, errOther := svc.GetByID(ctx, other.studentID, mine[0].ID)
-	_, errUnknown := svc.GetByID(ctx, other.studentID, uuid.New())
+	_, errOther := svc.GetByID(ctx, other.StudentID, mine[0].ID)
+	_, errUnknown := svc.GetByID(ctx, other.StudentID, uuid.New())
 	if errOther == nil || errUnknown == nil || errOther.Error() != errUnknown.Error() {
 		t.Fatalf("non-owner and unknown id must be the same not-found error, got %v vs %v", errOther, errUnknown)
 	}
@@ -403,12 +307,12 @@ func TestService_GetByIDAndList_OwnerOnly(t *testing.T) {
 func TestService_Verify(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	f := seedCompletedEnrollment(t, env)
-	if err := deliver(t, env.DB, completedEvent(t, f.enrollmentID, f.studentID)); err != nil {
+	f := certificatetest.SeedCompletedEnrollment(t, env)
+	if err := certificatetest.Deliver(t, env.DB, certificatetest.CompletedEvent(t, f.EnrollmentID, f.StudentID)); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 	var code string
-	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.enrollmentID).Row().Scan(&code)
+	env.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, f.EnrollmentID).Row().Scan(&code)
 
 	svc := certificatesvc.NewService(certificaterepo.NewRepository(env.DB))
 	c, err := svc.Verify(context.Background(), code)

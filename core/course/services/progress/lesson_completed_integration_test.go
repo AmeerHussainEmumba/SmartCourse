@@ -13,15 +13,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
-	progressrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress"
-	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
 
 func eventCount(t *testing.T, env *testenv.Env, eventType string, enrollmentID uuid.UUID) int64 {
@@ -29,20 +26,10 @@ func eventCount(t *testing.T, env *testenv.Env, eventType string, enrollmentID u
 	return int64(len(producedEvents(env, eventType, enrollmentID)))
 }
 
-// runners holds the in-process flow runner of each database connection, so a
-// test can read back the events its flows produced.
-var runners sync.Map
-
-// newSvc is a progress service whose workflow runs in process over env.DB.
-func newSvc(env *testenv.Env) *progresssvc.Service {
-	r, _ := runners.LoadOrStore(env.DB, flowtest.Runner(env.DB))
-	return progresssvc.NewService(progressrepo.NewRepository(env.DB)).WithRunner(r.(*eventflowtest.Inline))
-}
-
 // producedEvents are the events of eventType for aggregateID (the enrollment) the
 // flows produced, in order; an empty aggregateID matches any.
 func producedEvents(env *testenv.Env, eventType string, aggregateID uuid.UUID) []eventflow.EventInput {
-	r, ok := runners.Load(env.DB)
+	r, ok := progresstest.Runners.Load(env.DB)
 	if !ok {
 		return nil
 	}
@@ -58,9 +45,9 @@ func producedEvents(env *testenv.Env, eventType string, aggregateID uuid.UUID) [
 func TestMarkComplete_WritesLessonCompletedOncePerLesson(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	if err := svc.MarkComplete(ctx, studentID, enrollmentID, lessonKeys[0]); err != nil {
 		t.Fatal(err)
@@ -125,8 +112,8 @@ func TestMarkComplete_WritesLessonCompletedOncePerLesson(t *testing.T) {
 func TestMarkComplete_ConcurrentSameLessonWritesLessonCompletedOnce(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	svc := progresstest.NewSvc(env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	var wg sync.WaitGroup
 	for range 8 {
@@ -147,8 +134,8 @@ func TestMarkComplete_ConcurrentSameLessonWritesLessonCompletedOnce(t *testing.T
 func TestMarkComplete_RejectedRequestWritesNoLessonEvent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
-	enrollmentID, _, studentID := seedEnrollmentWithTwoLessons(t, env)
+	svc := progresstest.NewSvc(env)
+	enrollmentID, _, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	if err := svc.MarkComplete(context.Background(), studentID, enrollmentID, uuid.New()); err == nil {
 		t.Fatal("an unknown lesson key must be rejected")

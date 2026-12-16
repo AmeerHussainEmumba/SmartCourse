@@ -18,18 +18,19 @@ import (
 	"github.com/google/uuid"
 
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 )
 
 // HELD: hostile upload-url requests through the real handler.
 func TestAdversarial_UploadURL_HostileRequests(t *testing.T) {
-	w := newAssetWorld(t)
+	w := coursetest.NewAssetWorld(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	coursecontroller.RegisterRoutes(r.Group("/api/v1"), w.svc, testJWTCfg())
-	tok, _ := auth.IssueAccessToken(testJWTCfg(), w.instr, "instructor", 1)
-	otherTok, _ := auth.IssueAccessToken(testJWTCfg(), seedInstructor(t, w.env), "instructor", 1)
-	studentTok, _ := auth.IssueAccessToken(testJWTCfg(), uuid.New(), "student", 1)
+	coursecontroller.RegisterRoutes(r.Group("/api/v1"), w.Svc, coursetest.TestJWTCfg())
+	tok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), w.Instr, "instructor", 1)
+	otherTok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), coursetest.SeedInstructor(t, w.Env), "instructor", 1)
+	studentTok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), uuid.New(), "student", 1)
 	do := func(token, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/assets/upload-url", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -38,7 +39,7 @@ func TestAdversarial_UploadURL_HostileRequests(t *testing.T) {
 		r.ServeHTTP(rec, req)
 		return rec
 	}
-	cid := w.courseID.String()
+	cid := w.CourseID.String()
 	ok := `{"course_id":"` + cid + `","content_type":"application/pdf","size_bytes":10}`
 	if rec := do(tok, ok); rec.Code != 200 && rec.Code != 201 {
 		t.Fatalf("control: %d %s", rec.Code, rec.Body.String())

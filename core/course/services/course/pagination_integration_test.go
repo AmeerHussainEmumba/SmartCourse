@@ -18,6 +18,7 @@ import (
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -26,7 +27,7 @@ func TestListCatalogue_SecondPage_ViaCursor(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	ctx := context.Background()
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 
 	slugs := []string{"page-course-1", "page-course-2", "page-course-3"}
 	for _, slug := range slugs {

@@ -25,6 +25,7 @@ import (
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -57,7 +58,7 @@ func (f *fakeWorkflowRun) GetWithOptions(context.Context, any, temporalclient.Wo
 func TestPublish_CallsExecuteWorkflowAndPersistsState(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 
 	var gotOptions temporalclient.StartWorkflowOptions
@@ -134,7 +135,7 @@ func TestPublish_CallsExecuteWorkflowAndPersistsState(t *testing.T) {
 func TestPublish_NoDraft_ReturnsErrorWithoutCallingTemporal(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 
 	fake := &fakeTemporalClient{
@@ -175,7 +176,7 @@ func TestPublish_NoDraft_ReturnsErrorWithoutCallingTemporal(t *testing.T) {
 func TestPublish_ExecuteWorkflowFails_ReturnsUnavailableWithoutPersisting(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instructorID := seedInstructor(t, env)
+	instructorID := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 
 	fake := &fakeTemporalClient{

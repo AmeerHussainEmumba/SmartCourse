@@ -13,6 +13,7 @@ import (
 
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -24,8 +25,8 @@ func TestEventContract_EnrollmentEventsConformToLibsEvents(t *testing.T) {
 	runner := flowtest.Runner(env.DB)
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 
 	e, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err != nil {

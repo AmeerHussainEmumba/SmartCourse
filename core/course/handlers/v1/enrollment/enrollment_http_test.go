@@ -26,6 +26,7 @@ import (
 	enrollmentcontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -111,7 +112,7 @@ func TestEnrollmentRoutes_PostEnroll_MissingCourseID_Returns400(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	r := newTestEngine(svc)
 
-	studentID := seedStudent(t, env)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, err := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
@@ -140,8 +141,8 @@ func TestEnrollmentRoutes_FullAuthenticatedRoundTrip(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	r := newTestEngine(svc)
 
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 	token, err := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)

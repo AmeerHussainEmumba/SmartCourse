@@ -20,6 +20,7 @@ import (
 	enrollmentconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
@@ -96,7 +97,7 @@ func TestAdv_SeatLimit_150Contenders_25Seats(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	const seats, contenders = 25, 150
 	limit := seats
-	courseID := seedCourse(t, env, &limit)
+	courseID := enrollmenttest.SeedCourse(t, env, &limit)
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
@@ -129,7 +130,7 @@ func TestAdv_Churn_EnrollWithdrawReenroll_SameStudentsRacing(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	const seats, students, rounds = 5, 14, 8
 	limit := seats
-	courseID := seedCourse(t, env, &limit)
+	courseID := enrollmenttest.SeedCourse(t, env, &limit)
 
 	ids := make([]uuid.UUID, students)
 	for i := range ids {
@@ -185,11 +186,11 @@ func TestAdv_ArchivedUnpublishedAndMissingCoursesRejectEnrollment(t *testing.T) 
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 
-	archived := seedCourse(t, env, nil)
+	archived := enrollmenttest.SeedCourse(t, env, nil)
 	if err := env.DB.Exec(`UPDATE courses SET archived_at = now() WHERE id = ?`, archived).Error; err != nil {
 		t.Fatal(err)
 	}
-	unpublished := seedCourse(t, env, nil)
+	unpublished := enrollmenttest.SeedCourse(t, env, nil)
 	if err := env.DB.Exec(`UPDATE courses SET published_version_id = NULL WHERE id = ?`, unpublished).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestAdv_ArchiveRacingWithEnroll_NoSeatsLeftAfterTheArchiveConsumer(t *testi
 	env.DB = env.ServiceDB(t, "course")
 	runner := flowtest.Runner(env.DB)
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
-	courseID := seedCourse(t, env, nil)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
 
 	const contenders = 60
 	start := make(chan struct{})
@@ -310,8 +311,8 @@ func TestAdv_Prerequisites_UnderConcurrency(t *testing.T) {
 	runner := flowtest.Runner(env.DB)
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
-	prereq := seedCourse(t, env, nil)
-	target := seedCourse(t, env, nil)
+	prereq := enrollmenttest.SeedCourse(t, env, nil)
+	target := enrollmenttest.SeedCourse(t, env, nil)
 	if err := env.DB.Exec(`INSERT INTO course_prerequisites (course_id, prerequisite_id) VALUES (?, ?)`, target, prereq).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +392,7 @@ func TestAdv_LimitLoweredBelowCurrentCount(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
 	limit := 10
-	courseID := seedCourse(t, env, &limit)
+	courseID := enrollmenttest.SeedCourse(t, env, &limit)
 
 	ids := make([]uuid.UUID, 6)
 	enr := make([]uuid.UUID, 6)
@@ -456,7 +457,7 @@ func TestAdv_WithdrawSequentialEdgeCases_NoCountDrift(t *testing.T) {
 	runner := flowtest.Runner(env.DB)
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	ctx := context.Background()
-	courseID := seedCourse(t, env, nil)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
 
 	a, b := newStudentID(), newStudentID()
 	ea, _ := flowtest.Enroll(ctx, svc, a, courseID)

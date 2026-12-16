@@ -12,15 +12,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-
 	enrollmentconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 // TestHandleCourseArchived_WithdrawsActiveEnrollments is the regression
@@ -35,15 +35,15 @@ func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseID := seedCourse(t, env, nil)
-	studentA, studentB, studentC := seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentA, studentB, studentC := enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedStudent(t, env)
 
 	for _, sid := range []uuid.UUID{studentA, studentB, studentC} {
 		if _, err := flowtest.Enroll(ctx, svc, sid, courseID); err != nil {
 			t.Fatalf("Enroll %s: %v", sid, err)
 		}
 	}
-	if err := svc.Withdraw(ctx, studentA, mustEnrollmentID(t, env, studentA, courseID)); err != nil {
+	if err := svc.Withdraw(ctx, studentA, enrollmenttest.MustEnrollmentID(t, env, studentA, courseID)); err != nil {
 		t.Fatalf("Withdraw studentA ahead of archive: %v", err)
 	}
 
@@ -98,13 +98,4 @@ func TestHandleCourseArchived_WithdrawsActiveEnrollments(t *testing.T) {
 		t.Fatalf("expected the archive handler to leave an already-withdrawn enrollment's withdrawn_at untouched; was %v, now %v",
 			preArchiveWithdrawnAt, postArchiveWithdrawnAt)
 	}
-}
-
-func mustEnrollmentID(t *testing.T, env *testenv.Env, studentID, courseID uuid.UUID) uuid.UUID {
-	t.Helper()
-	var id uuid.UUID
-	if err := env.DB.Raw(`SELECT id FROM enrollments WHERE student_id = ? AND course_id = ?`, studentID, courseID).Row().Scan(&id); err != nil {
-		t.Fatalf("look up enrollment id: %v", err)
-	}
-	return id
 }

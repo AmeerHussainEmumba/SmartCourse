@@ -13,15 +13,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-	temporalclient "go.temporal.io/sdk/client"
-
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
+	temporalclient "go.temporal.io/sdk/client"
 )
 
 // authorDraft adds `modules` modules with `lessons` lessons each to the
@@ -42,15 +42,6 @@ func authorDraft(t *testing.T, svc *coursesvc.Service, courseID, instructorID uu
 			}
 		}
 	}
-}
-
-func newCourse(t *testing.T, svc *coursesvc.Service, instructorID uuid.UUID, slug, title string) (courseID, draftID uuid.UUID) {
-	t.Helper()
-	c, v, err := svc.CreateCourse(context.Background(), instructorID, apiv1.CreateCourseRequest{Title: title, Slug: slug, Description: "d " + title})
-	if err != nil {
-		t.Fatalf("CreateCourse: %v", err)
-	}
-	return uuid.MustParse(c.ID), uuid.MustParse(v.ID)
 }
 
 // startVersion2 makes an EMPTY version 2 draft in SQL: a new draft row
@@ -90,9 +81,9 @@ func TestAdvPublish_BlueGreen_ReadersNeverSeeHalfPublishedVersion(t *testing.T) 
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 
-	courseID, v1 := newCourse(t, svc, instr, "bluegreen", "Title V1")
+	courseID, v1 := coursetest.NewCourse(t, svc, instr, "bluegreen", "Title V1")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if st := runPublishPipeline(t, svc, courseID, instr); st.State != "ready" {
 		t.Fatalf("v1 publish state %q", st.State)
@@ -222,8 +213,8 @@ func TestAdvPublish_ArchivedCourseNotServedFromWarmCache(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "arch-cache", "Archive me")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "arch-cache", "Archive me")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	if _, err := svc.GetPublishedDetail(ctx, "arch-cache"); err != nil {
@@ -247,8 +238,8 @@ func TestAdvPublish_RedisFlushedOrCorrupt_FallsBackToPostgres(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "cache-corrupt", "Cache corrupt")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "cache-corrupt", "Cache corrupt")
 	authorDraft(t, svc, courseID, instr, 2, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 
@@ -280,7 +271,7 @@ func TestAdvPublish_RedisFlushedOrCorrupt_FallsBackToPostgres(t *testing.T) {
 func TestAdvPublish_ConcurrentPublishRequests_OneWinsRestGet409(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 	var mu sync.Mutex
 	ids := map[string]int{}
@@ -291,7 +282,7 @@ func TestAdvPublish_ConcurrentPublishRequests_OneWinsRestGet409(t *testing.T) {
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	courseID, draftID := newCourse(t, svc, instr, "conc-publish", "Concurrent")
+	courseID, draftID := coursetest.NewCourse(t, svc, instr, "conc-publish", "Concurrent")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	var wg sync.WaitGroup
@@ -335,14 +326,14 @@ func TestAdvPublish_ConcurrentPublishRequests_OneWinsRestGet409(t *testing.T) {
 func TestAdvPublish_RefusedWithoutStartingWorkflow(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr, other := seedInstructor(t, env), seedInstructor(t, env)
+	instr, other := coursetest.SeedInstructor(t, env), coursetest.SeedInstructor(t, env)
 	var calls atomic.Int32
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		calls.Add(1)
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	courseID, _ := newCourse(t, svc, instr, "refuse-pub", "Refuse")
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "refuse-pub", "Refuse")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	if _, err := svc.Publish(context.Background(), courseID, other); err == nil {
@@ -366,10 +357,10 @@ func TestAdvPublish_ValidationEdges(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 
 	// Course with no modules.
-	cid, draft := newCourse(t, svc, instr, "no-content", "No content")
+	cid, draft := coursetest.NewCourse(t, svc, instr, "no-content", "No content")
 	if err := svc.ValidateMetadata(ctx, draft); err == nil {
 		t.Fatal("empty course passed ValidateMetadata")
 	}
@@ -395,8 +386,8 @@ func TestAdvPublish_PartialPipelineLeavesLiveVersionUntouched(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, v1 := newCourse(t, svc, instr, "partial", "Partial V1")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, v1 := coursetest.NewCourse(t, svc, instr, "partial", "Partial V1")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	v2 := startVersion2(t, env, courseID, "Partial V2")

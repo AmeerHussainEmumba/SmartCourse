@@ -11,16 +11,16 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/google/uuid"
-
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
 
 func roleFixture(t *testing.T) (*testenv.Env, *enrollmentsvc.Service, *eventflowtest.Inline) {
@@ -29,15 +29,6 @@ func roleFixture(t *testing.T) (*testenv.Env, *enrollmentsvc.Service, *eventflow
 	env.DB = env.ServiceDB(t, "course")
 	runner := flowtest.Runner(env.DB)
 	return env, enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner), runner
-}
-
-func courseEnrollmentRows(t *testing.T, env *testenv.Env, courseID uuid.UUID) int64 {
-	t.Helper()
-	var n int64
-	if err := env.DB.Raw(`SELECT count(*) FROM enrollments WHERE course_id = ?`, courseID).Row().Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
 }
 
 func enrollmentCount(t *testing.T, env *testenv.Env, courseID uuid.UUID) int64 {
@@ -54,7 +45,7 @@ func enrollmentCount(t *testing.T, env *testenv.Env, courseID uuid.UUID) int64 {
 func TestEnrollRoute_StudentsOnly(t *testing.T) {
 	env, svc, runner := roleFixture(t)
 	r := newTestEngine(svc)
-	courseID := seedCourse(t, env, nil)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
 	body := apiv1.EnrollRequest{CourseID: courseID.String()}
 
 	tokenFor := func(role string) string {
@@ -75,7 +66,7 @@ func TestEnrollRoute_StudentsOnly(t *testing.T) {
 			t.Fatalf("%s: error body %q (err %v), want the standard code forbidden", role, rec.Body.String(), err)
 		}
 	}
-	if n := courseEnrollmentRows(t, env, courseID); n != 0 || len(runner.Events()) != 0 {
+	if n := enrollmenttest.CourseEnrollmentRows(t, env, courseID); n != 0 || len(runner.Events()) != 0 {
 		t.Fatalf("refused requests created %d enrollment(s) and %d event(s), want none", n, len(runner.Events()))
 	}
 
@@ -87,7 +78,7 @@ func TestEnrollRoute_StudentsOnly(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("student: POST /enrollments = %d %s, want 202", rec.Code, rec.Body.String())
 	}
-	if n := courseEnrollmentRows(t, env, courseID); n != 1 {
+	if n := enrollmenttest.CourseEnrollmentRows(t, env, courseID); n != 1 {
 		t.Fatalf("%d enrollment row(s) after the student's request, want 1", n)
 	}
 }
@@ -101,14 +92,14 @@ func TestEnroll_CourseInstructorIsRejected_OthersStillEnroll(t *testing.T) {
 	ctx := t.Context()
 	instructorID := uuid.Must(uuid.NewV7())
 	limit := 5
-	courseID := seedCourseOf(t, env, &limit, instructorID)
+	courseID := enrollmenttest.SeedCourseOf(t, env, &limit, instructorID)
 
 	_, err := flowtest.Enroll(ctx, svc, instructorID, courseID)
 	var appErr *apperrors.AppError
 	if !errors.As(err, &appErr) || appErr.HTTPStatus != http.StatusForbidden || appErr.Code != "instructor_cannot_enroll" {
 		t.Fatalf("Enroll by the course's instructor = %v, want 403 instructor_cannot_enroll", err)
 	}
-	if n := courseEnrollmentRows(t, env, courseID); n != 0 {
+	if n := enrollmenttest.CourseEnrollmentRows(t, env, courseID); n != 0 {
 		t.Errorf("%d enrollment row(s) after the rejection, want 0", n)
 	}
 	if got := enrollmentCount(t, env, courseID); got != 0 {
@@ -118,10 +109,10 @@ func TestEnroll_CourseInstructorIsRejected_OthersStillEnroll(t *testing.T) {
 		t.Errorf("%d event(s) after the rejection, want none", len(runner.Events()))
 	}
 
-	if _, err := flowtest.Enroll(ctx, svc, seedStudent(t, env), courseID); err != nil {
+	if _, err := flowtest.Enroll(ctx, svc, enrollmenttest.SeedStudent(t, env), courseID); err != nil {
 		t.Fatalf("another student's Enroll: %v", err)
 	}
-	if n := courseEnrollmentRows(t, env, courseID); n != 1 || enrollmentCount(t, env, courseID) != 1 {
+	if n := enrollmenttest.CourseEnrollmentRows(t, env, courseID); n != 1 || enrollmentCount(t, env, courseID) != 1 {
 		t.Errorf("after one student: %d row(s), enrollment_count %d, want 1 and 1", n, enrollmentCount(t, env, courseID))
 	}
 }
@@ -132,7 +123,7 @@ func TestEnroll_CourseInstructorIsRejected_OthersStillEnroll(t *testing.T) {
 func TestEnroll_InstructorCheckIsPerCourse(t *testing.T) {
 	env, svc, _ := roleFixture(t)
 	other := uuid.Must(uuid.NewV7())
-	courseID := seedCourseOf(t, env, nil, uuid.Must(uuid.NewV7()))
+	courseID := enrollmenttest.SeedCourseOf(t, env, nil, uuid.Must(uuid.NewV7()))
 	if _, err := flowtest.Enroll(t.Context(), svc, other, courseID); err != nil {
 		t.Fatalf("a user who is not this course's instructor: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -32,8 +33,8 @@ func TestSearch_Republish_OldVersionServedUntilPromote_ThenNew(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, v1 := newCourse(t, svc, instr, "otter", "Otter Basics")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, v1 := coursetest.NewCourse(t, svc, instr, "otter", "Otter Basics")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 
@@ -69,8 +70,8 @@ func TestPromoteAndPublish_ArchivedCourse_Refused_NoEvent(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "arch-promote", "Arch Promote")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "arch-promote", "Arch Promote")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if err := svc.ArchiveCourse(ctx, courseID, instr); err != nil {
 		t.Fatal(err)
@@ -87,8 +88,8 @@ func TestValidateMetadata_RequiresALesson(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "has-lesson", "Has Lesson")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "has-lesson", "Has Lesson")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if err := svc.ValidateMetadata(context.Background(), draft); err != nil {
 		t.Fatalf("a draft with a lesson must validate: %v", err)
@@ -100,8 +101,8 @@ func TestDeleteModuleAndLesson_RejectNonDraftVersion(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "immutable", "Immutable")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "immutable", "Immutable")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 
@@ -124,8 +125,8 @@ func TestInputValidation_NULAndDeepContent_Are400(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "inputs", "Inputs")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "inputs", "Inputs")
 	mod, err := svc.AddModule(ctx, courseID, instr, apiv1.CreateModuleRequest{Title: "M", Position: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -165,9 +166,9 @@ func TestListCatalogue_SearchEscapesLikeMetacharacters(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	for _, c := range []struct{ slug, title string }{{"pct", "100% Pure"}, {"plain", "Plain Course"}} {
-		id, _ := newCourse(t, svc, instr, c.slug, c.title)
+		id, _ := coursetest.NewCourse(t, svc, instr, c.slug, c.title)
 		authorDraft(t, svc, id, instr, 1, 1)
 		runPublishPipeline(t, svc, id, instr)
 	}
@@ -191,8 +192,8 @@ func TestDetail_ServesLiveEnrollmentCount_AfterCacheWarm(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "live-count", "Live Count")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "live-count", "Live Count")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	for _, n := range []int{3, 4} {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -19,8 +20,8 @@ func TestCoursePublishedPayload_CarriesInstructorID(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "payload-instr", "Payload")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "payload-instr", "Payload")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	if err := flowtest.Promote(svc, context.Background(), courseID, draft, nil, "Payload"); err != nil {

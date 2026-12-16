@@ -12,14 +12,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
-
 	progressrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress"
 	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
 
 type started struct {
@@ -56,18 +56,11 @@ func acceptFixture(t *testing.T) (*testenv.Env, *progresssvc.Service, *fakeDispa
 	return env, progresssvc.NewService(progressrepo.NewRepository(env.DB)).WithRunner(f), f
 }
 
-func code(err error) string {
-	if ae, ok := apperrors.As(err); ok {
-		return ae.Code
-	}
-	return ""
-}
-
 // A valid completion starts one CompleteLessonWorkflow with the three ids and
 // writes nothing itself.
 func TestMarkComplete_StartsTheWorkflowAndWritesNothing(t *testing.T) {
 	env, svc, f := acceptFixture(t)
-	enrollment, keys, student := seedEnrollmentWithTwoLessons(t, env)
+	enrollment, keys, student := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	if err := svc.MarkComplete(context.Background(), student, enrollment, keys[0]); err != nil {
 		t.Fatal(err)
@@ -91,7 +84,7 @@ func TestMarkComplete_StartsTheWorkflowAndWritesNothing(t *testing.T) {
 func TestMarkComplete_CheapRefusals_StartNothing(t *testing.T) {
 	env, svc, f := acceptFixture(t)
 	ctx := context.Background()
-	enrollment, keys, student := seedEnrollmentWithTwoLessons(t, env)
+	enrollment, keys, student := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	for _, c := range []struct {
 		name       string
@@ -104,12 +97,12 @@ func TestMarkComplete_CheapRefusals_StartNothing(t *testing.T) {
 		{"another student's enrollment", uuid.New(), enrollment, keys[0], "not_your_enrollment"},
 		{"a lesson of another course", student, enrollment, uuid.New(), "lesson_not_found"},
 	} {
-		if err := svc.MarkComplete(ctx, c.student, c.enrollment, c.lesson); code(err) != c.code {
+		if err := svc.MarkComplete(ctx, c.student, c.enrollment, c.lesson); progresstest.Code(err) != c.code {
 			t.Errorf("%s: %v, want %s", c.name, err, c.code)
 		}
 	}
 	env.DB.Exec(`UPDATE enrollments SET status = 'withdrawn', withdrawn_at = now() WHERE id = ?`, enrollment)
-	if err := svc.MarkComplete(ctx, student, enrollment, keys[0]); code(err) != "enrollment_not_active" {
+	if err := svc.MarkComplete(ctx, student, enrollment, keys[0]); progresstest.Code(err) != "enrollment_not_active" {
 		t.Errorf("withdrawn enrollment: %v, want enrollment_not_active", err)
 	}
 	if len(f.accepts) != 0 {
@@ -121,7 +114,7 @@ func TestMarkComplete_CheapRefusals_StartNothing(t *testing.T) {
 // there is nothing left to change (RFC 8.3).
 func TestMarkComplete_CompletedEnrollment_IsAcceptedAndStartsNothing(t *testing.T) {
 	env, svc, f := acceptFixture(t)
-	enrollment, keys, student := seedEnrollmentWithTwoLessons(t, env)
+	enrollment, keys, student := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	env.DB.Exec(`UPDATE enrollments SET status = 'completed', completed_at = now() WHERE id = ?`, enrollment)
 
 	if err := svc.MarkComplete(context.Background(), student, enrollment, keys[0]); err != nil {
@@ -136,7 +129,7 @@ func TestMarkComplete_CompletedEnrollment_IsAcceptedAndStartsNothing(t *testing.
 func TestMarkComplete_StartFailureIsReturned(t *testing.T) {
 	env, svc, f := acceptFixture(t)
 	f.acceptErr = apperrors.ErrUnavailable
-	enrollment, keys, student := seedEnrollmentWithTwoLessons(t, env)
+	enrollment, keys, student := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	if err := svc.MarkComplete(context.Background(), student, enrollment, keys[0]); err == nil {
 		t.Fatal("want the start error")
 	}

@@ -14,64 +14,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/uuid"
-
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+	"github.com/google/uuid"
 )
-
-// seedCourse creates a published course with the given enrollment limit
-// (nil = unlimited) directly via SQL — deliberately not through the course
-// module's Go API, so this test file has no import of core/course/course
-// (RFC §4.4's boundary applies to test code too, not just production
-// paths).
-func seedCourse(t *testing.T, env *testenv.Env, limit *int) uuid.UUID {
-	t.Helper()
-	return seedCourseOf(t, env, limit, uuid.Must(uuid.NewV7()))
-}
-
-// seedCourseOf is seedCourse for a course owned by instructorID.
-func seedCourseOf(t *testing.T, env *testenv.Env, limit *int, instructorID uuid.UUID) uuid.UUID {
-	t.Helper()
-	ctx := context.Background()
-
-	courseID := uuid.Must(uuid.NewV7())
-	versionID := uuid.Must(uuid.NewV7())
-	moduleID := uuid.Must(uuid.NewV7())
-	lessonID := uuid.Must(uuid.NewV7())
-
-	if err := env.DB.WithContext(ctx).Exec(
-		`INSERT INTO courses (id, instructor_id, slug, enrollment_limit) VALUES (?, ?, ?, ?)`,
-		courseID, instructorID, courseID.String(), limit).Error; err != nil {
-		t.Fatalf("seed course: %v", err)
-	}
-	if err := env.DB.Exec(
-		`INSERT INTO course_versions (id, course_id, version_number, state, title, tags) VALUES (?, ?, 1, 'ready', 'Seeded Course', '{}')`,
-		versionID, courseID).Error; err != nil {
-		t.Fatalf("seed version: %v", err)
-	}
-	if err := env.DB.Exec(`INSERT INTO modules (id, course_version_id, module_key, position, title) VALUES (?, ?, ?, 1, 'Module 1')`,
-		moduleID, versionID, uuid.New()).Error; err != nil {
-		t.Fatalf("seed module: %v", err)
-	}
-	if err := env.DB.Exec(`INSERT INTO lessons (id, module_id, lesson_key, position, title, content_type) VALUES (?, ?, ?, 1, 'Lesson 1', 'text')`,
-		lessonID, moduleID, uuid.New()).Error; err != nil {
-		t.Fatalf("seed lesson: %v", err)
-	}
-	if err := env.DB.Exec(`UPDATE courses SET published_version_id = ? WHERE id = ?`, versionID, courseID).Error; err != nil {
-		t.Fatalf("publish seeded course: %v", err)
-	}
-	return courseID
-}
-
-func seedStudent(t *testing.T, env *testenv.Env) uuid.UUID {
-	t.Helper()
-	id := uuid.Must(uuid.NewV7())
-	return id
-}
 
 // TestEnroll_SeatLimit_NeverExceededUnderConcurrency is, per ADR-0012's own
 // text, "the single most valuable test in the suite, because the failure
@@ -89,11 +39,11 @@ func TestEnroll_SeatLimit_NeverExceededUnderConcurrency(t *testing.T) {
 	const seatLimit = 10
 	const contenders = 30
 	limit := seatLimit
-	courseID := seedCourse(t, env, &limit)
+	courseID := enrollmenttest.SeedCourse(t, env, &limit)
 
 	studentIDs := make([]uuid.UUID, contenders)
 	for i := range studentIDs {
-		studentIDs[i] = seedStudent(t, env)
+		studentIDs[i] = enrollmenttest.SeedStudent(t, env)
 	}
 
 	var wg sync.WaitGroup
@@ -162,8 +112,8 @@ func TestEnroll_DuplicateAttempt_ExactlyOneSucceeds(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseID := seedCourse(t, env, nil) // unlimited seats — isolates duplicate-detection from seat-limit logic
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil) // unlimited seats — isolates duplicate-detection from seat-limit logic
+	studentID := enrollmenttest.SeedStudent(t, env)
 
 	const attempts = 10
 	var wg sync.WaitGroup
@@ -206,8 +156,8 @@ func TestWithdraw_ThenReenroll_Allowed(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseID := seedCourse(t, env, nil)
-	studentID := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	studentID := enrollmenttest.SeedStudent(t, env)
 
 	e, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err != nil {
@@ -233,7 +183,7 @@ func TestEnroll_UnpublishedCourse_Rejected(t *testing.T) {
 	instructorID := uuid.Must(uuid.NewV7())
 	courseID := uuid.Must(uuid.NewV7())
 	env.DB.Exec(`INSERT INTO courses (id, instructor_id, slug) VALUES (?, ?, ?)`, courseID, instructorID, courseID.String())
-	studentID := seedStudent(t, env)
+	studentID := enrollmenttest.SeedStudent(t, env)
 
 	_, err := flowtest.Enroll(ctx, svc, studentID, courseID)
 	if err == nil {
@@ -255,9 +205,9 @@ func TestGetByID_ReturnsOwnEnrollment_RejectsOthers(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseID := seedCourse(t, env, nil)
-	owner := seedStudent(t, env)
-	other := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	owner := enrollmenttest.SeedStudent(t, env)
+	other := enrollmenttest.SeedStudent(t, env)
 
 	e, err := flowtest.Enroll(ctx, svc, owner, courseID)
 	if err != nil {
@@ -294,10 +244,10 @@ func TestListMine_ReturnsOnlyCallersOwnEnrollments(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseA := seedCourse(t, env, nil)
-	courseB := seedCourse(t, env, nil)
-	mine := seedStudent(t, env)
-	someoneElse := seedStudent(t, env)
+	courseA := enrollmenttest.SeedCourse(t, env, nil)
+	courseB := enrollmenttest.SeedCourse(t, env, nil)
+	mine := enrollmenttest.SeedStudent(t, env)
+	someoneElse := enrollmenttest.SeedStudent(t, env)
 
 	eA, err := flowtest.Enroll(ctx, svc, mine, courseA)
 	if err != nil {

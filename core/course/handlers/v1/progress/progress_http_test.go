@@ -22,6 +22,7 @@ import (
 
 	progresscontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress"
 	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -40,7 +41,7 @@ func newTestEngine(t *testing.T, env *testenv.Env) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	progresscontroller.RegisterRoutes(api, svc, testJWTConfig())
 	return r
 }
@@ -71,7 +72,7 @@ func TestGetProgress_NoAuthHeader_Rejected(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env)
 
-	enrollmentID, _, _ := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, _, _ := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/enrollments/"+enrollmentID.String()+"/progress", nil)
 	rec := httptest.NewRecorder()
@@ -87,7 +88,7 @@ func TestMarkComplete_NoAuthHeader_Rejected(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env)
 
-	enrollmentID, lessonKeys, _ := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, _ := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	req := httptest.NewRequest(http.MethodPut,
 		"/api/v1/enrollments/"+enrollmentID.String()+"/lessons/"+lessonKeys[0].String()+"/complete", nil)
@@ -108,7 +109,7 @@ func TestMarkComplete_ThenGetProgress_FullAuthenticatedRoundTrip(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env)
 
-	enrollmentID, lessonKeys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, lessonKeys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	token := bearerToken(t, studentID, "student")
 
 	completeReq := httptest.NewRequest(http.MethodPut,
@@ -160,7 +161,7 @@ func TestGetProgress_NonOwner_Rejected(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	r := newTestEngine(t, env)
 
-	enrollmentID, _, _ := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, _, _ := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	someoneElse := uuid.Must(uuid.NewV7())
 	token := bearerToken(t, someoneElse, "student")
 

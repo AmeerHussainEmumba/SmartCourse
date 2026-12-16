@@ -13,6 +13,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 )
 
 // S-08 (was TestBugrepro_VerifyAssets_StorageErrorTextLeaksIntoPublishReason):
@@ -32,12 +33,12 @@ func (f failingStat) Stat(context.Context, string) (coursesvc.AssetInfo, error) 
 }
 
 func TestVerifyAssets_StorageErrorTextDoesNotLeakIntoPublishReason(t *testing.T) {
-	w := newAssetWorld(t)
-	key := "courses/" + w.courseID.String() + "/assets/" + uuid.NewString() + ".pdf"
-	w.lesson(t, 1, &key)
+	w := coursetest.NewAssetWorld(t)
+	key := "courses/" + w.CourseID.String() + "/assets/" + uuid.NewString() + ".pdf"
+	w.Lesson(t, 1, &key)
 	internal := errors.New(`operation error S3: HeadObject, https response error StatusCode: 0, request send failed, Head "http://minio.internal.svc:9000/smartcourse-assets/` + key + `": dial tcp 10.42.7.19:9000: connect: connection refused`)
-	svc := w.svc.WithAssetStore(failingStat{internal})
-	err := svc.VerifyAssets(context.Background(), w.draftID)
+	svc := w.Svc.WithAssetStore(failingStat{internal})
+	err := svc.VerifyAssets(context.Background(), w.DraftID)
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -55,12 +56,12 @@ func TestVerifyAssets_StorageErrorTextDoesNotLeakIntoPublishReason(t *testing.T)
 // Every VerifyAssets failure category maps to a fixed, generic reason, and a
 // lesson title (instructor-controlled) never appears in it.
 func TestPublishFailureText_VerifyAssetsCategories(t *testing.T) {
-	w := newAssetWorld(t)
+	w := coursetest.NewAssetWorld(t)
 	ctx := context.Background()
 
-	missing := "courses/" + w.courseID.String() + "/assets/" + uuid.NewString() + ".pdf"
-	w.lesson(t, 1, &missing)
-	err := w.svc.VerifyAssets(ctx, w.draftID)
+	missing := "courses/" + w.CourseID.String() + "/assets/" + uuid.NewString() + ".pdf"
+	w.Lesson(t, 1, &missing)
+	err := w.Svc.VerifyAssets(ctx, w.DraftID)
 	if got, want := domain.PublishFailureText(err), "asset_invalid: asset not found"; got != want {
 		t.Errorf("missing asset: %q, want %q", got, want)
 	}

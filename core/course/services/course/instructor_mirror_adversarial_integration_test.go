@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	courseconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -88,7 +89,7 @@ func TestAdvInstructorMirror_DuplicatedAndReorderedIdentityEvents(t *testing.T) 
 		}
 	}
 
-	cid, _ := newCourse(t, svc, uid, "mirror-cat", "Mirror Cat")
+	cid, _ := coursetest.NewCourse(t, svc, uid, "mirror-cat", "Mirror Cat")
 	authorDraft(t, svc, cid, uid, 1, 1)
 	runPublishPipeline(t, svc, cid, uid)
 	cat, err := svc.ListCatalogue(ctx, 10, "", "", "", "")
@@ -107,7 +108,7 @@ func TestAdvInstructorMirror_ProfileBeforeRegisteredAndMissingMirror(t *testing.
 	svc := newTestService(env)
 	uid := uuid.New()
 
-	cid, _ := newCourse(t, svc, uid, "no-mirror", "No Mirror")
+	cid, _ := coursetest.NewCourse(t, svc, uid, "no-mirror", "No Mirror")
 	authorDraft(t, svc, cid, uid, 1, 1)
 	runPublishPipeline(t, svc, cid, uid)
 	cat, err := svc.ListCatalogue(ctx, 10, "", "", "", "")

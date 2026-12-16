@@ -22,6 +22,7 @@ import (
 
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -40,13 +41,13 @@ func newRepairEnv(t *testing.T) *repairEnv {
 	env := testenv.Setup(t)
 	admin := env.DB
 	env.DB = env.ServiceDB(t, "course")
-	return &repairEnv{env: env, admin: admin, svc: newTestService(env), instr: seedInstructor(t, env)}
+	return &repairEnv{env: env, admin: admin, svc: newTestService(env), instr: coursetest.SeedInstructor(t, env)}
 }
 
 // publish creates a course with one module of one lesson and publishes it.
 func (r *repairEnv) publish(t *testing.T, slug, title string) uuid.UUID {
 	t.Helper()
-	id, _ := newCourse(t, r.svc, r.instr, slug, title)
+	id, _ := coursetest.NewCourse(t, r.svc, r.instr, slug, title)
 	authorDraft(t, r.svc, id, r.instr, 1, 1)
 	runPublishPipeline(t, r.svc, id, r.instr)
 	return id
@@ -218,7 +219,7 @@ func TestRepairDerivedData_RemovesIndexRowsOfArchivedAndUnpublishedCourses(t *te
 	if err := r.svc.ArchiveCourse(ctx, archived, r.instr); err != nil {
 		t.Fatal(err)
 	}
-	draftOnly, draftVersion := newCourse(t, r.svc, r.instr, "orphan-draft", "Orphan Draft")
+	draftOnly, draftVersion := coursetest.NewCourse(t, r.svc, r.instr, "orphan-draft", "Orphan Draft")
 	if err := r.env.DB.Exec(`INSERT INTO course_search_index (course_id, version_id, title, description, instructor_name, search_vector)
 		VALUES (?, ?, 'Orphan Draft', 'd', 'x', to_tsvector('english', 'orphan'))`, draftOnly, draftVersion).Error; err != nil {
 		t.Fatal(err)
@@ -315,8 +316,8 @@ func TestRepairDerivedData_RewritesDifferentContentAndNoTTLEntries(t *testing.T)
 func TestRepairDerivedData_EvictsCacheOfUnpublishedArchivedAndDeletedCourses(t *testing.T) {
 	r := newRepairEnv(t)
 	ctx := context.Background()
-	draft, _ := newCourse(t, r.svc, r.instr, "evict-draft", "Evict Draft")
-	inFlight, inFlightVersion := newCourse(t, r.svc, r.instr, "evict-inflight", "Evict In Flight")
+	draft, _ := coursetest.NewCourse(t, r.svc, r.instr, "evict-draft", "Evict Draft")
+	inFlight, inFlightVersion := coursetest.NewCourse(t, r.svc, r.instr, "evict-inflight", "Evict In Flight")
 	if err := r.env.DB.Exec(`UPDATE course_versions SET state = 'publishing' WHERE id = ?`, inFlightVersion).Error; err != nil {
 		t.Fatal(err)
 	}

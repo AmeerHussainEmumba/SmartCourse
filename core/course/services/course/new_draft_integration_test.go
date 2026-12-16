@@ -17,6 +17,7 @@ import (
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -33,7 +34,7 @@ func wantAppErr(t *testing.T, err error, status int, code string) {
 // returns its ids.
 func publishedCourse(t *testing.T, env *testenv.Env, svc *coursesvc.Service, instr uuid.UUID, slug string, modules, lessons int) (courseID, v1 uuid.UUID) {
 	t.Helper()
-	courseID, v1 = newCourse(t, svc, instr, slug, "Title "+slug)
+	courseID, v1 = coursetest.NewCourse(t, svc, instr, slug, "Title "+slug)
 	authorDraft(t, svc, courseID, instr, modules, lessons)
 	if st := runPublishPipeline(t, svc, courseID, instr); st.State != "ready" {
 		t.Fatalf("publish state %q", st.State)
@@ -57,7 +58,7 @@ func TestCreateDraft_CopiesTreeKeepsKeysAndLeavesLiveVersionAlone(t *testing.T) 
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	courseID, v1 := publishedCourse(t, env, svc, instr, "newdraft-happy", 2, 3)
 
 	before, err := svc.GetPublishedDetail(ctx, "newdraft-happy")
@@ -137,7 +138,7 @@ func TestCreateDraft_SecondCallIsDraftExists(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	courseID, _ := publishedCourse(t, env, svc, instr, "newdraft-twice", 1, 1)
 	if _, err := svc.CreateDraft(ctx, courseID, instr); err != nil {
 		t.Fatal(err)
@@ -154,10 +155,10 @@ func TestCreateDraft_NotPublishedAndArchivedAreRefused(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 
 	// Never published: it has a draft already, which is what to edit.
-	fresh, _ := newCourse(t, svc, instr, "newdraft-fresh", "Fresh")
+	fresh, _ := coursetest.NewCourse(t, svc, instr, "newdraft-fresh", "Fresh")
 	_, err := svc.CreateDraft(ctx, fresh, instr)
 	wantAppErr(t, err, 409, "draft_exists")
 
@@ -185,7 +186,7 @@ func TestCreateDraft_NonOwnerAndUnknownCourseAreIndistinguishable(t *testing.T) 
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	owner, other := seedInstructor(t, env), seedInstructor(t, env)
+	owner, other := coursetest.SeedInstructor(t, env), coursetest.SeedInstructor(t, env)
 	courseID, _ := publishedCourse(t, env, svc, owner, "newdraft-owner", 1, 1)
 
 	_, errOther := svc.CreateDraft(ctx, courseID, other)
@@ -202,7 +203,7 @@ func TestCreateDraft_ConcurrentCallsMakeExactlyOneDraft(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	courseID, _ := publishedCourse(t, env, svc, instr, "newdraft-race", 2, 2)
 
 	const n = 12
@@ -240,26 +241,26 @@ func TestCreateDraft_HTTP(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
-	r := newTestEngine(svc)
-	instr := seedInstructor(t, env)
+	r := coursetest.NewTestEngine(svc)
+	instr := coursetest.SeedInstructor(t, env)
 	courseID, _ := publishedCourse(t, env, svc, instr, "newdraft-http", 1, 1)
 	path := "/api/v1/courses/" + courseID.String() + "/draft"
 
-	if rec := doJSON(t, r, http.MethodPost, path, "", nil); rec.Code != http.StatusUnauthorized {
+	if rec := coursetest.DoJSON(t, r, http.MethodPost, path, "", nil); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no token: %d, want 401", rec.Code)
 	}
-	if rec := doJSON(t, r, http.MethodPost, path, bearerToken(t, uuid.New(), "student"), nil); rec.Code != http.StatusForbidden {
+	if rec := coursetest.DoJSON(t, r, http.MethodPost, path, coursetest.BearerToken(t, uuid.New(), "student"), nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("student token: %d, want 403", rec.Code)
 	}
-	if rec := doJSON(t, r, http.MethodPost, "/api/v1/courses/not-a-uuid/draft", bearerToken(t, instr, "instructor"), nil); rec.Code != http.StatusBadRequest {
+	if rec := coursetest.DoJSON(t, r, http.MethodPost, "/api/v1/courses/not-a-uuid/draft", coursetest.BearerToken(t, instr, "instructor"), nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad id: %d, want 400", rec.Code)
 	}
-	if rec := doJSON(t, r, http.MethodPost, path, bearerToken(t, uuid.New(), "instructor"), nil); rec.Code != http.StatusNotFound {
+	if rec := coursetest.DoJSON(t, r, http.MethodPost, path, coursetest.BearerToken(t, uuid.New(), "instructor"), nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("another instructor: %d, want 404", rec.Code)
 	}
 
-	token := bearerToken(t, instr, "instructor")
-	rec := doJSON(t, r, http.MethodPost, path, token, nil)
+	token := coursetest.BearerToken(t, instr, "instructor")
+	rec := coursetest.DoJSON(t, r, http.MethodPost, path, token, nil)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("create draft: %d %s, want 201", rec.Code, rec.Body.String())
 	}
@@ -267,7 +268,7 @@ func TestCreateDraft_HTTP(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &v); err != nil || v.State != "draft" || v.ID == "" {
 		t.Fatalf("body %s (%v)", rec.Body.String(), err)
 	}
-	rec = doJSON(t, r, http.MethodPost, path, token, nil)
+	rec = coursetest.DoJSON(t, r, http.MethodPost, path, token, nil)
 	var e struct {
 		Code string `json:"code"`
 	}

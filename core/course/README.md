@@ -61,10 +61,10 @@ core/course/
 ├── domain/                               business types and the event payloads, a file per subject
 ├── api/v1/                               request and response JSON types, a file per subject
 ├── mappers/                              domain to api/v1 conversions
-└── test/                                 shared test packages: flowtest (the flows in process), miniotest (MinIO container), securitytest and schemaisolation (cross-cutting suites)
+└── test/                                 shared test packages: <subject>test (seed helpers, exported), flowtest (the flows in process), miniotest (MinIO container), securitytest and schemaisolation (cross-cutting suites)
 ```
 
-Dependencies point one way: controllers → handlers → services → repository → domain. No subject imports another subject's packages (`.golangci.yml`, depguard). Each subject's README is in `services/<subject>/README.md`. Integration tests sit beside the services they exercise, with their shared seed helpers.
+Dependencies point one way: controllers → handlers → services → repository → domain. No subject imports another subject's packages (`.golangci.yml`, depguard). Each subject's README is in `services/<subject>/README.md`. Tests sit beside the code they test (HTTP tests in `handlers/v1/<subject>`, consumer tests in `consumers/<subject>`, the rest in `services/<subject>`); the seed and request helpers they share are exported from `test/<subject>test`.
 
 ## Run
 

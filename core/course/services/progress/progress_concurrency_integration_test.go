@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -41,9 +42,9 @@ func scalarInt(t *testing.T, env *testenv.Env, q string, args ...any) int64 {
 func TestBugrepro_ConcurrentFinalLessons_EnrollmentNeverCompletes(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
-	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, keys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	hold := env.DB.Begin()
 	if err := hold.Exec(`LOCK TABLE lessons IN ACCESS EXCLUSIVE MODE`).Error; err != nil {
@@ -92,9 +93,9 @@ func TestBugrepro_ConcurrentFinalLessons_EnrollmentNeverCompletes(t *testing.T) 
 func TestBugrepro_ConcurrentSameFinalLesson_EmitsDuplicateCompletionEvents(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
-	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, keys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	if err := svc.MarkComplete(ctx, studentID, enrollmentID, keys[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -138,9 +139,9 @@ func TestBugrepro_ConcurrentSameFinalLesson_EmitsDuplicateCompletionEvents(t *te
 func TestBugrepro_LessonAddedByRepublish_ExistingEnrollmentCanNeverComplete(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
+	svc := progresstest.NewSvc(env)
 	ctx := context.Background()
-	enrollmentID, keys, studentID := seedEnrollmentWithTwoLessons(t, env)
+	enrollmentID, keys, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 
 	var courseID uuid.UUID
 	env.DB.Raw(`SELECT course_id FROM enrollments WHERE id = ?`, enrollmentID).Row().Scan(&courseID)
@@ -180,8 +181,8 @@ func TestBugrepro_LessonAddedByRepublish_ExistingEnrollmentCanNeverComplete(t *t
 func TestBugrepro_MarkCompleteUnknownLessonKeyReportsSuccess(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := newSvc(env)
-	enrollmentID, _, studentID := seedEnrollmentWithTwoLessons(t, env)
+	svc := progresstest.NewSvc(env)
+	enrollmentID, _, studentID := progresstest.SeedEnrollmentWithTwoLessons(t, env)
 	if err := svc.MarkComplete(context.Background(), studentID, enrollmentID, uuid.New()); err == nil {
 		t.Error("MarkComplete accepted a lesson_key that does not belong to the enrollment's course and reported success (HTTP 204)")
 	}

@@ -12,6 +12,7 @@ import (
 
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -41,8 +42,8 @@ func TestReconcileEnrollmentCounts_HealsHandCorruptedCounter(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	ctx := context.Background()
 
-	courseA, courseB, healthy := seedCourse(t, env, nil), seedCourse(t, env, nil), seedCourse(t, env, nil)
-	students := []uuid.UUID{seedStudent(t, env), seedStudent(t, env), seedStudent(t, env)}
+	courseA, courseB, healthy := enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedCourse(t, env, nil), enrollmenttest.SeedCourse(t, env, nil)
+	students := []uuid.UUID{enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedStudent(t, env), enrollmenttest.SeedStudent(t, env)}
 	for _, s := range students {
 		if _, err := flowtest.Enroll(ctx, svc, s, courseA); err != nil {
 			t.Fatalf("Enroll: %v", err)
@@ -54,7 +55,7 @@ func TestReconcileEnrollmentCounts_HealsHandCorruptedCounter(t *testing.T) {
 	if _, err := flowtest.Enroll(ctx, svc, students[0], healthy); err != nil {
 		t.Fatalf("Enroll: %v", err)
 	}
-	if err := svc.Withdraw(ctx, students[0], mustEnrollmentID(t, env, students[0], courseA)); err != nil {
+	if err := svc.Withdraw(ctx, students[0], enrollmenttest.MustEnrollmentID(t, env, students[0], courseA)); err != nil {
 		t.Fatalf("Withdraw: %v", err)
 	}
 	if err := env.DB.Exec(`UPDATE enrollments SET status = 'completed', completed_at = now() WHERE student_id = ? AND course_id = ?`, students[1], courseA).Error; err != nil {
@@ -104,8 +105,8 @@ func TestReconcileEnrollmentCounts_WaitsForTheCourseRowLock(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	ctx := context.Background()
-	courseID := seedCourse(t, env, nil)
-	student := seedStudent(t, env)
+	courseID := enrollmenttest.SeedCourse(t, env, nil)
+	student := enrollmenttest.SeedStudent(t, env)
 	corrupt(t, env, courseID, 5) // no enrollments exist: the right value is 0
 
 	locked := make(chan struct{})

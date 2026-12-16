@@ -11,6 +11,7 @@ import (
 
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -36,7 +37,7 @@ func isPublishInProgress(err error) bool {
 func TestPublishClaim_SecondPublishWhilePublishing_Returns409(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 	starts := 0
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
@@ -44,7 +45,7 @@ func TestPublishClaim_SecondPublishWhilePublishing_Returns409(t *testing.T) {
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	courseID, _ := newCourse(t, svc, instr, "claim-dup", "Claim")
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "claim-dup", "Claim")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	if _, err := svc.Publish(ctx, courseID, instr); err != nil {
@@ -64,7 +65,7 @@ func TestPublishClaim_SecondPublishWhilePublishing_Returns409(t *testing.T) {
 func TestPublishClaim_StateIsPublishingBeforeWorkflowStarts(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	var courseID, draftID any
 	var stateAtStart string
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
@@ -72,7 +73,7 @@ func TestPublishClaim_StateIsPublishingBeforeWorkflowStarts(t *testing.T) {
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	cid, did := newCourse(t, svc, instr, "claim-order", "Order")
+	cid, did := coursetest.NewCourse(t, svc, instr, "claim-order", "Order")
 	courseID, draftID = cid, did
 	authorDraft(t, svc, cid, instr, 1, 1)
 
@@ -92,7 +93,7 @@ func TestPublishClaim_StateIsPublishingBeforeWorkflowStarts(t *testing.T) {
 func TestPublishClaim_FastFailingWorkflow_FailureNotOverwritten(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	var draftID any
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		// what MarkPublishFailed does, finishing before ExecuteWorkflow returns
@@ -102,7 +103,7 @@ func TestPublishClaim_FastFailingWorkflow_FailureNotOverwritten(t *testing.T) {
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	cid, did := newCourse(t, svc, instr, "claim-fast-fail", "FastFail")
+	cid, did := coursetest.NewCourse(t, svc, instr, "claim-fast-fail", "FastFail")
 	draftID = did
 	authorDraft(t, svc, cid, instr, 1, 1)
 
@@ -120,7 +121,7 @@ func TestPublishClaim_FastFailingWorkflow_FailureNotOverwritten(t *testing.T) {
 func TestPublishClaim_WorkflowStartFails_ReleasesClaimAndRetrySucceeds(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fail := true
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		if fail {
@@ -129,7 +130,7 @@ func TestPublishClaim_WorkflowStartFails_ReleasesClaimAndRetrySucceeds(t *testin
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	cid, did := newCourse(t, svc, instr, "claim-release", "Release")
+	cid, did := coursetest.NewCourse(t, svc, instr, "claim-release", "Release")
 	authorDraft(t, svc, cid, instr, 1, 1)
 
 	_, err := svc.Publish(context.Background(), cid, instr)
@@ -150,12 +151,12 @@ func TestPublishClaim_WorkflowStartFails_ReleasesClaimAndRetrySucceeds(t *testin
 func TestPublishClaim_StartFailsOnRetry_RestoresPreviousFailure(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, _ temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		return nil, errors.New("temporal unreachable")
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	cid, did := newCourse(t, svc, instr, "claim-restore", "Restore")
+	cid, did := coursetest.NewCourse(t, svc, instr, "claim-restore", "Restore")
 	authorDraft(t, svc, cid, instr, 1, 1)
 	env.DB.Exec(`UPDATE course_versions SET state = 'publish_failed', publish_error = 'earlier failure', workflow_id = 'old-wf' WHERE id = ?`, did)
 
@@ -174,14 +175,14 @@ func TestPublishClaim_StartFailsOnRetry_RestoresPreviousFailure(t *testing.T) {
 func TestPublishClaim_StaleClaimIsReclaimable_FreshOneIsNot(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	starts := 0
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		starts++
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
-	cid, did := newCourse(t, svc, instr, "claim-stale", "Stale")
+	cid, did := coursetest.NewCourse(t, svc, instr, "claim-stale", "Stale")
 	authorDraft(t, svc, cid, instr, 1, 1)
 	ctx := context.Background()
 

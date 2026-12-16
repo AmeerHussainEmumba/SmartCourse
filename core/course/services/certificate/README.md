@@ -49,7 +49,7 @@ Integration tests (build tag `integration`, real Postgres and Redis via `libs/te
 
 - `service_integration_test.go`: issuance and snapshot, snapshot survives rename and retitle, replay and duplicate-with-new-id, **20 concurrent deliveries yield one certificate**, UNIQUE and code-format constraints, unknown / withdrawn / student-mismatch events acknowledged, malformed payload errors, name-not-mirrored errors then succeeds on redelivery, certificate survives the A5 regression, owner-only list and get, verify.
 - `flow_integration_test.go`: the consumer's handler and the certificate workflow run in process (`flowtest`): one event issues once and a redelivery is a no-op; many events for one enrollment under different ids still yield one certificate; an unknown or withdrawn enrollment is skipped without blocking the stream.
-- `certificate_http_test.go`: 401 / 200 / non-owner 404 identical to unknown / malformed 400, public verify exposes exactly three fields and leaks no id or code, unknown 404, malformed 400, rate limit 429.
+- `handlers/v1/certificate/certificate_http_test.go`: 401 / 200 / non-owner 404 identical to unknown / malformed 400, public verify exposes exactly three fields and leaks no id or code, unknown 404, malformed 400, rate limit 429.
 - `migration_integration_test.go`: migration 000007 down and up.
 - `core/course/cmd/course-api/wire_test.go`: the real `registerRoutes` boots, keeps `POST /enrollments`, serves the certificate routes and rate-limits the public one.
 

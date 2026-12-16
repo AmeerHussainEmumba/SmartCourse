@@ -13,6 +13,7 @@ import (
 
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -28,7 +29,7 @@ func TestAdv_EnrollWithdraw_UnderRandomContextCancellation_AtomicAndLeakFree(t *
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(runner)
 	const seats = 12
 	limit := seats
-	courseID := seedCourse(t, env, &limit)
+	courseID := enrollmenttest.SeedCourse(t, env, &limit)
 	sqlDB, _ := env.DB.DB()
 
 	var wg sync.WaitGroup

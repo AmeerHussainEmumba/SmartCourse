@@ -16,6 +16,7 @@ import (
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -34,8 +35,8 @@ func TestBugrepro_SearchIndexesUnpublishedCourse_BeforePromote(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "zebra-quantum", "Zebra Quantum Mechanics")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "zebra-quantum", "Zebra Quantum Mechanics")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	outline, err := svc.BuildOutline(ctx, courseID, draft)
@@ -67,8 +68,8 @@ func TestBugrepro_SearchServesNewVersionMetadata_BeforePromote(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, v1 := newCourse(t, svc, instr, "walrus", "Walrus Basics")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, v1 := coursetest.NewCourse(t, svc, instr, "walrus", "Walrus Basics")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	v2 := startVersion2(t, env, courseID, "Narwhal Advanced")
@@ -99,8 +100,8 @@ func TestBugrepro_CachedDetailServesStaleEnrollmentCount(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, _ := newCourse(t, svc, instr, "stale-count", "Stale Count")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "stale-count", "Stale Count")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	if _, err := svc.GetPublishedDetail(ctx, "stale-count"); err != nil {
@@ -137,8 +138,8 @@ func TestBugrepro_ConcurrentPromoteAndPublish_EmitsDuplicateCoursePublishedEvent
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "double-promote", "Double Promote")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "double-promote", "Double Promote")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	hold := env.DB.Begin()
@@ -176,7 +177,7 @@ func TestBugrepro_ConcurrentPromoteAndPublish_EmitsDuplicateCoursePublishedEvent
 func TestBugrepro_PublishAcceptedForArchivedCourse(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	instr := seedInstructor(t, env)
+	instr := coursetest.SeedInstructor(t, env)
 	ctx := context.Background()
 	var started int
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, o temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
@@ -184,7 +185,7 @@ func TestBugrepro_PublishAcceptedForArchivedCourse(t *testing.T) {
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
 	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q").WithRunner(flowtest.Runner(env.DB))
-	courseID, _ := newCourse(t, svc, instr, "publish-archived", "Publish Archived")
+	courseID, _ := coursetest.NewCourse(t, svc, instr, "publish-archived", "Publish Archived")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if err := svc.ArchiveCourse(ctx, courseID, instr); err != nil {
 		t.Fatal(err)
@@ -202,8 +203,8 @@ func TestBugrepro_CourseWithEmptyModuleCanBePublished(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	_, draft := newCourse(t, svc, instr, "empty-module", "Empty Module")
+	instr := coursetest.SeedInstructor(t, env)
+	_, draft := coursetest.NewCourse(t, svc, instr, "empty-module", "Empty Module")
 	courseID := func() uuid.UUID {
 		var id uuid.UUID
 		env.DB.Raw(`SELECT course_id FROM course_versions WHERE id = ?`, draft).Row().Scan(&id)

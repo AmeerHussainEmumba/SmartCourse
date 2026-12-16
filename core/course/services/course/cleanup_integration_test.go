@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -65,8 +66,8 @@ func TestCleanupFailedPublish_FirstPublish_RemovesTheIndexRowAndTheCacheKey(t *t
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "cleanup-first", "Cleanup First")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "cleanup-first", "Cleanup First")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	writeLeftovers(t, svc, courseID, draft)
@@ -97,8 +98,8 @@ func TestCleanupFailedPublish_FailedRepublish_LeavesTheLiveVersionIntact(t *test
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, v1 := newCourse(t, svc, instr, "cleanup-live", "Walrus Basics")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, v1 := coursetest.NewCourse(t, svc, instr, "cleanup-live", "Walrus Basics")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	runPublishPipeline(t, svc, courseID, instr)
 	if _, err := svc.GetPublishedDetail(ctx, "cleanup-live"); err != nil { // fills the live version's key
@@ -146,8 +147,8 @@ func TestCleanupFailedPublish_VersionNotFailed_IsUntouched(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "cleanup-guard", "Cleanup Guard")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "cleanup-guard", "Cleanup Guard")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
 	writeLeftovers(t, svc, courseID, draft) // the version is a draft, not publish_failed
@@ -167,8 +168,8 @@ func TestCleanupFailedPublish_IsIdempotent_AndUnknownVersionIsANoop(t *testing.T
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "cleanup-twice", "Cleanup Twice")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "cleanup-twice", "Cleanup Twice")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	writeLeftovers(t, svc, courseID, draft)
 	if err := flowtest.MarkFailed(svc, ctx, draft, "warm cache failed", "WarmCache"); err != nil {
@@ -196,8 +197,8 @@ func TestCleanupFailedPublish_FailedFirstPublish_CourseIsNotInSearch(t *testing.
 	env.DB = env.ServiceDB(t, "course")
 	svc := newTestService(env)
 	ctx := context.Background()
-	instr := seedInstructor(t, env)
-	courseID, draft := newCourse(t, svc, instr, "cleanup-search", "Zebra Cleanup Quantum")
+	instr := coursetest.SeedInstructor(t, env)
+	courseID, draft := coursetest.NewCourse(t, svc, instr, "cleanup-search", "Zebra Cleanup Quantum")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	writeLeftovers(t, svc, courseID, draft)
 	if err := flowtest.MarkFailed(svc, ctx, draft, "promote failed", "PromoteAndPublish"); err != nil {
