@@ -21,9 +21,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 )
 
 func TestSecurity_RefreshRotation_ReuseBurnsWholeFamily_AndLogoutRevokes(t *testing.T) {

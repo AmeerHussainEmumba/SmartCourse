@@ -6,6 +6,7 @@ import (
 
 	temporalclient "go.temporal.io/sdk/client"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -14,7 +15,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 )
 
 // wire registers course-worker's components (see main.go): the Kafka consumers

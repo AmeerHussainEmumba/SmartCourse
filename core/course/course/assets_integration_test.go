@@ -10,12 +10,12 @@ import (
 
 	"github.com/google/uuid"
 
-	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/internal/miniotest"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // What this file checks, against a real MinIO (RFC §7.4, §11.7, ADR-0019):

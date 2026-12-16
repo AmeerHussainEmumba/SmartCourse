@@ -13,16 +13,16 @@ import (
 	temporalworker "go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
+	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
+	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
+	publishwf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/publish"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
-	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
-	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
-	publishwf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/publish"
 )
 
 // flowRegistry is what registerPublishFlow needs of the publish-flow worker.

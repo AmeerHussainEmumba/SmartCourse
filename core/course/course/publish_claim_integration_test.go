@@ -9,9 +9,9 @@ import (
 
 	temporalclient "go.temporal.io/sdk/client"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 )
 
 // Regression tests for the publish claim: the version is moved to `publishing`

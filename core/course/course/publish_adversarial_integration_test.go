@@ -16,10 +16,10 @@ import (
 	"github.com/google/uuid"
 	temporalclient "go.temporal.io/sdk/client"
 
-	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // authorDraft adds `modules` modules with `lessons` lessons each to the

@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // The CLI against a real database as the identity role: the first run creates

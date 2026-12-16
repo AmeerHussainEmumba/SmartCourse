@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 )
 
 // typeActivatePending is the Asynq task type and scheduler entry of the sweeper.

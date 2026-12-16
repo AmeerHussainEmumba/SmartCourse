@@ -15,8 +15,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 )
 
 func TestEventContract_IdentityEventsConformToLibsEvents(t *testing.T) {

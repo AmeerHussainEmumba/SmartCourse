@@ -11,6 +11,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
@@ -21,7 +22,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
 )
 
 // asynqNamespace prefixes every Asynq queue this worker uses (analytics:critical,

@@ -19,10 +19,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 )
 
 // captureMailer records the raw tokens the service "emails", so tests can

@@ -12,11 +12,11 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 )
 
 // recorder is a worker that notes what is registered on it.

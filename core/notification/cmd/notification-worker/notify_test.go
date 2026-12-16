@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 )
 
 func TestDeliveryTaskID_SameWithinABucketNewAfterIt(t *testing.T) {

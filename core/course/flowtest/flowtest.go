@@ -17,14 +17,14 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
 // Runner returns an Inline runner with a step for every workflow of courseflow,

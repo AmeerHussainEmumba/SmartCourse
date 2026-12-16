@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
 type fakeStore struct {

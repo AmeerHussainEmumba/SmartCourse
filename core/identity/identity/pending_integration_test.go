@@ -21,11 +21,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 )
 
 // startRecord is one start of an activation workflow.

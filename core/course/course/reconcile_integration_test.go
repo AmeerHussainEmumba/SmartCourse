@@ -16,12 +16,12 @@ import (
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 // Tests for ReconcileStalePublishes (ADR-0028's lease, reconciled against

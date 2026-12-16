@@ -13,8 +13,8 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/sync/errgroup"
 
-	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
 
 // Asset upload and verification (RFC §7.4, §11.7, ADR-0019). The API never

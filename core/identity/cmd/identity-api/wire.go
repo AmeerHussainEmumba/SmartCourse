@@ -11,6 +11,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -20,8 +22,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 )
 
 // shutdownGrace bounds the drain of in-flight requests (inside runtime's shutdown timeout).

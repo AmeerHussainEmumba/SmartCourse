@@ -33,6 +33,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/admin"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
@@ -40,9 +43,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/admin"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
 )
 
 const (

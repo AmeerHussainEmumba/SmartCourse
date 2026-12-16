@@ -13,6 +13,12 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -24,12 +30,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 )
 
 // shutdownGrace bounds the HTTP server's drain of in-flight requests.

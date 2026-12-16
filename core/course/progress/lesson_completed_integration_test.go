@@ -15,11 +15,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 )
 
 func eventCount(t *testing.T, env *testenv.Env, eventType string, enrollmentID uuid.UUID) int64 {

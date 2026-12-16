@@ -11,9 +11,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 )
 
 // ACCEPTED LIMITATION (security finding S-09, owner decision 2026-11-26,

@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/uuid"
 
-	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 func errCode(err error) string {

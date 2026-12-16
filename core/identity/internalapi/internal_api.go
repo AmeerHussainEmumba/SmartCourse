@@ -18,11 +18,11 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 )
 
 // Register mounts every internal route of the identity service on r. The caller

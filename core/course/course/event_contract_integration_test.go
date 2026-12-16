@@ -14,9 +14,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 func TestEventContract_CourseEventsConformToLibsEvents(t *testing.T) {

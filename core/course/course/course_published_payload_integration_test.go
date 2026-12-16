@@ -9,8 +9,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // course.course_published carries instructor_id (additive; unblocks

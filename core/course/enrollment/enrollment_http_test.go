@@ -22,11 +22,11 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 func testJWTCfg() config.JWTConfig {

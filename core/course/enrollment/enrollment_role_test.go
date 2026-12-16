@@ -13,12 +13,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 func roleFixture(t *testing.T) (*testenv.Env, *enrollment.Service, *eventflowtest.Inline) {

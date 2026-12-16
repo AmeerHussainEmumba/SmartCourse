@@ -8,15 +8,15 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/admin"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/cache"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	rt "github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/admin"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 )
 
 const shutdownGrace = 15 * time.Second

@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // CleanupFailedPublish removes what a failed publish left in the derived stores:

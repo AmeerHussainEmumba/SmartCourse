@@ -12,9 +12,9 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 )
 
 // deliveryTimeout bounds one delivery attempt. It must stay below the

@@ -9,10 +9,10 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 )
 
 // What this file checks, with no database: the internal routes are behind the

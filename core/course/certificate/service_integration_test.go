@@ -22,11 +22,11 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 type fixture struct {

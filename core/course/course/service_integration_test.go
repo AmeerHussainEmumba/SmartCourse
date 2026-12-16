@@ -27,11 +27,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 // seedInstructor seeds course.instructor_mirror (what ListCatalogue joins

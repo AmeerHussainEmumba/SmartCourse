@@ -18,8 +18,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 )
 
 func tokenFor(t *testing.T, id uuid.UUID, role string) string {

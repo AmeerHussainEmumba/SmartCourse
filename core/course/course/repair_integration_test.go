@@ -20,9 +20,9 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // repairEnv is a course service over the svc_course role with a Redis, plus a

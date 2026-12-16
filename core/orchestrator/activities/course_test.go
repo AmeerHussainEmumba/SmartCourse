@@ -10,11 +10,11 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
+	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
-	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 )
 
 // What this file checks: the course flows' activities are thin HTTP clients of the

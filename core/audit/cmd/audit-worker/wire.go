@@ -7,6 +7,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -14,9 +17,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	rt "github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 )
 
 // topicsTimeout bounds creating the topics at start-up; a failure is not fatal

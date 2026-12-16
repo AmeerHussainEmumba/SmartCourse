@@ -17,12 +17,12 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
 )
 
 func newStudentID() uuid.UUID { return uuid.Must(uuid.NewV7()) }

@@ -3,8 +3,8 @@ package activities_test
 import (
 	"go.temporal.io/sdk/workflow"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 )
 
 func workflowOptions(name string) workflow.RegisterOptions {

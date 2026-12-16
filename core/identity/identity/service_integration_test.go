@@ -16,13 +16,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 )
 
 func newTestService(t *testing.T) (*identity.Service, *testenv.Env) {

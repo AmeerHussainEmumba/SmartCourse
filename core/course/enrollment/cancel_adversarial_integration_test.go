@@ -11,9 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // Enroll/Withdraw requests whose context dies at a random moment inside the

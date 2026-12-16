@@ -15,11 +15,11 @@ import (
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 )
 
 // recPub is a eventing.Publisher that records what the publish step sends.

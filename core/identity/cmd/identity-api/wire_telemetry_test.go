@@ -18,13 +18,13 @@ import (
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
 )
 
 func TestIdentityAPI_RegisterRunsTheWorkflowAndExposesMetrics(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
@@ -14,7 +15,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 )
 
 // wire registers the worker's components and readiness checks.

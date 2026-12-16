@@ -8,12 +8,12 @@ import (
 
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
 )
 
 // asynqNamespace prefixes every Asynq queue this worker uses (course:critical,

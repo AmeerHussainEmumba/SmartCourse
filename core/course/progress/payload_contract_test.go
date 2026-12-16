@@ -16,8 +16,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 )
 
 func TestPayloadContract_ProgressEvents(t *testing.T) {

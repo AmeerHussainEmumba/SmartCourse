@@ -21,6 +21,11 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -29,11 +34,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
 )
 
 // routerFor serves the internal routes behind the real token check.

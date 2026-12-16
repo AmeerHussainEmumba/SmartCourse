@@ -12,12 +12,12 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/internal/miniotest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // The real VerifyAssets, against a real MinIO, through the Activities:

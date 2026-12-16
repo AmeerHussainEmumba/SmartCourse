@@ -8,8 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 )
 
 const bootstrapPassword = "correct-horse-battery-staple"

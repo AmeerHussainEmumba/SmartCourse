@@ -13,13 +13,13 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
 )
 
 // The tests of this package drive the course service's publish steps the way the

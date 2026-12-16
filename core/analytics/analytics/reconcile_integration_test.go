@@ -18,8 +18,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // feed delivers events through the real handlers, failing the test on error.

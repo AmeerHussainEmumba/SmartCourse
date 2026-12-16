@@ -29,9 +29,9 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 )
 
 const queue = "identity-flows"

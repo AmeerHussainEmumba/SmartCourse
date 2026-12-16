@@ -21,6 +21,10 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
@@ -33,10 +37,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/deadletter"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/store"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))

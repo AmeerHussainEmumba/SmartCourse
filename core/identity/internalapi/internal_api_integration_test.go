@@ -20,6 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
@@ -28,8 +30,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
 )
 
 // What this file checks, against real Postgres and Redis, driving the identity

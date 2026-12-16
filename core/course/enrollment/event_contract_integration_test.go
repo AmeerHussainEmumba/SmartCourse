@@ -11,10 +11,10 @@ import (
 	"context"
 	"testing"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/flowtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 func TestEventContract_EnrollmentEventsConformToLibsEvents(t *testing.T) {

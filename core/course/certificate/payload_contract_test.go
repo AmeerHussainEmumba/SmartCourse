@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 )
 
 func TestPayloadContract_CertificateIssued(t *testing.T) {
