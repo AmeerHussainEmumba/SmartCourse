@@ -35,7 +35,7 @@ for dir in $(awk '/^\t/{print $1}' go.work | sed 's#^\./##'); do
     r && /^\)/ {r=0; next}
     r {next}
     /^replace / || /^module / {next}
-    /SmartCourse\/services\// { print ($1=="require" ? $2 : $1) }
+    /SmartCourse\/core\// { print ($1=="require" ? $2 : $1) }
   ' "$dir/go.mod" | sed "s#^$mod/##")
   for r in $reqs; do
     if [[ "$allowed" != *" $r "* ]]; then
@@ -44,7 +44,7 @@ for dir in $(awk '/^\t/{print $1}' go.work | sed 's#^\./##'); do
     fi
   done
   # a libs/* module must never require anything outside libs/*
-  if [[ "$dir" == libs/* ]] && grep -q "SmartCourse/services\|SmartCourse/tools" "$dir/go.mod"; then
+  if [[ "$dir" == libs/* ]] && grep -q "SmartCourse/core\|SmartCourse/tools" "$dir/go.mod"; then
     echo "FAIL $dir (a library) references a service or tool module"
     fail=1
   fi
