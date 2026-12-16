@@ -9,13 +9,14 @@
 // guarantee a deploy needs for workflows already running. It is a hand-built
 // (not recorded) history: replace it with a captured one from a real server
 // when the E2E suite (Wave C) can export one.
-package publishflow
+package publish
 
 import (
 	"strconv"
 	"testing"
 	"time"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/google/uuid"
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -59,7 +60,7 @@ func (b *historyBuilder) payloads(args ...any) *commonpb.Payloads {
 func (b *historyBuilder) workflowTask() int64 {
 	sched := b.add(enumspb.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED, func(e *historypb.HistoryEvent) {
 		e.Attributes = &historypb.HistoryEvent_WorkflowTaskScheduledEventAttributes{WorkflowTaskScheduledEventAttributes: &historypb.WorkflowTaskScheduledEventAttributes{
-			TaskQueue: &taskqueuepb.TaskQueue{Name: TaskQueue}, StartToCloseTimeout: durationProto(10 * time.Second), Attempt: 1,
+			TaskQueue: &taskqueuepb.TaskQueue{Name: publishflow.TaskQueue}, StartToCloseTimeout: durationProto(10 * time.Second), Attempt: 1,
 		}}
 	})
 	started := b.add(enumspb.EVENT_TYPE_WORKFLOW_TASK_STARTED, func(e *historypb.HistoryEvent) {
@@ -94,41 +95,41 @@ func (b *historyBuilder) complete(scheduled int64, result *commonpb.Payloads) {
 }
 
 // successHistory is the full history of a publish that succeeds.
-func successHistory(t *testing.T, in PublishWorkflowInput) *historypb.History {
+func successHistory(t *testing.T, in publishflow.PublishWorkflowInput) *historypb.History {
 	b := &historyBuilder{t: t, now: time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC), dc: converter.GetDefaultDataConverter()}
 	b.add(enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED, func(e *historypb.HistoryEvent) {
 		e.Attributes = &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
-			WorkflowType: &commonpb.WorkflowType{Name: WorkflowName},
-			TaskQueue:    &taskqueuepb.TaskQueue{Name: TaskQueue},
+			WorkflowType: &commonpb.WorkflowType{Name: publishflow.WorkflowName},
+			TaskQueue:    &taskqueuepb.TaskQueue{Name: publishflow.TaskQueue},
 			Input:        b.payloads(in),
 			Attempt:      1,
 		}}
 	})
-	q := TaskQueue
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1, Slug: "intro", Title: in.Title}
+	q := publishflow.TaskQueue
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1, Slug: "intro", Title: in.Title}
 
 	w1 := b.workflowTask()
-	s := b.schedule(w1, ActivityValidateMetadata, q, in.VersionID)
+	s := b.schedule(w1, publishflow.ActivityValidateMetadata, q, in.VersionID)
 	b.complete(s, nil)
 
 	w2 := b.workflowTask()
-	sv := b.schedule(w2, ActivityVerifyAssets, q, in.VersionID)
-	sc := b.schedule(w2, ActivityComputeMetadata, q, in.VersionID)
+	sv := b.schedule(w2, publishflow.ActivityVerifyAssets, q, in.VersionID)
+	sc := b.schedule(w2, publishflow.ActivityComputeMetadata, q, in.VersionID)
 	b.complete(sv, nil)
 	b.complete(sc, nil)
 
 	w3 := b.workflowTask()
-	so := b.schedule(w3, ActivityBuildOutline, q, in.CourseID, in.VersionID)
+	so := b.schedule(w3, publishflow.ActivityBuildOutline, q, in.CourseID, in.VersionID)
 	b.complete(so, b.payloads(&outline))
 
 	w4 := b.workflowTask()
-	si := b.schedule(w4, ActivityIndexSearch, q, outline)
-	sw := b.schedule(w4, ActivityWarmCache, q, outline)
+	si := b.schedule(w4, publishflow.ActivityIndexSearch, q, outline)
+	sw := b.schedule(w4, publishflow.ActivityWarmCache, q, outline)
 	b.complete(si, nil)
 	b.complete(sw, nil)
 
 	w5 := b.workflowTask()
-	sp := b.schedule(w5, ActivityPromoteAndPublish, q, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
+	sp := b.schedule(w5, publishflow.ActivityPromoteAndPublish, q, in.CourseID, in.VersionID, in.OldVersionID, in.Title)
 	b.complete(sp, nil)
 
 	w6 := b.workflowTask()
@@ -146,7 +147,7 @@ func replay(t *testing.T, h *historypb.History) error {
 }
 
 func TestReplay_SuccessHistory_IsDeterministic(t *testing.T) {
-	in := PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
+	in := publishflow.PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
 	if err := replay(t, successHistory(t, in)); err != nil {
 		t.Fatalf("replay of the success history: %v", err)
 	}
@@ -155,10 +156,10 @@ func TestReplay_SuccessHistory_IsDeterministic(t *testing.T) {
 // The replayer must actually be able to fail: a history recorded for a
 // different activity name (what a rename would look like) is rejected.
 func TestReplay_RenamedActivityInHistory_IsRejected(t *testing.T) {
-	in := PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "T"}
+	in := publishflow.PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "T"}
 	h := successHistory(t, in)
 	for _, e := range h.Events {
-		if a := e.GetActivityTaskScheduledEventAttributes(); a != nil && a.ActivityType.Name == ActivityWarmCache {
+		if a := e.GetActivityTaskScheduledEventAttributes(); a != nil && a.ActivityType.Name == publishflow.ActivityWarmCache {
 			a.ActivityType.Name = "WarmTheCache"
 		}
 	}

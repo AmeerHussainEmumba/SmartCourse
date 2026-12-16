@@ -13,6 +13,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	identitywf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/identity"
 )
 
 // What this file checks: the identity flows' activities are thin HTTP clients of the
@@ -27,7 +28,7 @@ func runIdentity(t *testing.T, fake *fakeCourse, c identityActs, wf any, in any)
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
-	identityflow.Register(env)
+	identitywf.Register(env)
 	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
 	reg(identityflow.ActivityActivateUser, c.ActivateUser)
 	reg(identityflow.ActivityChangeRole, c.ChangeRole)
@@ -54,8 +55,8 @@ func TestIdentityFlows_ActivateAndProfileCallTheirStepOnceAndPublishTheEvent(t *
 		path string
 		in   any
 	}{
-		{"activate user", identityflow.ActivateUserWorkflow, identityflow.PathActivateUser, identityflow.ActivateInput{UserID: uid}},
-		{"update profile", identityflow.UpdateProfileWorkflow, identityflow.PathUpdateProfile, identityflow.ProfileInput{UserID: uid, FullName: "New Name"}},
+		{"activate user", identitywf.ActivateUserWorkflow, identityflow.PathActivateUser, identityflow.ActivateInput{UserID: uid}},
+		{"update profile", identitywf.UpdateProfileWorkflow, identityflow.PathUpdateProfile, identityflow.ProfileInput{UserID: uid, FullName: "New Name"}},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			fake, c := newFakeClient(t, "identity", nil)
@@ -81,7 +82,7 @@ func TestIdentityFlows_ChangeRoleWritesTheCommittedTokenVersionAsItsOwnStep(t *t
 		identityflow.PathChangeRole:        {200, roleChangedOutcome(t, 3, eventOf("identity.user_role_changed"))},
 		identityflow.PathSetSessionVersion: {200, `{}`},
 	}
-	env, published := runIdentity(t, fake, newIdentityActs(c), identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uid, Role: "instructor", Status: "active"})
+	env, published := runIdentity(t, fake, newIdentityActs(c), identitywf.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uid, Role: "instructor", Status: "active"})
 
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.PathChangeRole, identityflow.PathSetSessionVersion}, fake.paths())
@@ -100,7 +101,7 @@ func TestIdentityFlows_ATokenVersionFailureRetriesOnlyThatStep(t *testing.T) {
 		identityflow.PathSetSessionVersion: {200, `{}`},
 	}
 	fake.fail5xx = map[string]int{identityflow.PathSetSessionVersion: 2}
-	env, _ := runIdentity(t, fake, newIdentityActs(c), identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "admin", Status: "active"})
+	env, _ := runIdentity(t, fake, newIdentityActs(c), identitywf.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "admin", Status: "active"})
 
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.PathChangeRole, identityflow.PathSetSessionVersion, identityflow.PathSetSessionVersion, identityflow.PathSetSessionVersion}, fake.paths(),
@@ -117,7 +118,7 @@ func TestIdentityFlows_BootstrapRunsActivateThenChangeRoleThenTheTokenVersion(t 
 		identityflow.PathChangeRole:        {200, roleChangedOutcome(t, 2, eventOf("identity.user_role_changed"))},
 		identityflow.PathSetSessionVersion: {200, `{}`},
 	}
-	env, published := runIdentity(t, fake, newIdentityActs(c), identityflow.BootstrapAdminWorkflow, identityflow.BootstrapInput{UserID: uid})
+	env, published := runIdentity(t, fake, newIdentityActs(c), identitywf.BootstrapAdminWorkflow, identityflow.BootstrapInput{UserID: uid})
 
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.PathActivateUser, identityflow.PathChangeRole, identityflow.PathSetSessionVersion}, fake.paths())
@@ -138,9 +139,9 @@ func TestIdentityFlows_ARefusalIsNotRetriedAndNothingFollowsIt(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"activate unknown user", identityflow.ActivateUserWorkflow, identityflow.ActivateInput{UserID: uuid.New()}, identityflow.PathActivateUser, 404, "not_found"},
-		{"last admin", identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"}, identityflow.PathChangeRole, 409, "last_admin"},
-		{"profile of an unknown user", identityflow.UpdateProfileWorkflow, identityflow.ProfileInput{UserID: uuid.New(), FullName: "x"}, identityflow.PathUpdateProfile, 404, "not_found"},
+		{"activate unknown user", identitywf.ActivateUserWorkflow, identityflow.ActivateInput{UserID: uuid.New()}, identityflow.PathActivateUser, 404, "not_found"},
+		{"last admin", identitywf.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"}, identityflow.PathChangeRole, 409, "last_admin"},
+		{"profile of an unknown user", identitywf.UpdateProfileWorkflow, identityflow.ProfileInput{UserID: uuid.New(), FullName: "x"}, identityflow.PathUpdateProfile, 404, "not_found"},
 	} {
 		t.Run(f.name, func(t *testing.T) {
 			fake, c := newFakeClient(t, "identity", map[string]answer{f.path: {f.status, `{"code":"` + f.code + `","message":"refused"}`}})
@@ -163,7 +164,7 @@ func TestIdentityFlows_AServerErrorIsRetriedUntilTheStepAnswers(t *testing.T) {
 	fake, c := newFakeClient(t, "identity", nil)
 	fake.answers = map[string]answer{identityflow.PathActivateUser: {200, outcomeJSON(t, nil, eventOf("identity.user_registered"))}}
 	fake.fail5xx = map[string]int{identityflow.PathActivateUser: 2}
-	env, published := runIdentity(t, fake, newIdentityActs(c), identityflow.ActivateUserWorkflow, identityflow.ActivateInput{UserID: uid})
+	env, published := runIdentity(t, fake, newIdentityActs(c), identitywf.ActivateUserWorkflow, identityflow.ActivateInput{UserID: uid})
 
 	require.NoError(t, env.GetWorkflowError(), "two 500s then an answer ends well")
 	require.Len(t, fake.paths(), 3)

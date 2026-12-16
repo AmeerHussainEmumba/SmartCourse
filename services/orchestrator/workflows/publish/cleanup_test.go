@@ -1,4 +1,4 @@
-package publishflow
+package publish
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 )
@@ -50,12 +51,12 @@ func TestPublishCourseWorkflow_Failure_CleansUpAfterMarkingTheVersionFailed(t *t
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	rec := registerStubs(env, PublishOutline{})
+	rec := registerStubs(env, publishflow.PublishOutline{})
 	cause := publishFailure("validation_failed: title is required")
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), ActivityValidateMetadata).Return(nil).Once()
-	env.OnActivity(ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), publishflow.ActivityValidateMetadata).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -73,19 +74,19 @@ func TestPublishCourseWorkflow_PromoteFails_CleansUpTheIndexAndCacheLeftovers(t 
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 2}
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 2}
 	rec := registerStubs(env, outline)
 	cause := publishFailure("internal_error")
 
-	env.OnActivity(ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(cause)
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, mock.Anything, ActivityPromoteAndPublish).Return(nil).Once()
-	env.OnActivity(ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(cause)
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, mock.Anything, publishflow.ActivityPromoteAndPublish).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
 	require.Error(t, env.GetWorkflowError())
-	require.Contains(t, rec.names(), ActivityIndexSearch, "the leftovers exist only if the index and cache steps ran")
-	require.Contains(t, rec.names(), ActivityWarmCache)
+	require.Contains(t, rec.names(), publishflow.ActivityIndexSearch, "the leftovers exist only if the index and cache steps ran")
+	require.Contains(t, rec.names(), publishflow.ActivityWarmCache)
 	env.AssertExpectations(t)
 }
 
@@ -95,14 +96,14 @@ func TestPublishCourseWorkflow_Failure_OrderIsMarkThenCleanup(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	rec := registerStubs(env, PublishOutline{})
+	rec := registerStubs(env, publishflow.PublishOutline{})
 	cause := publishFailure("validation_failed: title is required")
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
 	require.Error(t, env.GetWorkflowError())
-	require.Equal(t, []string{ActivityMarkPublishFailed, ActivityCleanupFailedPublish}, rec.names())
+	require.Equal(t, []string{publishflow.ActivityMarkPublishFailed, publishflow.ActivityCleanupFailedPublish}, rec.names())
 }
 
 // The cleanup is best-effort: it is retried and, when it never succeeds, the
@@ -111,12 +112,12 @@ func TestPublishCourseWorkflow_CleanupFailureNeverChangesTheOutcome(t *testing.T
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	registerStubs(env, PublishOutline{})
+	registerStubs(env, publishflow.PublishOutline{})
 	cause := publishFailure("validation_failed: title is required")
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), ActivityValidateMetadata).Return(nil).Once()
-	env.OnActivity(ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(errors.New("redis: connection refused"))
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), publishflow.ActivityValidateMetadata).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityCleanupFailedPublish, mock.Anything, in.VersionID).Return(errors.New("redis: connection refused"))
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -125,7 +126,7 @@ func TestPublishCourseWorkflow_CleanupFailureNeverChangesTheOutcome(t *testing.T
 	require.Error(t, err)
 	require.Contains(t, err.Error(), cause.Message())
 	require.False(t, strings.Contains(err.Error(), "connection refused"), "the cleanup's error must not become the publish's error: %v", err)
-	env.AssertNumberOfCalls(t, ActivityCleanupFailedPublish, 5)
+	env.AssertNumberOfCalls(t, publishflow.ActivityCleanupFailedPublish, 5)
 }
 
 // A successful publish has nothing to clean up.
@@ -133,14 +134,14 @@ func TestPublishCourseWorkflow_Success_DoesNotCleanUp(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
 	rec := registerStubs(env, outline)
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
 	require.NoError(t, env.GetWorkflowError())
-	require.NotContains(t, rec.names(), ActivityCleanupFailedPublish)
-	require.NotContains(t, rec.names(), ActivityMarkPublishFailed)
+	require.NotContains(t, rec.names(), publishflow.ActivityCleanupFailedPublish)
+	require.NotContains(t, rec.names(), publishflow.ActivityMarkPublishFailed)
 }
 
 func releaseEnv(t *testing.T, result *eventflow.EventInput) (*testsuite.TestWorkflowEnvironment, *publisher, *recorder) {
@@ -150,14 +151,14 @@ func releaseEnv(t *testing.T, result *eventflow.EventInput) (*testsuite.TestWork
 	pub := &publisher{}
 	eventflow.Register(env, &eventflow.Activities{Pub: pub})
 	rec := &recorder{queues: map[string]string{}}
-	env.RegisterActivityWithOptions(func(ctx context.Context, _ ReleaseStaleInput) (*eventflow.EventInput, error) {
-		rec.note(ctx, ActivityReleaseStalePublish)
+	env.RegisterActivityWithOptions(func(ctx context.Context, _ publishflow.ReleaseStaleInput) (*eventflow.EventInput, error) {
+		rec.note(ctx, publishflow.ActivityReleaseStalePublish)
 		return result, nil
-	}, activity.RegisterOptions{Name: ActivityReleaseStalePublish})
+	}, activity.RegisterOptions{Name: publishflow.ActivityReleaseStalePublish})
 	env.RegisterActivityWithOptions(func(ctx context.Context, _ uuid.UUID) error {
-		rec.note(ctx, ActivityCleanupFailedPublish)
+		rec.note(ctx, publishflow.ActivityCleanupFailedPublish)
 		return nil
-	}, activity.RegisterOptions{Name: ActivityCleanupFailedPublish})
+	}, activity.RegisterOptions{Name: publishflow.ActivityCleanupFailedPublish})
 	return env, pub, rec
 }
 
@@ -167,15 +168,15 @@ func TestReleaseStalePublishWorkflow_Released_CleansUp(t *testing.T) {
 	ev := failedEvent()
 	env, pub, rec := releaseEnv(t, &ev)
 	started := time.Now().Add(-time.Hour)
-	in := ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started, Reason: "timeout: the step took too long"}
+	in := publishflow.ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started, Reason: "timeout: the step took too long"}
 
 	env.ExecuteWorkflow(ReleaseStalePublishWorkflow, in)
 
 	require.NoError(t, env.GetWorkflowError())
-	var res ReleaseStaleResult
+	var res publishflow.ReleaseStaleResult
 	require.NoError(t, env.GetWorkflowResult(&res))
 	require.True(t, res.Released)
-	require.Equal(t, []string{ActivityReleaseStalePublish, ActivityCleanupFailedPublish}, rec.names())
+	require.Equal(t, []string{publishflow.ActivityReleaseStalePublish, publishflow.ActivityCleanupFailedPublish}, rec.names())
 	require.Len(t, pub.seen, 1, "the publish_failed event is still published")
 }
 
@@ -184,11 +185,11 @@ func TestReleaseStalePublishWorkflow_Released_CleansUp(t *testing.T) {
 func TestReleaseStalePublishWorkflow_GuardFailed_DoesNotCleanUp(t *testing.T) {
 	env, pub, rec := releaseEnv(t, nil)
 	started := time.Now().Add(-time.Hour)
-	in := ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started}
+	in := publishflow.ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started}
 
 	env.ExecuteWorkflow(ReleaseStalePublishWorkflow, in)
 
 	require.NoError(t, env.GetWorkflowError())
-	require.Equal(t, []string{ActivityReleaseStalePublish}, rec.names())
+	require.Equal(t, []string{publishflow.ActivityReleaseStalePublish}, rec.names())
 	require.Empty(t, pub.seen)
 }

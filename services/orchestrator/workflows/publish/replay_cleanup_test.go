@@ -6,7 +6,7 @@
 // success history (the test environment exposes no history and no Temporal
 // server is available to this module's tests): they are hand-built, not recorded.
 // What each one proves is stated on its test.
-package publishflow
+package publish
 
 import (
 	"encoding/json"
@@ -23,6 +23,7 @@ import (
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
@@ -36,7 +37,7 @@ func (b *historyBuilder) started(workflowType string, in any) {
 	b.add(enumspb.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED, func(e *historypb.HistoryEvent) {
 		e.Attributes = &historypb.HistoryEvent_WorkflowExecutionStartedEventAttributes{WorkflowExecutionStartedEventAttributes: &historypb.WorkflowExecutionStartedEventAttributes{
 			WorkflowType: &commonpb.WorkflowType{Name: workflowType},
-			TaskQueue:    &taskqueuepb.TaskQueue{Name: TaskQueue},
+			TaskQueue:    &taskqueuepb.TaskQueue{Name: publishflow.TaskQueue},
 			Input:        b.payloads(in),
 			Attempt:      1,
 		}}
@@ -55,7 +56,7 @@ func (b *historyBuilder) failActivity(scheduled int64, message string) {
 			ScheduledEventId: scheduled, StartedEventId: started, RetryState: enumspb.RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED,
 			Failure: &failurepb.Failure{
 				Message: message, Source: "GoSDK",
-				FailureInfo: &failurepb.Failure_ApplicationFailureInfo{ApplicationFailureInfo: &failurepb.ApplicationFailureInfo{Type: FailureType}},
+				FailureInfo: &failurepb.Failure_ApplicationFailureInfo{ApplicationFailureInfo: &failurepb.ApplicationFailureInfo{Type: publishflow.FailureType}},
 			},
 		}}
 	})
@@ -92,7 +93,7 @@ func (b *historyBuilder) failWorkflow(wftCompleted int64, message string) {
 		e.Attributes = &historypb.HistoryEvent_WorkflowExecutionFailedEventAttributes{WorkflowExecutionFailedEventAttributes: &historypb.WorkflowExecutionFailedEventAttributes{
 			WorkflowTaskCompletedEventId: wftCompleted,
 			RetryState:                   enumspb.RETRY_STATE_RETRY_POLICY_NOT_SET,
-			Failure:                      &failurepb.Failure{Message: message, Source: "GoSDK", FailureInfo: &failurepb.Failure_ApplicationFailureInfo{ApplicationFailureInfo: &failurepb.ApplicationFailureInfo{Type: FailureType}}},
+			Failure:                      &failurepb.Failure{Message: message, Source: "GoSDK", FailureInfo: &failurepb.Failure_ApplicationFailureInfo{ApplicationFailureInfo: &failurepb.ApplicationFailureInfo{Type: publishflow.FailureType}}},
 		}}
 	})
 }
@@ -112,7 +113,7 @@ func (b *historyBuilder) handOff(wftCompleted int64, ev eventflow.EventInput) {
 			Namespace:                    "default",
 			WorkflowId:                   childID,
 			WorkflowType:                 &commonpb.WorkflowType{Name: eventflow.PublishEventWorkflowName},
-			TaskQueue:                    &taskqueuepb.TaskQueue{Name: TaskQueue},
+			TaskQueue:                    &taskqueuepb.TaskQueue{Name: publishflow.TaskQueue},
 			Input:                        b.payloads(ev),
 			ParentClosePolicy:            enumspb.PARENT_CLOSE_POLICY_ABANDON,
 			WorkflowTaskCompletedEventId: wftCompleted,
@@ -135,17 +136,17 @@ const failureMessage = "validation_failed: title is required"
 // marker, then CleanupFailedPublish) or the one the code wrote before the cleanup
 // existed. withMarker without withActivity is a history that cannot be produced:
 // the marker says the cleanup is on, but the activity it schedules is missing.
-func failedPublishHistory(t *testing.T, in PublishWorkflowInput, withMarker, withActivity bool) *historypb.History {
+func failedPublishHistory(t *testing.T, in publishflow.PublishWorkflowInput, withMarker, withActivity bool) *historypb.History {
 	b := newBuilder(t)
-	b.started(WorkflowName, in)
-	q := TaskQueue
+	b.started(publishflow.WorkflowName, in)
+	q := publishflow.TaskQueue
 
 	w1 := b.workflowTask()
-	s := b.schedule(w1, ActivityValidateMetadata, q, in.VersionID)
+	s := b.schedule(w1, publishflow.ActivityValidateMetadata, q, in.VersionID)
 	b.failActivity(s, failureMessage)
 
 	w2 := b.workflowTask()
-	m := b.schedule(w2, ActivityMarkPublishFailed, q, in.VersionID, failureMessage, ActivityValidateMetadata)
+	m := b.schedule(w2, publishflow.ActivityMarkPublishFailed, q, in.VersionID, failureMessage, publishflow.ActivityValidateMetadata)
 	b.complete(m, nil) // the version was failed by this call, but there is no event to publish in this history
 
 	w3 := b.workflowTask()
@@ -153,7 +154,7 @@ func failedPublishHistory(t *testing.T, in PublishWorkflowInput, withMarker, wit
 		b.versionMarker(w3, cleanupVersion, 1)
 	}
 	if withActivity {
-		c := b.schedule(w3, ActivityCleanupFailedPublish, q, in.VersionID)
+		c := b.schedule(w3, publishflow.ActivityCleanupFailedPublish, q, in.VersionID)
 		b.complete(c, nil)
 		w4 := b.workflowTask()
 		b.failWorkflow(w4, failureMessage)
@@ -174,14 +175,14 @@ func releaseEvent() eventflow.EventInput {
 
 // releasedStaleHistory is a stale claim released to publish_failed: the release
 // activity returns course.publish_failed, which is handed to a detached publish.
-func releasedStaleHistory(t *testing.T, in ReleaseStaleInput, withMarker, withActivity bool) *historypb.History {
+func releasedStaleHistory(t *testing.T, in publishflow.ReleaseStaleInput, withMarker, withActivity bool) *historypb.History {
 	b := newBuilder(t)
-	b.started(ReleaseStaleWorkflowName, in)
-	q := TaskQueue
+	b.started(publishflow.ReleaseStaleWorkflowName, in)
+	q := publishflow.TaskQueue
 	ev := releaseEvent()
 
 	w1 := b.workflowTask()
-	s := b.schedule(w1, ActivityReleaseStalePublish, q, in)
+	s := b.schedule(w1, publishflow.ActivityReleaseStalePublish, q, in)
 	b.complete(s, b.payloads(&ev))
 
 	w2 := b.workflowTask()
@@ -192,23 +193,23 @@ func releasedStaleHistory(t *testing.T, in ReleaseStaleInput, withMarker, withAc
 		b.versionMarker(w3, cleanupVersion, 1)
 	}
 	if withActivity {
-		c := b.schedule(w3, ActivityCleanupFailedPublish, q, in.VersionID)
+		c := b.schedule(w3, publishflow.ActivityCleanupFailedPublish, q, in.VersionID)
 		b.complete(c, nil)
 		w4 := b.workflowTask()
-		b.completeWorkflow(w4, b.payloads(ReleaseStaleResult{Released: true}))
+		b.completeWorkflow(w4, b.payloads(publishflow.ReleaseStaleResult{Released: true}))
 		return &historypb.History{Events: b.events}
 	}
-	b.completeWorkflow(w3, b.payloads(ReleaseStaleResult{Released: true}))
+	b.completeWorkflow(w3, b.payloads(publishflow.ReleaseStaleResult{Released: true}))
 	return &historypb.History{Events: b.events}
 }
 
-func publishInput() PublishWorkflowInput {
-	return PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
+func publishInput() publishflow.PublishWorkflowInput {
+	return publishflow.PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
 }
 
-func staleInput() ReleaseStaleInput {
+func staleInput() publishflow.ReleaseStaleInput {
 	started := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	return ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started, Reason: "timeout: the step took too long"}
+	return publishflow.ReleaseStaleInput{VersionID: uuid.New(), WorkflowID: "publish-x", StartedAt: &started, Reason: "timeout: the step took too long"}
 }
 
 // A failed publish that started before the cleanup existed has no version marker

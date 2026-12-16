@@ -1,17 +1,16 @@
-// SmartCourse's one Temporal workflow: course publishing (ADR-0009 "Temporal
-// for publishing only", ADR-0025, ADR-0036). It holds only the deterministic
-// orchestration: the activity graph, the retry policies and the failure
-// semantics. It calls every activity BY NAME (contract.go) and imports no
-// service code and no database. The workflow and the activities run in the
-// same process, course-worker, on one task queue; the activities reach the
-// database through the course service, the workflow never does.
+// The course publishing workflow (ADR-0009, ADR-0025, ADR-0036, ADR-0039). It
+// holds only the deterministic orchestration: the activity graph, the retry
+// policies and the failure semantics. It calls every activity BY NAME (the
+// names are in libs/contracts/publishflow) and imports no service code and no
+// database. It runs in orchestrator-worker; each activity is an HTTP call to
+// course-api's internal API, so the workflow never reaches a database.
 //
 // Determinism: the workflow function reads no clock, random source, environment
 // or network, starts no goroutine and iterates no map; everything it does goes
 // through the workflow package. Keep it so, and never rename a workflow or
 // activity name or a DTO's JSON field without a versioning plan: running
 // workflows replay against this code (see README, "Wire format").
-package publishflow
+package publish
 
 import (
 	"errors"
@@ -21,6 +20,7 @@ import (
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
@@ -66,24 +66,24 @@ func withRetry(policy *temporal.RetryPolicy) workflow.ActivityOptions {
 // Registered under WorkflowName (see Register), which is also the
 // string course.Service.Publish passes to client.ExecuteWorkflow: the two sides
 // agree on the contract's constant instead of each hardcoding the name.
-func PublishCourseWorkflow(ctx workflow.Context, in PublishWorkflowInput) error {
+func PublishCourseWorkflow(ctx workflow.Context, in publishflow.PublishWorkflowInput) error {
 	// A workflow that started before the sibling cancel existed replays the old
 	// path (see cancelSiblings).
 	cancelOnFailure := workflow.GetVersion(ctx, cancelSiblingsVersion, workflow.DefaultVersion, 1) != workflow.DefaultVersion
 
 	validateCtx := workflow.WithActivityOptions(ctx, withRetry(noRetry))
-	if err := workflow.ExecuteActivity(validateCtx, ActivityValidateMetadata, in.VersionID).Get(ctx, nil); err != nil {
+	if err := workflow.ExecuteActivity(validateCtx, publishflow.ActivityValidateMetadata, in.VersionID).Get(ctx, nil); err != nil {
 		return failPublish(ctx, in.VersionID, err)
 	}
 
 	if cancelOnFailure {
-		if err := runPair(ctx, [2]*temporal.RetryPolicy{retry3x, retry3x}, [2]string{ActivityVerifyAssets, ActivityComputeMetadata}, [2][]any{{in.VersionID}, {in.VersionID}}); err != nil {
+		if err := runPair(ctx, [2]*temporal.RetryPolicy{retry3x, retry3x}, [2]string{publishflow.ActivityVerifyAssets, publishflow.ActivityComputeMetadata}, [2][]any{{in.VersionID}, {in.VersionID}}); err != nil {
 			return failPublish(ctx, in.VersionID, err)
 		}
 	} else {
 		verifyCtx := workflow.WithActivityOptions(ctx, withRetry(retry3x))
-		verifyFuture := workflow.ExecuteActivity(verifyCtx, ActivityVerifyAssets, in.VersionID)
-		computeFuture := workflow.ExecuteActivity(verifyCtx, ActivityComputeMetadata, in.VersionID)
+		verifyFuture := workflow.ExecuteActivity(verifyCtx, publishflow.ActivityVerifyAssets, in.VersionID)
+		computeFuture := workflow.ExecuteActivity(verifyCtx, publishflow.ActivityComputeMetadata, in.VersionID)
 		if err := verifyFuture.Get(ctx, nil); err != nil {
 			return failPublish(ctx, in.VersionID, err)
 		}
@@ -93,20 +93,20 @@ func PublishCourseWorkflow(ctx workflow.Context, in PublishWorkflowInput) error 
 	}
 
 	outlineCtx := workflow.WithActivityOptions(ctx, withRetry(retry3x))
-	var outline PublishOutline
-	if err := workflow.ExecuteActivity(outlineCtx, ActivityBuildOutline, in.CourseID, in.VersionID).Get(ctx, &outline); err != nil {
+	var outline publishflow.PublishOutline
+	if err := workflow.ExecuteActivity(outlineCtx, publishflow.ActivityBuildOutline, in.CourseID, in.VersionID).Get(ctx, &outline); err != nil {
 		return failPublish(ctx, in.VersionID, err)
 	}
 
 	if cancelOnFailure {
-		if err := runPair(ctx, [2]*temporal.RetryPolicy{retry5x, retry3x}, [2]string{ActivityIndexSearch, ActivityWarmCache}, [2][]any{{outline}, {outline}}); err != nil {
+		if err := runPair(ctx, [2]*temporal.RetryPolicy{retry5x, retry3x}, [2]string{publishflow.ActivityIndexSearch, publishflow.ActivityWarmCache}, [2][]any{{outline}, {outline}}); err != nil {
 			return failPublish(ctx, in.VersionID, err)
 		}
 	} else {
 		indexCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
-		indexFuture := workflow.ExecuteActivity(indexCtx, ActivityIndexSearch, outline)
+		indexFuture := workflow.ExecuteActivity(indexCtx, publishflow.ActivityIndexSearch, outline)
 		warmCtx := workflow.WithActivityOptions(ctx, withRetry(retry3x))
-		warmFuture := workflow.ExecuteActivity(warmCtx, ActivityWarmCache, outline)
+		warmFuture := workflow.ExecuteActivity(warmCtx, publishflow.ActivityWarmCache, outline)
 		if err := indexFuture.Get(ctx, nil); err != nil {
 			return failPublish(ctx, in.VersionID, err)
 		}
@@ -117,7 +117,7 @@ func PublishCourseWorkflow(ctx workflow.Context, in PublishWorkflowInput) error 
 
 	promoteCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
 	var ev *eventflow.EventInput
-	if err := workflow.ExecuteActivity(promoteCtx, ActivityPromoteAndPublish, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Get(ctx, &ev); err != nil {
+	if err := workflow.ExecuteActivity(promoteCtx, publishflow.ActivityPromoteAndPublish, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Get(ctx, &ev); err != nil {
 		return failPublish(ctx, in.VersionID, err)
 	}
 	// The version is live: from here the publish has succeeded, whatever happens
@@ -180,19 +180,19 @@ func runPair(ctx workflow.Context, policies [2]*temporal.RetryPolicy, names [2]s
 // ReleaseStalePublishWorkflow releases one stale `publishing` claim to
 // publish_failed and hands course.publish_failed to a detached publish, so the
 // reconciler that started it can read the outcome without waiting for Kafka.
-func ReleaseStalePublishWorkflow(ctx workflow.Context, in ReleaseStaleInput) (ReleaseStaleResult, error) {
+func ReleaseStalePublishWorkflow(ctx workflow.Context, in publishflow.ReleaseStaleInput) (publishflow.ReleaseStaleResult, error) {
 	var ev *eventflow.EventInput
-	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, withRetry(retry5x)), ActivityReleaseStalePublish, in).Get(ctx, &ev); err != nil {
-		return ReleaseStaleResult{}, err
+	if err := workflow.ExecuteActivity(workflow.WithActivityOptions(ctx, withRetry(retry5x)), publishflow.ActivityReleaseStalePublish, in).Get(ctx, &ev); err != nil {
+		return publishflow.ReleaseStaleResult{}, err
 	}
 	if ev == nil {
-		return ReleaseStaleResult{}, nil
+		return publishflow.ReleaseStaleResult{}, nil
 	}
 	if err := eventflow.HandOff(ctx, *ev); err != nil {
-		return ReleaseStaleResult{}, err
+		return publishflow.ReleaseStaleResult{}, err
 	}
 	cleanupFailedPublish(ctx, in.VersionID)
-	return ReleaseStaleResult{Released: true}, nil
+	return publishflow.ReleaseStaleResult{Released: true}, nil
 }
 
 // cleanupVersion is the workflow.GetVersion change id of the cleanup step:
@@ -211,7 +211,7 @@ func cleanupFailedPublish(ctx workflow.Context, versionID uuid.UUID) {
 		return
 	}
 	cleanCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
-	_ = workflow.ExecuteActivity(cleanCtx, ActivityCleanupFailedPublish, versionID).Get(ctx, nil)
+	_ = workflow.ExecuteActivity(cleanCtx, publishflow.ActivityCleanupFailedPublish, versionID).Get(ctx, nil)
 }
 
 // failPublish records the failure (best-effort — a failure to even write
@@ -238,7 +238,7 @@ func failPublish(ctx workflow.Context, versionID uuid.UUID, cause error) error {
 	}
 	failCtx := workflow.WithActivityOptions(ctx, withRetry(retry5x))
 	var ev *eventflow.EventInput
-	if err := workflow.ExecuteActivity(failCtx, ActivityMarkPublishFailed, versionID, reason, failedActivity).Get(ctx, &ev); err == nil && ev != nil {
+	if err := workflow.ExecuteActivity(failCtx, publishflow.ActivityMarkPublishFailed, versionID, reason, failedActivity).Get(ctx, &ev); err == nil && ev != nil {
 		_ = eventflow.Publish(ctx, *ev)
 	}
 	cleanupFailedPublish(ctx, versionID)
@@ -252,7 +252,7 @@ const maxReasonLength = 120
 // safeReason is the publish-failure reason for cause, free of raw error text.
 func safeReason(cause error) string {
 	var appErr *temporal.ApplicationError
-	if errors.As(cause, &appErr) && appErr.Type() == FailureType {
+	if errors.As(cause, &appErr) && appErr.Type() == publishflow.FailureType {
 		if m := appErr.Message(); m != "" && len(m) <= maxReasonLength {
 			return m
 		}

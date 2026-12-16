@@ -17,6 +17,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
+	publishwf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/publish"
 )
 
 var key = []byte("0123456789abcdef0123456789abcdef")
@@ -136,7 +137,7 @@ func runWorkflow(t *testing.T, a *activities.Publish, in publishflow.PublishWork
 	// The detached publish workflow the event is handed to: record, do not publish.
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
-	env.ExecuteWorkflow(publishflow.PublishCourseWorkflow, in)
+	env.ExecuteWorkflow(publishwf.PublishCourseWorkflow, in)
 	return env
 }
 
@@ -225,7 +226,7 @@ func TestPublishWorkflow_PromoteEventIsHandedOff(t *testing.T) {
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error { published <- e; return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
 
-	env.ExecuteWorkflow(publishflow.PublishCourseWorkflow, in)
+	env.ExecuteWorkflow(publishwf.PublishCourseWorkflow, in)
 
 	require.NoError(t, env.GetWorkflowError())
 	select {

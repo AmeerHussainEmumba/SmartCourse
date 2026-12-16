@@ -20,11 +20,14 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
+	coursewf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/course"
+	identitywf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/identity"
+	publishwf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/publish"
 )
 
 // flowRegistry is what registerPublishFlow needs of the publish-flow worker.
 type flowRegistry interface {
-	publishflow.Registry
+	publishwf.Registry
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
 }
 
@@ -34,7 +37,7 @@ type flowRegistry interface {
 // them (libs/contracts/publishflow), not the Go method name: the workflow calls them
 // by those strings.
 func registerPublishFlow(r flowRegistry, a *activities.Publish) {
-	publishflow.Register(r)
+	publishwf.Register(r)
 	registerPublishEventWorkflow(r)
 	for _, e := range []struct {
 		name string
@@ -68,10 +71,10 @@ func registerPublishEventWorkflow(r interface {
 // registerCourseFlows puts the course service's request-driven workflows and their
 // activities (HTTP clients of the course internal API) on a worker.
 func registerCourseFlows(r interface {
-	courseflow.Registry
+	coursewf.Registry
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
 }, a *activities.Course) {
-	courseflow.Register(r)
+	coursewf.Register(r)
 	registerPublishEventWorkflow(r)
 	for _, e := range []struct {
 		name string
@@ -90,10 +93,10 @@ func registerCourseFlows(r interface {
 // registerIdentityFlows puts the identity service's workflows and their activities
 // (HTTP clients of the identity internal API) on a worker.
 func registerIdentityFlows(r interface {
-	identityflow.Registry
+	identitywf.Registry
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
 }, a *activities.Identity) {
-	identityflow.Register(r)
+	identitywf.Register(r)
 	registerPublishEventWorkflow(r)
 	for _, e := range []struct {
 		name string

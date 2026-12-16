@@ -813,7 +813,7 @@ CREATE INDEX idx_search_title_trgm ON course_search_index USING GIN(title gin_tr
 CREATE INDEX idx_search_facets ON course_search_index(category, level);
 ```
 
-**`analytics` schema** (ADR-0024, ADR-0033). `services/analytics/analytics` never queries `course.courses`, `course.enrollments`, or `identity.users` directly — three mirror tables hold exactly the fields it needs, upserted row-by-row by the `analytics-aggregator` consumer from Kafka events (`services/analytics/analytics/handlers.go`), and the aggregate tables below are recomputed from those mirrors (ADR-0017's rebuildability principle, pointed at this schema's own data):
+**`analytics` schema** (ADR-0024, ADR-0033). `services/analytics/analytics` never queries `course.courses`, `course.enrollments`, or `identity.users` directly — three mirror tables hold exactly the fields it needs, upserted row-by-row by the `analytics-aggregator` consumer from Kafka events (`services/analytics/analytics/consumer.go`), and the aggregate tables below are recomputed from those mirrors (ADR-0017's rebuildability principle, pointed at this schema's own data):
 
 ```sql
 CREATE TABLE user_role_mirror (
@@ -1163,7 +1163,7 @@ ValidateMetadata ───┤                   ├──> BuildOutline ──�
                  any unrecoverable failure ──> (cancel and wait for the sibling) ──> MarkPublishFailed ──> CleanupFailedPublish
 ```
 
-The activity names are the wire contract in `libs/contracts/publishflow/contract.go` (ADR-0035, moved by ADR-0036 and again, with the other flow packages, to `libs/contracts` by ADR-0039). The retry column is Temporal's `MaximumAttempts` (total tries, not retries) as set in `libs/contracts/publishflow/workflow.go`; every activity has a 30 s `StartToCloseTimeout` and Temporal's default backoff. The values are provisional (§20 D1).
+The activity names are the wire contract in `libs/contracts/publishflow/contract.go` (ADR-0035, moved by ADR-0036 and again, with the other flow packages, to `libs/contracts` by ADR-0039). The retry column is Temporal's `MaximumAttempts` (total tries, not retries) as set in `services/orchestrator/workflows/publish/workflow.go`; every activity has a 30 s `StartToCloseTimeout` and Temporal's default backoff. The values are provisional (§20 D1).
 
 | Activity | Concurrent with | Attempts | Notes |
 |---|---|---|---|

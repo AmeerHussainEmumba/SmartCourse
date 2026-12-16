@@ -1,4 +1,4 @@
-package identityflow_test
+package identity_test
 
 import (
 	"context"
@@ -19,6 +19,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/identity"
 )
 
 // recPub is a eventing.Publisher that records what the publish step sends.
@@ -60,7 +61,7 @@ func newStubs(t *testing.T) *stubs {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	s := &stubs{env: suite.NewTestWorkflowEnvironment(), pub: &recPub{}}
-	identityflow.Register(s.env)
+	identity.Register(s.env)
 	ev := &eventflow.Activities{Pub: s.pub}
 	s.env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
 	s.env.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
@@ -89,7 +90,7 @@ func TestActivateUser_PublishesTheEvent(t *testing.T) {
 		require.Equal(t, in.UserID, got.UserID)
 		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, event("identity.user_registered", got.UserID))
 	})
-	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, in)
+	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{"identity.user_registered"}, s.pub.types())
 }
@@ -101,7 +102,7 @@ func TestActivateUser_AnAlreadyActiveUserPublishesNothing(t *testing.T) {
 	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, got identityflow.ActivateInput) (eventflow.Outcome, error) {
 		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, nil)
 	})
-	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
+	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, activateIn())
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Empty(t, s.pub.types())
 }
@@ -114,7 +115,7 @@ func TestActivateUser_AnUnknownUserIsNotRetriedAndPublishesNothing(t *testing.T)
 		calls++
 		return eventflow.Outcome{}, eventflow.Fail(apperrors.ErrNotFound)
 	})
-	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
+	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, activateIn())
 	err := s.env.GetWorkflowError()
 	require.Error(t, err)
 	require.Equal(t, 1, calls)
@@ -136,7 +137,7 @@ func TestActivateUser_AnInfrastructureErrorIsRetried(t *testing.T) {
 		}
 		return eventflow.NewOutcome(map[string]string{"user_id": in.UserID.String()}, event("identity.user_registered", in.UserID))
 	})
-	s.env.ExecuteWorkflow(identityflow.ActivateUserWorkflow, activateIn())
+	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, activateIn())
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, 3, calls)
 	require.Len(t, s.pub.types(), 1)
@@ -171,7 +172,7 @@ func TestChangeRole_WritesTheCommittedTokenVersionAfterTheChange(t *testing.T) {
 		gotSet = in
 		return nil
 	})
-	s.env.ExecuteWorkflow(identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
+	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
 	require.Equal(t, identityflow.TokenVersionInput{UserID: target, Version: 7}, gotSet)
@@ -193,7 +194,7 @@ func TestChangeRole_ARedisFailureIsRetriedUntilItSucceeds(t *testing.T) {
 		}
 		return nil
 	})
-	s.env.ExecuteWorkflow(identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
+	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, 5, calls)
 }
@@ -207,7 +208,7 @@ func TestChangeRole_ARejectionWritesNoRedisKeyAndPublishesNothing(t *testing.T) 
 	})
 	set := 0
 	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
-	s.env.ExecuteWorkflow(identityflow.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
+	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
 	var ae *apperrors.AppError
 	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
 	require.Equal(t, "last_admin", ae.Code)
@@ -221,7 +222,7 @@ func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
 	s.activity(identityflow.ActivityUpdateProfile, func(_ context.Context, in identityflow.ProfileInput) (eventflow.Outcome, error) {
 		return eventflow.NewOutcome(nil, event("identity.user_profile_updated", in.UserID))
 	})
-	s.env.ExecuteWorkflow(identityflow.UpdateProfileWorkflow, identityflow.ProfileInput{UserID: uid, FullName: "New"})
+	s.env.ExecuteWorkflow(identity.UpdateProfileWorkflow, identityflow.ProfileInput{UserID: uid, FullName: "New"})
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{"identity.user_profile_updated"}, s.pub.types())
 }
@@ -248,7 +249,7 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 		require.Equal(t, int16(2), v.Version)
 		return nil
 	})
-	s.env.ExecuteWorkflow(identityflow.BootstrapAdminWorkflow, in)
+	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
 	// Each event goes out through its own detached publish workflow, and the design

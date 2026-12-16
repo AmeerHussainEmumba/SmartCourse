@@ -5,7 +5,7 @@
 // text (S-08). The activities are stubs registered BY NAME, as the course worker
 // registers the real ones: this module has no access to their implementation.
 // No Docker, no server: Temporal's in-process test environment.
-package publishflow
+package publish
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -48,73 +49,73 @@ func (r *recorder) names() []string {
 // registerStubs registers a recording stub per contract activity name, with the
 // parameter and result types the real activities have. outline is what
 // BuildOutline returns.
-func registerStubs(env *testsuite.TestWorkflowEnvironment, outline PublishOutline) *recorder {
+func registerStubs(env *testsuite.TestWorkflowEnvironment, outline publishflow.PublishOutline) *recorder {
 	rec := &recorder{queues: map[string]string{}}
 	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
-	reg(ActivityValidateMetadata, func(ctx context.Context, _ uuid.UUID) error {
-		rec.note(ctx, ActivityValidateMetadata)
+	reg(publishflow.ActivityValidateMetadata, func(ctx context.Context, _ uuid.UUID) error {
+		rec.note(ctx, publishflow.ActivityValidateMetadata)
 		return nil
 	})
-	reg(ActivityVerifyAssets, func(ctx context.Context, _ uuid.UUID) error {
-		rec.note(ctx, ActivityVerifyAssets)
+	reg(publishflow.ActivityVerifyAssets, func(ctx context.Context, _ uuid.UUID) error {
+		rec.note(ctx, publishflow.ActivityVerifyAssets)
 		return nil
 	})
-	reg(ActivityComputeMetadata, func(ctx context.Context, _ uuid.UUID) error {
-		rec.note(ctx, ActivityComputeMetadata)
+	reg(publishflow.ActivityComputeMetadata, func(ctx context.Context, _ uuid.UUID) error {
+		rec.note(ctx, publishflow.ActivityComputeMetadata)
 		return nil
 	})
-	reg(ActivityBuildOutline, func(ctx context.Context, _, _ uuid.UUID) (*PublishOutline, error) {
-		rec.note(ctx, ActivityBuildOutline)
+	reg(publishflow.ActivityBuildOutline, func(ctx context.Context, _, _ uuid.UUID) (*publishflow.PublishOutline, error) {
+		rec.note(ctx, publishflow.ActivityBuildOutline)
 		return &outline, nil
 	})
-	reg(ActivityIndexSearch, func(ctx context.Context, _ PublishOutline) error {
-		rec.note(ctx, ActivityIndexSearch)
+	reg(publishflow.ActivityIndexSearch, func(ctx context.Context, _ publishflow.PublishOutline) error {
+		rec.note(ctx, publishflow.ActivityIndexSearch)
 		return nil
 	})
-	reg(ActivityWarmCache, func(ctx context.Context, _ PublishOutline) error {
-		rec.note(ctx, ActivityWarmCache)
+	reg(publishflow.ActivityWarmCache, func(ctx context.Context, _ publishflow.PublishOutline) error {
+		rec.note(ctx, publishflow.ActivityWarmCache)
 		return nil
 	})
-	reg(ActivityPromoteAndPublish, func(ctx context.Context, _, _ uuid.UUID, _ *uuid.UUID, _ string) error {
-		rec.note(ctx, ActivityPromoteAndPublish)
+	reg(publishflow.ActivityPromoteAndPublish, func(ctx context.Context, _, _ uuid.UUID, _ *uuid.UUID, _ string) error {
+		rec.note(ctx, publishflow.ActivityPromoteAndPublish)
 		return nil
 	})
-	reg(ActivityMarkPublishFailed, func(ctx context.Context, _ uuid.UUID, _, _ string) error {
-		rec.note(ctx, ActivityMarkPublishFailed)
+	reg(publishflow.ActivityMarkPublishFailed, func(ctx context.Context, _ uuid.UUID, _, _ string) error {
+		rec.note(ctx, publishflow.ActivityMarkPublishFailed)
 		return nil
 	})
-	reg(ActivityCleanupFailedPublish, func(ctx context.Context, _ uuid.UUID) error {
-		rec.note(ctx, ActivityCleanupFailedPublish)
+	reg(publishflow.ActivityCleanupFailedPublish, func(ctx context.Context, _ uuid.UUID) error {
+		rec.note(ctx, publishflow.ActivityCleanupFailedPublish)
 		return nil
 	})
 	return rec
 }
 
-func newInput() PublishWorkflowInput {
-	return PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
+func newInput() publishflow.PublishWorkflowInput {
+	return publishflow.PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
 }
 
 // publishFailure is what the real activities return: an ApplicationError of
 // FailureType carrying a fixed category.
 func publishFailure(msg string) *temporal.ApplicationError {
-	return temporal.NewApplicationError(msg, FailureType).(*temporal.ApplicationError)
+	return temporal.NewApplicationError(msg, publishflow.FailureType).(*temporal.ApplicationError)
 }
 
 func TestPublishCourseWorkflow_HappyPath_RunsFullGraphInOrder(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1}
 	registerStubs(env, outline)
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(nil).Once()
-	env.OnActivity(ActivityVerifyAssets, mock.Anything, in.VersionID).Return(nil).Once()
-	env.OnActivity(ActivityComputeMetadata, mock.Anything, in.VersionID).Return(nil).Once()
-	env.OnActivity(ActivityBuildOutline, mock.Anything, in.CourseID, in.VersionID).Return(&outline, nil).Once()
-	env.OnActivity(ActivityIndexSearch, mock.Anything, outline).Return(nil).Once()
-	env.OnActivity(ActivityWarmCache, mock.Anything, outline).Return(nil).Once()
-	env.OnActivity(ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(nil).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityVerifyAssets, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityComputeMetadata, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityBuildOutline, mock.Anything, in.CourseID, in.VersionID).Return(&outline, nil).Once()
+	env.OnActivity(publishflow.ActivityIndexSearch, mock.Anything, outline).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityWarmCache, mock.Anything, outline).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil).Maybe()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -124,7 +125,7 @@ func TestPublishCourseWorkflow_HappyPath_RunsFullGraphInOrder(t *testing.T) {
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("expected no workflow error, got: %v", err)
 	}
-	env.AssertNotCalled(t, ActivityMarkPublishFailed, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	env.AssertNotCalled(t, publishflow.ActivityMarkPublishFailed, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	env.AssertExpectations(t)
 }
 
@@ -134,7 +135,7 @@ func TestPublishCourseWorkflow_HappyPath_OrderOfExecution(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	rec := registerStubs(env, PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
+	rec := registerStubs(env, publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("workflow error: %v", err)
@@ -152,14 +153,14 @@ func TestPublishCourseWorkflow_HappyPath_OrderOfExecution(t *testing.T) {
 			t.Errorf("%s must run before %s (ran %v)", a, b, ran)
 		}
 	}
-	before(ActivityValidateMetadata, ActivityVerifyAssets)
-	before(ActivityValidateMetadata, ActivityComputeMetadata)
-	before(ActivityVerifyAssets, ActivityBuildOutline)
-	before(ActivityComputeMetadata, ActivityBuildOutline)
-	before(ActivityBuildOutline, ActivityIndexSearch)
-	before(ActivityBuildOutline, ActivityWarmCache)
-	before(ActivityIndexSearch, ActivityPromoteAndPublish)
-	before(ActivityWarmCache, ActivityPromoteAndPublish)
+	before(publishflow.ActivityValidateMetadata, publishflow.ActivityVerifyAssets)
+	before(publishflow.ActivityValidateMetadata, publishflow.ActivityComputeMetadata)
+	before(publishflow.ActivityVerifyAssets, publishflow.ActivityBuildOutline)
+	before(publishflow.ActivityComputeMetadata, publishflow.ActivityBuildOutline)
+	before(publishflow.ActivityBuildOutline, publishflow.ActivityIndexSearch)
+	before(publishflow.ActivityBuildOutline, publishflow.ActivityWarmCache)
+	before(publishflow.ActivityIndexSearch, publishflow.ActivityPromoteAndPublish)
+	before(publishflow.ActivityWarmCache, publishflow.ActivityPromoteAndPublish)
 }
 
 // A failure at the very first activity still calls MarkPublishFailed and never
@@ -168,11 +169,11 @@ func TestPublishCourseWorkflow_ValidateMetadataFails_StopsBeforePromote(t *testi
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	registerStubs(env, PublishOutline{})
+	registerStubs(env, publishflow.PublishOutline{})
 	cause := publishFailure("validation_failed: title is required")
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), ActivityValidateMetadata).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(cause).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), publishflow.ActivityValidateMetadata).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -182,8 +183,8 @@ func TestPublishCourseWorkflow_ValidateMetadataFails_StopsBeforePromote(t *testi
 	if env.GetWorkflowError() == nil {
 		t.Fatal("expected the workflow to surface ValidateMetadata's error")
 	}
-	env.AssertNotCalled(t, ActivityVerifyAssets, mock.Anything, mock.Anything)
-	env.AssertNotCalled(t, ActivityPromoteAndPublish, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	env.AssertNotCalled(t, publishflow.ActivityVerifyAssets, mock.Anything, mock.Anything)
+	env.AssertNotCalled(t, publishflow.ActivityPromoteAndPublish, mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	env.AssertExpectations(t)
 }
 
@@ -194,21 +195,21 @@ func TestPublishCourseWorkflow_VerifyAssetsFails_StillWaitsOnComputeMetadata(t *
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	registerStubs(env, PublishOutline{})
+	registerStubs(env, publishflow.PublishOutline{})
 	cause := publishFailure("content_too_large: lesson content too large")
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(nil).Once()
 	// VerifyAssets runs under retry3x: a failing mock satisfies all 3 attempts.
-	env.OnActivity(ActivityVerifyAssets, mock.Anything, in.VersionID).Return(cause).Times(3)
-	env.OnActivity(ActivityComputeMetadata, mock.Anything, in.VersionID).Return(nil).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), ActivityVerifyAssets).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityVerifyAssets, mock.Anything, in.VersionID).Return(cause).Times(3)
+	env.OnActivity(publishflow.ActivityComputeMetadata, mock.Anything, in.VersionID).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), publishflow.ActivityVerifyAssets).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
 	if env.GetWorkflowError() == nil {
 		t.Fatal("expected the workflow to surface VerifyAssets's error")
 	}
-	env.AssertNotCalled(t, ActivityBuildOutline, mock.Anything, mock.Anything, mock.Anything)
+	env.AssertNotCalled(t, publishflow.ActivityBuildOutline, mock.Anything, mock.Anything, mock.Anything)
 	env.AssertExpectations(t) // fails if ComputeMetadata was never called
 }
 
@@ -218,12 +219,12 @@ func TestPublishCourseWorkflow_PromoteFails_MarksFailedWithActivityName(t *testi
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 2}
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 2}
 	registerStubs(env, outline)
 	cause := publishFailure("conflict: version is no longer a draft")
 
-	env.OnActivity(ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(cause).Times(5) // retry5x
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), ActivityPromoteAndPublish).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityPromoteAndPublish, mock.Anything, in.CourseID, in.VersionID, in.OldVersionID, in.Title).Return(cause).Times(5) // retry5x
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, cause.Message(), publishflow.ActivityPromoteAndPublish).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -239,11 +240,11 @@ func TestPublishCourseWorkflow_UnmappedActivityErrorTextNeverBecomesTheReason(t 
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	registerStubs(env, PublishOutline{})
+	registerStubs(env, publishflow.PublishOutline{})
 	raw := errors.New(`stat asset: Head "http://minio.internal.svc:9000/b/k": dial tcp 10.42.7.19:9000: connect: connection refused`)
 
-	env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(raw).Once()
-	env.OnActivity(ActivityMarkPublishFailed, mock.Anything, in.VersionID, "internal_error", ActivityValidateMetadata).Return(nil).Once()
+	env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(raw).Once()
+	env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, in.VersionID, "internal_error", publishflow.ActivityValidateMetadata).Return(nil).Once()
 
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 
@@ -259,8 +260,8 @@ func TestSafeReason(t *testing.T) {
 		cause error
 		want  string
 	}{
-		{"categorised", temporal.NewApplicationError("asset_invalid: asset not found", FailureType), "asset_invalid: asset not found"},
-		{"oversized trusted message", temporal.NewApplicationError(strings.Repeat("x", 500), FailureType), "internal_error"},
+		{"categorised", temporal.NewApplicationError("asset_invalid: asset not found", publishflow.FailureType), "asset_invalid: asset not found"},
+		{"oversized trusted message", temporal.NewApplicationError(strings.Repeat("x", 500), publishflow.FailureType), "internal_error"},
 		{"other application error", temporal.NewApplicationError("dial tcp 10.0.0.1:9000", "errorString"), "internal_error"},
 		{"plain error", errors.New("Head http://minio:9000"), "internal_error"},
 		{"timeout", temporal.NewTimeoutError(enumspb.TIMEOUT_TYPE_START_TO_CLOSE, nil), "timeout: the step took too long"},
@@ -282,14 +283,14 @@ func TestPublishCourseWorkflow_ScheduledActivitiesEqualTheContract(t *testing.T)
 		var suite testsuite.WorkflowTestSuite
 		env := suite.NewTestWorkflowEnvironment()
 		in := newInput()
-		registerStubs(env, PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
+		registerStubs(env, publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
 		env.SetOnActivityStartedListener(func(info *activity.Info, _ context.Context, _ converter.EncodedValues) {
 			mu.Lock()
 			scheduled[info.ActivityType.Name] = true
 			mu.Unlock()
 		})
 		if failFirst {
-			env.OnActivity(ActivityValidateMetadata, mock.Anything, in.VersionID).Return(publishFailure("validation_failed: x"))
+			env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, in.VersionID).Return(publishFailure("validation_failed: x"))
 		}
 		env.ExecuteWorkflow(PublishCourseWorkflow, in)
 		if !env.IsWorkflowCompleted() {
@@ -307,7 +308,7 @@ func TestPublishCourseWorkflow_ScheduledActivitiesEqualTheContract(t *testing.T)
 		got = append(got, n)
 	}
 	sort.Strings(got)
-	want := append([]string(nil), ActivityNames()...)
+	want := append([]string(nil), publishflow.ActivityNames()...)
 	sort.Strings(want)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("workflow schedules %v, the contract lists %v", got, want)
@@ -320,7 +321,7 @@ func TestPublishCourseWorkflow_ActivitiesRunOnTheWorkflowQueue(t *testing.T) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	in := newInput()
-	rec := registerStubs(env, PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
+	rec := registerStubs(env, publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID})
 	env.ExecuteWorkflow(PublishCourseWorkflow, in)
 	if err := env.GetWorkflowError(); err != nil {
 		t.Fatalf("workflow error: %v", err)

@@ -13,11 +13,12 @@
 // As in replay_cleanup_test.go the histories are BUILT here, event by event, not
 // recorded from a server: the test environment exposes no history and no Temporal
 // server is available to this module's tests.
-package publishflow
+package publish
 
 import (
 	"testing"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	historypb "go.temporal.io/api/history/v1"
@@ -70,10 +71,10 @@ const (
 
 // firstPairFailureHistory is a publish whose VerifyAssets fails while
 // ComputeMetadata is running, up to the workflow failing with the original error.
-func firstPairFailureHistory(t *testing.T, in PublishWorkflowInput, mode pairMode) *historypb.History {
+func firstPairFailureHistory(t *testing.T, in publishflow.PublishWorkflowInput, mode pairMode) *historypb.History {
 	b := newBuilder(t)
-	b.started(WorkflowName, in)
-	q := TaskQueue
+	b.started(publishflow.WorkflowName, in)
+	q := publishflow.TaskQueue
 	marker := mode != beforeTheCancel && mode != cancelWithoutMarker
 	cancel := mode == cancelAndWait || mode == cancelWithoutWaiting || mode == cancelWithoutMarker
 
@@ -81,12 +82,12 @@ func firstPairFailureHistory(t *testing.T, in PublishWorkflowInput, mode pairMod
 	if marker {
 		b.versionMarker(w1, cancelSiblingsVersion, 1)
 	}
-	s := b.schedule(w1, ActivityValidateMetadata, q, in.VersionID)
+	s := b.schedule(w1, publishflow.ActivityValidateMetadata, q, in.VersionID)
 	b.complete(s, nil)
 
 	w2 := b.workflowTask()
-	sv := b.schedule(w2, ActivityVerifyAssets, q, in.VersionID)
-	sc := b.schedule(w2, ActivityComputeMetadata, q, in.VersionID)
+	sv := b.schedule(w2, publishflow.ActivityVerifyAssets, q, in.VersionID)
+	sc := b.schedule(w2, publishflow.ActivityComputeMetadata, q, in.VersionID)
 	cs := b.startActivity(sc) // ComputeMetadata is running
 	b.failActivity(sv, failureMessage)
 
@@ -100,7 +101,7 @@ func firstPairFailureHistory(t *testing.T, in PublishWorkflowInput, mode pairMod
 		b.canceled(sc, cs, cancelID)
 		w3 = b.workflowTask()
 	}
-	m := b.schedule(w3, ActivityMarkPublishFailed, q, in.VersionID, failureMessage, ActivityVerifyAssets)
+	m := b.schedule(w3, publishflow.ActivityMarkPublishFailed, q, in.VersionID, failureMessage, publishflow.ActivityVerifyAssets)
 	b.complete(m, nil)
 
 	w4 := b.workflowTask()
@@ -110,30 +111,30 @@ func firstPairFailureHistory(t *testing.T, in PublishWorkflowInput, mode pairMod
 
 // secondPairFailureHistory is a publish whose IndexSearch fails while WarmCache is
 // running, with today's code: the cancel, the wait, the failure path, the cleanup.
-func secondPairFailureHistory(t *testing.T, in PublishWorkflowInput) *historypb.History {
+func secondPairFailureHistory(t *testing.T, in publishflow.PublishWorkflowInput) *historypb.History {
 	b := newBuilder(t)
-	b.started(WorkflowName, in)
-	q := TaskQueue
-	outline := PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1, Slug: "intro", Title: in.Title}
+	b.started(publishflow.WorkflowName, in)
+	q := publishflow.TaskQueue
+	outline := publishflow.PublishOutline{CourseID: in.CourseID, VersionID: in.VersionID, VersionNumber: 1, Slug: "intro", Title: in.Title}
 
 	w1 := b.workflowTask()
 	b.versionMarker(w1, cancelSiblingsVersion, 1)
-	s := b.schedule(w1, ActivityValidateMetadata, q, in.VersionID)
+	s := b.schedule(w1, publishflow.ActivityValidateMetadata, q, in.VersionID)
 	b.complete(s, nil)
 
 	w2 := b.workflowTask()
-	sv := b.schedule(w2, ActivityVerifyAssets, q, in.VersionID)
-	sc := b.schedule(w2, ActivityComputeMetadata, q, in.VersionID)
+	sv := b.schedule(w2, publishflow.ActivityVerifyAssets, q, in.VersionID)
+	sc := b.schedule(w2, publishflow.ActivityComputeMetadata, q, in.VersionID)
 	b.complete(sv, nil)
 	b.complete(sc, nil)
 
 	w3 := b.workflowTask()
-	so := b.schedule(w3, ActivityBuildOutline, q, in.CourseID, in.VersionID)
+	so := b.schedule(w3, publishflow.ActivityBuildOutline, q, in.CourseID, in.VersionID)
 	b.complete(so, b.payloads(&outline))
 
 	w4 := b.workflowTask()
-	si := b.schedule(w4, ActivityIndexSearch, q, outline)
-	sw := b.schedule(w4, ActivityWarmCache, q, outline)
+	si := b.schedule(w4, publishflow.ActivityIndexSearch, q, outline)
+	sw := b.schedule(w4, publishflow.ActivityWarmCache, q, outline)
 	ws := b.startActivity(sw) // WarmCache is running
 	b.failActivity(si, failureMessage)
 
@@ -142,12 +143,12 @@ func secondPairFailureHistory(t *testing.T, in PublishWorkflowInput) *historypb.
 	b.canceled(sw, ws, cancelID)
 
 	w6 := b.workflowTask()
-	m := b.schedule(w6, ActivityMarkPublishFailed, q, in.VersionID, failureMessage, ActivityIndexSearch)
+	m := b.schedule(w6, publishflow.ActivityMarkPublishFailed, q, in.VersionID, failureMessage, publishflow.ActivityIndexSearch)
 	b.complete(m, nil)
 
 	w7 := b.workflowTask()
 	b.versionMarker(w7, cleanupVersion, 1)
-	c := b.schedule(w7, ActivityCleanupFailedPublish, q, in.VersionID)
+	c := b.schedule(w7, publishflow.ActivityCleanupFailedPublish, q, in.VersionID)
 	b.complete(c, nil)
 
 	w8 := b.workflowTask()
@@ -155,8 +156,8 @@ func secondPairFailureHistory(t *testing.T, in PublishWorkflowInput) *historypb.
 	return &historypb.History{Events: b.events}
 }
 
-func input() PublishWorkflowInput {
-	return PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
+func input() publishflow.PublishWorkflowInput {
+	return publishflow.PublishWorkflowInput{CourseID: uuid.New(), VersionID: uuid.New(), Title: "Intro to Go"}
 }
 
 // A publish that failed in the first pair before the cancel existed has no

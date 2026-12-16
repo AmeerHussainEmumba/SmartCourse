@@ -1,4 +1,4 @@
-package publishflow
+package publish
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,7 @@ import (
 // permanent is the failure the real activities return for a step that cannot
 // succeed: a PublishFailure that is not retried.
 func permanent(msg string) error {
-	return temporal.NewNonRetryableApplicationError(msg, FailureType, nil)
+	return temporal.NewNonRetryableApplicationError(msg, publishflow.FailureType, nil)
 }
 
 // trace records, across the stubs of one test, the order in which things happened.
@@ -76,7 +77,7 @@ func (l *trace) has(want string) bool {
 // sibling blocks (never answers) unless siblingDone is set.
 type pairEnv struct {
 	env  *testsuite.TestWorkflowEnvironment
-	in   PublishWorkflowInput
+	in   publishflow.PublishWorkflowInput
 	tr   *trace
 	hold chan struct{}
 }
@@ -86,37 +87,37 @@ func newPairEnv(t *testing.T) *pairEnv {
 	var suite testsuite.WorkflowTestSuite
 	p := &pairEnv{env: suite.NewTestWorkflowEnvironment(), in: newInput(), tr: &trace{}, hold: make(chan struct{})}
 	t.Cleanup(func() { close(p.hold) })
-	outline := PublishOutline{CourseID: p.in.CourseID, VersionID: p.in.VersionID, VersionNumber: 1}
+	outline := publishflow.PublishOutline{CourseID: p.in.CourseID, VersionID: p.in.VersionID, VersionNumber: 1}
 	registerStubs(p.env, outline)
 	p.env.SetOnActivityCanceledListener(func(info *activity.Info) { p.tr.add("cancel:" + info.ActivityType.Name) })
-	p.env.OnActivity(ActivityValidateMetadata, mock.Anything, p.in.VersionID).Return(nil).Maybe()
-	p.env.OnActivity(ActivityBuildOutline, mock.Anything, p.in.CourseID, p.in.VersionID).Return(&outline, nil).Maybe()
+	p.env.OnActivity(publishflow.ActivityValidateMetadata, mock.Anything, p.in.VersionID).Return(nil).Maybe()
+	p.env.OnActivity(publishflow.ActivityBuildOutline, mock.Anything, p.in.CourseID, p.in.VersionID).Return(&outline, nil).Maybe()
 	return p
 }
 
 // stubVersionPair stubs VerifyAssets and ComputeMetadata. Each is a func that runs
 // when the activity runs.
 func (p *pairEnv) stubVerifyCompute(verify, compute func() error) {
-	p.env.OnActivity(ActivityVerifyAssets, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error { return verify() }).Maybe()
-	p.env.OnActivity(ActivityComputeMetadata, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error { return compute() }).Maybe()
+	p.env.OnActivity(publishflow.ActivityVerifyAssets, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error { return verify() }).Maybe()
+	p.env.OnActivity(publishflow.ActivityComputeMetadata, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error { return compute() }).Maybe()
 }
 
 func (p *pairEnv) stubIndexWarm(index, warm func() error) {
-	for _, name := range []string{ActivityVerifyAssets, ActivityComputeMetadata} {
+	for _, name := range []string{publishflow.ActivityVerifyAssets, publishflow.ActivityComputeMetadata} {
 		p.env.OnActivity(name, mock.Anything, p.in.VersionID).Return(nil).Maybe()
 	}
-	p.env.OnActivity(ActivityIndexSearch, mock.Anything, mock.Anything).Return(func(context.Context, PublishOutline) error { return index() }).Maybe()
-	p.env.OnActivity(ActivityWarmCache, mock.Anything, mock.Anything).Return(func(context.Context, PublishOutline) error { return warm() }).Maybe()
+	p.env.OnActivity(publishflow.ActivityIndexSearch, mock.Anything, mock.Anything).Return(func(context.Context, publishflow.PublishOutline) error { return index() }).Maybe()
+	p.env.OnActivity(publishflow.ActivityWarmCache, mock.Anything, mock.Anything).Return(func(context.Context, publishflow.PublishOutline) error { return warm() }).Maybe()
 }
 
 // failure path stubs: they record themselves, and Mark checks which activity and
 // which reason were recorded.
 func (p *pairEnv) stubFailurePath(reason, failedActivity string) {
-	p.env.OnActivity(ActivityMarkPublishFailed, mock.Anything, p.in.VersionID, reason, failedActivity).Return(func(context.Context, uuid.UUID, string, string) error {
+	p.env.OnActivity(publishflow.ActivityMarkPublishFailed, mock.Anything, p.in.VersionID, reason, failedActivity).Return(func(context.Context, uuid.UUID, string, string) error {
 		p.tr.add("MarkPublishFailed")
 		return nil
 	}).Once()
-	p.env.OnActivity(ActivityCleanupFailedPublish, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error {
+	p.env.OnActivity(publishflow.ActivityCleanupFailedPublish, mock.Anything, p.in.VersionID).Return(func(context.Context, uuid.UUID) error {
 		p.tr.add("CleanupFailedPublish")
 		return nil
 	}).Once()
@@ -137,15 +138,15 @@ func TestPublishCourseWorkflow_VerifyFails_CancelsCompute(t *testing.T) {
 	p := newPairEnv(t)
 	msg := "asset_missing: a lesson asset was not found"
 	p.stubVerifyCompute(func() error { return permanent(msg) }, p.block)
-	p.stubFailurePath(msg, ActivityVerifyAssets)
+	p.stubFailurePath(msg, publishflow.ActivityVerifyAssets)
 
 	err := p.run(t)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), msg, "the workflow returns the first failure")
-	require.True(t, p.tr.has("cancel:"+ActivityComputeMetadata), "ComputeMetadata was not cancelled: %v", p.tr.all())
-	require.False(t, p.tr.has("cancel:"+ActivityVerifyAssets), "the failed activity must not be cancelled")
-	require.Less(t, p.tr.index(t, "cancel:"+ActivityComputeMetadata), p.tr.index(t, "MarkPublishFailed"), "the sibling is cancelled before the failure is recorded")
+	require.True(t, p.tr.has("cancel:"+publishflow.ActivityComputeMetadata), "ComputeMetadata was not cancelled: %v", p.tr.all())
+	require.False(t, p.tr.has("cancel:"+publishflow.ActivityVerifyAssets), "the failed activity must not be cancelled")
+	require.Less(t, p.tr.index(t, "cancel:"+publishflow.ActivityComputeMetadata), p.tr.index(t, "MarkPublishFailed"), "the sibling is cancelled before the failure is recorded")
 	require.Less(t, p.tr.index(t, "MarkPublishFailed"), p.tr.index(t, "CleanupFailedPublish"))
 	p.env.AssertExpectations(t)
 }
@@ -157,13 +158,13 @@ func TestPublishCourseWorkflow_ComputeFails_CancelsVerify_AndRecordsComputeAsThe
 	p := newPairEnv(t)
 	msg := "content_too_large: lesson content too large"
 	p.stubVerifyCompute(p.block, func() error { return permanent(msg) })
-	p.stubFailurePath(msg, ActivityComputeMetadata)
+	p.stubFailurePath(msg, publishflow.ActivityComputeMetadata)
 
 	err := p.run(t)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), msg)
-	require.True(t, p.tr.has("cancel:"+ActivityVerifyAssets), "VerifyAssets was not cancelled: %v", p.tr.all())
+	require.True(t, p.tr.has("cancel:"+publishflow.ActivityVerifyAssets), "VerifyAssets was not cancelled: %v", p.tr.all())
 	p.env.AssertExpectations(t)
 }
 
@@ -174,14 +175,14 @@ func TestPublishCourseWorkflow_IndexFails_CancelsWarmCache(t *testing.T) {
 	p := newPairEnv(t)
 	msg := "internal_error"
 	p.stubIndexWarm(func() error { return permanent(msg) }, p.block)
-	p.stubFailurePath(msg, ActivityIndexSearch)
+	p.stubFailurePath(msg, publishflow.ActivityIndexSearch)
 
 	err := p.run(t)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), msg)
-	require.True(t, p.tr.has("cancel:"+ActivityWarmCache), "WarmCache was not cancelled: %v", p.tr.all())
-	require.Less(t, p.tr.index(t, "cancel:"+ActivityWarmCache), p.tr.index(t, "MarkPublishFailed"))
+	require.True(t, p.tr.has("cancel:"+publishflow.ActivityWarmCache), "WarmCache was not cancelled: %v", p.tr.all())
+	require.Less(t, p.tr.index(t, "cancel:"+publishflow.ActivityWarmCache), p.tr.index(t, "MarkPublishFailed"))
 	require.Less(t, p.tr.index(t, "MarkPublishFailed"), p.tr.index(t, "CleanupFailedPublish"))
 	p.env.AssertExpectations(t)
 }
@@ -191,12 +192,12 @@ func TestPublishCourseWorkflow_WarmFails_CancelsIndexSearch(t *testing.T) {
 	p := newPairEnv(t)
 	msg := "internal_error"
 	p.stubIndexWarm(p.block, func() error { return permanent(msg) })
-	p.stubFailurePath(msg, ActivityWarmCache)
+	p.stubFailurePath(msg, publishflow.ActivityWarmCache)
 
 	err := p.run(t)
 
 	require.Error(t, err)
-	require.True(t, p.tr.has("cancel:"+ActivityIndexSearch), "IndexSearch was not cancelled: %v", p.tr.all())
+	require.True(t, p.tr.has("cancel:"+publishflow.ActivityIndexSearch), "IndexSearch was not cancelled: %v", p.tr.all())
 	p.env.AssertExpectations(t)
 }
 
@@ -209,13 +210,13 @@ func TestPublishCourseWorkflow_SiblingAlreadyDone_IsNotCancelled(t *testing.T) {
 		time.Sleep(50 * time.Millisecond) // ComputeMetadata answers first
 		return permanent(msg)
 	}, func() error { p.tr.add("ComputeMetadata:done"); return nil })
-	p.stubFailurePath(msg, ActivityVerifyAssets)
+	p.stubFailurePath(msg, publishflow.ActivityVerifyAssets)
 
 	err := p.run(t)
 
 	require.Error(t, err)
 	require.Contains(t, err.Error(), msg)
-	require.False(t, p.tr.has("cancel:"+ActivityComputeMetadata), "a finished activity must not be cancelled: %v", p.tr.all())
+	require.False(t, p.tr.has("cancel:"+publishflow.ActivityComputeMetadata), "a finished activity must not be cancelled: %v", p.tr.all())
 	p.env.AssertExpectations(t)
 }
 
@@ -228,7 +229,7 @@ func TestPublishCourseWorkflow_BothFail_RecordsTheFirst(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		return permanent(second)
 	})
-	p.stubFailurePath(first, ActivityVerifyAssets)
+	p.stubFailurePath(first, publishflow.ActivityVerifyAssets)
 
 	err := p.run(t)
 
@@ -242,9 +243,9 @@ func TestPublishCourseWorkflow_BothFail_RecordsTheFirst(t *testing.T) {
 func TestPublishCourseWorkflow_PairsSucceed_NothingIsCancelled(t *testing.T) {
 	p := newPairEnv(t)
 	p.stubVerifyCompute(func() error { return nil }, func() error { return nil })
-	p.env.OnActivity(ActivityIndexSearch, mock.Anything, mock.Anything).Return(nil).Once()
-	p.env.OnActivity(ActivityWarmCache, mock.Anything, mock.Anything).Return(nil).Once()
-	p.env.OnActivity(ActivityPromoteAndPublish, mock.Anything, p.in.CourseID, p.in.VersionID, p.in.OldVersionID, p.in.Title).Return(nil).Once()
+	p.env.OnActivity(publishflow.ActivityIndexSearch, mock.Anything, mock.Anything).Return(nil).Once()
+	p.env.OnActivity(publishflow.ActivityWarmCache, mock.Anything, mock.Anything).Return(nil).Once()
+	p.env.OnActivity(publishflow.ActivityPromoteAndPublish, mock.Anything, p.in.CourseID, p.in.VersionID, p.in.OldVersionID, p.in.Title).Return(nil).Once()
 
 	require.NoError(t, p.run(t))
 

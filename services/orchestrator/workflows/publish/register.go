@@ -1,6 +1,7 @@
-package publishflow
+package publish
 
 import (
+	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"go.temporal.io/sdk/workflow"
 )
 
@@ -14,6 +15,6 @@ type Registry interface {
 // explicitly rather than by the Go function's name: the same string the starter
 // (course.Service.Publish) passes to ExecuteWorkflow.
 func Register(r Registry) {
-	r.RegisterWorkflowWithOptions(PublishCourseWorkflow, workflow.RegisterOptions{Name: WorkflowName})
-	r.RegisterWorkflowWithOptions(ReleaseStalePublishWorkflow, workflow.RegisterOptions{Name: ReleaseStaleWorkflowName})
+	r.RegisterWorkflowWithOptions(PublishCourseWorkflow, workflow.RegisterOptions{Name: publishflow.WorkflowName})
+	r.RegisterWorkflowWithOptions(ReleaseStalePublishWorkflow, workflow.RegisterOptions{Name: publishflow.ReleaseStaleWorkflowName})
 }

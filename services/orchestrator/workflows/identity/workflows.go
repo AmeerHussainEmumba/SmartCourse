@@ -1,4 +1,4 @@
-package identityflow
+package identity
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/workflow"
 
+	identityflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
@@ -17,10 +18,10 @@ type Registry interface {
 
 // Register registers every workflow of this package under its contract name.
 func Register(r Registry) {
-	r.RegisterWorkflowWithOptions(ActivateUserWorkflow, workflow.RegisterOptions{Name: ActivateWorkflowName})
-	r.RegisterWorkflowWithOptions(ChangeRoleWorkflow, workflow.RegisterOptions{Name: RoleChangeWorkflowName})
-	r.RegisterWorkflowWithOptions(UpdateProfileWorkflow, workflow.RegisterOptions{Name: ProfileWorkflowName})
-	r.RegisterWorkflowWithOptions(BootstrapAdminWorkflow, workflow.RegisterOptions{Name: BootstrapAdminWorkflowName})
+	r.RegisterWorkflowWithOptions(ActivateUserWorkflow, workflow.RegisterOptions{Name: identityflow.ActivateWorkflowName})
+	r.RegisterWorkflowWithOptions(ChangeRoleWorkflow, workflow.RegisterOptions{Name: identityflow.RoleChangeWorkflowName})
+	r.RegisterWorkflowWithOptions(UpdateProfileWorkflow, workflow.RegisterOptions{Name: identityflow.ProfileWorkflowName})
+	r.RegisterWorkflowWithOptions(BootstrapAdminWorkflow, workflow.RegisterOptions{Name: identityflow.BootstrapAdminWorkflowName})
 }
 
 // ActivateUserWorkflow completes a registration: the API has saved the user as
@@ -28,8 +29,8 @@ func Register(r Registry) {
 // user id alone. ActivateUser moves the user to active and returns
 // identity.user_registered, which is handed to a detached publish. Nobody waits on
 // it: the sweeper starts it again for a user that stays pending.
-func ActivateUserWorkflow(ctx workflow.Context, in ActivateInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, ActivityActivateUser, in)
+func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, identityflow.ActivityActivateUser, in)
 }
 
 // ChangeRoleWorkflow changes a user's role and status, then writes the new token
@@ -37,12 +38,12 @@ func ActivateUserWorkflow(ctx workflow.Context, in ActivateInput) (json.RawMessa
 // identity.user_role_changed (handed off to a detached publish); SetTokenVersion
 // then makes the revocation visible to every API. The request waits for both, as
 // it did before workflows: the revocation must be live when the admin is told.
-func ChangeRoleWorkflow(ctx workflow.Context, in RoleChangeInput) (json.RawMessage, error) {
-	res, err := eventflow.Change(ctx, ActivityChangeRole, in)
+func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (json.RawMessage, error) {
+	res, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, in)
 	if err != nil {
 		return nil, err
 	}
-	var changed RoleChanged
+	var changed identityflow.RoleChanged
 	if err := json.Unmarshal(res, &changed); err != nil {
 		return nil, err
 	}
@@ -53,22 +54,22 @@ func ChangeRoleWorkflow(ctx workflow.Context, in RoleChangeInput) (json.RawMessa
 }
 
 // UpdateProfileWorkflow renames the user and hands off identity.user_profile_updated.
-func UpdateProfileWorkflow(ctx workflow.Context, in ProfileInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, ActivityUpdateProfile, in)
+func UpdateProfileWorkflow(ctx workflow.Context, in identityflow.ProfileInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, identityflow.ActivityUpdateProfile, in)
 }
 
 // BootstrapAdminWorkflow activates the first admin's pending, verified account,
 // then promotes it, in two steps with an event each, in that order.
-func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMessage, error) {
+func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
-	if _, err := eventflow.Change(ctx, ActivityActivateUser, ActivateInput(in)); err != nil {
+	if _, err := eventflow.Change(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in)); err != nil {
 		return nil, err
 	}
-	res, err := eventflow.Change(ctx, ActivityChangeRole, RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	res, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	if err != nil {
 		return nil, err
 	}
-	var changed RoleChanged
+	var changed identityflow.RoleChanged
 	if err := json.Unmarshal(res, &changed); err != nil {
 		return nil, err
 	}
@@ -83,5 +84,5 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in BootstrapInput) (json.RawMe
 // stored version), and giving up would leave a revoked token valid.
 func setTokenVersion(ctx workflow.Context, userID uuid.UUID, version int16) error {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second, RetryPolicy: eventflow.ChangeRetry})
-	return workflow.ExecuteActivity(actx, ActivitySetSessionVersion, TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
+	return workflow.ExecuteActivity(actx, identityflow.ActivitySetSessionVersion, identityflow.TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
 }

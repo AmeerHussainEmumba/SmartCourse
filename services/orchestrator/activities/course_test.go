@@ -14,6 +14,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/activities"
+	coursewf "github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/course"
 )
 
 // What this file checks: the course flows' activities are thin HTTP clients of the
@@ -31,11 +32,11 @@ type flow struct {
 }
 
 var flows = []flow{
-	{"enroll", courseflow.EnrollWorkflow, courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
-	{"withdraw", courseflow.WithdrawWorkflow, courseflow.PathWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
-	{"complete lesson", courseflow.CompleteLessonWorkflow, courseflow.PathCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
-	{"archive", courseflow.ArchiveCourseWorkflow, courseflow.PathArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
-	{"issue certificate", courseflow.IssueCertificateWorkflow, courseflow.PathIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+	{"enroll", coursewf.EnrollWorkflow, courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
+	{"withdraw", coursewf.WithdrawWorkflow, courseflow.PathWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
+	{"complete lesson", coursewf.CompleteLessonWorkflow, courseflow.PathCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
+	{"archive", coursewf.ArchiveCourseWorkflow, courseflow.PathArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
+	{"issue certificate", coursewf.IssueCertificateWorkflow, courseflow.PathIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
 }
 
 func outcomeJSON(t *testing.T, result any, ev *eventflow.EventInput) string {
@@ -61,7 +62,7 @@ func run(t *testing.T, a *activities.Course, f flow) (*testsuite.TestWorkflowEnv
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
-	courseflow.Register(env)
+	coursewf.Register(env)
 	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
 	reg(courseflow.ActivityEnroll, a.Enroll)
 	reg(courseflow.ActivityWithdraw, a.Withdraw)

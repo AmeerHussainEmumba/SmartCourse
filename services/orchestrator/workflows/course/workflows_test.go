@@ -1,4 +1,4 @@
-package courseflow_test
+package course_test
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/course"
 )
 
 // What this file checks, with Temporal's in-process test environment and stub
@@ -35,11 +36,11 @@ type flowCase struct {
 }
 
 var cases = []flowCase{
-	{"enroll", courseflow.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{StudentID: uuid.New(), CourseID: uuid.New()}},
-	{"withdraw", courseflow.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
-	{"complete lesson", courseflow.CompleteLessonWorkflow, courseflow.ActivityCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
-	{"archive", courseflow.ArchiveCourseWorkflow, courseflow.ActivityArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
-	{"issue certificate", courseflow.IssueCertificateWorkflow, courseflow.ActivityIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+	{"enroll", course.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{StudentID: uuid.New(), CourseID: uuid.New()}},
+	{"withdraw", course.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
+	{"complete lesson", course.CompleteLessonWorkflow, courseflow.ActivityCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
+	{"archive", course.ArchiveCourseWorkflow, courseflow.ActivityArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
+	{"issue certificate", course.IssueCertificateWorkflow, courseflow.ActivityIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
 }
 
 // recorder is the publisher behind the real PublishEvent activity.
@@ -68,7 +69,7 @@ func env(t *testing.T, c flowCase, do func(context.Context, any) (eventflow.Outc
 	var suite testsuite.WorkflowTestSuite
 	e := suite.NewTestWorkflowEnvironment()
 	rec := &recorder{}
-	courseflow.Register(e)
+	course.Register(e)
 	eventflow.Register(e, &eventflow.Activities{Pub: rec})
 	e.RegisterActivityWithOptions(do, activity.RegisterOptions{Name: c.activity})
 	return e, rec

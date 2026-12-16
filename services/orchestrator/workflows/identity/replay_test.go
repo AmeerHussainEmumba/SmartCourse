@@ -11,7 +11,7 @@
 // nothing to drain, and no hash-bearing code is kept for a replay that cannot
 // happen. TestReplay_AnOldRegisterActivityIsNotProduced shows the workflow no
 // longer schedules the old activity.
-package identityflow_test
+package identity_test
 
 import (
 	"strconv"
@@ -31,6 +31,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/services/orchestrator/workflows/identity"
 )
 
 const queue = "identity-flows"
@@ -200,7 +201,7 @@ func bootstrapHistory(t *testing.T) *historypb.History {
 func replay(t *testing.T, h *historypb.History) error {
 	t.Helper()
 	r := worker.NewWorkflowReplayer()
-	identityflow.Register(r)
+	identity.Register(r)
 	return r.ReplayWorkflowHistory(nil, h)
 }
 
