@@ -13,12 +13,20 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
-	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/internalapi"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/progress"
+	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
+	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
+	enrollmentcontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment"
+	progresscontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress"
+	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi"
+	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
+	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
+	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
+	progressrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress"
+	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -101,7 +109,7 @@ const internalMaxBody = 4 << 20
 // newInternalServer builds the internal listener: the same hardened router as the
 // public one, with the service token required on every route, and only the
 // service's internal routes on it.
-func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, error) {
+func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server, error) {
 	db := infra.Of(p.Deps).DB
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
@@ -121,9 +129,9 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 	// a workflow), the same repositories the public routes use.
 	courseia.Register(r.Group("/", iaserver.RequireToken(v)), courseia.Services{
 		Course:       svc,
-		Enrollment:   enrollment.NewService(enrollment.NewRepository(db)),
-		Progress:     progress.NewService(progress.NewRepository(db)),
-		Certificates: certificate.NewService(certificate.NewRepository(db)),
+		Enrollment:   enrollmentsvc.NewService(enrollmentrepo.NewRepository(db)),
+		Progress:     progresssvc.NewService(progressrepo.NewRepository(db)),
+		Certificates: certificatesvc.NewService(certificaterepo.NewRepository(db)),
 	})
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
@@ -136,8 +144,8 @@ func newInternalServer(p *runtime.Process, svc *course.Service) (*http.Server, e
 // the public routes and the internal steps both use it. If storage cannot be
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
-func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	svc := course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
+	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 	if store, err := objectstore.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -170,8 +178,8 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 	return r, nil
 }
 
-// registerRoutes wires core/course/course, core/course/enrollment, and
-// core/course/progress's HTTP routes onto r. The three stay together, not split
+// registerRoutes wires core/course/services/course, core/course/services/enrollment, and
+// core/course/services/progress's HTTP routes onto r. The three stay together, not split
 // into three more binaries, because enrollment locks the `courses` row in
 // the SAME database transaction it writes an enrollment row in (ADR-0012's
 // seat-limit guarantee) — that requires both to run in one process against
@@ -197,19 +205,19 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 
 	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, Converter: conv}
 	courseSvc := newCourseService(deps, cfg, temporal)
-	course.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
+	coursecontroller.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
 
-	enrollmentSvc := enrollment.NewService(enrollment.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
-	enrollment.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
+	enrollmentSvc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
+	enrollmentcontroller.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
 
-	progressSvc := progress.NewService(progress.NewRepository(deps.DB)).WithRunner(runner)
-	progress.RegisterRoutes(api, progressSvc, cfg.JWT)
+	progressSvc := progresssvc.NewService(progressrepo.NewRepository(deps.DB)).WithRunner(runner)
+	progresscontroller.RegisterRoutes(api, progressSvc, cfg.JWT)
 
 	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a
 	// minute like the identity module's other token-guessing surfaces.
-	certificateSvc := certificate.NewService(certificate.NewRepository(deps.DB))
+	certificateSvc := certificatesvc.NewService(certificaterepo.NewRepository(deps.DB))
 	limiter := ratelimit.New(deps.RDB)
-	certificate.RegisterRoutes(api, certificateSvc, cfg.JWT,
+	certificatecontroller.RegisterRoutes(api, certificateSvc, cfg.JWT,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
 }
 

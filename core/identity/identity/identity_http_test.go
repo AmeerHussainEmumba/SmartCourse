@@ -9,7 +9,7 @@
 // calls Service methods directly, never through handler.go's BindJSON/
 // c.Param/route dispatch/route registration at all, which is exactly the
 // blind spot that let a real bug through: two GET routes panicking gin's
-// router at boot over conflicting wildcard names (core/course/course,
+// router at boot over conflicting wildcard names (core/course/services/course,
 // ADR-0025) was invisible to every test in this repo until the server was
 // actually started. Scope is deliberately boot + binding + auth, not
 // exhaustive per-route coverage — the service layer already covers
@@ -86,7 +86,7 @@ func decodeErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 
 // TestRegisterRoutes_BootsWithoutPanicking is the router-panic regression
 // test: newTestRouter already calls RegisterRoutes; if that panicked (the
-// exact bug class found live in core/course/course), this test would never
+// exact bug class found live in core/course/services/course), this test would never
 // even reach the assertion below — t.Fatal here is almost decorative, the
 // real assertion is "this function returned at all."
 func TestRegisterRoutes_BootsWithoutPanicking(t *testing.T) {

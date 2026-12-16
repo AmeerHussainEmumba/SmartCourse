@@ -139,7 +139,7 @@ d=$(fresh c5)
 cat >"$d/core/identity/cmd/identity-api/zz_inject.go" <<EOF
 package main
 
-import _ "$mod/core/course/course"
+import _ "$mod/core/course/services/course"
 EOF
 add_dep "$d/core/identity" core/course ../course
 # course also needs libs/eventing and libs/temporal; without their replaces the standalone build already

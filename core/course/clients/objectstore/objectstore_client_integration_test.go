@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/internal/miniotest"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/miniotest"
 )
 
 // What this checks, against a real MinIO: the pre-signed PUT really enforces

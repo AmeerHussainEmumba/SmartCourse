@@ -214,7 +214,7 @@ Added 2026-11-29. Each row names where the deliverable is described, the decisio
 | Audit archive, dead-letter parking and replay (failed-events list, detail and replay by republish; admin only) | FR-6, UC-6 | §5.4, §6.8, §6.9 | ADR-0004, 0031, 0034 | Unit and integration (`core/audit`, `libs/mongostore`, `libs/eventbus`); E2E E04, E13, E10 |
 | Idempotency: `Idempotency-Key` on course-api writes; per-consumer `processed_events` markers so a redelivered event changes nothing | FR-3, FR-4, UC-5 | §6.6, §8.1, §15.1 | ADR-0037, 0033; DR-023 in `docs/rfc/differences-from-requirements.md` | Integration (`libs/idempotency`, `libs/eventflow`); E2E E03, E09 |
 | Background jobs (Asynq): notification delivery and scheduled reconciliation | FR-4, FR-7 | §6.7, §9 | ADR-0013, 0014 | Integration (`libs/asynqx`, `libs/jobs`); E2E E05, E07 |
-| Scheduled search-index and cache repair job | FR-2, UC-1 | §7 | ADR-0025 (amendment 2026-11-29) | Integration (`core/course/course/repair_integration_test.go`, run against real Postgres and Redis only) |
+| Scheduled search-index and cache repair job | FR-2, UC-1 | §7 | ADR-0025 (amendment 2026-11-29) | Integration (`core/course/services/course/repair_integration_test.go`, run against real Postgres and Redis only) |
 
 Not covered by any row, by decision or because it is not built: `GET /admin/audit` and `GET /admin/events` (listing endpoints for the audit log and the event archive), tail sampling, Alertmanager, delivery of password-reset and email-verification mail. They are listed in RFC §21.0.
 

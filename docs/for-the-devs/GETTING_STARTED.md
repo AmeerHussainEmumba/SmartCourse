@@ -137,7 +137,7 @@ Code that ignores these can look fine in review and still be wrong.
 1. **Change and event travel in one workflow.** Writing to the database and then publishing to Kafka are two separate steps, and a crash between them loses the event. The change is a step of a Temporal workflow (run by the orchestrator, which calls the owning service's internal API), and the step returns the event to a detached publish workflow that is the only thing that talks to Kafka: if the workflow cannot start, nothing was committed; if it starts, Temporal keeps retrying until both happened. The database step is safe to repeat (`eventflow.Run` stores its result), and consumers absorb a duplicate event. The costs: Temporal is in the write path (with it down, those writes answer 503), and a long Kafka outage under load piles up pending publishes in Temporal's database. See ADR-0037 (which replaced the outbox of ADR-0006) in `docs/adr/smartcourse-adr.md`.
 2. **Consumers must tolerate repeats.** An event can be delivered more than once. Each consumer records the event id it has handled, in the same transaction as its effect, so a second delivery does nothing.
 3. **Facts versus derived data.** What a user states about their own account ("I am enrolled", "I finished this lesson") is committed in a transaction and correct immediately. Counts, dashboards and search results are derived from it and may lag by a few seconds.
-4. **Locks belong in the database.** The service runs as several copies, so a Go `sync.Mutex` protects only one copy. Anything that must hold across copies, like the last seat in a course, uses a database row lock (`SELECT ... FOR UPDATE`) or Redis. `core/course/enrollment/service_integration_test.go` contains the concurrency test that proves the seat limit holds; it is the best single file for seeing how this project tests.
+4. **Locks belong in the database.** The service runs as several copies, so a Go `sync.Mutex` protects only one copy. Anything that must hold across copies, like the last seat in a course, uses a database row lock (`SELECT ... FOR UPDATE`) or Redis. `core/course/services/enrollment/service_integration_test.go` contains the concurrency test that proves the seat limit holds; it is the best single file for seeing how this project tests.
 
 ## 6. Making a change
 
@@ -176,7 +176,7 @@ make run-course-api
 ## 8. What to read next
 
 1. `docs/rfc/smartcourse-rfc.md`, sections 3 and 4: the consistency model and the architecture overview that the rest derives from.
-2. `core/course/enrollment/`: one small package that shows a transaction (`DoEnroll`) and, with `libs/contracts/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
+2. `core/course/services/enrollment/` (with its `repository/` and `handlers/v1/` counterparts): a small subject that shows a transaction (`DoEnroll`) and, with `libs/contracts/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
 3. `migrations/`: the schema is the domain model.
 4. `libs/README.md`: the conventions every module builds on.
 5. `docs/guides/testing.md`: before your first test.

@@ -1,6 +1,6 @@
 # core/orchestrator
 
-`orchestrator-worker` hosts every Temporal workflow and activity of the system (ADR-0039): the **publish flow**, the **course flows** (enroll, withdraw, complete lesson, archive, issue certificate) and the **identity flows** (activate user, change role, update profile, bootstrap admin). It owns no data and has **no database access**: its activities are HTTP calls to the steps the course and identity services expose on their internal APIs (`core/course/internalapi`, `core/identity/internalapi`), and it is the only process that publishes the events those steps describe to Kafka (`scripts/check-orchestrator-only.sh`).
+`orchestrator-worker` hosts every Temporal workflow and activity of the system (ADR-0039): the **publish flow**, the **course flows** (enroll, withdraw, complete lesson, archive, issue certificate) and the **identity flows** (activate user, change role, update profile, bootstrap admin). It owns no data and has **no database access**: its activities are HTTP calls to the steps the course and identity services expose on their internal APIs (`core/course/handlers/internalapi`, `core/identity/internalapi`), and it is the only process that publishes the events those steps describe to Kafka (`scripts/check-orchestrator-only.sh`).
 
 ## What runs here
 
@@ -34,4 +34,4 @@ No Postgres, no Redis, no driver, no connector package. `scripts/check-link-grap
 
 ## Tests
 
-`go test -race ./...` needs no Docker: the activities against a fake course service, the whole publish workflow and each course flow (success, refusal, retry, event hand-off) over HTTP in Temporal's test environment, the worker registration, and the module-graph guard. The steps themselves are tested against Postgres in `core/course/internalapi`.
+`go test -race ./...` needs no Docker: the activities against a fake course service, the whole publish workflow and each course flow (success, refusal, retry, event hand-off) over HTTP in Temporal's test environment, the worker registration, and the module-graph guard. The steps themselves are tested against Postgres in `core/course/handlers/internalapi`.

@@ -38,13 +38,16 @@ mod=github.com/AmeerHussainEmumba/SmartCourse
 # when measured, budgets are that plus about 5%).
 # course-api serves HTTP only and must not link Kafka (libs/kafka, libs/eventbus),
 # Asynq, MongoDB or libs/jobs; those are course-worker's (docs/plans/microservices-split.md §6).
+# 2026-12-17: course-api 765 -> 785. The role-folder layout (core/course/README.md)
+# split four subject packages into about twenty of the module's own (754 -> 768
+# linked); no new library or third-party package is linked.
 rules=(
   "core/identity  identity-api  core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
   "core/identity  identity-admin core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
   "core/identity  identity-worker core/course,core/analytics                                                 no  805"
   "core/analytics analytics-api core/identity,core/course,libs/temporal,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs   yes 650"
   "core/analytics analytics-worker core/identity,core/course,libs/temporal                             yes 695"
-  "core/course    course-api    core/identity,core/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  765"
+  "core/course    course-api    core/identity,core/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  785"
   "core/course    course-worker core/identity,core/analytics                no  875"
   "core/audit     audit-api     core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 655"
   "core/audit     audit-worker  core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 630"

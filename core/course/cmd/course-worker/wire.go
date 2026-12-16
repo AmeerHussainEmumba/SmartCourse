@@ -1,12 +1,15 @@
 package main
 
 import (
+	coursejobs "github.com/AmeerHussainEmumba/SmartCourse/core/course/jobs"
+
 	"context"
 	"fmt"
 
 	temporalclient "go.temporal.io/sdk/client"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
+	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -77,7 +80,7 @@ func wire(p *runtime.Process) error {
 	// workflows and starts the release workflow, so the jobs share the lazy
 	// client built above: a Temporal outage fails that job's tick, never the
 	// process.
-	js, err := buildJobs(deps.DB, cfg, newCourseService(deps, cfg, tc))
+	js, err := coursejobs.Build(deps.DB, cfg, newCourseService(deps, cfg, tc))
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
@@ -105,6 +108,6 @@ func temporalReachable(tc temporalclient.Client) func(context.Context) error {
 // repository and Redis for its reads, and the Temporal client that starts the
 // release workflow. It needs no object storage (the publish steps that read it run
 // behind course-api's internal API, ADR-0039).
-func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *course.Service {
-	return course.NewService(course.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
+	return coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 }

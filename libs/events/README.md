@@ -13,14 +13,14 @@ The eleven events the services publish today (from workflow steps, `eventflow.Fl
 | `identity.user_registered` | yes | `identity.events` (user_id) | `identity.v1.UserRegistered` | `core/identity/identity/service.go` |
 | `identity.user_profile_updated` | no (added) | `identity.events` | `identity.v1.UserProfileUpdated` | same |
 | `identity.user_role_changed` | yes | `identity.events` | `identity.v1.UserRoleChanged` | same |
-| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/course/service.go` |
+| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
 | `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
-| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/course/service.go` (workflow failure step and stale-publish reconciler) |
-| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `core/course/enrollment/service.go` |
+| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |
+| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
 | `enrollment.student_withdrawn` | yes | `enrollment.events` | `enrollment.v1.StudentWithdrawn` | same |
-| `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `core/course/progress/service.go` |
+| `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `core/course/services/progress/service.go` |
 | `progress.course_completed` | yes | `progress.events` | `progress.v1.CourseCompleted` | same |
-| `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `core/course/certificate/service.go` |
+| `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `core/course/services/certificate/service.go` |
 
 The topic follows the event type's prefix, not the event's `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). `events.Types()` is the machine-readable form of this table.
 

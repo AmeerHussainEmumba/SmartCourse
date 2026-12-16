@@ -282,7 +282,7 @@ type DailyEnrollmentRow struct {
 // write-side Recompute*/Ensure*/Increment*/Upsert* functions above stay
 // package-level functions taking tx *gorm.DB directly, not Repository
 // methods: they run inside the relay's per-event transaction, the same
-// pattern core/course/enrollment uses for lockCourseForEnrollment — a
+// pattern core/course/services/enrollment uses for lockCourseForEnrollment — a
 // Repository bound to the base connection wouldn't be the right tool for
 // work that must happen inside someone else's transaction.
 type Repository struct {
@@ -375,7 +375,7 @@ func (r *Repository) GetPlatformSnapshot(ctx context.Context) (*PlatformSnapshot
 // "this course doesn't exist" apart from "this course exists but has
 // never been published" (ADR-0024 — no query into course.courses). A
 // zeroed response is correct for the second case and harmless for the
-// first; distinguishing them would need a call into core/course/course,
+// first; distinguishing them would need a call into core/course/services/course,
 // which this module deliberately never does.
 func (r *Repository) GetCourseStats(ctx context.Context, courseID uuid.UUID) (*CourseStats, error) {
 	var s CourseStats

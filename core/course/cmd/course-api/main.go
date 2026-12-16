@@ -1,5 +1,5 @@
-// Command course-api serves core/course/course, core/course/enrollment,
-// core/course/progress and core/course/certificate's HTTP routes
+// Command course-api serves core/course/services/course, core/course/services/enrollment,
+// core/course/services/progress and core/course/services/certificate's HTTP routes
 // (ADR-0023). The domains stay together, not one binary each, because
 // enrollment locks the `courses` row in the SAME database transaction it writes
 // an enrollment row in (ADR-0012's seat-limit guarantee). Its background half

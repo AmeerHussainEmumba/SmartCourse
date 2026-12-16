@@ -28,7 +28,7 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 
 ## Temporal
 
-`course-api` starts each workflow by name through `eventflow.TemporalRunner` (the certificate-issuer consumer and the stale-publish reconciler start theirs from `course-worker`), and the orchestrator runs them: `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`libs/contracts/publishflow`), the request-driven flows (`libs/contracts/courseflow`: enroll, withdraw, complete lesson, archive, issue certificate). Their activities are HTTP calls to the steps in `internalapi/internal_api.go`, served by `course-api` on an internal listener that is never published to the host (ADR-0039); each step runs the service method in one transaction. Every change that publishes an event is a workflow: step 1 is the existing service transaction inside `eventflow.Run` (its result is stored in `course.flow_results`, so a Temporal retry returns the committed result instead of changing the data twice), step 2 is a detached publish with no attempt limit. A rejection ("course full") is returned to the handler with its original status and code; with Temporal unreachable a write answers 503 within 5 s. Costs: Temporal is now in the write path of enrollment and progress, and a long Kafka outage under load accumulates pending publishes in Temporal's database (not measured). ADR-0036 and ADR-0037.
+`course-api` starts each workflow by name through `eventflow.TemporalRunner` (the certificate-issuer consumer and the stale-publish reconciler start theirs from `course-worker`), and the orchestrator runs them: `PublishCourseWorkflow` and `ReleaseStalePublishWorkflow` (`libs/contracts/publishflow`), the request-driven flows (`libs/contracts/courseflow`: enroll, withdraw, complete lesson, archive, issue certificate). Their activities are HTTP calls to the steps in `handlers/internalapi/internal_api.go`, served by `course-api` on an internal listener that is never published to the host (ADR-0039); each step runs the service method in one transaction. Every change that publishes an event is a workflow: step 1 is the existing service transaction inside `eventflow.Run` (its result is stored in `course.flow_results`, so a Temporal retry returns the committed result instead of changing the data twice), step 2 is a detached publish with no attempt limit. A rejection ("course full") is returned to the handler with its original status and code; with Temporal unreachable a write answers 503 within 5 s. Costs: Temporal is now in the write path of enrollment and progress, and a long Kafka outage under load accumulates pending publishes in Temporal's database (not measured). ADR-0036 and ADR-0037.
 
 ## Jobs (course-worker, Asynq on the low queue)
 
@@ -36,16 +36,35 @@ Each consumer name is its own Kafka consumer group and also reads `retry.<consum
 |---|---|
 | stale-publish reconciliation (ADR-0028) | `JOBS_RECONCILE_PUBLISHES_INTERVAL` (1 m) |
 | enrollment-count reconciliation | `JOBS_ENROLLMENT_COUNT_INTERVAL` (1 h) |
-| search-index and cache repair (ADR-0025 amendment): re-derives `course_search_index` rows and `course:detail:*` entries from Postgres; details in `course/README.md` | `JOBS_REPAIR_DERIVED_INTERVAL` (15 m) |
+| search-index and cache repair (ADR-0025 amendment): re-derives `course_search_index` rows and `course:detail:*` entries from Postgres; details in `services/course/README.md` | `JOBS_REPAIR_DERIVED_INTERVAL` (15 m) |
 | idempotency-key pruning | `JOBS_IDEMPOTENCY_PRUNE_INTERVAL` (1 h) |
-| `flow_results` pruning (`jobs.PruneFlowResults`) | `JOBS_PRUNE_INTERVAL` (1 h, shared); a fixed 7-day retention in `jobs.go` (`FLOW_RESULTS_RETENTION` is validated but not read yet) |
+| `flow_results` pruning (`jobs.PruneFlowResults`) | `JOBS_PRUNE_INTERVAL` (1 h, shared); a fixed 7-day retention in `jobs/jobs.go` (`FLOW_RESULTS_RETENTION` is validated but not read yet) |
 | `processed_events` pruning | `JOBS_PRUNE_INTERVAL`; `PROCESSED_EVENTS_RETENTION` (default 336h = 14 d) |
 
 `PROCESSED_EVENTS_RETENTION` comes from `libs/config` (`cfg.Jobs.ProcessedEventsRetention`; zero, negative or unparsable stops startup). Keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed, or a late duplicate is applied twice.
 
-## Packages
+## Layout
 
-`course`, `enrollment`, `progress`, `certificate` (domain modules, each with a README), `internalapi` (the one file of internal routes the orchestrator calls; the Temporal workflows and their contracts are in `libs/contracts`), `flowtest` (the flows in process, for integration tests), `assets` (S3/MinIO store for upload URLs and `VerifyAssets`), `internal/miniotest` (MinIO test container), `securitytest` and `schemaisolation` (cross-cutting test suites).
+Folders are by role first, then by subject (course, enrollment, progress, certificate). Each subject has the same set of packages, so a reader finds any piece in the same place for every subject.
+
+```
+core/course/
+├── cmd/course-api/, cmd/course-worker/   entry points: main.go and wiring only
+├── controllers/v1/<subject>/             routes: which URL, which middleware, which handler
+├── handlers/v1/<subject>/                HTTP handlers: bind the request, call the service, write the response
+├── handlers/internalapi/                 the internal routes the orchestrator calls (ADR-0039)
+├── services/<subject>/                   business logic, one file per area (course: course, module, lesson, publish, catalogue, assets, repair, reconcile)
+├── repository/<subject>/                 database access, one file per table group
+├── consumers/<subject>/                  Kafka consumers (course-instructor-mirror, enrollment-course-archival, certificate-issuer)
+├── jobs/                                 scheduled jobs (run by course-worker on Asynq)
+├── clients/objectstore/                  S3/MinIO client for upload URLs and VerifyAssets
+├── domain/                               business types and the event payloads, a file per subject
+├── api/v1/                               request and response JSON types, a file per subject
+├── mappers/                              domain to api/v1 conversions
+└── test/                                 shared test packages: flowtest (the flows in process), miniotest (MinIO container), securitytest and schemaisolation (cross-cutting suites)
+```
+
+Dependencies point one way: controllers → handlers → services → repository → domain. No subject imports another subject's packages (`.golangci.yml`, depguard). Each subject's README is in `services/<subject>/README.md`. Integration tests sit beside the services they exercise, with their shared seed helpers.
 
 ## Run
 

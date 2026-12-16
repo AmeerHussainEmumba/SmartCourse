@@ -568,7 +568,7 @@ The ownership rule is one predicate in the service; a republish of existing cour
 
 ## DR-025 — Certificates and notification design choices
 
-**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `core/course/certificate/README.md`, `core/notification/README.md` (was `services/worker/notification/README.md` when written)
+**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `core/course/services/certificate/README.md`, `core/notification/README.md` (was `services/worker/notification/README.md` when written)
 
 ### What was chosen
 
@@ -670,7 +670,7 @@ If reviewers read the actor description as a requirement, a read-only `GET /cour
 
 ### What differs
 
-PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `core/course/course/service.go`).
+PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `core/course/services/course/service.go`).
 
 ### Why
 
@@ -682,7 +682,7 @@ If UC-2 must be demonstrable end to end, the missing piece is one operation that
 
 ### Update (2026-12-01): the entry point is built
 
-The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
+The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/services/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
 
 
 ---

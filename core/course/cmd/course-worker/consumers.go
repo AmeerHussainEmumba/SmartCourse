@@ -7,9 +7,9 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/certificate"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/enrollment"
+	certificateconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate"
+	courseconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course"
+	enrollmentconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -31,9 +31,9 @@ const lagGaugeInterval = 15 * time.Second
 // name is its own group, and every group also reads retry.<consumer-name>.
 func consumerHandlers(starter eventflow.Starter) []delivery.Handler {
 	var all []delivery.Handler
-	all = append(all, course.Handlers()...)
-	all = append(all, enrollment.Handlers()...)
-	all = append(all, certificate.Handlers(starter)...)
+	all = append(all, courseconsumer.Handlers()...)
+	all = append(all, enrollmentconsumer.Handlers()...)
+	all = append(all, certificateconsumer.Handlers(starter)...)
 	return all
 }
 

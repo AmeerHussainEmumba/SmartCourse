@@ -9,7 +9,7 @@ docker compose --profile core up -d   # or containerized, alongside the other se
 
 ## Internal listener (ADR-0039)
 
-A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the publish flow's steps to the orchestrator from `core/course/internalapi/internal_api.go`: the same hardened router, a signed service token (`INTERNAL_API_SIGNING_KEY`) on every route, a 4 MiB body cap and timeouts. It is never published to the host in compose; the orchestrator reaches it as `http://course-api:8191`. A bind failure stops the process (critical component).
+A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the publish flow's steps to the orchestrator from `core/course/handlers/internalapi/internal_api.go`: the same hardened router, a signed service token (`INTERNAL_API_SIGNING_KEY`) on every route, a 4 MiB body cap and timeouts. It is never published to the host in compose; the orchestrator reaches it as `http://course-api:8191`. A bind failure stops the process (critical component).
 
 ## What's here
 
@@ -21,7 +21,7 @@ A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the publish flo
 
 Enrollment locks the `courses` row (`SELECT ... FOR UPDATE`) in the exact same database transaction it writes an enrollment row in — that's ADR-0012's seat-limit guarantee, proven by `TestEnroll_SeatLimit_NeverExceededUnderConcurrency`. A same-transaction guarantee requires both operations to run in one process against one connection; splitting `course` and `enrollment` into separate binaries would force that lock to become a distributed transaction or a network round-trip mid-lock, which is exactly the kind of correctness risk the per-service-table proposal was already rejected for (`docs/rfc/differences-from-requirements.md` DR-010). `progress` rides along because progress rows are created at enrollment time and have no independent reason to be elsewhere. See ADR-0023 for the full reasoning.
 
-This service's database connection is the `svc_course` role with search path `course,public` (`POSTGRES_SEARCH_PATH`, ADR-0024): `course`/`enrollment`/`progress`/`certificate` share one Postgres schema for the reason above, their state changes and the events they produce are Temporal workflows whose database step writes `course.flow_results` and takes `course.event_seq` (ADR-0037), and the role cannot reach `identity` or `analytics` at all. The one place this service used to reach across what's now a schema boundary — `ListCatalogue` joining against `identity.users` for instructor names — now reads `course.instructor_mirror` instead, kept current by `cmd/course-worker` consuming identity's events (`core/course/course/consumer.go`).
+This service's database connection is the `svc_course` role with search path `course,public` (`POSTGRES_SEARCH_PATH`, ADR-0024): `course`/`enrollment`/`progress`/`certificate` share one Postgres schema for the reason above, their state changes and the events they produce are Temporal workflows whose database step writes `course.flow_results` and takes `course.event_seq` (ADR-0037), and the role cannot reach `identity` or `analytics` at all. The one place this service used to reach across what's now a schema boundary — `ListCatalogue` joining against `identity.users` for instructor names — now reads `course.instructor_mirror` instead, kept current by `cmd/course-worker` consuming identity's events (`core/course/consumers/course/consumer.go`).
 
 ## Publishing (M2, ADR-0025)
 

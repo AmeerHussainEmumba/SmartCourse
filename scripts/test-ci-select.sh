@@ -32,7 +32,7 @@ check "  and runs lint, govulncheck and integration for it" '.modules[0] | .lint
 check "  and builds only its image" '.images == ["notification-worker"]' "$j"
 check "  and is not a full run" '.full == false and .docs_only == false and .migrations == false' "$j"
 check "  and E2E runs a regexp with E07 (SMTP) but not E12 (publish)" '.e2e.run | startswith("^(") and contains("TestE2E_E07_SMTPProviderDown") and (contains("E12_PublishUnderFault") | not)' "$j"
-j=$(sel core/course/course/service.go)
+j=$(sel core/course/services/course/service.go)
 check "publish workflow change (a course file): E12 runs" '.e2e.run | contains("TestE2E_E12_PublishUnderFault")' "$j"
 check "  and only course is selected" '[.modules[].dir] == ["core/course"]' "$j"
 j=$(sel core/audit/archive/a.go core/audit/store/b.go)

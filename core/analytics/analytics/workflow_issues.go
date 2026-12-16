@@ -27,7 +27,7 @@ import (
 
 // PublishWorkflow is the workflow name course.publish_failed counts under in
 // workflow_issue_stats: the Temporal type of the course publishing workflow
-// (core/course/course.PublishWorkflowName). The event carries no workflow
+// (core/course/services/course.PublishWorkflowName). The event carries no workflow
 // name because publishing is the only workflow that emits one; a second
 // workflow's failure event would add its own constant here.
 const PublishWorkflow = "PublishCourseWorkflow"

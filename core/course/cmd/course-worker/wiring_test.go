@@ -1,6 +1,8 @@
 package main
 
 import (
+	coursejobs "github.com/AmeerHussainEmumba/SmartCourse/core/course/jobs"
+
 	"context"
 	"errors"
 	"io"
@@ -14,7 +16,6 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -68,7 +69,7 @@ func jobsConfig() *config.Config {
 // Every job the course worker owns is scheduled, the stale-publish check every
 // minute, and a bad retention is a start-up error.
 func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
-	js, err := buildJobs(&gorm.DB{}, jobsConfig(), nil)
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +78,7 @@ func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
 		spec[j.Name] = j.Spec
 	}
 	for _, name := range []string{
-		TypeReconcileStalePublishes, TypeEnrollmentCounts, TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeFlowResultsPrune, jobs.TypeProcessedPrune,
+		coursejobs.TypeReconcileStalePublishes, coursejobs.TypeEnrollmentCounts, coursejobs.TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeFlowResultsPrune, jobs.TypeProcessedPrune,
 	} {
 		if _, ok := spec[name]; !ok {
 			t.Errorf("job %s is not scheduled (have %v)", name, spec)
@@ -86,27 +87,27 @@ func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
 	if len(js) != 6 {
 		t.Errorf("%d jobs, want 6", len(js))
 	}
-	if spec[TypeRepairDerived] != "*/15 * * * *" {
-		t.Errorf("repair spec = %q, want every 15 minutes", spec[TypeRepairDerived])
+	if spec[coursejobs.TypeRepairDerived] != "*/15 * * * *" {
+		t.Errorf("repair spec = %q, want every 15 minutes", spec[coursejobs.TypeRepairDerived])
 	}
-	if spec[TypeReconcileStalePublishes] != "* * * * *" {
-		t.Errorf("stale-publish spec = %q, want every minute", spec[TypeReconcileStalePublishes])
+	if spec[coursejobs.TypeReconcileStalePublishes] != "* * * * *" {
+		t.Errorf("stale-publish spec = %q, want every minute", spec[coursejobs.TypeReconcileStalePublishes])
 	}
 	badRepair := jobsConfig()
 	badRepair.Jobs.RepairDerivedInterval = 0
-	if _, err := buildJobs(&gorm.DB{}, badRepair, nil); err == nil || !strings.Contains(err.Error(), "repair job interval") {
+	if _, err := coursejobs.Build(&gorm.DB{}, badRepair, nil); err == nil || !strings.Contains(err.Error(), "repair job interval") {
 		t.Errorf("zero repair interval accepted: %v", err)
 	}
 	zero := jobsConfig()
 	zero.Jobs.ProcessedEventsRetention = 0
-	if _, err := buildJobs(&gorm.DB{}, zero, nil); err == nil || !strings.Contains(err.Error(), "processed_events") {
+	if _, err := coursejobs.Build(&gorm.DB{}, zero, nil); err == nil || !strings.Contains(err.Error(), "processed_events") {
 		t.Errorf("zero processed_events retention accepted: %v", err)
 	}
 }
 
 // The jobs register on the scheduler and the low-queue pool without Redis.
 func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
-	js, err := buildJobs(&gorm.DB{}, jobsConfig(), nil)
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,42 +124,6 @@ func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
 	}
 }
 
-type fakeRepairer struct {
-	res course.RepairResult
-	err error
-}
-
-func (f fakeRepairer) RepairDerivedData(context.Context) (course.RepairResult, error) {
-	return f.res, f.err
-}
-
-// The repair job passes the service's error through (so Asynq retries the tick)
-// and treats a run skipped for the advisory lock as success.
-func TestRepairDerivedData_JobResults(t *testing.T) {
-	boom := errors.New("redis down")
-	for name, tc := range map[string]struct {
-		f       fakeRepairer
-		wantErr error
-	}{
-		"nothing to repair": {fakeRepairer{}, nil},
-		"repaired":          {fakeRepairer{res: course.RepairResult{IndexRewritten: 1, CacheEvicted: 2}}, nil},
-		"skipped":           {fakeRepairer{res: course.RepairResult{Skipped: true}}, nil},
-		"failed":            {fakeRepairer{res: course.RepairResult{Errors: 1}, err: boom}, boom},
-	} {
-		t.Run(name, func(t *testing.T) {
-			j := repairDerivedData(tc.f, "*/15 * * * *")
-			if j.Name != TypeRepairDerived {
-				t.Fatalf("name = %q", j.Name)
-			}
-			if err := j.Run(context.Background()); !errors.Is(err, tc.wantErr) {
-				t.Fatalf("err = %v, want %v", err, tc.wantErr)
-			}
-		})
-	}
-}
-
-// fakeTemporal answers only CheckHealth; any other call panics on the nil
-// embedded client, which would mean the check does more than it should.
 type fakeTemporal struct {
 	temporalclient.Client
 	err error

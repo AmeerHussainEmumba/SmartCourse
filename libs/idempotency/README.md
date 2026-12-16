@@ -27,7 +27,7 @@ r.POST("/enrollments", idem, h.enroll)
 
 ## Testing
 
-`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, invalid keys, takeover of an abandoned key, expiry and pruning. `core/course/enrollment` has HTTP-level tests of `POST /enrollments`.
+`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, invalid keys, takeover of an abandoned key, expiry and pruning. `core/course/services/enrollment` has HTTP-level tests of `POST /enrollments`.
 
 ## Not covered
 
