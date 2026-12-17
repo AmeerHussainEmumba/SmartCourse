@@ -436,7 +436,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 				map[string]string{"role": "instructor", "status": "active"}, 400, "validation_failed"},
 		}
 		failures += runMatrix(t, rows)
-		if role := s.MustCount(t, `SELECT count(*) FROM identity.users WHERE id = ? AND role = 'student'`, outsider.ID); role != 1 {
+		if role := s.MustCount(t, `SELECT count(*) FROM identity.user_roles ur JOIN identity.roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.name = 'student'`, outsider.ID); role != 1 {
 			t.Errorf("the refused role changes changed the outsider's role")
 		}
 	})
