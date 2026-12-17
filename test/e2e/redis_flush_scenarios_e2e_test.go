@@ -122,8 +122,27 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				return
 			case <-time.After(250 * time.Millisecond):
 			}
-			resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", u.Token,
-				map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": "e10-" + u.ID.String()})
+			enroll := func() (*harness.Response, error) {
+				return harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", u.Token,
+					map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": "e10-" + u.ID.String()})
+			}
+			resp, err := enroll()
+			// A flush removed the entries: the client refreshes, as a real one
+			// does on auth_entry_missing, and retries with the same key.
+			if err == nil && resp.Status == http.StatusUnauthorized && resp.ErrorCode() == "auth_entry_missing" {
+				obs.add("POST /enrollments (entries flushed, refresh)", resp.Status)
+				code, raw, rerr := harness.Do("POST", s.IdentityURL+"/api/v1/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken})
+				var tok struct {
+					AccessToken  string `json:"access_token"`
+					RefreshToken string `json:"refresh_token"`
+				}
+				if rerr != nil || code != http.StatusOK || json.Unmarshal(raw, &tok) != nil {
+					obs.add(fmt.Sprintf("background refresh answered %d %s (err %v)", code, raw, rerr), 598)
+					continue
+				}
+				u.Token, u.RefreshToken = tok.AccessToken, tok.RefreshToken
+				resp, err = enroll()
+			}
 			if err != nil {
 				obs.add("background enroll error: "+err.Error(), 599)
 				continue
