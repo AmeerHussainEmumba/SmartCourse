@@ -60,7 +60,8 @@ type AuthRedisConfig struct {
 	// confirm a delete (WAIT) before it counts. 0 skips the wait (a single
 	// development Redis or a test).
 	WaitReplicas int
-	// WaitTimeout is AUTH_REDIS_WAIT_TIMEOUT (default 500ms).
+	// WaitTimeout is AUTH_REDIS_WAIT_TIMEOUT (default 500ms, at most 2s: below
+	// the Redis client's read timeout).
 	WaitTimeout time.Duration
 }
 
@@ -165,8 +166,10 @@ func loadAuthRedis(optInt func(string, int) int) (AuthRedisConfig, []string) {
 	var errs []string
 	if raw := os.Getenv("AUTH_REDIS_WAIT_TIMEOUT"); raw != "" {
 		d, err := time.ParseDuration(raw)
-		if err != nil || d <= 0 || d > 5*time.Second {
-			errs = append(errs, "AUTH_REDIS_WAIT_TIMEOUT must be a duration above 0 and at most 5s")
+		// Below the Redis client's 3 s read timeout, so an unconfirmed delete is
+		// reported as such (503 and an alert), not as a read timeout.
+		if err != nil || d <= 0 || d > 2*time.Second {
+			errs = append(errs, "AUTH_REDIS_WAIT_TIMEOUT must be a duration above 0 and at most 2s")
 		}
 		c.WaitTimeout = d
 	}

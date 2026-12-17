@@ -75,6 +75,9 @@ func NewService(db *gorm.DB, entries *auth.Entries, authRedis *redis.Client, que
 // address gets nothing. The caller always answers 202.
 func (s *Service) Register(ctx context.Context, email string) error {
 	email = normalize(email)
+	if !s.budget(ctx, "signup", email) {
+		return nil // past the address's budget: nothing changes, the answer is the same
+	}
 	var token string
 	err := s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
@@ -99,13 +102,16 @@ func (s *Service) Register(ctx context.Context, email string) error {
 	if err != nil {
 		return apperrors.ErrUnavailable.Wrap(err)
 	}
-	s.send(ctx, "signup", mail.Link{Kind: mail.KindVerify, Email: email, Token: token})
+	s.send(ctx, mail.Link{Kind: mail.KindVerify, Email: email, Token: token})
 	return nil
 }
 
 // Resend replaces the link of a pending signup and restarts its day.
 func (s *Service) Resend(ctx context.Context, email string) error {
 	email = normalize(email)
+	if !s.budget(ctx, "resend", email) {
+		return nil
+	}
 	var token string
 	err := s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
@@ -125,7 +131,7 @@ func (s *Service) Resend(ctx context.Context, email string) error {
 	if err != nil {
 		return apperrors.ErrUnavailable.Wrap(err)
 	}
-	s.send(ctx, "resend", mail.Link{Kind: mail.KindVerify, Email: email, Token: token})
+	s.send(ctx, mail.Link{Kind: mail.KindVerify, Email: email, Token: token})
 	return nil
 }
 
@@ -138,6 +144,12 @@ func (s *Service) Resend(ctx context.Context, email string) error {
 // the same link while activation runs joins it (and answers 202 or 200) instead
 // of failing. A second click never changes the password already set.
 func (s *Service) Verify(ctx context.Context, token, password, fullName string) (Activation, error) {
+	if _, err := s.users.FindLink(ctx, userrepo.VerificationLinks, auth.HashOpaqueToken(token)); err != nil {
+		if errors.Is(err, userrepo.ErrNotFound) {
+			return 0, domain.ErrLinkInvalid
+		}
+		return 0, mapErr(err)
+	}
 	hash, err := s.gate.Hash(ctx, s.argon, password)
 	if err != nil {
 		return 0, argonErr(err)
@@ -185,6 +197,9 @@ func (s *Service) Verify(ctx context.Context, token, password, fullName string) 
 // other address gets nothing; the caller always answers 202.
 func (s *Service) RequestReset(ctx context.Context, email string) error {
 	email = normalize(email)
+	if !s.budget(ctx, "reset", email) {
+		return nil
+	}
 	var token string
 	err := s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
@@ -204,7 +219,7 @@ func (s *Service) RequestReset(ctx context.Context, email string) error {
 	if err != nil {
 		return apperrors.ErrUnavailable.Wrap(err)
 	}
-	s.send(ctx, "reset", mail.Link{Kind: mail.KindReset, Email: email, Token: token})
+	s.send(ctx, mail.Link{Kind: mail.KindReset, Email: email, Token: token})
 	return nil
 }
 
@@ -212,6 +227,12 @@ func (s *Service) RequestReset(ctx context.Context, email string) error {
 // session entries are deleted (and confirmed by the standby) before the
 // transaction commits; if Redis cannot confirm, nothing changes (503).
 func (s *Service) ConfirmReset(ctx context.Context, token, newPassword string) error {
+	if _, err := s.users.FindLink(ctx, userrepo.ResetLinks, auth.HashOpaqueToken(token)); err != nil {
+		if errors.Is(err, userrepo.ErrNotFound) {
+			return domain.ErrLinkInvalid
+		}
+		return mapErr(err)
+	}
 	hash, err := s.gate.Hash(ctx, s.argon, newPassword)
 	if err != nil {
 		return argonErr(err)
@@ -260,14 +281,17 @@ func (s *Service) newLink(ctx context.Context, repo *userrepo.Repository, t user
 	return raw, repo.ReplaceLink(ctx, t, userID, hash)
 }
 
-// send queues a link mail if there is one and the address's budget allows it.
-// A queue failure is logged, not answered: the answer must not differ by
-// address, and the user can ask for the link again.
-func (s *Service) send(ctx context.Context, scope string, l mail.Link) {
+// budget takes one unit of the address's mail budget for scope and reports
+// whether it allowed the request. It is checked before any link is replaced.
+func (s *Service) budget(ctx context.Context, scope, email string) bool {
+	return s.limiter.Allow(ctx, ratelimit.AccountKey("email:"+scope, email), emailPerAddressLimit) == nil
+}
+
+// send queues a link mail if there is one. A queue failure is logged, not
+// answered: the answer must not differ by address, and the user can ask for
+// the link again.
+func (s *Service) send(ctx context.Context, l mail.Link) {
 	if l.Token == "" {
-		return
-	}
-	if s.limiter.Allow(ctx, ratelimit.AccountKey("email:"+scope, l.Email), emailPerAddressLimit) != nil {
 		return
 	}
 	if err := linkmail.QueueLink(ctx, s.queue, l); err != nil {

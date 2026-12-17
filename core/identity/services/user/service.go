@@ -166,6 +166,15 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		if u.Role == role && u.Status == status {
 			return RoleStep{Result: res}, nil
 		}
+		if u.Status == domain.StatusDeleted && status != domain.StatusDeleted {
+			taken, err := repo.EmailTakenByOther(ctx, u.ID, u.Email)
+			if err != nil {
+				return RoleStep{}, err
+			}
+			if taken {
+				return RoleStep{}, domain.ErrEmailTaken
+			}
+		}
 		if u.Role == domain.RoleAdmin && u.Status == domain.StatusActive && (role != domain.RoleAdmin || status != domain.StatusActive) {
 			n, err := repo.CountActiveAdmins(ctx)
 			if err != nil {
@@ -213,9 +222,14 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 		}
 		u, err := repo.ByEmail(ctx, email, userrepo.ForUpdate)
 		switch {
-		case err == nil:
+		case err == nil && u.Role == domain.RoleAdmin && u.Status == domain.StatusActive:
 			id = u.ID
-			return nil // resume or confirm the existing account
+			return nil // the admin exists: confirm
+		case err == nil && u.Status == domain.StatusPending && u.PasswordHash != nil:
+			id = u.ID
+			return nil // a bootstrap that stopped halfway: resume it
+		case err == nil:
+			return ErrEmailInUse
 		case !errors.Is(err, userrepo.ErrNotFound):
 			return err
 		}
@@ -237,6 +251,11 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 	}
 	return id, created, nil
 }
+
+// ErrEmailInUse is Bootstrap's refusal when the email belongs to an account
+// that is not the admin: the bootstrap never promotes or changes someone else's
+// account.
+var ErrEmailInUse = errors.New("identity: that email belongs to another account; the bootstrap does not change it")
 
 // ErrAdminExists is Bootstrap's refusal when an active admin exists and the
 // email is not theirs: the bootstrap only creates the first admin.

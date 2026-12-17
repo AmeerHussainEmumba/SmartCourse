@@ -196,16 +196,26 @@ func (s *Service) Refresh(ctx context.Context, token string) (Tokens, error) {
 	now := s.now().UTC()
 	var out Tokens
 	var reused, ended bool
-	err := s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// Lock order everywhere: the user row, then the session row (a password
+	// reset locks the user, then deletes the sessions). The session is read
+	// unlocked first for its user, then locked and read again.
+	peek, err := s.sessions.ByID(ctx, sid)
+	if errors.Is(err, sessionrepo.ErrNotFound) {
+		return Tokens{}, domain.ErrRefreshInvalid
+	}
+	if err != nil {
+		return Tokens{}, s.txErr(err)
+	}
+	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.sessions.WithTx(tx)
-		sess, err := repo.ByIDForUpdate(ctx, sid)
-		if errors.Is(err, sessionrepo.ErrNotFound) {
-			return domain.ErrRefreshInvalid
-		}
+		u, err := s.users.WithTx(tx).ByID(ctx, peek.UserID, userrepo.ForShare)
 		if err != nil {
 			return err
 		}
-		u, err := s.users.WithTx(tx).ByID(ctx, sess.UserID, userrepo.ForShare)
+		sess, err := repo.ByIDForUpdate(ctx, sid)
+		if errors.Is(err, sessionrepo.ErrNotFound) || (err == nil && sess.UserID != u.ID) {
+			return domain.ErrRefreshInvalid
+		}
 		if err != nil {
 			return err
 		}
@@ -269,13 +279,20 @@ func (s *Service) Logout(ctx context.Context, userID, sessionID uuid.UUID) error
 }
 
 // Fallback is identity-api's answer to a missing authorization entry: it reads
-// its own Postgres (the session exists and has not ended, the user is active)
-// and lets the request through without writing an entry; entries are written
-// only by login and refresh, under the lock.
+// its own Postgres (the session exists, belongs to the user and has not ended;
+// the caller checks the user is active) and lets the request through without
+// writing an entry; entries are written only by login and refresh, under the
+// lock.
 func (s *Service) Fallback(ctx context.Context, userID, sessionID uuid.UUID) (auth.UserEntry, bool, error) {
-	ok, err := s.sessions.Exists(ctx, sessionID, userID)
-	if err != nil || !ok {
+	sess, err := s.sessions.ByID(ctx, sessionID)
+	if errors.Is(err, sessionrepo.ErrNotFound) {
+		return auth.UserEntry{}, false, nil
+	}
+	if err != nil {
 		return auth.UserEntry{}, false, err
+	}
+	if sess.UserID != userID || !s.now().Before(sess.ExpiresAt(s.cfg.IdleTTL, s.cfg.MaxTTL)) {
+		return auth.UserEntry{}, false, nil
 	}
 	u, err := s.users.ByID(ctx, userID, userrepo.NoLock)
 	if errors.Is(err, userrepo.ErrNotFound) {

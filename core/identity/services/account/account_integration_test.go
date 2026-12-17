@@ -211,8 +211,17 @@ func TestPasswordReset_ExpiredLinkIsRefused(t *testing.T) {
 func TestMailBudget_StopsSilently(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	for range 8 {
+	for range 5 {
 		require.NoError(t, f.kit.Accounts.Register(ctx, "spam@example.com"))
 	}
 	require.Len(t, f.kit.Queue.Jobs, 5)
+	mailed := f.lastLink(t)
+	// Past the budget nothing changes: the last mailed link keeps working, so a
+	// flood for someone else's address cannot kill the link they were sent.
+	for range 3 {
+		require.NoError(t, f.kit.Accounts.Register(ctx, "spam@example.com"))
+	}
+	require.Len(t, f.kit.Queue.Jobs, 5)
+	_, err := f.kit.Accounts.Verify(ctx, mailed.Token, "password123", "Spam")
+	require.NoError(t, err)
 }

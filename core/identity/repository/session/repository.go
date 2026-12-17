@@ -43,11 +43,15 @@ func (r *Repository) ByIDForUpdate(ctx context.Context, id uuid.UUID) (domain.Se
 	return s, err
 }
 
-// Exists reports whether the session exists and belongs to userID.
-func (r *Repository) Exists(ctx context.Context, id, userID uuid.UUID) (bool, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM sessions WHERE id = ? AND user_id = ?`, id, userID).Scan(&n).Error
-	return n > 0, err
+// ByID reads a session without locking it.
+func (r *Repository) ByID(ctx context.Context, id uuid.UUID) (domain.Session, error) {
+	var s domain.Session
+	err := r.db.WithContext(ctx).Raw(`SELECT id, user_id, current_hash, created_at, rotated_at FROM sessions WHERE id = ?`, id).
+		Row().Scan(&s.ID, &s.UserID, &s.CurrentHash, &s.CreatedAt, &s.RotatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.Session{}, ErrNotFound
+	}
+	return s, err
 }
 
 // Rotate replaces the hash and sets rotated_at.

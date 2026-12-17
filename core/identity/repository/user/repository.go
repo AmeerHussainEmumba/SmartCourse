@@ -37,12 +37,18 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx
 func (r *Repository) DB() *gorm.DB { return r.db }
 
 // Lock is a row lock taken with a read.
+//
+// The lock is taken by a statement of its own, and the user is read by the
+// next one. A single SELECT ... FOR SHARE over the join to user_roles would,
+// after waiting for a role change to commit, re-read only the locked users row
+// and return the role from its old snapshot (READ COMMITTED), and a login or
+// refresh would write that old role back to Redis.
 type Lock string
 
 const (
 	NoLock    Lock = ""
-	ForShare  Lock = " FOR SHARE OF u"
-	ForUpdate Lock = " FOR UPDATE OF u"
+	ForShare  Lock = " FOR SHARE"
+	ForUpdate Lock = " FOR UPDATE"
 )
 
 const userColumns = `u.id, u.email, u.password_hash, u.full_name, u.status, u.created_at, r.name`
@@ -65,12 +71,26 @@ const fromUsers = ` FROM users u LEFT JOIN user_roles ur ON ur.user_id = u.id LE
 
 // ByID reads a user, with the row lock lock.
 func (r *Repository) ByID(ctx context.Context, id uuid.UUID, lock Lock) (domain.User, error) {
-	return scanUser(r.db.WithContext(ctx).Raw(`SELECT `+userColumns+fromUsers+` WHERE u.id = ?`+string(lock), id).Row())
+	if lock != NoLock {
+		var one int
+		err := r.db.WithContext(ctx).Raw(`SELECT 1 FROM users WHERE id = ?`+string(lock), id).Row().Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.User{}, ErrNotFound
+		}
+		if err != nil {
+			return domain.User{}, err
+		}
+	}
+	return scanUser(r.db.WithContext(ctx).Raw(`SELECT `+userColumns+fromUsers+` WHERE u.id = ?`, id).Row())
 }
 
 // ByEmail reads the user holding email (a deleted user never does), with lock.
 func (r *Repository) ByEmail(ctx context.Context, email string, lock Lock) (domain.User, error) {
-	return scanUser(r.db.WithContext(ctx).Raw(`SELECT `+userColumns+fromUsers+` WHERE u.email = ? AND u.status <> 'deleted'`+string(lock), strings.TrimSpace(email)).Row())
+	u, err := scanUser(r.db.WithContext(ctx).Raw(`SELECT `+userColumns+fromUsers+` WHERE u.email = ? AND u.status <> 'deleted'`, strings.TrimSpace(email)).Row())
+	if err != nil || lock == NoLock {
+		return u, err
+	}
+	return r.ByID(ctx, u.ID, lock) // lock, then read again
 }
 
 // InsertPending saves a signup: a pending user with only an email, and the
@@ -192,10 +212,14 @@ func (r *Repository) List(ctx context.Context, f ListFilter) ([]domain.User, err
 // created_at, which pushes the delete back. The other services never heard of
 // these users, so the delete needs no event.
 func (r *Repository) DeleteExpiredSignups(ctx context.Context, cutoff time.Time, limit int) (int64, error) {
-	res := r.db.WithContext(ctx).Exec(`DELETE FROM users WHERE id IN (
+	// SKIP LOCKED leaves a signup a resend is changing for the next tick, and
+	// the outer predicate is checked again on the rows the subquery chose.
+	res := r.db.WithContext(ctx).Exec(`DELETE FROM users d WHERE d.id IN (
 		SELECT u.id FROM users u JOIN email_verification_tokens t ON t.user_id = u.id
 		 WHERE u.status = 'pending' AND u.password_hash IS NULL AND t.created_at < ?
-		 LIMIT ?)`, cutoff, limit)
+		 LIMIT ? FOR UPDATE OF u SKIP LOCKED)
+		AND d.status = 'pending' AND d.password_hash IS NULL
+		AND EXISTS (SELECT 1 FROM email_verification_tokens t WHERE t.user_id = d.id AND t.created_at < ?)`, cutoff, limit, cutoff)
 	return res.RowsAffected, res.Error
 }
 
@@ -230,6 +254,25 @@ func (r *Repository) ReplaceLink(ctx context.Context, t LinkTable, userID uuid.U
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_at = EXCLUDED.created_at`, userID, hash).Error
 }
 
+// FindLink finds a link without locking it (a cheap check before expensive
+// work; the transaction looks it up again with LinkByHash).
+func (r *Repository) FindLink(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
+	var l Link
+	err := r.db.WithContext(ctx).Raw(`SELECT user_id, created_at FROM `+string(t)+` WHERE token_hash = ?`, hash).Row().Scan(&l.UserID, &l.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Link{}, ErrNotFound
+	}
+	return l, err
+}
+
+// EmailTakenByOther reports whether a user other than id that is not deleted
+// holds email.
+func (r *Repository) EmailTakenByOther(ctx context.Context, id uuid.UUID, email string) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM users WHERE email = ? AND id <> ? AND status <> 'deleted'`, email, id).Scan(&n).Error
+	return n > 0, err
+}
+
 // LinkByHash finds a link and locks it.
 func (r *Repository) LinkByHash(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
 	var l Link
@@ -250,7 +293,6 @@ func (r *Repository) DeleteExpiredResetLinks(ctx context.Context, cutoff time.Ti
 	res := r.db.WithContext(ctx).Exec(`DELETE FROM password_reset_tokens WHERE created_at < ?`, cutoff)
 	return res.RowsAffected, res.Error
 }
-
 
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)

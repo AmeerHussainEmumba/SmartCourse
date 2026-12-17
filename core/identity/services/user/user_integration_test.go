@@ -234,3 +234,35 @@ func TestBootstrap_CreatesTheFirstAdminOnce(t *testing.T) {
 	_, _, err = f.kit.Users.Bootstrap(ctx, "other@example.com", hash, "Other")
 	require.ErrorIs(t, err, usersvc.ErrAdminExists)
 }
+
+// The bootstrap never changes someone else's account: an existing student's
+// email is refused; a bootstrap that stopped halfway (pending, with the
+// password) is resumed.
+func TestBootstrap_ExistingEmails(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user(t, "student@example.com", domain.RoleStudent, domain.StatusActive)
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	_, _, err := f.kit.Users.Bootstrap(ctx, "student@example.com", hash, "Root")
+	require.ErrorIs(t, err, usersvc.ErrEmailInUse)
+	half := f.user(t, "half@example.com", domain.RoleStudent, domain.StatusPending)
+	id, created, err := f.kit.Users.Bootstrap(ctx, "half@example.com", hash, "Root")
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, half, id)
+	u, err := f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleAdmin, u.Role)
+	require.Equal(t, domain.StatusActive, u.Status)
+}
+
+// A deleted user whose email someone else has taken since cannot be made
+// active again: 409, nothing changes.
+func TestDoChangeRole_ReactivatingADeletedUserWhoseEmailIsTaken(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	gone := f.user(t, "reuse@example.com", domain.RoleStudent, domain.StatusDeleted)
+	f.user(t, "reuse@example.com", domain.RoleStudent, domain.StatusActive)
+	_, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: gone, Role: "student", Status: "active"})
+	require.ErrorIs(t, err, domain.ErrEmailTaken)
+}

@@ -55,4 +55,3 @@ func Scheduled(users *usersvc.Service, sessions *sessionsvc.Service, cfg *config
 		job("identity:prune-reset-links", prune, func(ctx context.Context) (int64, error) { return users.PruneResetLinks(ctx) }),
 	}, nil
 }
-

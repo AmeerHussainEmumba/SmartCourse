@@ -60,13 +60,18 @@ func NewEntries(rdb *redis.Client, wait config.AuthRedisConfig) *Entries {
 }
 
 // Write sets the user entry and the session entry, both expiring after ttl (the
-// session's remaining life). Call it only while holding the user row lock.
+// session's remaining life). The user entry is shared by the user's sessions,
+// so its expiry is only ever extended: a session near its end never shortens
+// it for the user's other devices. Call it only while holding the user row
+// lock.
 func (e *Entries) Write(ctx context.Context, userID uuid.UUID, u UserEntry, sessionID uuid.UUID, ttl time.Duration) error {
 	if ttl <= 0 {
 		return errors.New("auth: an entry needs a positive lifetime")
 	}
 	_, err := e.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
-		p.Set(ctx, UserKey(userID), u.encode(), ttl)
+		p.SetArgs(ctx, UserKey(userID), u.encode(), redis.SetArgs{KeepTTL: true})
+		p.ExpireNX(ctx, UserKey(userID), ttl) // a new key gets the TTL
+		p.ExpireGT(ctx, UserKey(userID), ttl) // an existing one only grows
 		p.Set(ctx, SessionKey(sessionID), userID.String(), ttl)
 		return nil
 	})

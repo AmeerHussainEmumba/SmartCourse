@@ -17,6 +17,7 @@ var (
 	ErrUnknownRole          = apperrors.New(http.StatusBadRequest, "unknown_role", "Unknown role.")
 	ErrUserNotFound         = apperrors.New(http.StatusNotFound, "not_found", "User not found.")
 	ErrNotPending           = apperrors.New(http.StatusConflict, "not_pending", "This account is not waiting for activation.")
+	ErrEmailTaken           = apperrors.New(http.StatusConflict, "email_taken", "Another account now uses this email.")
 	ErrRefreshBusy          = apperrors.New(http.StatusServiceUnavailable, "refresh_busy", "Too many refreshes at once. Try again shortly.")
 	ErrAuthStoreUnconfirmed = apperrors.New(http.StatusServiceUnavailable, "temporarily_unavailable", "This action is temporarily unavailable. Please try again shortly.")
 )
