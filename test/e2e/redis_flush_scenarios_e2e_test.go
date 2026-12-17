@@ -266,7 +266,7 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	})
 
 	// The worker survived and Asynq recovered: a student enrolling now gets mail.
-	last := students[13]
+	last := s.Login(t, students[13].Email) // its entries went with the flushes
 	s.Enroll(t, last, course)
 	enrolled.Store(last.Email, struct{}{})
 	for _, name := range harness.Binaries {
