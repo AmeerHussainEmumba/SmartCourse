@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -167,3 +168,19 @@ func TestRequire_FallbackReadsPostgresForAMissingEntry(t *testing.T) {
 
 func contains(s, sub string) bool { return strings.Contains(s, sub) }
 
+// The user entry is shared by the user's sessions: a session near its end never
+// shortens it for the others.
+func TestEntries_UserEntryExpiryOnlyGrows(t *testing.T) {
+	rdb := testenv.SetupRedis(t)
+	e := NewEntries(rdb, config.AuthRedisConfig{})
+	ctx := context.Background()
+	uid := uuid.New()
+	require.NoError(t, e.Write(ctx, uid, UserEntry{Role: "student", Status: "active"}, uuid.New(), time.Hour))
+	require.NoError(t, e.Write(ctx, uid, UserEntry{Role: "instructor", Status: "active"}, uuid.New(), time.Minute))
+	if ttl := rdb.TTL(ctx, UserKey(uid)).Val(); ttl < 50*time.Minute {
+		t.Fatalf("user entry TTL shrank to %v", ttl)
+	}
+	if v := rdb.Get(ctx, UserKey(uid)).Val(); v != "instructor|active" {
+		t.Fatalf("user entry = %q, want the latest value", v)
+	}
+}

@@ -4,6 +4,8 @@ package session_test
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -228,4 +230,83 @@ func TestPruneExpired(t *testing.T) {
 	n, err := f.kit.Sessions.PruneExpired(ctx, 100)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
+}
+
+// A refresh that waits behind a role change must write the NEW role: the lock
+// is a statement of its own and the user is read after it (a single locking
+// SELECT over the join would return the role from its old snapshot).
+func TestRefresh_BlockedBehindARoleChangeWritesTheNewRole(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "race@example.com", "password123", domain.RoleAdmin)
+	tok, err := f.kit.Sessions.Login(ctx, "race@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+
+	// A role change in flight: the user row is locked and the role changed.
+	tx := f.db.Begin()
+	require.NoError(t, tx.Exec(`SELECT 1 FROM users WHERE id = ? FOR UPDATE`, uid).Error)
+	require.NoError(t, tx.Exec(`UPDATE user_roles SET role_id = 1 WHERE user_id = ?`, uid).Error)
+
+	done := make(chan error, 1)
+	var next string
+	go func() {
+		t2, err := f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
+		next = t2.AccessToken
+		done <- err
+	}()
+	time.Sleep(300 * time.Millisecond) // the refresh is now waiting on the lock
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	_, sid, err := auth.ParseAccessToken(f.kit.JWT, next)
+	require.NoError(t, err)
+	look, err := f.kit.Entries.Read(ctx, uid, sid)
+	require.NoError(t, err)
+	require.True(t, look.Found)
+	require.Equal(t, "student", look.User.Role, "the refresh wrote the role it waited for, not the old one")
+}
+
+// Refresh and password reset take the user row, then the session: run
+// together they never deadlock.
+func TestRefreshAndReset_DoNotDeadlock(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "dl@example.com", "password123", domain.RoleStudent)
+	for i := range 5 {
+		tok, err := f.kit.Sessions.Login(ctx, "dl@example.com", "password123", "10.0.0.1")
+		require.NoError(t, err)
+		require.NoError(t, f.kit.Accounts.RequestReset(ctx, "dl@example.com"))
+		// The test cannot read the mailed token, so it writes a known one.
+		known, hash, _ := auth.GenerateOpaqueToken()
+		require.NoError(t, f.db.Exec(`UPDATE password_reset_tokens SET token_hash = ?`, hash).Error)
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() { defer wg.Done(); _, errs[0] = f.kit.Sessions.Refresh(ctx, tok.RefreshToken) }()
+		go func() {
+			defer wg.Done()
+			errs[1] = f.kit.Accounts.ConfirmReset(ctx, known, fmt.Sprintf("new-password-%d", i))
+		}()
+		wg.Wait()
+		require.NoError(t, errs[1], "round %d: the reset must succeed", i)
+		if errs[0] != nil {
+			require.ErrorIs(t, errs[0], domain.ErrRefreshInvalid, "round %d: a refresh that loses ends cleanly", i)
+		}
+		// Back to the old password for the next round's login.
+		hashPw, _ := auth.HashPassword(identitytest.Argon(), "password123")
+		require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?`, hashPw).Error)
+	}
+}
+
+// The fallback refuses a session past its 30-day limit that was not pruned yet.
+func TestFallback_RefusesAnEndedSession(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "old@example.com", "password123", domain.RoleStudent)
+	tok, err := f.kit.Sessions.Login(ctx, "old@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	_, sid, _ := auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+	require.NoError(t, f.db.Exec(`UPDATE sessions SET created_at = now() - interval '31 days'`).Error)
+	_, ok, err := f.kit.Sessions.Fallback(ctx, uid, sid)
+	require.NoError(t, err)
+	require.False(t, ok)
 }

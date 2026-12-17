@@ -147,5 +147,5 @@ func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writ
 // isInputError reports a validation failure (the registration rules) rather
 // than an infrastructure one.
 func isInputError(err error) bool {
-	return strings.HasPrefix(err.Error(), "invalid admin credentials") || errors.Is(err, usersvc.ErrAdminExists)
+	return strings.HasPrefix(err.Error(), "invalid admin credentials") || errors.Is(err, usersvc.ErrAdminExists) || errors.Is(err, usersvc.ErrEmailInUse)
 }

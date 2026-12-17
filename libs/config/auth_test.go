@@ -70,7 +70,7 @@ func TestJWT_MalformedValuesAreRefused(t *testing.T) {
 		"public size": {"JWT_PUBLIC_KEYS", "k1=c2hvcnQ="},
 		"ttl":         {"JWT_ACCESS_TTL", "2h"},
 		"key id":      {"JWT_KEY_ID", "has space"},
-		"wait":        {"AUTH_REDIS_WAIT_TIMEOUT", "10s"},
+		"wait":        {"AUTH_REDIS_WAIT_TIMEOUT", "3s"},
 		"replicas":    {"AUTH_REDIS_WAIT_REPLICAS", "-1"},
 	} {
 		authEnv(t, "development")
