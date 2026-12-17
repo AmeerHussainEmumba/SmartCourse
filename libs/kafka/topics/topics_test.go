@@ -102,7 +102,7 @@ func TestRetryTopics_OnePerKnownConsumer(t *testing.T) {
 // Every consumer name in the code base has a retry topic: read the handlers'
 // consumer names and compare.
 func TestRetryTopics_CoverEveryConsumerNameInTheCode(t *testing.T) {
-	roots := []string{"../../../services"}
+	roots := []string{"../../../core"}
 	re := regexp.MustCompile(`(?m)^const (?:consumerName|Consumer) += "([a-z-]+)"`)
 	found := map[string]bool{}
 	for _, root := range roots {
@@ -118,7 +118,7 @@ func TestRetryTopics_CoverEveryConsumerNameInTheCode(t *testing.T) {
 		})
 	}
 	if len(found) == 0 {
-		t.Skip("services/ not reachable from this module")
+		t.Skip("core/ not reachable from this module")
 	}
 	for name := range found {
 		if !slices.Contains(Consumers(), name) {

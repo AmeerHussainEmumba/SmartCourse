@@ -31,13 +31,13 @@ for f in $srcs; do
 done
 [ -n "$srcs" ] || fail "no http.Server literal found (script out of date?)"
 
-if grep -rlE --include='*.go' 'MaxBytesReader|MaxBytesHandler|MaxBodyBytes|LimitRequestBody' libs services tools 2>/dev/null | grep -qv '_test.go'; then
+if grep -rlE --include='*.go' 'MaxBytesReader|MaxBytesHandler|MaxBodyBytes|LimitRequestBody' libs core tools 2>/dev/null | grep -qv '_test.go'; then
   ok "a request body size cap exists"
 else
-  fail "no request body cap anywhere (no http.MaxBytesReader / MaxBytesHandler): every JSON endpoint reads unbounded bodies (reproducer: TestBug_NoRequestBodyLimit_LoginAcceptsHugeBody in services/identity)"
+  fail "no request body cap anywhere (no http.MaxBytesReader / MaxBytesHandler): every JSON endpoint reads unbounded bodies (reproducer: TestBug_NoRequestBodyLimit_LoginAcceptsHugeBody in core/identity)"
 fi
 
-if grep -rlE --include='*.go' 'SetTrustedProxies|TrustedPlatform' libs services 2>/dev/null | grep -qv '_test.go'; then
+if grep -rlE --include='*.go' 'SetTrustedProxies|TrustedPlatform' libs core 2>/dev/null | grep -qv '_test.go'; then
   ok "a trusted-proxy policy is configured"
 else
   fail "no SetTrustedProxies/TrustedPlatform call: c.ClientIP() trusts any X-Forwarded-For, so per-IP rate limits are bypassable (reproducer: TestBug_ClientIPIsSpoofableViaForwardedHeaders in libs/router)"

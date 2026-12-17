@@ -31,22 +31,22 @@ profile.cov
 # .vscode/
 
 # Binaries from a bare `go build` inside a module directory
-/services/*/identity-api
-/services/*/course-api
-/services/*/analytics-api
-/services/worker/worker
+/core/*/identity-api
+/core/*/course-api
+/core/*/analytics-api
+/core/worker/worker
 /tools/seed/seed
 
 # Compiled binaries built inside cmd/<binary> (go build without -o): never commit them.
-/services/*/cmd/*/identity-api
-/services/*/cmd/*/identity-worker
-/services/*/cmd/*/identity-admin
-/services/*/cmd/*/course-api
-/services/*/cmd/*/course-worker
-/services/*/cmd/*/analytics-api
-/services/*/cmd/*/analytics-worker
-/services/*/cmd/*/notification-worker
-/services/*/cmd/*/audit-api
-/services/*/cmd/*/audit-worker
+/core/*/cmd/*/identity-api
+/core/*/cmd/*/identity-worker
+/core/*/cmd/*/identity-admin
+/core/*/cmd/*/course-api
+/core/*/cmd/*/course-worker
+/core/*/cmd/*/analytics-api
+/core/*/cmd/*/analytics-worker
+/core/*/cmd/*/notification-worker
+/core/*/cmd/*/audit-api
+/core/*/cmd/*/audit-worker
 /bin/
 /tools/guardcheck/guardcheck

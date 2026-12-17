@@ -626,7 +626,7 @@ paths:
       summary: >
         One course's aggregate stats (FR-5: completion rate, average time
         to complete) — zeros if the course has never been published, not a
-        404 (this schema never queries services/course/course directly, ADR-0024,
+        404 (this schema never queries core/course/services/course directly, ADR-0024,
         so it can't distinguish "never published" from "doesn't exist").
         Access: admins may read any course; an instructor only a course they
         own; a student only if they have an active or completed enrollment in it

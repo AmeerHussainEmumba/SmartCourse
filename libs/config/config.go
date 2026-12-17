@@ -103,7 +103,7 @@ type TemporalConfig struct {
 	// one queue of the course service's workflows (publish, enrollment, progress,
 	// archive, certificates). course-api starts them on it and course-worker polls
 	// it for the workflows and their activities. The default equals
-	// services/course/publishflow.TaskQueue.
+	// core/course/publishflow.TaskQueue.
 	CourseTaskQueue string
 	// IdentityTaskQueue is TEMPORAL_IDENTITY_TASK_QUEUE (default "identity-flows"):
 	// the same for the identity service's workflows (registration, role change,

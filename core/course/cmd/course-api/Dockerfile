@@ -1,0 +1,52 @@
+# The course-api binary: the course service's public HTTP API (ADR-0023). Its
+# background half is core/course/cmd/course-worker/Dockerfile. /metrics and the health probes
+# are on the internal listener (METRICS_HTTP_ADDR, default :9100), never on
+# the public port 8080.
+# Both course binaries build from the one core/course Go module, so both
+# images copy the same module set: the one in that module's go.mod `replace`
+# directives, which Go needs on disk even for modules a given binary does not
+# link (GOWORK=off below, so go.work cannot paper over a missing module;
+# scripts/check-dockerfile-modules.sh keeps the list exact). What each binary
+# actually LINKS is budgeted by scripts/check-link-graph.sh: course-api must
+# not link Kafka.
+# Build context is the repo root: docker build -f core/course/cmd/course-api/Dockerfile .
+FROM golang:1.26.12-alpine AS build
+ENV GOWORK=off CGO_ENABLED=0
+WORKDIR /src
+COPY libs/asynqx ./libs/asynqx
+COPY libs/auth ./libs/auth
+COPY libs/cache ./libs/cache
+COPY libs/config ./libs/config
+COPY libs/contracts ./libs/contracts
+COPY libs/db ./libs/db
+COPY libs/errors ./libs/errors
+COPY libs/eventflow ./libs/eventflow
+COPY libs/eventbus ./libs/eventbus
+COPY libs/events ./libs/events
+COPY libs/httpx ./libs/httpx
+COPY libs/idempotency ./libs/idempotency
+COPY libs/internalapi ./libs/internalapi
+COPY libs/infra ./libs/infra
+COPY libs/jobs ./libs/jobs
+COPY libs/kafka ./libs/kafka
+COPY libs/logging ./libs/logging
+COPY libs/mongostore ./libs/mongostore
+COPY libs/ratelimit ./libs/ratelimit
+COPY libs/eventing ./libs/eventing
+COPY libs/router ./libs/router
+COPY libs/runtime ./libs/runtime
+COPY libs/telemetry ./libs/telemetry
+COPY libs/temporal ./libs/temporal
+COPY libs/testenv ./libs/testenv
+COPY core/course ./core/course
+WORKDIR /src/core/course
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    go build -trimpath -o /out/course-api ./cmd/course-api
+
+FROM alpine:3.20
+# Run as an unprivileged user: a compromise of the service should not be root in the container.
+RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
+USER app
+COPY --from=build /out/course-api /usr/local/bin/course-api
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/course-api"]

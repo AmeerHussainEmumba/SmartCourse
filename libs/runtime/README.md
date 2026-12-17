@@ -42,7 +42,7 @@ A component is `func(ctx) error` registered with `p.Go(name, fn, opts...)`. A pa
 
 ## Reuse
 
-`runtime.NewInternalServer(addr, metricsHandler, health)`, `runtime.ServeInternal(ctx, logger, srv)` and `runtime.NewHealth()` are the listener's parts; `services/identity/cmd/identity-admin` is a CLI and does not use the runtime; every other binary goes through `runtime.Main`.
+`runtime.NewInternalServer(addr, metricsHandler, health)`, `runtime.ServeInternal(ctx, logger, srv)` and `runtime.NewHealth()` are the listener's parts; `core/identity/cmd/identity-admin` is a CLI and does not use the runtime; every other binary goes through `runtime.Main`.
 
 ## /metrics is never on a public port
 

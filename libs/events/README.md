@@ -2,7 +2,7 @@
 
 Event contracts (ADR-0030, RFC §6.4, §6.5, §6.8): the `.proto` files, the generated Go code (committed), the envelope, a codec for the Confluent Schema Registry wire format, a small registry client, and the bootstrap command that registers every subject. Pure Go (`CGO_ENABLED=0` builds); the only dependency is `google.golang.org/protobuf`. It imports no service and no Kafka client.
 
-**Used by** `libs/eventbus` (encoding, decoding, schema ids) and the audit service (`services/audit/archive`, `replay`; binaries `audit-worker` and `audit-api`); `test/e2e` uses it in tests. Each producing service describes its events in the workflow step that changes its data (`libs/eventflow`), and the publish activity encodes them with this module via `libs/eventbus`.
+**Used by** `libs/eventbus` (encoding, decoding, schema ids) and the audit service (`core/audit/archive`, `replay`; binaries `audit-worker` and `audit-api`); `test/e2e` uses it in tests. Each producing service describes its events in the workflow step that changes its data (`libs/eventflow`), and the publish activity encodes them with this module via `libs/eventbus`.
 
 ## What is defined
 
@@ -10,17 +10,17 @@ The eleven events the services publish today (from workflow steps, `eventflow.Fl
 
 | event_type | In RFC §6.5 | Topic (key) | Payload message | Emitted in |
 |---|---|---|---|---|
-| `identity.user_registered` | yes | `identity.events` (user_id) | `identity.v1.UserRegistered` | `services/identity/identity/service.go` |
+| `identity.user_registered` | yes | `identity.events` (user_id) | `identity.v1.UserRegistered` | `core/identity/identity/service.go` |
 | `identity.user_profile_updated` | no (added) | `identity.events` | `identity.v1.UserProfileUpdated` | same |
 | `identity.user_role_changed` | yes | `identity.events` | `identity.v1.UserRoleChanged` | same |
-| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `services/course/course/service.go` |
+| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
 | `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
-| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `services/course/course/service.go` (workflow failure step and stale-publish reconciler) |
-| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `services/course/enrollment/service.go` |
+| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |
+| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
 | `enrollment.student_withdrawn` | yes | `enrollment.events` | `enrollment.v1.StudentWithdrawn` | same |
-| `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `services/course/progress/service.go` |
+| `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `core/course/services/progress/service.go` |
 | `progress.course_completed` | yes | `progress.events` | `progress.v1.CourseCompleted` | same |
-| `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `services/course/certificate/service.go` |
+| `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `core/course/services/certificate/service.go` |
 
 The topic follows the event type's prefix, not the event's `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). `events.Types()` is the machine-readable form of this table.
 
@@ -32,7 +32,7 @@ The topic follows the event type's prefix, not the event's `aggregate_type` (whi
 - `catalog.go`, `envelope.go` - `Types()`, `Subjects()`, `NewEnvelope`, `OpenPayload`.
 - `registry/` - REST client: `Register`, `SetCompatibility`, `Compatibility`, `IsCompatible`, `SchemaByID`, `LatestVersion`.
 - `cmd/register-schemas/` - idempotent bootstrap.
-- `eventstest/` - the producer payload-contract check for tests (`Check`, `RequireConforms`): a producing service's test hands it the JSON payload of the event it produced and the event type, and it fails if the keys are not exactly the proto field names or protojson rejects the values. Imports `testing`; production code must not use it. Used by the producer tests in `services/identity` and `services/course` (a `_test` import is not linked into a binary, so the link budgets do not change).
+- `eventstest/` - the producer payload-contract check for tests (`Check`, `RequireConforms`): a producing service's test hands it the JSON payload of the event it produced and the event type, and it fails if the keys are not exactly the proto field names or protojson rejects the values. Imports `testing`; production code must not use it. Used by the producer tests in `core/identity` and `core/course` (a `_test` import is not linked into a binary, so the link budgets do not change).
 - `testdata/golden/` - the compatibility guard (below).
 
 ## Wire format

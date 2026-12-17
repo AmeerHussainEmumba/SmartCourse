@@ -60,11 +60,11 @@ func main() {
 // cleanTree is a scratch tree every guard passes on.
 func cleanTree() map[string]string {
 	return map[string]string{
-		"env.example":           "JWT_SIGNING_KEY=" + unsafeKey + "\n",
-		"docker-compose.yml":    "services:\n  api:\n    environment:\n      APP_ENV: development\n      JWT_SIGNING_KEY: " + unsafeKey + "\n    ports: [\"127.0.0.1:8080:8080\"]\n",
-		"libs/config/config.go": goodConfig,
-		"tools/seed/main.go":    goodSeed,
-		"Dockerfile.x":          "FROM alpine:3.20\nUSER app\n",
+		"env.example":             "JWT_SIGNING_KEY=" + unsafeKey + "\n",
+		"docker-compose.yml":      "services:\n  api:\n    environment:\n      APP_ENV: development\n      JWT_SIGNING_KEY: " + unsafeKey + "\n    ports: [\"127.0.0.1:8080:8080\"]\n",
+		"libs/config/config.go":   goodConfig,
+		"tools/seed/main.go":      goodSeed,
+		"core/x/cmd/x/Dockerfile": "FROM alpine:3.20\nUSER app\n",
 	}
 }
 

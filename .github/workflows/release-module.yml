@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       module:
-        description: "Module directory, e.g. libs/auth or services/course"
+        description: "Module directory, e.g. libs/auth or core/course"
         required: true
       version:
         description: "Version to tag, e.g. v0.1.0 (CHANGELOG.md must have a matching section)"

@@ -1,5 +1,5 @@
 // Payloads of enrollment.events (RFC §6.5), keyed by course_id. Fields mirror
-// what services/course/enrollment writes to the outbox.
+// what core/course/enrollment writes to the outbox.
 syntax = "proto3";
 
 package smartcourse.enrollment.v1;

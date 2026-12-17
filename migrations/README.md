@@ -22,7 +22,7 @@ There is no outbox any more (ADR-0037; migrations `identity/000004` and `course/
 `cutover/000001_split_platform` is one multi-statement migration (it commits or rolls back as a unit) that:
 
 - historically moved every `platform.outbox` row into `identity.outbox` or `course.outbox` by `event_type` prefix; the per-service outboxes are now dropped (identity `000004`, course `000011`), so on a database that has run those the migration moves **no** outbox rows (it checks `to_regclass` first) and the platform outbox is dropped with the schema;
-- moves `platform.processed_events` by `consumer_name`: `analytics-aggregator` to analytics, `notification-dispatcher` to notification, `audit-archiver` is **dropped** (the audit service dedups by event id in MongoDB), every other consumer (`course-instructor-mirror`, `certificate-issuer`, `enrollment-course-archival`, anything new) to course. The map comes from the consumer-name constants in `services/*`; a consumer that changes service later needs this map revisited before the cutover runs;
+- moves `platform.processed_events` by `consumer_name`: `analytics-aggregator` to analytics, `notification-dispatcher` to notification, `audit-archiver` is **dropped** (the audit service dedups by event id in MongoDB), every other consumer (`course-instructor-mirror`, `certificate-issuer`, `enrollment-course-archival`, anything new) to course. The map comes from the consumer-name constants in `core/*`; a consumer that changes service later needs this map revisited before the cutover runs;
 - moves `platform.idempotency_keys` to `course.idempotency_keys`;
 - drops the three platform tables and the `platform` schema (`DROP SCHEMA ... RESTRICT`, so an unexpected object in it fails the migration instead of vanishing). `citext` and `pg_trgm` stay in `public`.
 
@@ -38,7 +38,7 @@ It is idempotent (guards on `to_regclass`, `ON CONFLICT DO NOTHING`) and on a fr
 
 **No foreign key crosses a schema boundary.** `courses.instructor_id`, `enrollments.student_id`, and `idempotency_keys.user_id` are plain `UUID` columns, not `REFERENCES identity.users(id)` — none of them were ever read across that boundary by application code (callers are authorized via JWT claims), and there's no user-delete feature, so nothing relied on the database catching a dangling reference. See ADR-0024 for the full reasoning, including why `platform` is a deliberate exception (it's integration infrastructure, not domain data).
 
-Each service's connection sets `search_path` (`POSTGRES_SEARCH_PATH`, wired through `libs/config` → `libs/db.Open`) so bare table names in `services/*/*/repository.go` resolve to the right schema without every query being hand-qualified — see `docker-compose.yml` and `Makefile`'s `run-*` targets for the exact value each binary uses.
+Each service's connection sets `search_path` (`POSTGRES_SEARCH_PATH`, wired through `libs/config` → `libs/db.Open`) so bare table names in `core/*/*/repository.go` resolve to the right schema without every query being hand-qualified — see `docker-compose.yml` and `Makefile`'s `run-*` targets for the exact value each binary uses.
 
 ## Running migrations
 
@@ -61,4 +61,4 @@ Test code (`libs/testenv`) runs the same six migration sets (and the roles scrip
 - Every migration has a tested `.down.sql`. If a table can't be cleanly dropped (e.g. it has dependents), the down migration should say so via a comment, not silently no-op.
 - Never edit a migration that has already been applied anywhere outside your own local database. Add a new one.
 - Constraints (`CHECK`, partial unique indexes, foreign keys) belong in the migration, not only in application code — see `idx_one_active_enrollment` and `idx_one_draft_per_course` for why: these are invariants the database enforces so a race in application code can't violate them. Foreign keys only within a service's own schema (ADR-0024) — never across one.
-- A migration's first statement (after `CREATE SCHEMA IF NOT EXISTS <schema>`, only needed in a service's first-ever migration) should be `SET search_path TO <schema>, public;` — every file in this directory follows this, so table names stay unqualified and match what `services/*/*/repository.go` actually queries.
+- A migration's first statement (after `CREATE SCHEMA IF NOT EXISTS <schema>`, only needed in a service's first-ever migration) should be `SET search_path TO <schema>, public;` — every file in this directory follows this, so table names stay unqualified and match what `core/*/*/repository.go` actually queries.

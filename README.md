@@ -116,7 +116,7 @@ The diagram shows the main paths only. Every binary also serves `/metrics` and `
 ## Repository layout
 
 ```
-services/              One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
+core/                  One Go module per service, each with its own go.mod; no service imports another (docs/plans/microservices-split.md)
   identity/            identity-api (public API + internal listener `internalapi/`), identity-worker (jobs), identity-admin (CLI: first admin); the identity workflows are in `libs/contracts/identityflow` and run in the orchestrator (ADR-0037, ADR-0039)
   course/              course-api, course-worker — course, enrollment, progress and certificate in one module, because the seat limit needs one transaction (ADR-0012); the Temporal workflows and their contracts are in `libs/contracts` (`publishflow`, `courseflow`) and run in the orchestrator; the steps they call are in `internalapi/internal_api.go` (ADR-0039)
   analytics/           analytics-api, analytics-worker
@@ -132,7 +132,6 @@ docs/
   plans/             Working plans for multi-step changes, with progress logs
   guides/            How-to docs, including testing.md
 api/                 openapi.yaml — the public HTTP API contract of the four API services (one spec, per-path servers)
-proto/               Pointer only; the Protobuf event contracts live in libs/events (see proto/README.md)
 observability/       Prometheus config and rules, Grafana provisioning and dashboard (`make dev-observability`; placeholder alert thresholds; scrapes all ten long-running binaries)
 scripts/             Guards and helpers: check-link-graph.sh, check-module-graph.sh, check-module-hygiene.sh, check-dockerfile-modules.sh, check-dev-defaults.sh, check-http-hardening.sh, check-required-env.sh, test-guards.sh, verify-deliverables.sh, for-each-module.sh
 test/e2e/            Container-tier end-to-end scenarios: builds the binaries and runs them against testcontainers (its own Go module, requires no service module; `make test-e2e`; see test/README.md)
@@ -141,7 +140,7 @@ go.work              Lists every Go module for local development; CI and Docker 
 
 Every top-level directory has its own `README.md` explaining what it's for — this map is the summary, not the whole story.
 
-Every domain module under `services/` follows the same shape (`handler.go`, `service.go`, `repository.go`, `dto.go`, `domain.go` — see [`docs/rfc/smartcourse-rfc.md` §4.3](docs/rfc/smartcourse-rfc.md)), and none of them import each other's `repository`/`domain` types directly — cross-module reads go through a consumer-declared interface. Between services that is enforced by Go modules (`scripts/check-module-graph.sh`); inside `services/course` by `.golangci.yml`'s `depguard` rules, not just code review.
+Every domain module under `core/` follows the same shape (`handler.go`, `service.go`, `repository.go`, `dto.go`, `domain.go` — see [`docs/rfc/smartcourse-rfc.md` §4.3](docs/rfc/smartcourse-rfc.md)), and none of them import each other's `repository`/`domain` types directly — cross-module reads go through a consumer-declared interface. Between services that is enforced by Go modules (`scripts/check-module-graph.sh`); inside `core/course` by `.golangci.yml`'s `depguard` rules, not just code review.
 
 ## API overview
 
@@ -152,7 +151,7 @@ REST over JSON, versioned under `/api/v1`, on four ports (8090 identity, 8091 co
 | `identity` | register, login, refresh, logout, profile, password reset, email verification |
 | `course` | course/module/lesson CRUD, catalogue (keyset-paginated), publish, asset upload URLs (`POST /assets/upload-url`) |
 | `enrollment` | enroll, withdraw, my-courses (`POST /enrollments` honours `Idempotency-Key`, as do the other course POST routes; DR-023) |
-| `progress` | mark lesson complete, progress, certificates (`GET /certificates`, `GET /certificates/{id}`, public `GET /certificates/verify/{code}`); issued by a `progress.course_completed` consumer in `services/course/certificate`, run by `course-worker` |
+| `progress` | mark lesson complete, progress, certificates (`GET /certificates`, `GET /certificates/{id}`, public `GET /certificates/verify/{code}`); issued by a `progress.course_completed` consumer in `core/course/services/certificate`, run by `course-worker` |
 | `analytics` | platform metrics and per-course stats (`/analytics/*`) — populated asynchronously from Kafka events by `analytics-worker`, not written directly by any handler above |
 | `audit` | admin failed-event list, inspect and replay (`/admin/failed-events`), served by `audit-api` |
 

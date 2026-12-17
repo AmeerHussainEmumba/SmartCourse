@@ -373,15 +373,48 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 			t.Errorf("event %s (%s) key %s, want %s", r.EventID, r.EventType, rec.Key, r.AggregateID)
 		}
 	}
-	lastSeq := map[string]int64{} // per partition key: event_seq must rise with the offset
-	for _, r := range recs {      // recs are sorted by partition, then offset
+	// Order on the topic is NOT guaranteed: events of separate workflows for
+	// one aggregate can reach Kafka in a different order than they were
+	// written (RFC §6.2 "Ordering"), and after an outage the retrying publish
+	// steps race. What is guaranteed is that consumers converge: each mirror
+	// applies an event only if its event_seq is newer than the stored
+	// last_event_id. So a reordered key is logged, and for a reordered user
+	// the analytics role mirror must end on the newest event it consumes.
+	lastSeq := map[string]int64{}       // per topic/key, in offset order
+	newestRoleSeq := map[string]int64{} // user id -> newest event_seq analytics consumes
+	reordered := map[string]bool{}      // identity user ids whose events arrived out of order
+	for _, r := range recs {            // recs are sorted by partition, then offset
 		var id int64
 		_, _ = fmt.Sscan(r.Headers["event_seq"], &id)
 		k := r.Topic + "/" + r.Key
 		if id <= lastSeq[k] {
-			t.Errorf("order broken for %s: event_seq %d after %d", k, id, lastSeq[k])
+			t.Logf("reordered on the topic (allowed, RFC §6.2): %s event_seq %d after %d", k, id, lastSeq[k])
+			if r.Topic == "identity.events" {
+				reordered[r.Key] = true
+			}
 		}
-		lastSeq[k] = id
+		if id > lastSeq[k] {
+			lastSeq[k] = id
+		}
+		if et := r.EventType(); r.Topic == "identity.events" && (et == "identity.user_registered" || et == "identity.user_role_changed") && id > newestRoleSeq[r.Key] {
+			newestRoleSeq[r.Key] = id
+		}
+	}
+	for user := range reordered {
+		want, ok := newestRoleSeq[user]
+		if !ok {
+			continue // none of the reordered events is one analytics consumes
+		}
+		harness.Eventually(t, time.Minute, "analytics' role mirror to end on the newest event of a reordered user", func() error {
+			var got int64
+			if err := s.DB().Raw(`SELECT COALESCE(MAX(last_event_id), 0) FROM analytics.user_role_mirror WHERE user_id = ?`, user).Scan(&got).Error; err != nil {
+				return err
+			}
+			if got != want {
+				return harness.Errf("user %s: user_role_mirror.last_event_id %d, want %d (a stale event won)", user, got, want)
+			}
+			return nil
+		})
 	}
 
 	// Analytics moved by exactly 20, not 40, and every course by exactly one.

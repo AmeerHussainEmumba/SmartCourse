@@ -289,7 +289,7 @@ services:
   schema-init:
     build:
       context: .
-      dockerfile: Dockerfile.schema-init
+      dockerfile: libs/events/cmd/register-schemas/Dockerfile
     profiles: *profiles-core
     restart: "no"
     environment:
@@ -347,7 +347,7 @@ services:
   identity-api:
     build:
       context: .
-      dockerfile: Dockerfile.identity-api
+      dockerfile: core/identity/cmd/identity-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -373,7 +373,7 @@ services:
   identity-worker:
     build:
       context: .
-      dockerfile: Dockerfile.identity-worker
+      dockerfile: core/identity/cmd/identity-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -402,7 +402,7 @@ services:
   course-api:
     build:
       context: .
-      dockerfile: Dockerfile.course-api
+      dockerfile: core/course/cmd/course-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -435,7 +435,7 @@ services:
   course-worker:
     build:
       context: .
-      dockerfile: Dockerfile.course-worker
+      dockerfile: core/course/cmd/course-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -463,7 +463,7 @@ services:
   analytics-api:
     build:
       context: .
-      dockerfile: Dockerfile.analytics-api
+      dockerfile: core/analytics/cmd/analytics-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -483,7 +483,7 @@ services:
   analytics-worker:
     build:
       context: .
-      dockerfile: Dockerfile.analytics-worker
+      dockerfile: core/analytics/cmd/analytics-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -508,7 +508,7 @@ services:
   notification-worker:
     build:
       context: .
-      dockerfile: Dockerfile.notification-worker
+      dockerfile: core/notification/cmd/notification-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -540,7 +540,7 @@ services:
   audit-api:
     build:
       context: .
-      dockerfile: Dockerfile.audit-api
+      dockerfile: core/audit/cmd/audit-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -563,7 +563,7 @@ services:
   audit-worker:
     build:
       context: .
-      dockerfile: Dockerfile.audit-worker
+      dockerfile: core/audit/cmd/audit-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:
@@ -583,7 +583,7 @@ services:
   orchestrator-worker:
     build:
       context: .
-      dockerfile: Dockerfile.orchestrator-worker
+      dockerfile: core/orchestrator/cmd/orchestrator-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
     environment:

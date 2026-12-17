@@ -13,7 +13,7 @@ make seed
 1. **Creates the first admin.** The HTTP API can only grant admin to an
    existing admin, so `docker compose run --rm -T identity-api identity-admin`
    creates it first, inside the identity-api image
-   (`/usr/local/bin/identity-admin`, `services/identity/README.md`), from
+   (`/usr/local/bin/identity-admin`, `core/identity/README.md`), from
    `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` (defaults: the values documented
    in `env.example`, `admin@smartcourse.local` / `change-me-admin-password`).
    Idempotent: an existing admin is left untouched.

@@ -17,7 +17,7 @@ make test-integration   # race detector + integration tag (needs Docker)
 
 ## Why integration tests live in their service, not here
 
-A test for `services/course/enrollment`'s seat-limit logic belongs next to that code, not in a parallel directory tree kept in sync by hand. This directory holds only what genuinely spans services.
+A test for `core/course/services/enrollment`'s seat-limit logic belongs next to that code, not in a parallel directory tree kept in sync by hand. This directory holds only what genuinely spans services.
 
 ## Cross-service tests: `test/e2e`
 

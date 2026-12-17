@@ -38,12 +38,12 @@ fail() { echo "FAIL [$1] $2"; fails=$((fails+1)); }
 ok()   { echo "ok   [$1] $2"; }
 
 # binary name -> module directory (the cmd is <dir>/cmd/<name>)
-binaries="identity-api:services/identity identity-worker:services/identity identity-admin:services/identity
-course-api:services/course course-worker:services/course
-analytics-api:services/analytics analytics-worker:services/analytics
-notification-worker:services/notification
-audit-api:services/audit audit-worker:services/audit
-orchestrator-worker:services/orchestrator"
+binaries="identity-api:core/identity identity-worker:core/identity identity-admin:core/identity
+course-api:core/course course-worker:core/course
+analytics-api:core/analytics analytics-worker:core/analytics
+notification-worker:core/notification
+audit-api:core/audit audit-worker:core/audit
+orchestrator-worker:core/orchestrator"
 
 # Variables each libs/config group requires (libs/config/config.go, Requirements).
 # Kafka implies KafkaBrokers; Argon only validates optional ARGON2_* settings.
