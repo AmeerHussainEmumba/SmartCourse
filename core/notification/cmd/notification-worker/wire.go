@@ -116,7 +116,8 @@ func wire(p *runtime.Process) error {
 		client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
 		p.OnShutdown("asynq-client", func(context.Context) error { return client.Close() })
 		p.Go("sweeper", func(ctx context.Context) error {
-			notification.RunSweeper(ctx, db, notificationEnqueuer{client}, sweepInterval, notification.SweepOptions{})
+			requeue := cfg.Jobs.NotificationRequeueAfter
+			notification.RunSweeper(ctx, db, notificationEnqueuer{c: client, bucket: requeue}, sweepInterval, notification.SweepOptions{RequeueAfter: requeue})
 			return nil
 		})
 		p.Ready("smtp", smtpCheck(cfg.SMTP), runtime.NonFatal())

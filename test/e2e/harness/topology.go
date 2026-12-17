@@ -154,6 +154,11 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 	if sp.smtp {
 		host, port, _ := strings.Cut(s.Mailpit.SMTPAddr, ":")
 		env = append(env, "SMTP_HOST="+host, "SMTP_PORT="+port)
+		// A delivery whose Asynq task was lost (a scenario flushes Redis) is
+		// re-queued after NOTIFICATION_REQUEUE_AFTER: 5m by default, longer than
+		// a scenario waits for its mail. 20s keeps recovery inside the waits;
+		// an extra enqueue is harmless (the delivery's claim lets one task send).
+		env = append(env, "NOTIFICATION_REQUEUE_AFTER=20s")
 	}
 	if sp.temporal {
 		env = append(env, "TEMPORAL_PAYLOAD_KEY="+s.payloadKey, "TEMPORAL_PAYLOAD_KEY_ID=e2e",

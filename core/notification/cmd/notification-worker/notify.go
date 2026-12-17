@@ -27,13 +27,13 @@ const deliveryTimeout = 2 * time.Minute
 // what repairs a crash between commit and enqueue or a flushed Redis.
 const sweepInterval = 2 * time.Second
 
-// taskIDBucket is how long one task ID stays the same for one delivery. It
-// matches the sweeper's default RequeueAfter: inside the window a second
+// One task ID stays the same for one delivery for a bucket of
+// NOTIFICATION_REQUEUE_AFTER (cfg.Jobs.NotificationRequeueAfter, default 5m),
+// the same value the sweep's RequeueAfter uses: inside the window a second
 // enqueue of the same row is a harmless duplicate, and after it a fresh ID lets
 // the sweep re-enqueue a row whose earlier task was archived (an Asynq task ID
 // keeps existing while the task sits in the archive, so a fixed ID would make
 // every later enqueue a silent duplicate and the row would stay pending).
-const taskIDBucket = 5 * time.Minute
 
 // newProvider builds the mail provider from cfg, or returns nil when SMTP_HOST
 // is unset (deliveries then stay pending and a warning says so). The local
@@ -75,21 +75,24 @@ func registerDelivery(logger *slog.Logger, servers *asynqx.Servers, db *gorm.DB,
 }
 
 // deliveryTaskID derives the Asynq task ID from the payload and the current
-// time bucket.
-func deliveryTaskID(taskType string, payload []byte, now time.Time) string {
-	return asynqx.DeterministicID(taskType, string(payload), strconv.FormatInt(now.Unix()/int64(taskIDBucket/time.Second), 10))
+// time bucket of length bucket.
+func deliveryTaskID(taskType string, payload []byte, now time.Time, bucket time.Duration) string {
+	return asynqx.DeterministicID(taskType, string(payload), strconv.FormatInt(now.Unix()/int64(bucket/time.Second), 10))
 }
 
 // notificationEnqueuer adapts asynqx.Client to notification.Enqueuer. Enqueuing
 // a row the sweep already queued within the same time bucket is a no-op that
 // asynqx reports as a duplicate, not an error.
-type notificationEnqueuer struct{ c *asynqx.Client }
+type notificationEnqueuer struct {
+	c      *asynqx.Client
+	bucket time.Duration // cfg.Jobs.NotificationRequeueAfter
+}
 
 func (e notificationEnqueuer) Enqueue(ctx context.Context, taskType string, payload []byte) error {
 	_, err := e.c.Enqueue(ctx, asynqx.Job{
 		Type:    taskType,
 		Payload: payload,
-		ID:      deliveryTaskID(taskType, payload, time.Now()),
+		ID:      deliveryTaskID(taskType, payload, time.Now(), e.bucket),
 		Queue:   asynqx.QueueCritical,
 		Timeout: deliveryTimeout,
 	})

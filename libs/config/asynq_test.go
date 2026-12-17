@@ -75,6 +75,9 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"JOBS_PENDING_USERS_INTERVAL", "7m"},
 		{"PENDING_USER_GRACE", "5s"},
 		{"PENDING_USER_GRACE", "48h"},
+		{"NOTIFICATION_REQUEUE_AFTER", "5s"},
+		{"NOTIFICATION_REQUEUE_AFTER", "2h"},
+		{"NOTIFICATION_REQUEUE_AFTER", "soon"},
 	}
 	for _, c := range cases {
 		t.Run(c.key+"="+c.val, func(t *testing.T) {
@@ -128,5 +131,19 @@ func TestLoad_ProcessedEventsRetention(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "PROCESSED_EVENTS_RETENTION") {
 			t.Errorf("PROCESSED_EVENTS_RETENTION=%q: want a startup error, got %v", bad, err)
 		}
+	}
+}
+
+func TestLoad_NotificationRequeueAfter(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv("NOTIFICATION_REQUEUE_AFTER", "")
+	cfg, err := Load()
+	if err != nil || cfg.Jobs.NotificationRequeueAfter != 5*time.Minute {
+		t.Fatalf("default = %v, %v; want 5m", cfg.Jobs.NotificationRequeueAfter, err)
+	}
+	t.Setenv("NOTIFICATION_REQUEUE_AFTER", "20s")
+	cfg, err = Load()
+	if err != nil || cfg.Jobs.NotificationRequeueAfter != 20*time.Second {
+		t.Fatalf("override = %v, %v; want 20s", cfg.Jobs.NotificationRequeueAfter, err)
 	}
 }
