@@ -6,17 +6,16 @@ import "testing"
 // deliberate edit here, next to the RFC §6.5 comparison in the README.
 func TestTypes_Catalogue(t *testing.T) {
 	want := map[string]string{
-		"identity.user_registered":      TopicIdentity,
-		"identity.user_profile_updated": TopicIdentity,
-		"identity.user_role_changed":    TopicIdentity,
-		"course.course_published":       TopicCourse,
-		"course.course_archived":        TopicCourse,
-		"course.publish_failed":         TopicCourse,
-		"enrollment.student_enrolled":   TopicEnrollment,
-		"enrollment.student_withdrawn":  TopicEnrollment,
-		"progress.lesson_completed":     TopicProgress,
-		"progress.course_completed":     TopicProgress,
-		"progress.certificate_issued":   TopicProgress,
+		"identity.user_activated":      TopicIdentity,
+		"identity.user_role_changed":   TopicIdentity,
+		"course.course_published":      TopicCourse,
+		"course.course_archived":       TopicCourse,
+		"course.publish_failed":        TopicCourse,
+		"enrollment.student_enrolled":  TopicEnrollment,
+		"enrollment.student_withdrawn": TopicEnrollment,
+		"progress.lesson_completed":    TopicProgress,
+		"progress.course_completed":    TopicProgress,
+		"progress.certificate_issued":  TopicProgress,
 	}
 	got := map[string]string{}
 	for _, ty := range Types() {
