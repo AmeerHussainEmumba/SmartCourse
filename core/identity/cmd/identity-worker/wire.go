@@ -9,13 +9,18 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
+	identityjobs "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
+	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
 )
@@ -28,9 +33,6 @@ import (
 const asynqNamespace = "identity"
 
 const (
-	// reseedInterval is how often the re-seeder checks its sentinel key (one
-	// Redis SET NX per tick while the sentinel exists).
-	reseedInterval = 15 * time.Second
 	// queueGaugeInterval is how often the Asynq queue gauges read Redis.
 	queueGaugeInterval = 15 * time.Second
 )
@@ -54,51 +56,51 @@ func wire(p *runtime.Process) error {
 		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; a job that gives up is logged and dropped")
 	}
 
-	p.Go("token-version-reseeder", func(ctx context.Context) error {
-		newService(infra.Of(p.Deps), cfg).RunTokenVersionReseeder(ctx, reseedInterval)
-		return nil
-	})
-
-	// The pending-user sweeper starts the activation workflow for users the API
-	// saved and could not start one for. It reaches Temporal through its own lazily
-	// dialled client: a Temporal outage fails a tick, never the process. The client
-	// only starts workflows; the orchestrator runs them. The tracing interceptor
-	// makes the start a span the workflow run continues in the orchestrator.
+	// identity-worker reaches Temporal only to restart a stuck activation, through
+	// its own client: an outage fails that job's tick, never the process.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
 	tc, err := libtemporal.Connect(cfg)
 	if err != nil {
-		return fmt.Errorf("build temporal client for the pending-user sweeper: %w", err)
+		return fmt.Errorf("build temporal client: %w", err)
 	}
-	p.OnShutdown("temporal-sweeper-client", func(context.Context) error { tc.Close(); return nil })
+	p.OnShutdown("temporal-client", func(context.Context) error { tc.Close(); return nil })
 	p.Ready("temporal", func(ctx context.Context) error {
 		_, err := tc.CheckHealth(ctx, &temporalclient.CheckHealthRequest{})
 		return err
 	}, runtime.NonFatal())
-	sweeper := newService(infra.Of(p.Deps), cfg).WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
-	var setStale func(float64)
-	if p.Obs.Metrics != nil {
-		setStale = p.Obs.Metrics.IdentityPendingUsersStale.Set
-	}
-	sweep, err := pendingUsersJob(sweeper, cfg, setStale)
+
+	deps := infra.Of(p.Deps)
+	entries := auth.NewEntries(deps.Auth, cfg.AuthRedis)
+	users := usersvc.NewService(deps.DB, entries, eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
+	sessions := sessionsvc.NewService(deps.DB, entries, deps.Auth, cfg.JWT, cfg.Session, cfg.Argon, nil)
+	scheduled, err := identityjobs.Scheduled(users, sessions, cfg)
 	if err != nil {
 		return err
 	}
+	sender := newSender(p.Logger, cfg)
 	p.Go("jobs", func(ctx context.Context) error {
-		return runJobs(ctx, p.Logger, infra.Of(p.Deps), cfg, p.Obs, park, sweep)
+		return runJobs(ctx, p.Logger, deps, cfg, p.Obs, park, sender, scheduled...)
 	})
 	return nil
 }
 
-// newService is the identity service the re-seeder runs on. It only needs the
-// database and Redis (ReseedTokenVersions touches nothing else), but is built
-// the same way identity-api builds it.
-func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service {
-	return identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+// newSender is the link mailer over SMTP, or nil without SMTP_HOST (the link
+// jobs then wait in the queue, and a warning says so).
+func newSender(logger *slog.Logger, cfg *config.Config) mail.Sender {
+	if !cfg.SMTP.Configured() {
+		logger.Warn("SMTP_HOST is not set: verification and reset mails stay queued")
+		return nil
+	}
+	p, err := smtp.New(cfg.SMTP)
+	if err != nil {
+		logger.Error("smtp provider not built; verification and reset mails stay queued", slog.Any("error", err))
+		return nil
+	}
+	return mail.NewSMTPSender(p, cfg.AppPublicURL)
 }
 
 // buildJobs assembles identity's scheduled jobs from cfg: the flow_results prune
-// (identity has no consumers, so no processed_events, and no idempotency table),
-// plus extra (the pending-user sweeper).
+// plus extra (Scheduled).
 func buildJobs(db *gorm.DB, cfg *config.Config, extra ...jobs.Job) ([]jobs.Job, error) {
 	spec, err := config.CronSpec(cfg.Jobs.PruneInterval)
 	if err != nil {
@@ -114,7 +116,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, extra ...jobs.Job) ([]jobs.Job, 
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool
 // sizes from cfg, and the scheduler that enqueues js on their ticks. Nothing is
 // started here.
-func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
+func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error, sender mail.Sender) (*asynqx.Servers, *asynqx.Scheduler, error) {
 	redis := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
@@ -141,18 +143,24 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 		scheduler.Shutdown()
 		return nil, nil, err
 	}
+	if sender != nil {
+		if err := servers.Register(identityjobs.TaskSendLink, asynqx.QueueCritical, identityjobs.SendLink(sender)); err != nil {
+			scheduler.Shutdown()
+			return nil, nil, err
+		}
+	}
 	return servers, scheduler, nil
 }
 
 // runJobs runs the Asynq servers and the scheduler until ctx is cancelled, then
 // stops the scheduler first (no new ticks) and drains the pools. Start does not
 // fail while Redis is down: Asynq keeps trying and picks up when it returns.
-func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error, extra ...jobs.Job) error {
+func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error, sender mail.Sender, extra ...jobs.Job) error {
 	js, err := buildJobs(deps.DB, cfg, extra...)
 	if err != nil {
 		return fmt.Errorf("jobs not started: %w", err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, logger, js, park)
+	servers, scheduler, err := buildAsynq(cfg, logger, js, park, sender)
 	if err != nil {
 		return fmt.Errorf("asynq not started: %w", err)
 	}

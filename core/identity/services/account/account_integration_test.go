@@ -1,0 +1,219 @@
+//go:build integration
+
+package account_test
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
+	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+)
+
+type fixture struct {
+	db  *gorm.DB
+	kit *identitytest.Kit
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	env := testenv.Setup(t)
+	db := env.ServiceDB(t, "identity")
+	return fixture{db: db, kit: identitytest.New(t, db, env.RDB)}
+}
+
+// lastLink is the token of the last queued link mail.
+func (f fixture) lastLink(t *testing.T) mail.Link {
+	t.Helper()
+	require.NotEmpty(t, f.kit.Queue.Jobs, "no mail queued")
+	var l mail.Link
+	require.NoError(t, json.Unmarshal(f.kit.Queue.Jobs[len(f.kit.Queue.Jobs)-1].Payload, &l))
+	return l
+}
+
+func (f fixture) scalar(t *testing.T, q string, args ...any) string {
+	t.Helper()
+	var s string
+	require.NoError(t, f.db.Raw(q, args...).Row().Scan(&s))
+	return s
+}
+
+func TestSignupThenVerify_ActivatesWithOneEvent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, " Ada@Example.com "))
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users WHERE email = 'ada@example.com'`))
+	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM users WHERE password_hash IS NOT NULL OR full_name IS NOT NULL`), "signup stores the email only")
+	l := f.lastLink(t)
+	require.Equal(t, mail.KindVerify, l.Kind)
+
+	res, err := f.kit.Accounts.Verify(ctx, l.Token, "correct horse battery", "Ada Lovelace")
+	require.NoError(t, err)
+	require.Equal(t, accountsvc.Activated, res)
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM email_verification_tokens`), "the activation deleted the used link")
+	evs := f.kit.Flows.Events()
+	require.Len(t, evs, 1)
+	require.Equal(t, domain.EventUserActivated, evs[0].EventType)
+	var st domain.UserState
+	require.NoError(t, json.Unmarshal(evs[0].Payload, &st))
+	require.Equal(t, domain.UserState{UserID: st.UserID, Email: "ada@example.com", FullName: "Ada Lovelace", Role: "student", Status: "active"}, st)
+	require.NotZero(t, evs[0].Seq)
+
+	// The link is gone now: a further click is invalid.
+	_, err = f.kit.Accounts.Verify(ctx, l.Token, "another password", "Someone")
+	require.ErrorIs(t, err, domain.ErrLinkInvalid)
+}
+
+// A repeat signup and a resend replace the link (the old one stops working);
+// the answers never differ by address.
+func TestRepeatSignupAndResend_ReplaceTheLink(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "b@example.com"))
+	first := f.lastLink(t)
+	require.NoError(t, f.kit.Accounts.Register(ctx, "b@example.com"))
+	second := f.lastLink(t)
+	require.NotEqual(t, first.Token, second.Token)
+	require.NoError(t, f.kit.Accounts.Resend(ctx, "b@example.com"))
+	third := f.lastLink(t)
+	require.Equal(t, "1", f.scalar(t, `SELECT count(*) FROM email_verification_tokens`))
+	_, err := f.kit.Accounts.Verify(ctx, first.Token, "password123", "B")
+	require.ErrorIs(t, err, domain.ErrLinkInvalid)
+	_, err = f.kit.Accounts.Verify(ctx, third.Token, "password123", "B")
+	require.NoError(t, err)
+
+	// An active account: signup and resend queue nothing and still succeed.
+	n := len(f.kit.Queue.Jobs)
+	require.NoError(t, f.kit.Accounts.Register(ctx, "b@example.com"))
+	require.NoError(t, f.kit.Accounts.Resend(ctx, "b@example.com"))
+	require.NoError(t, f.kit.Accounts.Resend(ctx, "nobody@example.com"))
+	require.Len(t, f.kit.Queue.Jobs, n)
+}
+
+func TestVerify_ExpiredLinkIs410AndCleanupRemovesTheSignup(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "late@example.com"))
+	l := f.lastLink(t)
+	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '25 hours'`).Error)
+	_, err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Late")
+	require.ErrorIs(t, err, domain.ErrLinkExpired)
+	n, err := f.kit.Users.CleanupExpiredSignups(ctx, 100)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM users`))
+	// Signing up again starts fresh.
+	require.NoError(t, f.kit.Accounts.Register(ctx, "late@example.com"))
+}
+
+// A resend pushes the cleanup back: the link's created_at is what ages.
+func TestCleanup_ResendPushesTheDeleteBack(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "c@example.com"))
+	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '25 hours'`).Error)
+	require.NoError(t, f.kit.Accounts.Resend(ctx, "c@example.com"))
+	n, err := f.kit.Users.CleanupExpiredSignups(ctx, 100)
+	require.NoError(t, err)
+	require.Zero(t, n)
+}
+
+// A second click while activation runs (the first click saved the password
+// and the workflow had not finished) joins the activation and keeps the
+// password set by the first click.
+func TestVerify_SecondClickJoinsTheActivationAndKeepsThePassword(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "d@example.com"))
+	l := f.lastLink(t)
+	// Simulate a first click whose workflow never ran: credentials saved, still pending.
+	hash, err := auth.HashPassword(identitytest.Argon(), "first-password")
+	require.NoError(t, err)
+	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'First' WHERE email = 'd@example.com'`, hash).Error)
+
+	res, err := f.kit.Accounts.Verify(ctx, l.Token, "second-password", "Second")
+	require.NoError(t, err)
+	require.Equal(t, accountsvc.Activated, res)
+	require.Equal(t, "First", f.scalar(t, `SELECT full_name FROM users`))
+	tok, err := f.kit.Sessions.Login(ctx, "d@example.com", "first-password", "10.0.0.1")
+	require.NoError(t, err)
+	require.NotEmpty(t, tok.AccessToken)
+}
+
+// The stuck-activation job restarts activation for a verified, still pending
+// user.
+func TestRestartStuckActivations(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "e@example.com"))
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'E'`, hash).Error)
+	n, err := f.kit.Users.RestartStuckActivations(ctx, 10)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+}
+
+func TestPasswordReset_SetsThePasswordAndEndsEverySession(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "r@example.com"))
+	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+	require.NoError(t, err)
+	tok, err := f.kit.Sessions.Login(ctx, "r@example.com", "old-password", "10.0.0.1")
+	require.NoError(t, err)
+
+	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "r@example.com"))
+	reset := f.lastLink(t)
+	require.Equal(t, mail.KindReset, reset.Kind)
+	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "unknown@example.com"), "the same answer for any email")
+
+	require.NoError(t, f.kit.Accounts.ConfirmReset(ctx, reset.Token, "new-password"))
+	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM sessions`))
+	_, err = f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
+	_, err = f.kit.Sessions.Login(ctx, "r@example.com", "old-password", "10.0.0.1")
+	require.ErrorIs(t, err, domain.ErrInvalidCredentials)
+	_, err = f.kit.Sessions.Login(ctx, "r@example.com", "new-password", "10.0.0.1")
+	require.NoError(t, err)
+	// The link is single-use.
+	require.ErrorIs(t, f.kit.Accounts.ConfirmReset(ctx, reset.Token, "third-password"), domain.ErrLinkInvalid)
+}
+
+func TestPasswordReset_ExpiredLinkIsRefused(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "x@example.com"))
+	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "X")
+	require.NoError(t, err)
+	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "x@example.com"))
+	tok := f.lastLink(t).Token
+	require.NoError(t, f.db.Exec(`UPDATE password_reset_tokens SET created_at = now() - interval '2 hours'`).Error)
+	err = f.kit.Accounts.ConfirmReset(ctx, tok, "new-password")
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, domain.ErrLinkInvalid.Code, ae.Code)
+	n, err := f.kit.Users.PruneResetLinks(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+}
+
+// The per-address mail budget stops sending silently after 5 an hour.
+func TestMailBudget_StopsSilently(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	for range 8 {
+		require.NoError(t, f.kit.Accounts.Register(ctx, "spam@example.com"))
+	}
+	require.Len(t, f.kit.Queue.Jobs, 5)
+}
+

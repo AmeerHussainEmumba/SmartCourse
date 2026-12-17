@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"go.temporal.io/sdk/converter"
 )
 
@@ -143,10 +146,20 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 	defer rcancel()
 	var out json.RawMessage
 	if err := run.Get(rctx, &out); err != nil {
+		if rctx.Err() != nil && ctx.Err() == nil {
+			// Our wait ended, not the caller's: the workflow keeps running.
+			return nil, ErrStillRunning
+		}
 		return nil, Decode(err)
 	}
 	return out, nil
 }
+
+// ErrStillRunning is Run's answer when the workflow did not finish within
+// ResultTimeout. The workflow keeps running; a caller that may answer 202
+// (activation: "your account is being activated") checks for it with errors.Is,
+// anyone else answers it as the 503 it is.
+var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "still_running", "This is taking longer than usual; it will finish shortly.")
 
 // StartSettings is what a list of StartOptions asks for, for implementations of
 // Starter other than TemporalRunner (in-process runners, test fakes).
