@@ -32,9 +32,9 @@ func router(t *testing.T) (*gin.Engine, *internalapi.Signer) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
-	v, err := internalapi.NewVerifier("identity", ring)
+	v, err := internalapi.NewVerifier("identity", ring, "orchestrator")
 	require.NoError(t, err)
-	s, err := internalapi.NewSigner("orchestrator", ring, 0)
+	s, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": ring}, 0)
 	require.NoError(t, err)
 	r := gin.New()
 	// A nil service: a request that reached a step would panic, so a passing test

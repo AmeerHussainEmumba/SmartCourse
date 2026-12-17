@@ -239,7 +239,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"POSTGRES_DSN="+s.serviceDSN["identity"],
 		"POSTGRES_SEARCH_PATH=identity,public",
 		"POSTGRES_MAX_OPEN_CONNS=10",
-		"REDIS_ADDR="+s.redisAddr,
+		"REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr,
 		"ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1",
 		"IDENTITY_ADMIN_EMAIL="+s.adminEmail,
 		"IDENTITY_ADMIN_PASSWORD="+Password,

@@ -103,7 +103,7 @@ func wire(p *runtime.Process) error {
 	// course-worker do.
 	if m := p.Obs.Metrics; m != nil {
 		p.Go("queue-gauges", func(ctx context.Context) error {
-			inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
+			inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 			defer func() { _ = inspector.Close() }()
 			stop := telemetry.StartPoller(ctx, queueGaugeInterval, inspector.Gauges(m))
 			<-ctx.Done()
@@ -113,7 +113,7 @@ func wire(p *runtime.Process) error {
 	}
 
 	if registered {
-		client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
+		client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 		p.OnShutdown("asynq-client", func(context.Context) error { return client.Close() })
 		p.Go("sweeper", func(ctx context.Context) error {
 			requeue := cfg.Jobs.NotificationRequeueAfter
@@ -146,7 +146,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
 // buildAsynq builds the Asynq side: one server per queue with the pool sizes
 // from cfg, and the scheduler that enqueues js on their ticks. Nothing is started.
 func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
-	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
+	redis := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis:     redis,

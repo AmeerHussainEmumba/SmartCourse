@@ -59,7 +59,7 @@ func (r *recorder) Publish(_ context.Context, e eventing.DecodedEvent) error {
 func event(typ string) eventflow.EventInput {
 	id := uuid.New()
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "course", AggregateID: id,
+		EventID: eventflow.EventID(id.String(), "Step", typ, id.String()), EventType: typ, AggregateType: "course", AggregateID: id,
 		SchemaVersion: 1, Payload: json.RawMessage(`{}`), OccurredAt: time.Now().UTC(), Seq: 7,
 	}
 }

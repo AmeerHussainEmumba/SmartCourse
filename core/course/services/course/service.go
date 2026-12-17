@@ -71,13 +71,27 @@ type Service struct {
 	courseQueue string
 	assets      AssetStore // nil until WithAssetStore; see assets.go
 	runner      eventflow.Runner
+	authRDB     *redis.Client // nil: RDB falls back to rdb
 }
 
 // temporal and taskQueue are nil/empty-safe for callers that never publish
 // (tools/seed's read paths, most of this package's own tests) — only
 // Service.Publish dereferences temporal, and only when actually called.
-// RDB is the auth Redis the routes use for the fresh-privilege check.
-func (s *Service) RDB() *redis.Client { return s.rdb }
+// RDB is the auth Redis the routes use for the fresh-privilege check: the one
+// WithAuthRedis set, or the cache client when none was (tests run one Redis).
+func (s *Service) RDB() *redis.Client {
+	if s.authRDB != nil {
+		return s.authRDB
+	}
+	return s.rdb
+}
+
+// WithAuthRedis sets the auth Redis (authorization entries), kept apart from the
+// cache client NewService takes.
+func (s *Service) WithAuthRedis(c *redis.Client) *Service {
+	s.authRDB = c
+	return s
+}
 
 func NewService(repo *courserepo.Repository, rdb *redis.Client, temporal temporalclient.Client, taskQueue string) *Service {
 	return &Service{repo: repo, rdb: rdb, temporal: temporal, taskQueue: taskQueue}

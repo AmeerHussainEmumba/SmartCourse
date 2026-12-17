@@ -55,7 +55,9 @@ func TestAuditAPI_MongoUnreachable_Degraded503NoCrash(t *testing.T) {
 	const key = "test-signing-key-0123456789-abcdefghij"
 	t.Setenv("HTTP_PORT", port)
 	t.Setenv("METRICS_HTTP_ADDR", internal)
-	t.Setenv("REDIS_ADDR", pg.RDB.Options().Addr)
+	t.Setenv("REDIS_AUTH_ADDR", pg.RDB.Options().Addr)
+	t.Setenv("REDIS_QUEUES_ADDR", pg.RDB.Options().Addr)
+	t.Setenv("REDIS_CACHE_ADDR", pg.RDB.Options().Addr)
 	t.Setenv("JWT_SIGNING_KEY", key)
 	t.Setenv("MONGO_URI", "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=500")
 	t.Setenv("MONGO_SERVER_SELECTION_TIMEOUT", "500ms")
@@ -138,7 +140,9 @@ func TestAuditAPI_MongoUnreachable_Degraded503NoCrash(t *testing.T) {
 // Configuration errors fail fast with a message that does not echo secrets.
 func TestAuditAPI_ConfigurationErrors(t *testing.T) {
 	t.Setenv("JWT_SIGNING_KEY", "test-signing-key-0123456789-abcdefghij")
-	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_AUTH_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_QUEUES_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_CACHE_ADDR", "127.0.0.1:6379")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
 	t.Setenv("MONGO_URI", "")
 	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "MONGO_URI") {

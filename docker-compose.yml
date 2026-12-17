@@ -46,7 +46,12 @@ x-env-base: &env-base
   OTEL_TRACES_SAMPLER_ARG: "1.0"
 
 x-env-redis: &env-redis
-  REDIS_ADDR: redis:6379
+  REDIS_AUTH_ADDR: redis-auth:6379
+  REDIS_AUTH_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+  REDIS_QUEUES_ADDR: redis-queues:6379
+  REDIS_QUEUES_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+  REDIS_CACHE_ADDR: redis-cache:6379
+  REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
 x-env-jwt: &env-jwt
   JWT_SIGNING_KEY: local-dev-only-signing-key-do-not-use-elsewhere-32b
@@ -73,9 +78,21 @@ x-env-kafka-brokers: &env-kafka-brokers
 # The internal API between the orchestrator and the services (ADR-0039): the shared
 # signing key (a local-dev-only placeholder like the keys above, refused outside
 # APP_ENV=development; generate one with openssl rand -base64 32).
-x-env-internal-api: &env-internal-api
-  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWludGVybmFsLWFwaS1rZXk=
+# Each service has its own internal-API key (dev placeholders, refused outside
+# APP_ENV=development); the orchestrator holds every one, a service only its own.
+x-env-internal-api-course: &env-internal-api-course
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWNvdXJzZS1pbnRlcm5hbC0=
   INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-identity: &env-internal-api-identity
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
+  INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-client: &env-internal-api-client
+  INTERNAL_API_COURSE_URL: http://course-api:8191
+  INTERNAL_API_COURSE_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWNvdXJzZS1pbnRlcm5hbC0=
+  INTERNAL_API_IDENTITY_URL: http://identity-api:8190
+  INTERNAL_API_IDENTITY_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
 
 x-env-mongo: &env-mongo
   MONGO_URI: mongodb://mongodb:27017
@@ -142,15 +159,69 @@ services:
       timeout: 3s
       retries: 10
 
-  redis:
+  # Three Redis instances, each with its own job (system design, "Redis"), a
+  # password and maxmemory. auth holds the login entries and rate limits: AOF and
+  # noeviction, with a standby that confirms every delete (WAIT 1), so a role
+  # change is never undone by a failover. queues holds the Asynq queues (AOF,
+  # noeviction): a full queue refuses new jobs rather than dropping old ones.
+  # cache holds only what Postgres can rebuild (allkeys-LRU).
+  redis-auth:
     image: redis:7-alpine
     profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--masterauth", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
     ports: ["127.0.0.1:6380:6379"]
+    volumes:
+      - redisauthdata:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
       interval: 5s
       timeout: 3s
       retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+
+  redis-auth-standby:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--replicaof", "redis-auth", "6379", "--masterauth", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--requirepass", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    depends_on:
+      redis-auth:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+
+  redis-queues:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_QUEUES_PASSWORD:-redis_queues_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6381:6379"]
+    volumes:
+      - redisqueuesdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+
+  redis-cache:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_CACHE_PASSWORD:-redis_cache_dev}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports: ["127.0.0.1:6382:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
   # Object store: pgsty/minio, a community fork of MinIO with prebuilt images,
   # because the official minio/minio and minio/mc images can no longer be pulled
@@ -233,14 +304,13 @@ services:
       retries: 20
       start_period: 10s
 
-  # Topic provisioning as code (RFC section 6.5): one topic per aggregate plus
-  # one retry topic per consumer (retry.<consumer>, docs/plans/microservices-split.md
-  # section 4). One-shot and idempotent (--if-not-exists), so `up` can be re-run
-  # safely. Uses the CLI already inside the pinned kafka image. Partitions and
-  # replication come from env with single-broker defaults; they only apply when
-  # a topic is first created (Kafka never shrinks partitions, and --if-not-exists
-  # will not change an existing topic): use kafka-topics.sh --alter to grow one.
-  # libs/kafka/topics has a test that compares the list below with topics.All().
+  # Topic provisioning from config (RFC section 6.5): scripts/kafka-topics.conf
+  # lists every topic with its partitions and retention.ms; replication and
+  # min.insync.replicas come from env with single-broker defaults. One-shot and
+  # idempotent (--if-not-exists), so `up` can be re-run safely. Settings only
+  # apply when a topic is first created: use kafka-topics.sh / kafka-configs.sh
+  # --alter to change an existing one. libs/kafka/topics has a test that compares
+  # the file with topics.Provisioned().
   kafka-init:
     image: apache/kafka:3.7.0
     profiles: *profiles-core
@@ -249,16 +319,19 @@ services:
         condition: service_healthy
     restart: "no"
     environment:
-      KAFKA_TOPIC_PARTITIONS: ${KAFKA_TOPIC_PARTITIONS:-3}
       KAFKA_TOPIC_REPLICATION_FACTOR: ${KAFKA_TOPIC_REPLICATION_FACTOR:-1}
+      KAFKA_MIN_INSYNC_REPLICAS: ${KAFKA_MIN_INSYNC_REPLICAS:-1}
       KAFKA_HEAP_OPTS: -Xms64m -Xmx128m
+    volumes:
+      - ./scripts/kafka-topics.conf:/etc/kafka-topics.conf:ro
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
         set -euo pipefail
-        for t in identity.events course.events enrollment.events progress.events retry.certificate-issuer retry.analytics-aggregator retry.course-instructor-mirror retry.enrollment-course-archival retry.notification-dispatcher retry.audit-archiver; do
+        grep -v '^[[:space:]]*\(#\|$$\)' /etc/kafka-topics.conf | while read -r name partitions retention; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
-            --topic "$$t" --partitions "$$KAFKA_TOPIC_PARTITIONS" --replication-factor "$$KAFKA_TOPIC_REPLICATION_FACTOR"
+            --topic "$$name" --partitions "$$partitions" --replication-factor "$$KAFKA_TOPIC_REPLICATION_FACTOR" \
+            --config retention.ms="$$retention" --config min.insync.replicas="$$KAFKA_MIN_INSYNC_REPLICAS"
         done
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
 
@@ -351,7 +424,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal, *env-internal-api]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal, *env-internal-api-identity]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       # The internal listener (the identity flows' steps, called by the
@@ -365,7 +438,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       temporal:
         condition: service_started
@@ -390,7 +467,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       temporal:
         condition: service_started
@@ -406,7 +487,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api-course]
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       # The internal listener (the publish flow's steps, called by the
@@ -423,7 +504,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
@@ -453,7 +538,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
@@ -477,7 +566,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
 
   analytics-worker:
@@ -497,7 +590,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
@@ -525,7 +622,11 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       mailpit:
         condition: service_healthy
@@ -551,7 +652,11 @@ services:
       - "127.0.0.1:9104:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       mongodb:
         condition: service_healthy
@@ -587,9 +692,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api]
-      INTERNAL_API_COURSE_URL: http://course-api:8191
-      INTERNAL_API_IDENTITY_URL: http://identity-api:8190
+      <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api-client]
     ports: ["127.0.0.1:9117:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
@@ -606,6 +709,25 @@ services:
 
   # --- Temporal (core) and its UI (workflow profile) --------------------------
 
+  # Temporal has its own Postgres, so its history and visibility load never
+  # competes with the services' database, and the application database can be
+  # backed up, restored or wiped on its own. Closed workflow histories are kept
+  # DEFAULT_NAMESPACE_RETENTION (7 days); every workflow's timeout is shorter
+  # than the flow_results prune period.
+  temporal-db:
+    image: postgres:16-alpine
+    profiles: *profiles-core
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal_dev}
+    volumes:
+      - temporaldata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   temporal:
     image: temporalio/auto-setup:1.29.3
     profiles: *profiles-core
@@ -613,12 +735,13 @@ services:
     environment:
       DB: postgres12
       DB_PORT: 5432
-      POSTGRES_USER: smartcourse
-      POSTGRES_PWD: smartcourse
-      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal_dev}
+      POSTGRES_SEEDS: temporal-db
+      DEFAULT_NAMESPACE_RETENTION: ${TEMPORAL_RETENTION:-7d}
     ports: ["127.0.0.1:7233:7233"]
     depends_on:
-      postgres:
+      temporal-db:
         condition: service_healthy
 
   temporal-ui:
@@ -725,19 +848,23 @@ services:
         condition: service_healthy
 
   # Redis Commander (MIT), started with READ_ONLY=true so keys can be browsed but
-  # not written or deleted. Redis has no password in the local stack.
+  # not written or deleted. It shows the three Redis instances.
   redis-commander:
     image: ghcr.io/joeferner/redis-commander:0.12.0@sha256:5161a28cf3057d7945798a7aea60999d3b0f4ebf35dde1dc4d924861daab01ad
     profiles: *profiles-observability
     restart: unless-stopped
     environment:
-      REDIS_HOSTS: local:redis:6379
+      REDIS_HOSTS: auth:redis-auth:6379:0:${REDIS_AUTH_PASSWORD:-redis_auth_dev},queues:redis-queues:6379:0:${REDIS_QUEUES_PASSWORD:-redis_queues_dev},cache:redis-cache:6379:0:${REDIS_CACHE_PASSWORD:-redis_cache_dev}
       HTTP_USER: ""
       HTTP_PASSWORD: ""
       READ_ONLY: "true"
     ports: ["127.0.0.1:8096:8081"]
     depends_on:
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
 
   # Mongo Express (MIT), read-only. The MongoDB service runs without
@@ -758,4 +885,7 @@ services:
 volumes:
   pgdata:
   miniodata:
+  temporaldata:
+  redisauthdata:
+  redisqueuesdata:
 

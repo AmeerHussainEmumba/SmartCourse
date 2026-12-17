@@ -43,6 +43,7 @@ func (s *Service) CanReadCourse(ctx context.Context, id auth.Identity, courseID 
 type Service struct {
 	repo      *Repository
 	rdb       *redis.Client
+	authRDB   *redis.Client // nil: authRedis falls back to rdb
 	failed    FailedEventsSource
 	workflows WorkflowIssuesSource
 }
@@ -57,6 +58,21 @@ func NewService(repo *Repository) *Service {
 func (s *Service) WithPopularCache(rdb *redis.Client) *Service {
 	s.rdb = rdb
 	return s
+}
+
+// WithAuthRedis sets the auth Redis the admin routes' fresh-privilege check
+// reads. Without it the check uses the cache client (tests run one Redis).
+func (s *Service) WithAuthRedis(c *redis.Client) *Service {
+	s.authRDB = c
+	return s
+}
+
+// authRedis is the client of the fresh-privilege check.
+func (s *Service) authRedis() *redis.Client {
+	if s.authRDB != nil {
+		return s.authRDB
+	}
+	return s.rdb
 }
 
 // WithIssueSources attaches the dead-letter and workflow-failure readers

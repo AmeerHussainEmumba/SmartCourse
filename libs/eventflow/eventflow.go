@@ -32,13 +32,15 @@ const (
 // eventIDNamespace is the UUIDv5 namespace of every event id minted by EventID.
 var eventIDNamespace = uuid.MustParse("6f1d3c52-8a0e-4b7a-9e43-5c1a2b7d90e1")
 
-// EventID is the id of the event of type eventType that the workflow run
-// workflowID produces. It is deterministic, so a retried activity, a replayed
-// workflow and a redelivered Kafka message all name the same event, and the
-// consumers' processed_events table absorbs the duplicate. A workflow that
-// produces two events of one type needs a distinct discriminator in the id.
-func EventID(workflowID, eventType string) uuid.UUID {
-	return uuid.NewSHA1(eventIDNamespace, []byte(workflowID+"|"+eventType))
+// EventID is the id of the event of type eventType about subject that step of
+// the workflow workflowID produces: UUIDv5(workflow id, step, event type,
+// subject). It is deterministic, so a retried activity, a replayed workflow, a
+// run continued as new and a redelivered Kafka message all name the same event,
+// and a consumer's keyed insert (ON CONFLICT DO NOTHING) absorbs the duplicate.
+// The subject (the row the event is about) keeps apart the events of one step
+// that touches many rows, such as a batch of 500 withdrawals.
+func EventID(workflowID, step, eventType, subject string) uuid.UUID {
+	return uuid.NewSHA1(eventIDNamespace, []byte(workflowID+"|"+step+"|"+eventType+"|"+subject))
 }
 
 // EventInput is one event to publish: everything a relay used to read from an

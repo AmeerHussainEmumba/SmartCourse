@@ -142,7 +142,7 @@ func (b *historyBuilder) completeWorkflow(wftCompleted int64, result *commonpb.P
 
 func replayEvent(typ string, id uuid.UUID) eventflow.EventInput {
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "user", AggregateID: id, SchemaVersion: 1,
+		EventID: eventflow.EventID(id.String(), "Step", typ, id.String()), EventType: typ, AggregateType: "user", AggregateID: id, SchemaVersion: 1,
 		Payload: []byte(`{}`), OccurredAt: time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC), Seq: 1,
 	}
 }

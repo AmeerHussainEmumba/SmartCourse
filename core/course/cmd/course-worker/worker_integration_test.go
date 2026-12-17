@@ -110,7 +110,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 	cfg := &config.Config{
 		Env:      "test",
 		Postgres: config.PostgresConfig{DSN: env.ServiceDSN(t, "course"), MaxOpenConns: 12, MaxIdleConns: 4, SearchPath: "course,public"},
-		Redis:    config.RedisConfig{Addr: env.RDB.Options().Addr},
+		Redis:    config.RedisConfig{Auth: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: env.RDB.Options().Addr}},
 		Kafka: config.KafkaConfig{
 			Brokers: brokers, SchemaRegistryURL: registryURL, ProduceTimeout: 10 * time.Second,
 			ConsumerMaxAttempts: 3, ConsumerBackoffBase: 100 * time.Millisecond, ConsumerBackoffMax: time.Second,
@@ -156,7 +156,7 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 
 	eventually(t, "readiness with postgres, redis and kafka", func() bool {
 		code, body := get("http://" + internal + "/health/ready")
-		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis":"ok"`) && strings.Contains(body, `"kafka":"ok"`)
+		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis-auth":"ok"`) && strings.Contains(body, `"kafka":"ok"`)
 	})
 	publishArchived(t, kb.Brokers, reg.URL, courseID)
 	eventually(t, "the enrollment to be withdrawn by the worker's own consumer", func() bool {
@@ -298,7 +298,7 @@ func TestAsynqJobThatExhaustsItsRetriesIsParkedInFailedEvents(t *testing.T) {
 	eventually(t, "the MongoDB connection", func() bool { return mc.Ping(context.Background()) == nil })
 
 	cfg := jobsConfig()
-	cfg.Redis.Addr = env.RDB.Options().Addr
+	cfg.Redis.Queues.Addr = env.RDB.Options().Addr
 	cfg.Asynq.BackoffBase, cfg.Asynq.BackoffMax = 50*time.Millisecond, 100*time.Millisecond
 	servers, scheduler, err := buildAsynq(cfg, quiet(), nil, newParkSink(mc, nil).ParkJob)
 	if err != nil {
@@ -314,7 +314,7 @@ func TestAsynqJobThatExhaustsItsRetriesIsParkedInFailedEvents(t *testing.T) {
 	}
 	defer servers.Shutdown()
 
-	client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Addr, "", 0), asynqx.WithNamespace(asynqNamespace))
+	client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Queues.Addr, "", 0), asynqx.WithNamespace(asynqNamespace))
 	defer func() { _ = client.Close() }()
 	if _, err := client.Enqueue(ctx, asynqx.Job{Type: taskType, ID: "job-1", Queue: asynqx.QueueLow, MaxRetry: 1, Payload: []byte(`{"k":"v"}`)}); err != nil {
 		t.Fatal(err)

@@ -67,7 +67,7 @@ Six modules, eleven binaries (ten long-running processes and the `identity-admin
 | 8095 | pgAdmin (Postgres browser; `observability` profile) |
 | 8096 | Redis Commander (read-only; `observability` profile) |
 | 8097 | Mongo Express (read-only; `observability` profile) |
-| 5433 / 6380 / 9002 / 9003 | Postgres / Redis / MinIO S3 / MinIO console |
+| 5433 / 6380 / 6381 / 6382 / 9002 / 9003 | Postgres / Redis auth / Redis queues / Redis cache / MinIO S3 / MinIO console |
 | 29092 / 8081 / 27017 | Kafka (host listener) / Schema Registry / MongoDB |
 | 7233 / 9090 / 3001 / 16686 | Temporal / Prometheus / Grafana / Jaeger UI |
 
@@ -88,7 +88,7 @@ flowchart LR
     client --> auapi[audit-api]
     idapi --> pg[(PostgreSQL<br/>schema and role per service)]
     capi --> pg
-    capi --> redis[(Redis<br/>cache, rate limits, Asynq)]
+    capi --> redis[(Redis x3<br/>auth, queues, cache)]
     capi --> minio[(MinIO)]
     idapi -- starts workflows --> temporal[Temporal]
     capi -- starts workflows --> temporal

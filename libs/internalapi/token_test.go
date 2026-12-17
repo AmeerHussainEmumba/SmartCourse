@@ -1,6 +1,7 @@
 package internalapi
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -19,9 +20,9 @@ func ring(id string, key []byte, prev map[string][]byte) KeyRing {
 
 func pair(t *testing.T) (*Signer, *Verifier) {
 	t.Helper()
-	s, err := NewSigner("orchestrator", ring("k1", keyA, nil), 0)
+	s, err := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
 	require.NoError(t, err)
-	v, err := NewVerifier("course", ring("k1", keyA, nil))
+	v, err := NewVerifier("course", ring("k1", keyA, nil), "orchestrator")
 	require.NoError(t, err)
 	return s, v
 }
@@ -37,8 +38,11 @@ func TestToken_RoundTrip(t *testing.T) {
 // A token made for another service is refused: a leaked token for one service
 // opens nothing else.
 func TestToken_WrongAudienceIsRefused(t *testing.T) {
-	s, v := pair(t)
-	_, err := v.Verify(s.Token("identity"))
+	_, v := pair(t)
+	// Even signed with the course key, a token for identity is not for course.
+	s, err := NewSigner("orchestrator", map[string]KeyRing{"identity": ring("k1", keyA, nil)}, 0)
+	require.NoError(t, err)
+	_, err = v.Verify(s.Token("identity"))
 	require.ErrorIs(t, err, ErrUnauthorized)
 }
 
@@ -54,14 +58,14 @@ func TestToken_ExpiredAndFutureTokensAreRefused(t *testing.T) {
 }
 
 func TestToken_LifetimeIsCapped(t *testing.T) {
-	_, err := NewSigner("orchestrator", ring("k1", keyA, nil), time.Hour)
+	_, err := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil)}, time.Hour)
 	require.Error(t, err)
 }
 
 func TestToken_TamperedPartsAreRefused(t *testing.T) {
 	s, v := pair(t)
 	parts := strings.Split(s.Token("course"), ".")
-	other, _ := NewSigner("orchestrator", ring("k1", keyA, nil), 4*time.Minute)
+	other, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 4*time.Minute)
 	otherParts := strings.Split(other.Token("course"), ".")
 	for name, tok := range map[string]string{
 		"payload swapped": parts[0] + "." + otherParts[1] + "." + parts[2],
@@ -78,8 +82,8 @@ func TestToken_TamperedPartsAreRefused(t *testing.T) {
 
 func TestToken_WrongKeyAndUnknownKeyIDAreRefusedAlike(t *testing.T) {
 	_, v := pair(t)
-	wrongKey, _ := NewSigner("orchestrator", ring("k1", keyB, nil), 0)
-	unknownID, _ := NewSigner("orchestrator", ring("k9", keyA, nil), 0)
+	wrongKey, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyB, nil)}, 0)
+	unknownID, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k9", keyA, nil)}, 0)
 	e1 := func() error { _, err := v.Verify(wrongKey.Token("course")); return err }()
 	e2 := func() error { _, err := v.Verify(unknownID.Token("course")); return err }()
 	require.ErrorIs(t, e1, ErrUnauthorized)
@@ -89,30 +93,61 @@ func TestToken_WrongKeyAndUnknownKeyIDAreRefusedAlike(t *testing.T) {
 // Rotation: the verifier keeps the old key, so tokens signed before the change
 // still pass and the signer moves to the new key without a window of refusals.
 func TestToken_Rotation(t *testing.T) {
-	oldSigner, _ := NewSigner("orchestrator", ring("k1", keyA, nil), 0)
-	newSigner, _ := NewSigner("orchestrator", ring("k2", keyB, nil), 0)
-	v, err := NewVerifier("course", ring("k2", keyB, map[string][]byte{"k1": keyA}))
+	oldSigner, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
+	newSigner, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k2", keyB, nil)}, 0)
+	v, err := NewVerifier("course", ring("k2", keyB, map[string][]byte{"k1": keyA}), "orchestrator")
 	require.NoError(t, err)
 	_, err = v.Verify(oldSigner.Token("course"))
 	require.NoError(t, err)
 	_, err = v.Verify(newSigner.Token("course"))
 	require.NoError(t, err)
-	retired, _ := NewVerifier("course", ring("k2", keyB, nil))
+	retired, _ := NewVerifier("course", ring("k2", keyB, nil), "orchestrator")
 	_, err = retired.Verify(oldSigner.Token("course"))
 	require.ErrorIs(t, err, ErrUnauthorized, "a key that is no longer configured verifies nothing")
 }
 
 func TestKeyRing_ShortOrMalformedKeysAreRejected(t *testing.T) {
-	_, err := NewSigner("o", ring("k1", []byte("short"), nil), 0)
+	_, err := NewSigner("o", map[string]KeyRing{"course": ring("k1", []byte("short"), nil)}, 0)
 	require.Error(t, err)
-	_, err = NewSigner("o", ring("", keyA, nil), 0)
+	_, err = NewSigner("o", map[string]KeyRing{"course": ring("", keyA, nil)}, 0)
 	require.Error(t, err)
-	_, err = NewSigner("o", ring("k.1", keyA, nil), 0)
+	_, err = NewSigner("o", map[string]KeyRing{"course": ring("k.1", keyA, nil)}, 0)
 	require.Error(t, err)
-	_, err = NewVerifier("course", ring("k1", keyA, map[string][]byte{"k0": []byte("x")}))
+	_, err = NewVerifier("course", ring("k1", keyA, map[string][]byte{"k0": []byte("x")}), "orchestrator")
 	require.Error(t, err)
-	_, err = NewSigner("", ring("k1", keyA, nil), 0)
+	_, err = NewSigner("", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
 	require.Error(t, err)
-	_, err = NewVerifier("", ring("k1", keyA, nil))
+	_, err = NewVerifier("", ring("k1", keyA, nil), "orchestrator")
 	require.Error(t, err)
+}
+
+// Each service has its own key: the token the orchestrator makes for identity is
+// signed with identity's key, so course (holding only its own) refuses it even
+// with the audience forged.
+func TestToken_EachServiceHasItsOwnKey(t *testing.T) {
+	s, err := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil), "identity": ring("k1", keyB, nil)}, 0)
+	require.NoError(t, err)
+	course, _ := NewVerifier("course", ring("k1", keyA, nil), "orchestrator")
+	identity, _ := NewVerifier("identity", ring("k1", keyB, nil), "orchestrator")
+	_, err = course.Verify(s.Token("course"))
+	require.NoError(t, err)
+	_, err = identity.Verify(s.Token("identity"))
+	require.NoError(t, err)
+	parts := strings.Split(s.Token("identity"), ".")
+	forged, _ := json.Marshal(Claims{Issuer: "orchestrator", Audience: "course", IssuedAt: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix()})
+	_, err = course.Verify(parts[0] + "." + b64.EncodeToString(forged) + "." + parts[2])
+	require.ErrorIs(t, err, ErrUnauthorized)
+	require.Empty(t, s.Token("analytics"), "no key, no token")
+}
+
+// The issuer is checked: a token signed with the right key by a service that is
+// not allowed to call is refused.
+func TestToken_IssuerNotAllowedIsRefused(t *testing.T) {
+	s, err := NewSigner("analytics", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
+	require.NoError(t, err)
+	_, v := pair(t)
+	_, err = v.Verify(s.Token("course"))
+	require.ErrorIs(t, err, ErrUnauthorized)
+	_, err = NewVerifier("course", ring("k1", keyA, nil))
+	require.Error(t, err, "a verifier with no allowed issuer is refused")
 }

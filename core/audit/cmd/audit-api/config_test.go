@@ -12,7 +12,9 @@ func TestLoadConfig_NeedsNoPostgresOrMinIO(t *testing.T) {
 		"MINIO_SECRET_ACCESS_KEY", "SCHEMA_REGISTRY_URL"} {
 		t.Setenv(k, "")
 	}
-	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_AUTH_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_QUEUES_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_CACHE_ADDR", "127.0.0.1:6379")
 	t.Setenv("JWT_SIGNING_KEY", "test-signing-key-0123456789-abcdefghij")
 	t.Setenv("MONGO_URI", "mongodb://127.0.0.1:27017")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
@@ -20,11 +22,15 @@ func TestLoadConfig_NeedsNoPostgresOrMinIO(t *testing.T) {
 		t.Fatalf("loadConfig without POSTGRES_*, MINIO_* and SCHEMA_REGISTRY_URL: %v", err)
 	}
 
-	t.Setenv("REDIS_ADDR", "")
-	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "REDIS_ADDR") {
-		t.Errorf("without REDIS_ADDR: %v, want an error naming it", err)
+	t.Setenv("REDIS_AUTH_ADDR", "")
+	t.Setenv("REDIS_QUEUES_ADDR", "")
+	t.Setenv("REDIS_CACHE_ADDR", "")
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "REDIS_AUTH_ADDR") {
+		t.Errorf("without REDIS_AUTH_ADDR: %v, want an error naming it", err)
 	}
-	t.Setenv("REDIS_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_AUTH_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_QUEUES_ADDR", "127.0.0.1:6379")
+	t.Setenv("REDIS_CACHE_ADDR", "127.0.0.1:6379")
 	t.Setenv("JWT_SIGNING_KEY", "short")
 	if _, err := loadConfig(); err == nil {
 		t.Error("a weak JWT_SIGNING_KEY must be refused")

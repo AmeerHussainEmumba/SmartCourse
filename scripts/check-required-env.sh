@@ -50,7 +50,7 @@ orchestrator-worker:core/orchestrator"
 group_vars() {
   case "$1" in
     Postgres)     echo POSTGRES_DSN POSTGRES_SEARCH_PATH ;;
-    Redis)        echo REDIS_ADDR ;;
+    Redis)        echo REDIS_AUTH_ADDR REDIS_QUEUES_ADDR REDIS_CACHE_ADDR ;;
     MinIO)        echo MINIO_ENDPOINT MINIO_ACCESS_KEY_ID MINIO_SECRET_ACCESS_KEY ;;
     JWT)          echo JWT_SIGNING_KEY ;;
     Kafka)        echo KAFKA_BROKERS SCHEMA_REGISTRY_URL ;;
@@ -58,7 +58,7 @@ group_vars() {
     Mongo)        echo MONGO_URI ;;
     TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
     InternalAPIServer) echo INTERNAL_API_SIGNING_KEY ;;
-    InternalAPIClient) echo INTERNAL_API_SIGNING_KEY INTERNAL_API_COURSE_URL INTERNAL_API_IDENTITY_URL ;;
+    InternalAPIClient) echo INTERNAL_API_COURSE_URL INTERNAL_API_COURSE_SIGNING_KEY INTERNAL_API_IDENTITY_URL INTERNAL_API_IDENTITY_SIGNING_KEY ;;
     Argon|Relay)  ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac

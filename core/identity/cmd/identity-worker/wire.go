@@ -93,7 +93,7 @@ func wire(p *runtime.Process) error {
 // database and Redis (ReseedTokenVersions touches nothing else), but is built
 // the same way identity-api builds it.
 func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service {
-	return identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+	return identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
 }
 
 // buildJobs assembles identity's scheduled jobs from cfg: the flow_results prune
@@ -115,7 +115,7 @@ func buildJobs(db *gorm.DB, cfg *config.Config, extra ...jobs.Job) ([]jobs.Job, 
 // sizes from cfg, and the scheduler that enqueues js on their ticks. Nothing is
 // started here.
 func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
-	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
+	redis := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis:     redis,
@@ -157,7 +157,7 @@ func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies,
 		return fmt.Errorf("asynq not started: %w", err)
 	}
 	if obs.Metrics != nil {
-		inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
+		inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 		stopPoll := telemetry.StartPoller(ctx, queueGaugeInterval, inspector.Gauges(obs.Metrics))
 		defer func() {
 			stopPoll()

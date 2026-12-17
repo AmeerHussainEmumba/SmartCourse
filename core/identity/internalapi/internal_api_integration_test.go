@@ -62,13 +62,13 @@ func newFixture(t *testing.T) *fixture {
 	svc := identity.NewService(identity.NewRepository(db), env.RDB, jwt, argon, identity.LoggingEmailSender{})
 
 	gin.SetMode(gin.TestMode)
-	v, err := internalapi.NewVerifier("identity", internalapi.KeyRing{CurrentID: "k1", Current: signingKey})
+	v, err := internalapi.NewVerifier("identity", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
 	require.NoError(t, err)
 	r := gin.New()
 	identityia.Register(r.Group("/", server.RequireToken(v)), svc)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
-	signer, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, 0)
+	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": {CurrentID: "k1", Current: signingKey}}, 0)
 	require.NoError(t, err)
 	c, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: srv.URL, Audience: "identity", Signer: signer})
 	require.NoError(t, err)
@@ -78,12 +78,12 @@ func newFixture(t *testing.T) *fixture {
 // freshCtx carries a new activity identity per call (a new workflow step).
 func (f *fixture) freshCtx() context.Context {
 	n := f.n.Add(1)
-	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: "wf-" + uuid.NewString(), RunID: "run", ActivityID: strconv.FormatInt(n, 10)})
+	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: "wf-" + uuid.NewString(), RunID: "run", ActivityID: strconv.FormatInt(n, 10), Step: "Step"})
 }
 
 // retryCtx is one identity, reused: every call is a retry of the same activity run.
 func retryCtx(wf string) context.Context {
-	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: wf, RunID: "run", ActivityID: "1"})
+	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: wf, RunID: "run", ActivityID: "1", Step: "Step"})
 }
 
 func (f *fixture) call(ctx context.Context, path string, in any) (eventflow.Outcome, error) {
@@ -316,11 +316,11 @@ func TestInternalAPI_RefusesARequestWithoutAValidServiceToken(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, do(""))
 	require.Equal(t, http.StatusUnauthorized, do("Bearer not-a-token"))
 
-	other, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: []byte("ffffffffffffffffffffffffffffffff")}, 0)
+	other, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": {CurrentID: "k1", Current: []byte("ffffffffffffffffffffffffffffffff")}}, 0)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusUnauthorized, do("Bearer "+other.Token("identity")))
 
-	signer, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, 0)
+	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": {CurrentID: "k1", Current: signingKey}}, 0)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusUnauthorized, do("Bearer "+signer.Token("course")))
 

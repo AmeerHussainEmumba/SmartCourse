@@ -51,7 +51,7 @@ func outcomeJSON(t *testing.T, result any, ev *eventflow.EventInput) string {
 func eventOf(typ string) *eventflow.EventInput {
 	id := uuid.New()
 	return &eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "course", AggregateID: id,
+		EventID: eventflow.EventID(id.String(), "Step", typ, id.String()), EventType: typ, AggregateType: "course", AggregateID: id,
 		SchemaVersion: 1, Payload: json.RawMessage(`{}`), Seq: 5,
 	}
 }

@@ -70,14 +70,14 @@ func connect(_ context.Context) (bootstrapper, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("build temporal client: %w", err)
 	}
-	svc := identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
+	svc := identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
 		WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
 	closeAll := func() {
 		tc.Close()
 		if sqlDB, err := deps.DB.DB(); err == nil {
 			_ = sqlDB.Close()
 		}
-		_ = deps.RDB.Close()
+		deps.Close()
 	}
 	return svc, closeAll, nil
 }

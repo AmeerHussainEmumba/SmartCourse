@@ -22,7 +22,7 @@ var testKey = []byte("0123456789abcdef0123456789abcdef")
 
 func newClient(t *testing.T, url string, mod ...func(*internalapi.ClientConfig)) *internalapi.Client {
 	t.Helper()
-	s, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: testKey}, 0)
+	s, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": {CurrentID: "k1", Current: testKey}}, 0)
 	require.NoError(t, err)
 	cfg := internalapi.ClientConfig{BaseURL: url, Audience: "course", Signer: s}
 	for _, m := range mod {
@@ -34,11 +34,11 @@ func newClient(t *testing.T, url string, mod ...func(*internalapi.ClientConfig))
 }
 
 func ctxWithIdentity() context.Context {
-	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: "wf", RunID: "run", ActivityID: "7"})
+	return internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: "wf", RunID: "run", ActivityID: "7", Step: "Enroll"})
 }
 
 func TestCall_SendsTokenIdentityAndActorAndDecodesTheAnswer(t *testing.T) {
-	v, _ := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: testKey})
+	v, _ := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: testKey}, "orchestrator")
 	actor := uuid.New()
 	var got http.Header
 	var body map[string]string
@@ -61,6 +61,7 @@ func TestCall_SendsTokenIdentityAndActorAndDecodesTheAnswer(t *testing.T) {
 	require.Equal(t, "wf", got.Get(internalapi.HeaderWorkflowID))
 	require.Equal(t, "run", got.Get(internalapi.HeaderRunID))
 	require.Equal(t, "7", got.Get(internalapi.HeaderActivityID))
+	require.Equal(t, "Enroll", got.Get(internalapi.HeaderStep))
 	require.Equal(t, actor.String(), got.Get(internalapi.HeaderActor))
 }
 
@@ -91,6 +92,15 @@ func appErr(t *testing.T, err error) *temporal.ApplicationError {
 // A 4xx is the owning service saying no: a non-retryable rejection with the
 // status and code the flows already use, which eventflow.Decode turns back into
 // the original AppError for the API.
+func TestCall_OtherClientErrorsAreFinal(t *testing.T) {
+	for _, status := range []int{400, 404, 410, 412} {
+		srv := answer(status, `{"code":"x","message":"y"}`)
+		err := newClient(t, srv.URL).Call(ctxWithIdentity(), "/x", struct{}{}, nil)
+		srv.Close()
+		require.True(t, appErr(t, err).NonRetryable(), status)
+	}
+}
+
 func TestCall_A4xxIsANonRetryableRejectionWithItsStatusAndCode(t *testing.T) {
 	srv := answer(409, `{"code":"course_full","message":"This course is full."}`)
 	defer srv.Close()
@@ -118,8 +128,8 @@ func TestCall_StepFailedIsARetryableErrorCarryingTheReasonAndType(t *testing.T) 
 	require.Equal(t, "validation_failed: title is required", a.Message())
 }
 
-func TestCall_5xxTimeoutsAndRefusedTokensAreRetryable(t *testing.T) {
-	for name, status := range map[string]int{"500": 500, "503": 503, "401": 401, "403": 403} {
+func TestCall_5xxBusyAnswersAndRefusedTokensAreRetryable(t *testing.T) {
+	for name, status := range map[string]int{"500": 500, "503": 503, "401": 401, "403": 403, "408": 408, "423": 423, "425": 425, "429": 429} {
 		srv := answer(status, `{"code":"x","message":"y"}`)
 		err := newClient(t, srv.URL).Call(ctxWithIdentity(), "/x", struct{}{}, nil)
 		srv.Close()

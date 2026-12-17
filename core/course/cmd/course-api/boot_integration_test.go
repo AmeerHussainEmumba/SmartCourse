@@ -42,13 +42,13 @@ func bootConfig(t *testing.T, env *testenv.Env, publicAddr, internalAddr string)
 		Env:      "test",
 		HTTPPort: p,
 		Postgres: config.PostgresConfig{DSN: env.ServiceDSN(t, "course"), MaxOpenConns: 5, MaxIdleConns: 2, SearchPath: "course,public"},
-		Redis:    config.RedisConfig{Addr: env.RDB.Options().Addr},
+		Redis:    config.RedisConfig{Auth: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: env.RDB.Options().Addr}},
 		JWT: config.JWTConfig{
 			SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute,
 		},
 		Temporal: config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows", PublishFlowTaskQueue: "publish-flows"},
 		// The internal listener (ADR-0039) binds an ephemeral port on loopback.
-		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef")},
+		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef"), Issuers: []string{"orchestrator"}},
 		Telemetry:   config.TelemetryConfig{MetricsAddr: internalAddr, MetricsEnabled: true, SampleRatio: 1},
 	}
 }
@@ -91,7 +91,7 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 
 	eventually(t, "internal readiness", func() bool {
 		code, body := get(t, "http://"+internal+"/health/ready")
-		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis":"ok"`)
+		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis-auth":"ok"`)
 	})
 	eventually(t, "the public listener", func() bool {
 		code, _ := get(t, "http://"+public+"/api/v1/certificates")
@@ -124,7 +124,7 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 func TestNewRouter_HasNoMetricsRoute(t *testing.T) {
 	env := testenv.Setup(t)
 	cfg := bootConfig(t, env, "127.0.0.1:0", "127.0.0.1:0")
-	deps := &infra.Dependencies{DB: env.ServiceDB(t, "course"), RDB: env.RDB}
+	deps := &infra.Dependencies{DB: env.ServiceDB(t, "course"), Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 	obs := deps.Observe(context.Background(), cfg, infra.ObserveOptions{Service: "course-api"})
 	t.Cleanup(func() { obs.Shutdown(context.Background()) })
 	if obs.MetricsHandler() == nil {

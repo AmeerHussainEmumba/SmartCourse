@@ -73,7 +73,7 @@ const internalMaxBody = 1 << 20
 func newInternalServer(p *runtime.Process, svc *identity.Service) (*http.Server, error) {
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
-	v, err := internalapi.NewVerifier("identity", ring)
+	v, err := internalapi.NewVerifier("identity", ring, cfg.InternalAPI.Issuers...)
 	if err != nil {
 		return nil, fmt.Errorf("internal API: %w", err)
 	}
@@ -98,7 +98,7 @@ func newInternalServer(p *runtime.Process, svc *identity.Service) (*http.Server,
 // newService is the identity service the internal steps run on: the database and
 // Redis, built the way the public routes build it, without a workflow runner.
 func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service {
-	return identity.NewService(identity.NewRepository(deps.DB), deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
+	return identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
 }
 
 // serve runs srv until ctx is cancelled, then drains in-flight requests.
@@ -150,9 +150,9 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	api := r.Group("/api/v1")
 
 	identityRepo := identity.NewRepository(deps.DB)
-	identitySvc := identity.NewService(identityRepo, deps.RDB, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
+	identitySvc := identity.NewService(identityRepo, deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
 		WithRunner(runner)
-	identity.RegisterRoutes(api, identitySvc, cfg.JWT, deps.RDB)
+	identity.RegisterRoutes(api, identitySvc, cfg.JWT, deps.Auth)
 }
 
 // requestActor is the authenticated user of the request, which the flows' events

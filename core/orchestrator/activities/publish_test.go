@@ -64,12 +64,12 @@ func newFakeCourseClient(t *testing.T, answers map[string]answer) (*fakeCourse, 
 func newFakeClient(t *testing.T, audience string, answers map[string]answer) (*fakeCourse, *internalapi.Client) {
 	t.Helper()
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
-	v, err := internalapi.NewVerifier(audience, ring)
+	v, err := internalapi.NewVerifier(audience, ring, "orchestrator")
 	require.NoError(t, err)
 	f := &fakeCourse{answers: answers, v: v}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	signer, err := internalapi.NewSigner("orchestrator", ring, 0)
+	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{audience: ring}, 0)
 	require.NoError(t, err)
 	c, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: srv.URL, Audience: audience, Signer: signer, Timeout: 5 * time.Second})
 	require.NoError(t, err)
@@ -90,7 +90,7 @@ func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	f.mu.Lock()
 	f.calls = append(f.calls, call{Path: r.URL.Path, Body: body, Identity: internalapi.Identity{
-		WorkflowID: r.Header.Get(internalapi.HeaderWorkflowID), RunID: r.Header.Get(internalapi.HeaderRunID), ActivityID: r.Header.Get(internalapi.HeaderActivityID),
+		WorkflowID: r.Header.Get(internalapi.HeaderWorkflowID), RunID: r.Header.Get(internalapi.HeaderRunID), ActivityID: r.Header.Get(internalapi.HeaderActivityID), Step: r.Header.Get(internalapi.HeaderStep),
 	}})
 	a, ok := f.answers[r.URL.Path]
 	if f.fail5xx[r.URL.Path] > 0 {

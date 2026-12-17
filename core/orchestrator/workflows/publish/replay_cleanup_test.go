@@ -167,7 +167,7 @@ func failedPublishHistory(t *testing.T, in publishflow.PublishWorkflowInput, wit
 func releaseEvent() eventflow.EventInput {
 	id := uuid.New()
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), "course.publish_failed"), EventType: "course.publish_failed",
+		EventID: eventflow.EventID(id.String(), "Step", "course.publish_failed", id.String()), EventType: "course.publish_failed",
 		AggregateType: "course", AggregateID: id, SchemaVersion: 1, Payload: json.RawMessage(`{}`),
 		OccurredAt: time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), Seq: 3,
 	}

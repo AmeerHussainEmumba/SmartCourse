@@ -61,22 +61,32 @@ func (k KeyRing) key(id string) ([]byte, bool) {
 	return key, ok
 }
 
-// Signer makes the tokens a service sends.
+// Signer makes the tokens a service sends. Each receiving service has its own
+// key (rings, keyed by audience), so a key that leaks from one service cannot
+// forge calls to another.
 type Signer struct {
 	issuer string
-	ring   KeyRing
+	rings  map[string]KeyRing
 	ttl    time.Duration
 	now    func() time.Time
 }
 
-// NewSigner returns a Signer for the calling service issuer. A zero ttl means
-// DefaultTokenTTL.
-func NewSigner(issuer string, ring KeyRing, ttl time.Duration) (*Signer, error) {
+// NewSigner returns a Signer for the calling service issuer, holding one key ring
+// per service it calls. A zero ttl means DefaultTokenTTL.
+func NewSigner(issuer string, rings map[string]KeyRing, ttl time.Duration) (*Signer, error) {
 	if issuer == "" {
 		return nil, fmt.Errorf("internalapi: the issuer (the calling service) must be set")
 	}
-	if err := ring.validate(); err != nil {
-		return nil, err
+	if len(rings) == 0 {
+		return nil, fmt.Errorf("internalapi: the signer needs the key of at least one service")
+	}
+	for aud, ring := range rings {
+		if aud == "" {
+			return nil, fmt.Errorf("internalapi: a key ring has no audience")
+		}
+		if err := ring.validate(); err != nil {
+			return nil, fmt.Errorf("%w (audience %s)", err, aud)
+		}
 	}
 	if ttl <= 0 {
 		ttl = DefaultTokenTTL
@@ -84,7 +94,13 @@ func NewSigner(issuer string, ring KeyRing, ttl time.Duration) (*Signer, error) 
 	if ttl > maxTokenLifetime {
 		return nil, fmt.Errorf("internalapi: the token lifetime is capped at %s", maxTokenLifetime)
 	}
-	return &Signer{issuer: issuer, ring: ring, ttl: ttl, now: time.Now}, nil
+	return &Signer{issuer: issuer, rings: rings, ttl: ttl, now: time.Now}, nil
+}
+
+// Signs reports whether s holds the key of the service audience.
+func (s *Signer) Signs(audience string) bool {
+	_, ok := s.rings[audience]
+	return ok
 }
 
 func mac(key []byte, signed string) []byte {
@@ -95,32 +111,50 @@ func mac(key []byte, signed string) []byte {
 
 var b64 = base64.RawURLEncoding
 
-// Token returns a token for a call to the service audience:
-// <key id>.<claims>.<HMAC-SHA256 over the first two parts>.
+// Token returns a token for a call to the service audience, signed with that
+// service's current key: <key id>.<claims>.<HMAC-SHA256 over the first two
+// parts>. It returns "" when s has no key for audience (NewClient refuses that
+// case up front).
 func (s *Signer) Token(audience string) string {
+	ring, ok := s.rings[audience]
+	if !ok {
+		return ""
+	}
 	now := s.now()
 	claims, _ := json.Marshal(Claims{Issuer: s.issuer, Audience: audience, IssuedAt: now.Unix(), Expires: now.Add(s.ttl).Unix()})
-	signed := s.ring.CurrentID + "." + b64.EncodeToString(claims)
-	return signed + "." + b64.EncodeToString(mac(s.ring.Current, signed))
+	signed := ring.CurrentID + "." + b64.EncodeToString(claims)
+	return signed + "." + b64.EncodeToString(mac(ring.Current, signed))
 }
 
 // Verifier checks the tokens a service receives.
 type Verifier struct {
 	audience string
 	ring     KeyRing
+	issuers  map[string]bool
 	now      func() time.Time
 }
 
 // NewVerifier returns a Verifier for the service audience: only a token made for
-// that service is accepted.
-func NewVerifier(audience string, ring KeyRing) (*Verifier, error) {
+// that service, signed with its own key and issued by one of issuers (the
+// services allowed to call it, normally only the orchestrator), is accepted.
+func NewVerifier(audience string, ring KeyRing, issuers ...string) (*Verifier, error) {
 	if audience == "" {
 		return nil, fmt.Errorf("internalapi: the audience (this service) must be set")
 	}
 	if err := ring.validate(); err != nil {
 		return nil, err
 	}
-	return &Verifier{audience: audience, ring: ring, now: time.Now}, nil
+	if len(issuers) == 0 {
+		return nil, fmt.Errorf("internalapi: the verifier needs at least one allowed issuer")
+	}
+	allowed := make(map[string]bool, len(issuers))
+	for _, iss := range issuers {
+		if iss == "" {
+			return nil, fmt.Errorf("internalapi: an allowed issuer is empty")
+		}
+		allowed[iss] = true
+	}
+	return &Verifier{audience: audience, ring: ring, issuers: allowed, now: time.Now}, nil
 }
 
 // Verify returns the token's claims, or ErrUnauthorized.
@@ -148,7 +182,7 @@ func (v *Verifier) Verify(token string) (Claims, error) {
 	now := v.now()
 	issued, expires := time.Unix(c.IssuedAt, 0), time.Unix(c.Expires, 0)
 	switch {
-	case c.Audience != v.audience, c.Issuer == "":
+	case c.Audience != v.audience, !v.issuers[c.Issuer]:
 		return Claims{}, ErrUnauthorized
 	case now.After(expires.Add(leeway)), issued.After(now.Add(leeway)):
 		return Claims{}, ErrUnauthorized

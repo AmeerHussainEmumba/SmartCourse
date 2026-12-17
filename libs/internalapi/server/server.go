@@ -62,6 +62,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 			WorkflowID: c.GetHeader(internalapi.HeaderWorkflowID),
 			RunID:      c.GetHeader(internalapi.HeaderRunID),
 			ActivityID: c.GetHeader(internalapi.HeaderActivityID),
+			Step:       c.GetHeader(internalapi.HeaderStep),
 		}
 		if !id.Valid() {
 			httpx.Fail(c, apperrors.ErrValidation.Wrap(errors.New("the flow identity headers are required")))
@@ -77,7 +78,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 				ctx = eventflow.WithActor(ctx, actor)
 			}
 		}
-		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID}, in)
+		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID, Step: id.Step}, in)
 		if err != nil {
 			fail(c, err)
 			return

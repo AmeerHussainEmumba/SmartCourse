@@ -17,7 +17,7 @@ import (
 
 func testConfig(redisAddr string) *config.Config {
 	return &config.Config{
-		Redis: config.RedisConfig{Addr: redisAddr},
+		Redis: config.RedisConfig{Auth: config.RedisEndpoint{Addr: redisAddr}, Queues: config.RedisEndpoint{Addr: redisAddr}, Cache: config.RedisEndpoint{Addr: redisAddr}},
 		Asynq: config.AsynqConfig{
 			CriticalConcurrency: 10, DefaultConcurrency: 5, LowConcurrency: 3,
 			MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 5 * time.Second,

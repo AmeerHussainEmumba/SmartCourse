@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -59,6 +60,9 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.BaseURL == "" || cfg.Audience == "" || cfg.Signer == nil {
 		return nil, errors.New("internalapi: the client needs a base URL, an audience and a signer")
 	}
+	if !cfg.Signer.Signs(cfg.Audience) {
+		return nil, fmt.Errorf("internalapi: the signer has no key for %s", cfg.Audience)
+	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
@@ -82,18 +86,22 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 // ActivityIdentity is the Identity of the Temporal activity running in ctx.
 func ActivityIdentity(ctx context.Context) Identity {
 	i := activity.GetInfo(ctx)
-	return Identity{WorkflowID: i.WorkflowExecution.ID, RunID: i.WorkflowExecution.RunID, ActivityID: i.ActivityID}
+	return Identity{WorkflowID: i.WorkflowExecution.ID, RunID: i.WorkflowExecution.RunID, ActivityID: i.ActivityID, Step: i.ActivityType.Name}
 }
 
 // Call POSTs in (JSON) to path and decodes the answer into out (nil to ignore
 // it). The identity comes from WithIdentity or, inside an activity, from the
 // activity itself. The returned error is what the activity returns:
 //   - a 2xx answer is nil;
+//   - 408, 423, 425 and 429 are retryable: the service is busy or a row is
+//     briefly locked, and the same call succeeds later;
 //   - 422 step_failed is a retryable ApplicationError carrying the reason;
-//   - 401 and 403 are retryable (a misconfigured key is fixed by an operator, and
-//     the flow should then finish, not have failed for good);
-//   - any other 4xx is a non-retryable rejection with the answer's status and code
-//     (eventflow.Fail), the same error the flows return for "course full";
+//   - 401 and 403 are a configuration error (a wrong or rotated key): they raise
+//     an alert (an ERROR log with alert=true) and stay retryable, so a half-done
+//     archive or delete finishes once an operator fixes the key instead of
+//     failing for good;
+//   - any other 4xx, 409 included, is a final, non-retryable refusal with the
+//     answer's status and code (eventflow.Fail), such as "course full";
 //   - a 5xx, a timeout or a network error is a plain, retryable error.
 func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 	id, ok := IdentityFrom(ctx)
@@ -101,7 +109,7 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 		id, ok = ActivityIdentity(ctx), true
 	}
 	if !ok || !id.Valid() {
-		return errors.New("internalapi: a call needs a flow identity (workflow, run and activity id)")
+		return errors.New("internalapi: a call needs a flow identity (workflow, run and activity id, and step)")
 	}
 	body, err := json.Marshal(in)
 	if err != nil {
@@ -116,6 +124,7 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 	req.Header.Set(HeaderWorkflowID, id.WorkflowID)
 	req.Header.Set(HeaderRunID, id.RunID)
 	req.Header.Set(HeaderActivityID, id.ActivityID)
+	req.Header.Set(HeaderStep, id.Step)
 	if actor, ok := eventflow.ActorFrom(ctx); ok {
 		req.Header.Set(HeaderActor, actor.String())
 	}
@@ -139,7 +148,22 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 		}
 		return nil
 	}
-	return ErrorFromAnswer(resp.StatusCode, raw)
+	err = ErrorFromAnswer(resp.StatusCode, raw)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		slog.ErrorContext(ctx, "internal API refused the service token",
+			slog.Bool("alert", true), slog.String("audience", c.audience),
+			slog.String("path", path), slog.Int("status", resp.StatusCode))
+	}
+	return err
+}
+
+// retryable4xx reports the client errors that mean "not now" rather than "no".
+func retryable4xx(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusLocked, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return false
 }
 
 // answer is the error body every internal endpoint writes (the public error
@@ -161,6 +185,8 @@ func ErrorFromAnswer(status int, body []byte) error {
 		return temporal.NewApplicationError(a.Message, typ)
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return fmt.Errorf("internalapi: the service refused the call (HTTP %d): check the signing keys", status)
+	case retryable4xx(status):
+		return fmt.Errorf("internalapi: the service answered HTTP %d, try again later", status)
 	case status >= 400 && status < 500:
 		if a.Code == "" {
 			a.Code = "rejected"

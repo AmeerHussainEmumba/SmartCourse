@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Redesign (2026-12-17): `EventID` is UUIDv5(workflow id, step, event type, subject); `step.Flow` carries `Step`; `EventInput.WithID(workflowID, step)` uses the aggregate as the subject.
+
 - ADR-0039 (O4): the database side of a step (`Flow`, `NewFlow`, `Run`, `NextSeq`, `NewEvent`) moved to the package `libs/eventflow/step` so the rest of the module links no gorm; `FlowOf` (built a flow from a Temporal activity context, no remaining user) is removed.
 
 - `SetPublishActivityQueue`: the publish activity can run on a queue of its own (ADR-0039). One start-without-waiting API: `Starter.Start(..., opts...)` with `WithMemo` and `RetryFailedRuns`, `Flows` (Runner + Starter) and `ResolveStartOptions`; `Dispatcher`, `RetryStarter` and `StartRetrying` are gone.

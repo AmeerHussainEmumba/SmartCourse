@@ -33,9 +33,9 @@ func router(t *testing.T, fn func(context.Context, step.Flow, in) (out, error)) 
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
-	v, err := internalapi.NewVerifier("course", ring)
+	v, err := internalapi.NewVerifier("course", ring, "orchestrator")
 	require.NoError(t, err)
-	s, err := internalapi.NewSigner("orchestrator", ring, 0)
+	s, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": ring}, 0)
 	require.NoError(t, err)
 	r := gin.New()
 	g := r.Group("/internal/v1", server.RequireToken(v))
@@ -58,7 +58,7 @@ func do(r *gin.Engine, token string, headers map[string]string, body any) *httpt
 	return w
 }
 
-var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3"}
+var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3", internalapi.HeaderStep: "Enroll"}
 
 func ok(_ context.Context, f step.Flow, i in) (out, error) {
 	return out{Key: f.Key, Workflow: f.WorkflowID}, nil

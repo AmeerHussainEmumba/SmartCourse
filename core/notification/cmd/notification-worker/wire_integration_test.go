@@ -153,7 +153,7 @@ func (s *stack) start(smtp config.SMTPConfig, mongo config.MongoConfig) *worker 
 	cfg := &config.Config{
 		Env:       "test",
 		Postgres:  config.PostgresConfig{DSN: s.env.ServiceDSN(t, "notification"), MaxOpenConns: 10, MaxIdleConns: 2, SearchPath: "notification,public"},
-		Redis:     config.RedisConfig{Addr: s.env.RDB.Options().Addr},
+		Redis:     config.RedisConfig{Auth: config.RedisEndpoint{Addr: s.env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: s.env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: s.env.RDB.Options().Addr}},
 		Telemetry: config.TelemetryConfig{MetricsAddr: addr, MetricsEnabled: true, SampleRatio: 1},
 		Kafka:     s.kcfg,
 		Asynq: config.AsynqConfig{
@@ -248,7 +248,7 @@ func TestWorker_ConsumesSweepsAndSends(t *testing.T) {
 	fake := newFakeSMTP(t)
 	w := s.start(smtpAt(fake), config.MongoConfig{})
 	checks := w.ready(s)
-	for _, name := range []string{"postgres", "redis", "kafka", "smtp"} {
+	for _, name := range []string{"postgres", "redis-auth", "redis-queues", "redis-cache", "kafka", "smtp"} {
 		if checks[name] != "ok" {
 			t.Errorf("readiness check %q = %v, want ok (checks: %v)", name, checks[name], checks)
 		}

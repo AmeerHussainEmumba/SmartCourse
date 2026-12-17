@@ -50,7 +50,7 @@ func (i *Inline) Run(ctx context.Context, workflowName, workflowID string, in an
 	if err != nil {
 		return nil, err
 	}
-	out, err := fn(ctx, step.Flow{Key: workflowID, WorkflowID: workflowID}, raw)
+	out, err := fn(ctx, step.Flow{Key: workflowID, WorkflowID: workflowID, Step: workflowName}, raw)
 	if err != nil {
 		return nil, eventflow.Decode(eventflow.Fail(err))
 	}

@@ -68,7 +68,7 @@ func start(t *testing.T, mongoURI string) *stack {
 
 	for k, v := range map[string]string{
 		"POSTGRES_DSN": env.ServiceDSN(t, "analytics"), "POSTGRES_SEARCH_PATH": "analytics,public",
-		"REDIS_ADDR": env.RDB.Options().Addr, "JWT_SIGNING_KEY": "test-signing-key-0123456789-abcdefghij",
+		"REDIS_AUTH_ADDR": env.RDB.Options().Addr, "REDIS_QUEUES_ADDR": env.RDB.Options().Addr, "REDIS_CACHE_ADDR": env.RDB.Options().Addr, "JWT_SIGNING_KEY": "test-signing-key-0123456789-abcdefghij",
 		"MINIO_ENDPOINT": "127.0.0.1:1", "MINIO_ACCESS_KEY_ID": "x", "MINIO_SECRET_ACCESS_KEY": "y",
 		"KAFKA_BROKERS": strings.Join(kb.Brokers, ","), "SCHEMA_REGISTRY_URL": reg.URL,
 		"METRICS_HTTP_ADDR": s.internal, "MONGO_URI": mongoURI,
@@ -147,7 +147,7 @@ func TestAnalyticsWorker_ReadyWithKafkaNonFatal_MetricsOnInternalListener(t *tes
 		return code == 200 && r.Status == "ready"
 	})
 	_, r := s.ready()
-	for _, dep := range []string{"postgres", "redis", "kafka"} {
+	for _, dep := range []string{"postgres", "redis-auth", "redis-queues", "redis-cache", "kafka"} {
 		if r.Checks[dep] != "ok" {
 			t.Errorf("check %s = %q, want ok (all: %v)", dep, r.Checks[dep], r.Checks)
 		}
@@ -289,7 +289,7 @@ func TestAnalyticsWorker_KafkaDownIsDegradedNotUnready(t *testing.T) {
 		code, r := s.ready()
 		return code == 200 && r.Status == "degraded" && r.Checks["kafka"] == "failed"
 	})
-	if r := func() readyBody { _, r := s.ready(); return r }(); r.Checks["postgres"] != "ok" || r.Checks["redis"] != "ok" {
+	if r := func() readyBody { _, r := s.ready(); return r }(); r.Checks["postgres"] != "ok" || r.Checks["redis-auth"] != "ok" {
 		t.Errorf("postgres/redis checks = %v", r.Checks)
 	}
 }
