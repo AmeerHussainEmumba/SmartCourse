@@ -149,7 +149,7 @@ func TestGuard_RawStringCredentialIsReported(t *testing.T) {
 
 // S-12e: check A (every compose service carrying a signing key is pinned to
 // APP_ENV: development) only understood the map form "KEY: value"; the list
-// form "- JWT_SIGNING_KEY=..." with "- APP_ENV=production" was not seen at all.
+// form "- JWT_PRIVATE_KEY=..." with "- APP_ENV=production" was not seen at all.
 func TestGuard_ListFormEnvironmentIsChecked(t *testing.T) {
 	out, _ := guardTree(t, map[string]string{
 		"docker-compose.yml": "services:\n  api:\n    environment:\n      - APP_ENV=production\n      - JWT_SIGNING_KEY=" + unsafeKey + "\n",
