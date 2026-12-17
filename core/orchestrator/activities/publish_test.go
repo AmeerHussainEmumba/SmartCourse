@@ -2,6 +2,7 @@ package activities_test
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -82,12 +83,12 @@ func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(401)
 		return
 	}
-	if _, err := f.v.Verify(token[7:]); err != nil {
+	raw, _ := io.ReadAll(r.Body)
+	if _, err := f.v.Verify(token[7:], internalapi.Binding{Method: r.Method, Path: r.URL.Path, Body: raw}); err != nil {
 		w.WriteHeader(401)
 		return
 	}
-	var body json.RawMessage
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	body := json.RawMessage(raw)
 	f.mu.Lock()
 	f.calls = append(f.calls, call{Path: r.URL.Path, Body: body, Identity: internalapi.Identity{
 		WorkflowID: r.Header.Get(internalapi.HeaderWorkflowID), RunID: r.Header.Get(internalapi.HeaderRunID), ActivityID: r.Header.Get(internalapi.HeaderActivityID), Step: r.Header.Get(internalapi.HeaderStep),
