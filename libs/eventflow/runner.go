@@ -159,7 +159,10 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 // ResultTimeout. The workflow keeps running; a caller that may answer 202
 // (activation: "your account is being activated") checks for it with errors.Is,
 // anyone else answers it as the 503 it is.
-var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "still_running", "This is taking longer than usual; it will finish shortly.")
+//
+// Its code is the standard temporarily_unavailable, so clients see the same
+// 503 they always did; the variable is what tells it apart in code.
+var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "temporarily_unavailable", "This is taking longer than usual; it will finish shortly.")
 
 // StartSettings is what a list of StartOptions asks for, for implementations of
 // Starter other than TemporalRunner (in-process runners, test fakes).

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -19,8 +20,9 @@ import (
 // and only identity writes those entries (at login and refresh).
 //
 // Steps and assertions:
-//  1. A user promoted to instructor creates a course (201) with a token issued
-//     BEFORE the promotion: the role is read on the request, not from the token.
+//  1. A promotion deletes the user's entry: the token issued before it is
+//     refused (401 auth_entry_missing); after a refresh, identity writes the
+//     entry with the new role and the course write succeeds (201).
 //  2. Redis is flushed (a restart that lost its data). The same token is refused
 //     on a course write with 401 auth_entry_missing and a Retry-After header,
 //     never a 5xx and never let through.
@@ -71,8 +73,13 @@ func TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly(t *testing.T) {
 		t.Fatalf("a student creates a course: want 403, got %d %s", code, body)
 	}
 	setRole(u.ID.String(), "instructor")
+	if code, body, _ := createCourse(u.Token); code != http.StatusUnauthorized || !strings.Contains(body, "auth_entry_missing") {
+		t.Fatalf("after the promotion, the old token: want 401 auth_entry_missing, got %d %s", code, body)
+	}
+	promoted, nextRefresh := refresh(u.RefreshToken)
+	u.Token, u.RefreshToken = promoted, nextRefresh
 	if code, body, _ := createCourse(u.Token); code != http.StatusCreated {
-		t.Fatalf("after the promotion, the same token: want 201, got %d %s", code, body)
+		t.Fatalf("after the promotion and a refresh: want 201, got %d %s", code, body)
 	}
 
 	// 2. A flush: refused cleanly, with a Retry-After.

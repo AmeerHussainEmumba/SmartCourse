@@ -73,7 +73,7 @@ func (h *Handler) List(c *gin.Context) {
 func (h *Handler) ChangeRole(c *gin.Context) {
 	target, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		httpx.Fail(c, domain.ErrUserNotFound)
+		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
 		return
 	}
 	var req apiv1.ChangeRoleRequest

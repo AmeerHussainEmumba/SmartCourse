@@ -169,7 +169,10 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	if r := call("GET", s.CourseURL+"/api/v1/courses", "", nil, nil); r.Status != 200 {
 		t.Errorf("public catalogue after the flush: HTTP %d, want 200", r.Status)
 	}
-	s.CompleteLesson(t, completer, completerEnrollment, keys[0]) // progress keeps working across the flush
+	// Every signed-in call is refused until the client refreshes: the student
+	// logs in again (the entries are written) and progress continues.
+	completer = s.Login(t, completer.Email)
+	s.CompleteLesson(t, completer, completerEnrollment, keys[0])
 
 	// Step 4: logging in again restores access; so does a refresh.
 	inst = s.Login(t, inst.Email)
