@@ -15,7 +15,7 @@ This used to be one package tree, `internal/platform/`. Each directory here is n
 
 | Package | Owns | Used by (service binaries) |
 |---|---|---|
-| `config` | Fail-fast env config. No secret has a default — a missing `JWT_SIGNING_KEY` stops the process at boot, not at first use. `LoadWith(Requirements)` lets a binary declare which groups it needs. | all eleven |
+| `config` | Fail-fast env config. No secret has a default — a missing `JWT_PUBLIC_KEYS` stops the process at boot, not at first use. `LoadWith(Requirements)` lets a binary declare which groups it needs. | all eleven |
 | `logging` | Structured `slog` JSON logging, request-scoped via context. | all but `identity-admin` (through `runtime`) |
 | `runtime` | Process bootstrap for every long-running binary: `runtime.Main`, `WithDependencies`, `WithConfig`, `WithWorkflows`, signals, the internal listener (`/metrics`, `/health/live`, `/health/ready`), graceful shutdown. See its README. | all nine long-running binaries (not `identity-admin`) |
 | `db` | The PostgreSQL connection (GORM + pgx), pool sizing, readiness ping. | via `infra` |
@@ -23,7 +23,7 @@ This used to be one package tree, `internal/platform/`. Each directory here is n
 | `errors` | The `*AppError` type every handler returns — stable `code`, safe `message`, internal detail kept out of the response. | the four APIs |
 | `httpx` | Request ID middleware, error-response writing, DTO binding, keyset-pagination cursor helpers. | the four APIs |
 | `idempotency` | `Idempotency-Key` middleware for non-idempotent POST routes, against the service's own `idempotency_keys` table (DR-023). | `course-api`; pruned by `course-worker` |
-| `auth` | argon2id hashing, JWT issue/verify, opaque single-use tokens (refresh/reset/verify), and the three-layer middleware (`RequireAuth`, `RequireRole`, `RequireFreshPrivilege`). See its own README. | the four APIs |
+| `auth` | argon2id hashing, EdDSA access tokens, signed refresh tokens, one-time link tokens, the authorization entries in the auth Redis, and the middleware (`Authenticator.Require`, `RequireRole`). See its own README. | the four APIs |
 | `ratelimit` | GCRA rate limiting (ADR-0020) via `go-redis/redis_rate` — per-IP middleware and a per-identity `Allow` call. | `identity-api`, `course-api` |
 | `eventflow` | How a state change becomes a Kafka event (ADR-0037): the deterministic event id, the idempotent database step (`Run`, `flow_results`), `Change`/`HandOff` and the publish workflow and activity, the request-to-flow runner, the actor propagator, `eventflowtest`. See its own README. | `identity-api`, `identity-worker`, `course-api`, `course-worker` (through `libs/temporal` and the services' workflows) |
 | `eventing` | The seam between Kafka and the handlers (was `relay`, whose outbox engine ADR-0037 removed): `DecodedEvent`, `Handler`, `Deliver`, `Publisher`, `DeadLetterSink`, `Source`. See its own README. | every worker and `audit-api` |
@@ -43,15 +43,12 @@ This used to be one package tree, `internal/platform/`. Each directory here is n
 
 Every domain module (`core/identity/identity`, `core/course/services/course`, ...) follows the same `handler.go` / `service.go` / `repository.go` / `dto.go` / `domain.go` shape. That uniformity only holds if the cross-cutting stuff — how an error becomes JSON, how a password gets hashed, how a token is validated — is written once here and reused, not reinvented per module. `.golangci.yml`'s `depguard` rules allow every module to import `libs/**` while blocking modules from importing each other, and `scripts/check-module-graph.sh` fails if any service requires another service's module.
 
-## Auth: three layers, not one
+## Auth: two checks on every request, ownership in the service
 
-`libs/auth` implements three distinct checks, and a module wiring a route needs to pick the right combination rather than reaching for whichever one is habit:
+1. **`Authenticator.Require()`**: a valid EdDSA access token (user and session), and both authorization entries in the auth Redis (the user's role and status, the session). It runs on every protected route, so a role change or suspension counts on the next request. A missing entry is 401 `auth_entry_missing` (the client refreshes through identity, the only writer of entries); a Redis outage is 503. It attaches `Identity{UserID, SessionID, Role}` to the request's `context.Context`, so service code reads it with `auth.FromContext(ctx)` without depending on HTTP.
+2. **`RequireRole("instructor")`**: coarse, route-level. It cannot check *which* course; that is not known at middleware time.
 
-1. **`RequireAuth`** — is there a valid, unexpired, correctly-signed token. Attaches the caller's identity (user ID, role, token version) to the request's `context.Context`, not to `gin.Context` — so service-layer code can read it via `auth.FromContext(ctx)` without any dependency on HTTP.
-2. **`RequireRole("instructor")`** — coarse, route-level. Cannot check *which* course; that's not known yet at middleware time.
-3. **`RequireFreshPrivilege`** — narrow. Only on admin routes and anything that mutates another user's role/access. Checks the token's embedded version against Redis so a just-demoted user can't keep using admin routes for the rest of their token's 15-minute life. See ADR-0015's addendum for the full reasoning — this is not a general per-request check, and adding it to a route that doesn't need it reintroduces the Redis round-trip the whole design avoids.
-
-A fourth check — **ownership** ("this student owns *this* enrollment") — is not here. It lives in each module's `service.go`, because only the service has loaded the resource to compare against. See `core/course/services/enrollment/README.md` for a worked example.
+A third check — **ownership** ("this student owns *this* enrollment") — is not here. It lives in each module's `service.go`, because only the service has loaded the resource to compare against. See `core/course/services/enrollment/README.md` for a worked example.
 
 ## Testing
 

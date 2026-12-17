@@ -28,6 +28,7 @@ COPY libs/ratelimit ./libs/ratelimit
 COPY libs/eventing ./libs/eventing
 COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
+COPY libs/smtp ./libs/smtp
 COPY libs/telemetry ./libs/telemetry
 COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv

@@ -1,7 +1,7 @@
-// Package jobs holds identity-worker's queued and scheduled jobs: sending the
-// link mails, removing signups whose link expired, restarting stuck
-// activations, and pruning ended sessions and old reset links.
-package jobs
+// Package linkmail is the queued job that sends a verification or reset link:
+// identity-api queues it after the commit, identity-worker sends it. It is
+// apart from the scheduled jobs so identity-api links only the queue client.
+package linkmail
 
 import (
 	"context"

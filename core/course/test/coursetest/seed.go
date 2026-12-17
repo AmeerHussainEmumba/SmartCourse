@@ -22,7 +22,7 @@ func NewCourse(t *testing.T, svc *coursesvc.Service, instructorID uuid.UUID, slu
 
 // seedInstructor seeds course.instructor_mirror (what ListCatalogue joins
 // against), mirroring what the course relay handler does in production in
-// response to identity.user_registered. The course schema has no identity
+// response to identity.user_activated. The course schema has no identity
 // tables (ADR-0024), so nothing else is seeded.
 func SeedInstructor(t *testing.T, env *testenv.Env) uuid.UUID {
 	t.Helper()

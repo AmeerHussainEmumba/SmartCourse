@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -43,9 +44,7 @@ func bootConfig(t *testing.T, env *testenv.Env, publicAddr, internalAddr string)
 		HTTPPort: p,
 		Postgres: config.PostgresConfig{DSN: env.ServiceDSN(t, "course"), MaxOpenConns: 5, MaxIdleConns: 2, SearchPath: "course,public"},
 		Redis:    config.RedisConfig{Auth: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: env.RDB.Options().Addr}},
-		JWT: config.JWTConfig{
-			SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute,
-		},
+		JWT:      authtest.JWT(),
 		Temporal: config.TemporalConfig{HostPort: "127.0.0.1:1", Namespace: "default", CourseTaskQueue: "course-flows", PublishFlowTaskQueue: "publish-flows"},
 		// The internal listener (ADR-0039) binds an ephemeral port on loopback.
 		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef"), Issuers: []string{"orchestrator"}},

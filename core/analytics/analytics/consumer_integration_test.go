@@ -79,7 +79,7 @@ func TestHandlePlatformCounts_UserRegistered_UpsertsRoleMirrorAndRecomputesSnaps
 	env := setup(t)
 	userID := uuid.Must(uuid.NewV7())
 
-	writeEvent(t, env, "identity", userID, "identity.user_registered", map[string]any{
+	writeEvent(t, env, "identity", userID, "identity.user_activated", map[string]any{
 		"user_id": userID, "email": "a@example.com", "role": "student", "full_name": "A Student",
 	})
 
@@ -92,7 +92,7 @@ func TestHandlePlatformCounts_UserRegistered_UpsertsRoleMirrorAndRecomputesSnaps
 	var totalStudents int64
 	env.DB.Raw(`SELECT total_students FROM platform_snapshot WHERE id = true`).Row().Scan(&totalStudents)
 	if totalStudents < 1 {
-		t.Fatalf("expected platform_snapshot.total_students >= 1 after a real user_registered event, got %d", totalStudents)
+		t.Fatalf("expected platform_snapshot.total_students >= 1 after a real user_activated event, got %d", totalStudents)
 	}
 }
 
@@ -100,7 +100,7 @@ func TestHandlePlatformCounts_UserRoleChanged_UpdatesRoleMirror(t *testing.T) {
 	env := setup(t)
 	userID := uuid.Must(uuid.NewV7())
 
-	writeEvent(t, env, "identity", userID, "identity.user_registered", map[string]any{
+	writeEvent(t, env, "identity", userID, "identity.user_activated", map[string]any{
 		"user_id": userID, "email": "b@example.com", "role": "student", "full_name": "B Student",
 	})
 	pollUntil(t, 2500*time.Millisecond, func() bool {

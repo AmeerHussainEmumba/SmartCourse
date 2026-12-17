@@ -151,7 +151,7 @@ func TestAuditWorker_Wired_ArchivesAnEvent(t *testing.T) {
 	defer pub.Close()
 	agg := uuid.New()
 	evt := eventing.DecodedEvent{
-		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_profile_updated",
+		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_activated",
 		Payload: []byte(`{"user_id":"` + agg.String() + `","full_name":"Ada"}`), OccurredAt: time.Now().UTC(),
 	}
 	if err := pub.Publish(ctx, evt); err != nil {

@@ -83,7 +83,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		"KAFKA_CONSUMER_BACKOFF_MAX":  "2s",
 	}})
 	admin := s.Login(t, s.AdminEmail())
-	inst := s.NewInstructor(t) // user_registered, user_role_changed (by the admin)
+	inst := s.NewInstructor(t) // user_activated, user_role_changed (by the admin)
 	a, b, c := s.NewStudentNamed(t, "Alice"), s.NewStudentNamed(t, "Bob"), s.NewStudentNamed(t, "Carol")
 	if code, body, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/me", a.Token, map[string]string{"full_name": "Alice Renamed"}); err != nil || code != http.StatusOK {
 		t.Fatalf("update profile: HTTP %d %s (err %v)", code, body, err)

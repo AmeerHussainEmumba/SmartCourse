@@ -1,0 +1,231 @@
+//go:build integration
+
+package session_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+)
+
+type fixture struct {
+	db  *gorm.DB
+	rdb *redis.Client
+	kit *identitytest.Kit
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	env := testenv.Setup(t)
+	db := env.ServiceDB(t, "identity")
+	return fixture{db: db, rdb: env.RDB, kit: identitytest.New(t, db, env.RDB)}
+}
+
+// activeUser creates an active user with password and role.
+func (f fixture) activeUser(t *testing.T, email, password string, role domain.Role) uuid.UUID {
+	t.Helper()
+	hash, err := auth.HashPassword(identitytest.Argon(), password)
+	require.NoError(t, err)
+	id := uuid.Must(uuid.NewV7())
+	roleID, _ := role.ID()
+	require.NoError(t, f.db.Exec(`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, ?, ?, 'U', 'active')`, id, email, hash).Error)
+	require.NoError(t, f.db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, id, roleID).Error)
+	return id
+}
+
+func (f fixture) count(t *testing.T, q string, args ...any) int {
+	t.Helper()
+	var n int
+	require.NoError(t, f.db.Raw(q, args...).Row().Scan(&n))
+	return n
+}
+
+func TestLogin_WritesEntriesAndIssuesTokens(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "a@example.com", "password123", domain.RoleInstructor)
+	tok, err := f.kit.Sessions.Login(ctx, "A@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	gotUser, sid, err := auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+	require.NoError(t, err)
+	require.Equal(t, uid, gotUser)
+	look, err := f.kit.Entries.Read(ctx, uid, sid)
+	require.NoError(t, err)
+	require.True(t, look.Found)
+	require.Equal(t, auth.UserEntry{Role: "instructor", Status: "active"}, look.User)
+	require.WithinDuration(t, time.Now().Add(7*24*time.Hour), tok.RefreshExpiresAt, time.Minute)
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM sessions`))
+}
+
+// Wrong password, unknown email, pending, suspended and deleted accounts all
+// answer the same invalid_credentials.
+func TestLogin_EveryRefusalLooksTheSame(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "ok@example.com", "password123", domain.RoleStudent)
+	for _, st := range []string{"suspended", "deleted"} {
+		id := f.activeUser(t, st+"@example.com", "password123", domain.RoleStudent)
+		require.NoError(t, f.db.Exec(`UPDATE users SET status = ? WHERE id = ?`, st, id).Error)
+	}
+	require.NoError(t, f.db.Exec(`INSERT INTO users (id, email, status) VALUES (?, 'pending@example.com', 'pending')`, uuid.New()).Error)
+	for email, pw := range map[string]string{
+		"ok@example.com": "wrong-password", "nobody@example.com": "password123", "pending@example.com": "password123",
+		"suspended@example.com": "password123", "deleted@example.com": "password123",
+	} {
+		_, err := f.kit.Sessions.Login(ctx, email, pw, "10.0.0.9")
+		require.ErrorIs(t, err, domain.ErrInvalidCredentials, email)
+	}
+}
+
+func TestLogin_PerAccountAndAddressLimitRefuses(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "lim@example.com", "password123", domain.RoleStudent)
+	for range 5 {
+		_, _ = f.kit.Sessions.Login(ctx, "lim@example.com", "wrong", "10.0.0.2")
+	}
+	_, err := f.kit.Sessions.Login(ctx, "lim@example.com", "password123", "10.0.0.2")
+	require.Error(t, err)
+	require.NotErrorIs(t, err, domain.ErrInvalidCredentials, "the sixth try is refused by the limit, not checked")
+	// Another address is not locked out by the first one's failures.
+	_, err = f.kit.Sessions.Login(ctx, "lim@example.com", "password123", "10.0.0.3")
+	require.NoError(t, err)
+}
+
+func TestLogin_CapEndsTheOldestSession(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "cap@example.com", "password123", domain.RoleStudent)
+	first, err := f.kit.Sessions.Login(ctx, "cap@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	_, firstSID, _ := auth.ParseAccessToken(f.kit.JWT, first.AccessToken)
+	for range 3 { // cap is 3 in the tests
+		_, err := f.kit.Sessions.Login(ctx, "cap@example.com", "password123", "10.0.0.1")
+		require.NoError(t, err)
+	}
+	require.Equal(t, 3, f.count(t, `SELECT count(*) FROM sessions WHERE user_id = ?`, uid))
+	look, _ := f.kit.Entries.Read(ctx, uid, firstSID)
+	require.False(t, look.Found, "the oldest session's entry is gone")
+	_, err = f.kit.Sessions.Refresh(ctx, first.RefreshToken)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
+}
+
+// Rotation: the new token works, the old one (genuine but not current) ends
+// the session; a forged token changes nothing.
+func TestRefresh_RotatesAndAReusedTokenEndsTheSession(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "r@example.com", "password123", domain.RoleStudent)
+	t1, err := f.kit.Sessions.Login(ctx, "r@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+
+	_, err = f.kit.Sessions.Refresh(ctx, "forged.token")
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
+	other, _, _ := auth.NewRefreshToken([]byte("ffffffffffffffffffffffffffffffff"), uuid.New())
+	_, err = f.kit.Sessions.Refresh(ctx, other)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM sessions`), "a forged token ends nothing")
+
+	t2, err := f.kit.Sessions.Refresh(ctx, t1.RefreshToken)
+	require.NoError(t, err)
+	require.NotEqual(t, t1.RefreshToken, t2.RefreshToken)
+
+	_, err = f.kit.Sessions.Refresh(ctx, t1.RefreshToken)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid, "a reused token is refused")
+	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM sessions`), "and the session is ended")
+	_, err = f.kit.Sessions.Refresh(ctx, t2.RefreshToken)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid, "the thief's newer token dies with it")
+}
+
+func TestRefresh_EndedByIdleTimeOrTheCapOrASuspension(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "e@example.com", "password123", domain.RoleStudent)
+	for name, sql := range map[string]string{
+		"idle 7 days":   `UPDATE sessions SET rotated_at = now() - interval '8 days'`,
+		"older than 30": `UPDATE sessions SET created_at = now() - interval '31 days'`,
+		"suspended":     `UPDATE users SET status = 'suspended'`,
+	} {
+		require.NoError(t, f.db.Exec(`UPDATE users SET status = 'active' WHERE id = ?`, uid).Error)
+		tok, err := f.kit.Sessions.Login(ctx, "e@example.com", "password123", "10.0.0.1")
+		require.NoError(t, err, name)
+		require.NoError(t, f.db.Exec(sql).Error)
+		_, err = f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
+		require.ErrorIs(t, err, domain.ErrRefreshInvalid, name)
+		require.Equal(t, 0, f.count(t, `SELECT count(*) FROM sessions`), name)
+	}
+}
+
+// A Redis flush: the entries are gone, a refresh writes them again, no new
+// login needed.
+func TestRefresh_RebuildsEntriesAfterAFlush(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "flush@example.com", "password123", domain.RoleAdmin)
+	tok, err := f.kit.Sessions.Login(ctx, "flush@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	require.NoError(t, f.rdb.FlushAll(ctx).Err())
+	t2, err := f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
+	require.NoError(t, err)
+	_, sid, _ := auth.ParseAccessToken(f.kit.JWT, t2.AccessToken)
+	look, err := f.kit.Entries.Read(ctx, uid, sid)
+	require.NoError(t, err)
+	require.True(t, look.Found)
+	require.Equal(t, "admin", look.User.Role)
+}
+
+func TestLogout_EndsTheSessionAndIsIdempotent(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "out@example.com", "password123", domain.RoleStudent)
+	tok, err := f.kit.Sessions.Login(ctx, "out@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	_, sid, _ := auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+	require.NoError(t, f.kit.Sessions.Logout(ctx, uid, sid))
+	look, _ := f.kit.Entries.Read(ctx, uid, sid)
+	require.False(t, look.Found)
+	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM sessions`))
+	require.NoError(t, f.kit.Sessions.Logout(ctx, uid, sid))
+	_, err = f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
+	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
+}
+
+func TestFallback_ReadsPostgres(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "fb@example.com", "password123", domain.RoleInstructor)
+	tok, err := f.kit.Sessions.Login(ctx, "fb@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	_, sid, _ := auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+	u, ok, err := f.kit.Sessions.Fallback(ctx, uid, sid)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, auth.UserEntry{Role: "instructor", Status: "active"}, u)
+	_, ok, err = f.kit.Sessions.Fallback(ctx, uuid.New(), sid)
+	require.NoError(t, err)
+	require.False(t, ok, "a session of another user")
+}
+
+func TestPruneExpired(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "p@example.com", "password123", domain.RoleStudent)
+	_, err := f.kit.Sessions.Login(ctx, "p@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	_, err = f.kit.Sessions.Login(ctx, "p@example.com", "password123", "10.0.0.1")
+	require.NoError(t, err)
+	require.NoError(t, f.db.Exec(`UPDATE sessions SET rotated_at = now() - interval '8 days' WHERE id = (SELECT id FROM sessions LIMIT 1)`).Error)
+	n, err := f.kit.Sessions.PruneExpired(ctx, 100)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+}

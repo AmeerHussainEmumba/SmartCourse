@@ -20,7 +20,7 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	f := newFake(t)
 	return &harness{f: f, logs: &bytes.Buffer{}, out: &bytes.Buffer{}, cfg: config{
-		IdentityURL: f.identity.URL, CourseURL: f.course.URL, AnalyticsURL: f.analytics.URL,
+		IdentityURL: f.identity.URL, CourseURL: f.course.URL, AnalyticsURL: f.analytics.URL, MailpitURL: f.mailpit.URL,
 		AdminEmail: testAdminEmail, AdminPassword: testAdminPW,
 		ReadyWait: 100 * time.Millisecond, PublishTimeout: time.Minute, PublishPoll: time.Millisecond,
 		PublishStartTries: 3, PublishRetryStep: time.Millisecond,

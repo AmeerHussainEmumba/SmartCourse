@@ -21,7 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -137,10 +137,7 @@ func TestAnalyticsAPI_RunsUnderRuntime_MetricsOnInternalListenerOnly(t *testing.
 		t.Errorf("public port /metrics: want 404, got %d", code)
 	}
 
-	tok, err := auth.IssueAccessToken(cfg.JWT, uuid.New(), "admin", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tok := authtest.Token(t, env.RDB, uuid.New(), "admin")
 	httpGet(t, "http://"+pub+issuesPath, tok)
 	courseID := uuid.NewString()
 	httpGet(t, "http://"+pub+"/api/v1/analytics/courses/"+courseID+"/summary", "")

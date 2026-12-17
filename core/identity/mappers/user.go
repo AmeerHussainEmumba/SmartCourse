@@ -12,10 +12,13 @@ func User(u domain.User) apiv1.UserResponse {
 	return apiv1.UserResponse{ID: u.ID, Email: u.Email, FullName: u.Name(), Role: string(u.Role), Status: string(u.Status)}
 }
 
+// authScheme is the HTTP authentication scheme the access token is sent with.
+const authScheme = "Bearer"
+
 // Tokens maps a token pair.
 func Tokens(t sessionsvc.Tokens) apiv1.TokensResponse {
 	return apiv1.TokensResponse{
-		AccessToken: t.AccessToken, TokenType: "Bearer", AccessExpiresAt: t.AccessExpiresAt,
+		AccessToken: t.AccessToken, TokenType: authScheme, AccessExpiresAt: t.AccessExpiresAt,
 		RefreshToken: t.RefreshToken, RefreshExpiresAt: t.RefreshExpiresAt,
 	}
 }

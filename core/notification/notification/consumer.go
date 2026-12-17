@@ -13,7 +13,7 @@
 //
 // Which events notify (RFC §4.6 "Path 3" table):
 //
-//	identity.user_registered     -> welcome to the user
+//	identity.user_activated      -> welcome to the user
 //	enrollment.student_enrolled  -> confirmation to the student
 //	progress.course_completed    -> congratulation to the student
 //	course.course_published      -> "is published" to the instructor
@@ -22,8 +22,10 @@
 //
 // course.course_archived has no notification-dispatcher column in the RFC
 // table (and carries no recipient), so it is deliberately not consumed.
-// identity.user_profile_updated and the enrollment/course mirrors feed only
-// the data the templates need.
+// identity.user_role_changed (full-state: name, email, role, status) and the
+// enrollment/course mirrors feed only the data the templates need. (Redesign PR
+// 8 rewrites this consumer: recipients with a status, no mail to a user who is
+// not active.)
 package notification
 
 import (
@@ -44,8 +46,8 @@ const consumerName = "notification-dispatcher"
 // registers them with its relay at startup (core/notification/cmd/notification-worker).
 func Handlers() []delivery.Handler {
 	return []delivery.Handler{
-		delivery.NewHandler(consumerName, []string{"identity.user_registered"}, handleUserRegistered),
-		delivery.NewHandler(consumerName, []string{"identity.user_profile_updated"}, handleUserProfileUpdated),
+		delivery.NewHandler(consumerName, []string{"identity.user_activated"}, handleUserActivated),
+		delivery.NewHandler(consumerName, []string{"identity.user_role_changed"}, handleUserRoleChanged),
 		delivery.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
 		delivery.NewHandler(consumerName, []string{"progress.course_completed"}, handleCourseCompleted),
 		delivery.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
@@ -54,14 +56,14 @@ func Handlers() []delivery.Handler {
 	}
 }
 
-func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+func handleUserActivated(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		UserID   uuid.UUID `json:"user_id"`
 		Email    string    `json:"email"`
 		FullName string    `json:"full_name"`
 	}
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
-		return fmt.Errorf("decode identity.user_registered payload: %w", err)
+		return fmt.Errorf("decode identity.user_activated payload: %w", err)
 	}
 	var email *string
 	if payload.Email != "" {
@@ -78,15 +80,22 @@ func handleUserRegistered(ctx context.Context, tx *gorm.DB, evt eventing.Decoded
 	return err
 }
 
-func handleUserProfileUpdated(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+// handleUserRoleChanged keeps the recipient's name and email (the event is
+// full-state); it sends nothing.
+func handleUserRoleChanged(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	var payload struct {
 		UserID   uuid.UUID `json:"user_id"`
+		Email    string    `json:"email"`
 		FullName string    `json:"full_name"`
 	}
 	if err := json.Unmarshal(evt.Payload, &payload); err != nil {
-		return fmt.Errorf("decode identity.user_profile_updated payload: %w", err)
+		return fmt.Errorf("decode identity.user_role_changed payload: %w", err)
 	}
-	return UpsertRecipient(ctx, tx, payload.UserID, nil, payload.FullName, evt.Seq)
+	var email *string
+	if payload.Email != "" {
+		email = &payload.Email
+	}
+	return UpsertRecipient(ctx, tx, payload.UserID, email, payload.FullName, evt.Seq)
 }
 
 func handleStudentEnrolled(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {

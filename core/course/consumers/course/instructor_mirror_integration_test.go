@@ -19,8 +19,8 @@ import (
 // TestUpsertInstructorMirror_IgnoresOutOfOrderDelivery is the same
 // regression this module's README documents borrowing from
 // core/analytics/analytics: the relay's worker pool has no per-aggregate
-// ordering, so a user's identity.user_registered and a later identity.
-// user_profile_updated can have their handlers finish in either order.
+// ordering, so a user's identity.user_activated and a later identity.
+// user_role_changed can have their handlers finish in either order.
 // Without last_event_id's guard, whichever commits last would win.
 func TestUpsertInstructorMirror_IgnoresOutOfOrderDelivery(t *testing.T) {
 	env := testenv.Setup(t)

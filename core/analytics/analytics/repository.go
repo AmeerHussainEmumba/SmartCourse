@@ -26,7 +26,7 @@ import (
 )
 
 // UpsertUserRoleMirror records (or updates) one user's role, fed by
-// identity.user_registered and identity.user_role_changed. Recomputing
+// identity.user_activated and identity.user_role_changed. Recomputing
 // platform counts from this table (rather than incrementing/decrementing a
 // running total on every event) means a role that changes twice, or an
 // event redelivered after a crash, can never leave the count wrong — the

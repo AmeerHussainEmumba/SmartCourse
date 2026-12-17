@@ -14,7 +14,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -96,19 +95,21 @@ func startWorker(t *testing.T, env *testenv.Env) string {
 	return base
 }
 
-// The worker's components run in one process: the re-seeder repairs a flushed
-// Redis key and an enqueued flow_results prune deletes an old row and keeps a
-// recent one, while Temporal being unreachable shows up as degraded, never
-// unready. The worker needs no Kafka and hosts no Temporal worker (ADR-0039).
-func TestIdentityWorker_RunsReseederJobsAndAnUnreachableTemporalDoesNotStopThem(t *testing.T) {
+// The worker's components run in one process: an enqueued signup cleanup
+// deletes an expired signup and an enqueued flow_results prune deletes an old
+// row and keeps a recent one, while Temporal being unreachable shows up as
+// degraded, never unready. The worker needs no Kafka and hosts no Temporal
+// worker (ADR-0039).
+func TestIdentityWorker_RunsItsJobsAndAnUnreachableTemporalDoesNotStopThem(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 
-	// Fixtures: a user whose token version Redis does not have, and an old and a
-	// recent flow_results row.
+	// Fixtures: a signup whose link expired, and an old and a recent flow_results row.
 	uid := uuid.New()
-	if err := db.Exec(`INSERT INTO users (id, email, password_hash, full_name, role, status, token_version)
-		VALUES (?, 'tv@example.com', 'x', 'TV', 'instructor', 'active', 4)`, uid).Error; err != nil {
+	if err := db.Exec(`INSERT INTO users (id, email, status) VALUES (?, 'late@example.com', 'pending')`, uid).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO email_verification_tokens (user_id, token_hash, created_at) VALUES (?, 'h', now() - interval '2 days')`, uid).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Exec(`INSERT INTO flow_results (key, result, created_at) VALUES ('old', '{}', now() - interval '8 days'), ('recent', '{}', now())`).Error; err != nil {
@@ -117,16 +118,17 @@ func TestIdentityWorker_RunsReseederJobsAndAnUnreachableTemporalDoesNotStopThem(
 
 	base := startWorker(t, env)
 
-	// Re-seeder.
-	key := auth.TokenVersionRedisKey(uid.String())
-	eventually(t, "the re-seeder to write the token version", func() bool {
-		v, err := env.RDB.Get(context.Background(), key).Int()
-		return err == nil && v == 4
-	})
-
-	// Jobs: the Asynq servers are up and run the flow_results prune when its task is enqueued.
+	// Jobs: the Asynq servers are up and run a job when its task is enqueued.
 	c := asynqx.NewClient(asynqx.RedisClient(env.RDB.Options().Addr, "", 0), asynqx.WithNamespace("identity"))
 	defer c.Close()
+	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: "identity:cleanup-signups", ID: "wiring-cleanup", Queue: asynqx.QueueLow}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the cleanup to delete the expired signup", func() bool {
+		var n int
+		env.Owner.Raw(`SELECT count(*) FROM identity.users`).Row().Scan(&n)
+		return n == 0
+	})
 	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: jobs.TypeFlowResultsPrune, ID: "wiring-prune", Queue: asynqx.QueueLow}); err != nil {
 		t.Fatal(err)
 	}

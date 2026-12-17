@@ -1,49 +1,86 @@
 # core/identity
 
-SmartCourse's identity service: users, credentials, roles and every token type that authenticates a request. One Go module, three binaries, one Postgres schema. It imports only `libs/*` (`docs/plans/microservices-split.md`); no other service imports it.
+SmartCourse's identity service: accounts, sessions, roles, and the authorization entries every other API reads. It is one Go module with three binaries and one Postgres schema. It imports only `libs/*`, and no other service imports it.
 
-| Binary | What it is | Image |
-|---|---|---|
-| `identity-api` (`cmd/identity-api`) | The public HTTP API (`/api/v1/auth/*`, `/me`, `/admin/users/{id}/role`, public health routes). | `core/identity/cmd/identity-api/Dockerfile` |
-| `identity-worker` (`cmd/identity-worker`) | The token-version re-seeder, the housekeeping jobs (the `flow_results` prune) and the pending-user sweeper, which starts the activation workflow as a client. It hosts no Temporal worker and publishes no event (ADR-0039). | `core/identity/cmd/identity-worker/Dockerfile` |
-| `identity-admin` (`cmd/identity-admin`) | CLI that creates the first admin. Built into the identity-api image (`/usr/local/bin/identity-admin`). | `core/identity/cmd/identity-api/Dockerfile` |
+The behaviour follows the redesign of 2026-12-17: the schema doc ("Schema identity") and the sequence doc (flows 1 to 5).
 
-Every long-running binary is `libs/runtime.Main`: config, Postgres and Redis, telemetry, signals and graceful shutdown. `/metrics`, `/health/live` and `/health/ready` are on an internal listener (`METRICS_HTTP_ADDR`, default `:9100`); `/metrics` is never on the public API port.
+| Binary | What it is |
+|---|---|
+| `identity-api` (`cmd/identity-api`) | The public API (`/api/v1/auth/*`, `/me`, `/admin/users`), and the internal API the orchestrator calls for the identity workflow steps (`INTERNAL_API_ADDR`, default `:8190`, never published). It is the only service that signs tokens. |
+| `identity-worker` (`cmd/identity-worker`) | Sends the verification and reset links over SMTP (a queued job). Deletes signups whose link expired, restarts stuck activations, and prunes ended sessions, old reset links and `flow_results`. It hosts no Temporal worker and publishes no event. |
+| `identity-admin` (`cmd/identity-admin`) | The CLI that creates the first admin (`BootstrapAdminWorkflow`). Built into the identity-api image. |
+
+## Layout
+
+The role folders (`docs/plans/...`, the reference layout):
+- `domain/`: users, roles, sessions, link lifetimes, errors, event payloads;
+- `api/v1/`: request and response bodies;
+- `mappers/`;
+- `repository/user`, `repository/session`: plain SQL on the connection or transaction given;
+- `services/account`: signup, the link, reset;
+- `services/session`: login, refresh, logout, the Postgres fallback;
+- `services/user`: `/me`, the admin list, role change, the `ActivateUser` and `ChangeRole` steps, the bootstrap, the cleanup;
+- `handlers/v1/{auth,user}`, `controllers/v1/{auth,user}`: HTTP;
+- `handlers/internalapi`: the internal steps;
+- `jobs/`: the link mail and the scheduled jobs;
+- `clients/mail`: the SMTP sender;
+- `test/identitytest`: the services wired for tests, with the workflows run in process.
 
 ## Data
 
-Schema `identity` (migrations `migrations/identity`): `users`, `refresh_tokens`, `password_reset_tokens`, `email_verification_tokens`, `flow_results` and the `event_seq` sequence (`000003_event_seq`; the `outbox` table of `000002` is dropped by `000004_drop_outbox`, ADR-0037). No `processed_events` (identity consumes nothing) and no idempotency table. The binaries connect as the Postgres role `svc_identity` with `POSTGRES_SEARCH_PATH=identity,public`; the role cannot touch any other service's schema, and the unqualified `flow_results` and `event_seq` resolve to the identity schema's own. Other services never read these tables: they take the caller from the JWT claims and keep event-fed mirrors.
+Schema `identity` (`migrations/identity/000001_identity`):
+- `roles`: three fixed rows;
+- `user_roles`: one role per user, primary key `user_id`;
+- `users`: password and name are null until the link is clicked; a CHECK requires both unless the user is pending; the email is unique among users that are not deleted;
+- `sessions`: no stored expiry;
+- `email_verification_tokens` and `password_reset_tokens`: one live link per user;
+- `flow_results`, and the `event_seq` sequence.
 
-## What it produces (Kafka, via Temporal workflows)
+The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,public`. Other services never read these tables: they read the authorization entries, and they keep event-fed copies.
 
-`identity.user_registered`, `identity.user_role_changed`, `identity.user_profile_updated` (each a workflow, ADR-0037: `identity-api` starts it by a request-scoped id (registration without waiting, role change and profile update waiting for their database step); the orchestrator runs the workflow and calls `identity-api`'s internal listener (`internalapi/internal_api.go`) for each step, which makes the change and describes the event in one transaction, and its detached publish step sends the event to Kafka with no attempt limit (ADR-0039); see `identity/identityflow/README.md`, including what enters Temporal's workflow history). With Temporal unreachable a registration, role change or profile update answers 503 within 5 s and commits nothing. Consumers (course's instructor mirror, for example) are other services' concern.
+## Flows
 
-## identity-worker components
+- **Signup** (direct): `POST /auth/register` takes the email only. One transaction saves a pending user and a 1-day link; the mail is queued after the commit.
+  - The answer is the same 202 for any address.
+  - A repeat, or `POST /auth/verify-email/resend`, replaces the link and restarts its day.
+  - The cleanup job deletes a pending user with no password whose link is more than a day old. No event is needed, because no other service knew that user.
+- **Activation** (workflow): `POST /auth/verify-email/confirm` (token, password, name) saves the argon2id hash and the name, then starts `activate-USERID` with the user id alone; the password never enters Temporal.
+  - It waits about 5 s: 200 if active, 202 "being activated" otherwise.
+  - The `ActivateUser` step sets the user active, deletes the link and describes `identity.user_activated` with the full row.
+  - A second click joins the running activation. The restart job starts activation again for a verified user who is still pending.
+- **Login, refresh, logout** (direct):
+  - Login checks the password on its own argon2 pool. It opens a session (at most `SESSION_MAX_PER_USER`; the oldest ends) and writes the authorization entries while the user row is share-locked. It returns an EdDSA access token (user and session, 15 min) and a signed refresh token.
+  - Refresh locks the session and the user:
+    - the current secret rotates the token and writes the entries again;
+    - a genuine old secret was reused, so the session is deleted (entry first, confirmed by the standby);
+    - a forged token changes nothing.
+  - A session ends 7 days after its last refresh and never later than 30 days after login.
+  - Logout deletes the entry, then the row.
+- **The check on every request**: `libs/auth`. identity-api reads its own Postgres for a missing entry (`Sessions.Fallback`); the other APIs answer 401 `auth_entry_missing`.
+- **Role change** (workflow `role-change-REQUESTID`): `PATCH /admin/users/{id}/role` (admin, rate-limited per admin). A change that changes nothing answers at once. The `ChangeRole` step locks the set of admins, then the user, deletes the user's entry with the standby's confirmation, refuses to leave no active admin, commits, and describes `identity.user_role_changed`. No entry is written; the next request rebuilds it under the lock. `GET /admin/users` (paged, name or email filter) gives the frontend the ids.
+- **Password reset** (direct): the link lives 1 hour. Confirming it deletes every session entry (confirmed by the standby, 503 if not), then sets the hash and deletes the sessions.
+- **Bootstrap**: `identity-admin` saves the first admin as pending with the password it was given, then runs `BootstrapAdminWorkflow`: activate, then make admin, both events in order. Run again, it confirms and changes nothing.
 
-Each is independent: one failing is logged and shown as `component:<name>: failed` in `/health/ready` (status `degraded`) and never stops the others (`libs/runtime`).
+## Events
 
-- `temporal`: one Temporal worker on `TEMPORAL_IDENTITY_TASK_QUEUE` (default `identity-flows`, activities capped by `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`): the identity workflows (`identityflow`), their activities and the publish workflow and activity of `libs/eventflow`. The Kafka publisher is built lazily, so a Kafka outage at start does not stop the workflows; the publish step retries until Kafka answers. With `MONGO_URI` set a permanent failure (an event that cannot be encoded) is parked in MongoDB `failed_events` (listable and replayable through `audit-api`, ADR-0031); without it that publish fails without retry and shows in the Temporal UI. Non-fatal readiness check `temporal`; `runtime.WithWorkflows` exports `workflow_*`.
-- `token-version-reseeder`: after a Redis flush, re-writes every `token_version` above 1 (`SET NX`, sentinel-guarded, safe on several replicas) so other services stop answering `token_stale` (F-38). It used to run inside `identity-api`.
-- `jobs`: the Asynq scheduler and servers (pool sizes from `ASYNQ_*`); `PruneFlowResults` only (`JOBS_PRUNE_INTERVAL`; a fixed 7-day retention in `wire.go`).
+`identity.user_activated` and `identity.user_role_changed` (topic `identity.events`). Both are full-state: user id, email, full name, role, status. Each carries the `event_seq` taken in its transaction, so a mirror skips an event whose number is not greater than the one it holds.
 
-Readiness: Postgres and Redis are fatal; Kafka and `temporal` are non-fatal (a Kafka outage is absorbed by the publish step's retries). Needs `KAFKA_BROKERS` and `SCHEMA_REGISTRY_URL`.
+## Configuration
 
-## identity-admin
+identity-api needs:
+- `JWT_PRIVATE_KEY` (Ed25519 seed) and `REFRESH_TOKEN_KEY`;
+- `REDIS_*` (all three instances);
+- `AUTH_REDIS_WAIT_REPLICAS` (default 1; 0 for a single dev Redis);
+- the Temporal settings and its internal-API key.
 
-```
-IDENTITY_ADMIN_EMAIL=admin@example.com IDENTITY_ADMIN_PASSWORD='...' \
-  docker compose run --rm -e IDENTITY_ADMIN_EMAIL -e IDENTITY_ADMIN_PASSWORD identity-api identity-admin
-```
+identity-worker needs `SMTP_*` and `APP_PUBLIC_URL` (where the links point). Without `SMTP_HOST` the link jobs wait in the queue. See `env.example`.
 
-Creates the first admin through `BootstrapAdminWorkflow` (the service layer's `Service.BootstrapAdmin`, ADR-0037), so it needs Temporal, the orchestrator and `identity-api` (its internal listener) running (it waits for the workflow, up to 2 minutes): the password is validated by the registration rules and hashed with the configured Argon2 settings; one transaction writes the user, `identity.user_registered`, the role change and `identity.user_role_changed`. Idempotent: an existing account with that email is left untouched and the command exits 0. Never prints the password or hash. Exit codes: 0 created or exists, 1 failure, 2 missing or invalid input. `tools/seed` and the E2E harness call it before they use the HTTP API.
+## Tests
 
-## Run and test
-
-```
-go run ./core/identity/cmd/identity-api      # needs POSTGRES_DSN (svc_identity), REDIS_{AUTH,QUEUES,CACHE}_ADDR, JWT_SIGNING_KEY, ...
-go run ./core/identity/cmd/identity-worker   # no Kafka (optional MONGO_URI: parks a job that gave up)
-go test ./...                                    # unit
-go test -race -tags=integration -count=1 ./...   # Docker: Postgres, Redis and (worker dead-letter test) MongoDB containers, service-role connections
-```
-
-Integration tests use `env.ServiceDB(t, "identity")` (the connection a binary has). The Kafka producer is replaced by a recording publisher in the worker's wiring tests; a live broker is covered by `libs/eventbus` and the container E2E harness, not here. Module docs: `identity/README.md` (the domain), `cmd/*/README.md` (each binary).
+The integration tests run against real Postgres and Redis (`libs/testenv`).
+- `services/account`: signup and activation, the link replaced, expiry and the cleanup, the second click, reset, the mail budget.
+- `services/session`: login, the refusals that look the same, the limits, the session cap, rotation and reuse, every way a session ends, the rebuild after a flush, logout, the fallback, pruning.
+- `services/user`: activation, a role change that deletes the entry, every refusal, two admins demoting each other, an unconfirmed delete that commits nothing, the list, the bootstrap.
+- `handlers/internalapi`: the steps over HTTP, run twice, raced, and refused without a valid token.
+- `cmd/*`: the binaries' wiring.
+- `schemaisolation`: every flow as `svc_identity`.

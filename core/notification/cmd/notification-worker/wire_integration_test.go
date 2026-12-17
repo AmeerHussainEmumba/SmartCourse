@@ -223,7 +223,7 @@ func poisonEvent(s *stack) eventing.DecodedEvent {
 }
 
 func register(s *stack, email string) eventing.DecodedEvent {
-	return s.event("identity.user_registered", map[string]any{"user_id": uuid.New(), "email": email, "role": "student", "full_name": "Ada"})
+	return s.event("identity.user_activated", map[string]any{"user_id": uuid.New(), "email": email, "role": "student", "full_name": "Ada"})
 }
 
 func (f *fakeSMTP) mailTo(addr string) int {

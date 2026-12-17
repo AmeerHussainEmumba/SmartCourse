@@ -17,7 +17,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -28,30 +29,19 @@ import (
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
-
-func testJWTCfg() config.JWTConfig {
-	return config.JWTConfig{
-		SigningKey:      "test-signing-key-at-least-32-bytes-long!!",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		Issuer:          "smartcourse-test",
-	}
-}
 
 // newTestEngine boots the real router the same way core/course/cmd/course-api does
 // (core/course/cmd/course-api's registerRoutes), just scoped to this one module — this
 // call succeeding at all is the regression test for the class of bug that
 // bit core/course/course live: two routes sharing a path depth with
 // conflicting gin wildcard names panics at exactly this point, not later.
-func newTestEngine(svc *enrollmentsvc.Service) *gin.Engine {
+func newTestEngine(env *testenv.Env, svc *enrollmentsvc.Service) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1")
-	enrollmentcontroller.RegisterRoutes(api, svc, testJWTCfg())
+	enrollmentcontroller.RegisterRoutes(api, svc, coursetest.Authenticator(env.RDB))
 	return r
 }
 
@@ -84,14 +74,14 @@ func TestEnrollmentRoutes_RegisterRoutesBootsCleanly(t *testing.T) {
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	// newTestEngine itself panics on a route-registration conflict —
 	// reaching this line at all is the assertion.
-	_ = newTestEngine(svc)
+	_ = newTestEngine(env, svc)
 }
 
 func TestEnrollmentRoutes_PostEnroll_NoAuthHeader_Returns401(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
-	r := newTestEngine(svc)
+	r := newTestEngine(env, svc)
 
 	rec := doRequest(t, r, http.MethodPost, "/api/v1/enrollments", "", apiv1.EnrollRequest{CourseID: uuid.New().String()})
 	if rec.Code != http.StatusUnauthorized {
@@ -110,10 +100,10 @@ func TestEnrollmentRoutes_PostEnroll_MissingCourseID_Returns400(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
-	r := newTestEngine(svc)
+	r := newTestEngine(env, svc)
 
 	studentID := enrollmenttest.SeedStudent(t, env)
-	token, err := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
+	token, err := coursetest.IssueToken(t, studentID, "student")
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}
@@ -139,11 +129,11 @@ func TestEnrollmentRoutes_FullAuthenticatedRoundTrip(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	svc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
-	r := newTestEngine(svc)
+	r := newTestEngine(env, svc)
 
 	courseID := enrollmenttest.SeedCourse(t, env, nil)
 	studentID := enrollmenttest.SeedStudent(t, env)
-	token, err := auth.IssueAccessToken(testJWTCfg(), studentID, "student", 1)
+	token, err := coursetest.IssueToken(t, studentID, "student")
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

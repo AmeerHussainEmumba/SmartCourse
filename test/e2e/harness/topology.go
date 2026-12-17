@@ -39,7 +39,7 @@ type spec struct {
 	schema string
 	api    bool // serves the public API on HTTP_PORT
 	redis  bool
-	jwt    bool // JWT_SIGNING_KEY and JWT_ISSUER
+	jwt    bool // JWT_PUBLIC_KEYS and JWT_ISSUER (identity-api also signs)
 	argon  bool // cheap ARGON2_* so a scenario can register dozens of users
 	minio  bool // MINIO_* (course): required config, never reached by a scenario
 	kafka  bool // KAFKA_BROKERS
@@ -66,7 +66,7 @@ type spec struct {
 
 var specs = map[string]spec{
 	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, internalServer: true, pgConns: 8},
-	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, pgConns: 20},
+	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, smtp: true, pgConns: 20},
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
 	CourseWorker:       {schema: "course", redis: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
 	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
@@ -133,7 +133,10 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = append(env, "REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr)
 	}
 	if sp.jwt {
-		env = append(env, "JWT_SIGNING_KEY="+s.jwtKey, "JWT_ISSUER=smartcourse-e2e")
+		env = append(env, "JWT_PUBLIC_KEYS="+s.jwtPublic, "JWT_ISSUER=smartcourse-e2e", "AUTH_REDIS_WAIT_REPLICAS=0")
+		if name == IdentityAPI {
+			env = append(env, "JWT_KEY_ID=e2e", "JWT_PRIVATE_KEY="+s.jwtSeed, "REFRESH_TOKEN_KEY="+s.refreshKey)
+		}
 	}
 	if sp.argon {
 		env = append(env, "ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1")

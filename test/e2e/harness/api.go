@@ -134,17 +134,36 @@ func decode(t testing.TB, raw []byte, into any) {
 
 // ---- identity ----
 
-// Register registers email (202) and waits until the account is active: the API
-// saves the user as pending and a workflow activates it a moment later
-// (ADR-0038), and a pending account cannot log in.
+// Register signs email up the way a person does (sequence doc, flow 1): signup
+// with the email only (202), the verification mail arrives in Mailpit, the link's
+// token is posted back with the password and name (200, or 202 while the
+// activation workflow finishes), and the account becomes active.
 func (s *Stack) Register(t testing.TB, email, name string) {
 	t.Helper()
-	call(t, http.StatusAccepted, "POST", s.IdentityURL+"/api/v1/auth/register", "", map[string]string{
-		"email": email, "password": Password, "full_name": name,
-	})
-	if code, body, err := s.waitActive(email); err != nil {
-		t.Fatalf("account %s did not become active: HTTP %d %s (err %v)", email, code, body, err)
+	if err := s.signup(email, name); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func (s *Stack) signup(email, name string) error {
+	code, raw, err := Do("POST", s.IdentityURL+"/api/v1/auth/register", "", map[string]string{"email": email})
+	if err != nil || code != http.StatusAccepted {
+		return fmt.Errorf("register %s: HTTP %d %s (err %v)", email, code, raw, err)
+	}
+	token, err := s.Mailpit.LinkToken(email, "Confirm", 60*time.Second)
+	if err != nil {
+		return fmt.Errorf("verification link for %s: %w", email, err)
+	}
+	code, raw, err = Do("POST", s.IdentityURL+"/api/v1/auth/verify-email/confirm", "", map[string]string{
+		"token": token, "password": Password, "full_name": name,
+	})
+	if err != nil || (code != http.StatusOK && code != http.StatusAccepted) {
+		return fmt.Errorf("verify %s: HTTP %d %s (err %v)", email, code, raw, err)
+	}
+	if code, body, err := s.waitActive(email); err != nil {
+		return fmt.Errorf("account %s did not become active: HTTP %d %s (err %v)", email, code, body, err)
+	}
+	return nil
 }
 
 // waitActive polls the login of a just-registered account until it succeeds. A
@@ -181,30 +200,18 @@ func (s *Stack) Login(t testing.TB, email string) *User {
 	raw := call(t, http.StatusOK, "POST", s.IdentityURL+"/api/v1/auth/login", "", map[string]string{
 		"email": email, "password": Password,
 	})
-	var r struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		User         struct {
-			ID       string `json:"id"`
-			FullName string `json:"full_name"`
-			Role     string `json:"role"`
-		} `json:"user"`
+	u, err := s.userFromLogin(email, raw)
+	if err != nil {
+		t.Fatal(err)
 	}
-	decode(t, raw, &r)
-	id, err := uuid.Parse(r.User.ID)
-	if err != nil || r.AccessToken == "" {
-		t.Fatalf("login %s: no user id or token in %s", email, raw)
-	}
-	return &User{Email: email, ID: id, Name: r.User.FullName, Role: r.User.Role, Token: r.AccessToken, RefreshToken: r.RefreshToken}
+	return u
 }
 
 func uniqueEmail(prefix string) string {
 	return fmt.Sprintf("%s-%s@e2e.example.test", prefix, uuid.NewString()[:8])
 }
 
-// NewStudent registers a fresh student (register 202, login 200). Email
-// verification is not required to log in (the verification mail is a
-// notification; the account works at once), so there is no verify step.
+// NewStudent signs a fresh student up through the emailed link and logs in.
 func (s *Stack) NewStudent(t testing.TB) *User { return s.NewStudentNamed(t, "Student") }
 
 // NewStudentNamed is NewStudent with a name prefix.
@@ -215,9 +222,10 @@ func (s *Stack) NewStudentNamed(t testing.TB, name string) *User {
 	return s.Login(t, email)
 }
 
-// NewInstructor registers a user, promotes it to instructor through the admin
-// API (PATCH /admin/users/{id}/role), and logs in again so the token carries
-// the new role and token version.
+// NewInstructor signs a user up, promotes it to instructor through the admin
+// API (PATCH /admin/users/{id}/role) and logs in again. The role is read from
+// the auth Redis on every request, so the old token would work too; a fresh
+// login keeps User.Role right.
 func (s *Stack) NewInstructor(t testing.TB) *User {
 	t.Helper()
 	email := uniqueEmail("instructor")
@@ -650,4 +658,33 @@ func mustUUID(t testing.TB, s string) uuid.UUID {
 		t.Fatalf("not a uuid: %q", s)
 	}
 	return id
+}
+
+// userFromLogin reads the login answer's tokens and the user's id, name and role
+// from GET /me (the tokens carry only the user and the session).
+func (s *Stack) userFromLogin(email string, raw []byte) (*User, error) {
+	var r struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.AccessToken == "" {
+		return nil, fmt.Errorf("login %s: no token in %s", email, raw)
+	}
+	code, me, err := Do("GET", s.IdentityURL+"/api/v1/me", r.AccessToken, nil)
+	if err != nil || code != http.StatusOK {
+		return nil, fmt.Errorf("GET /me for %s: HTTP %d %s (err %v)", email, code, me, err)
+	}
+	var m struct {
+		ID       string `json:"id"`
+		FullName string `json:"full_name"`
+		Role     string `json:"role"`
+	}
+	if err := json.Unmarshal(me, &m); err != nil {
+		return nil, fmt.Errorf("decode /me %s: %w", me, err)
+	}
+	id, err := uuid.Parse(m.ID)
+	if err != nil {
+		return nil, fmt.Errorf("/me for %s: bad id in %s", email, me)
+	}
+	return &User{Email: email, ID: id, Name: m.FullName, Role: m.Role, Token: r.AccessToken, RefreshToken: r.RefreshToken}, nil
 }

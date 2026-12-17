@@ -54,12 +54,12 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 
 	// Mirror feed through the course relay handlers on the restricted connection.
 	for _, h := range courseconsumer.Handlers() {
-		if !h.EventTypes["identity.user_registered"] {
+		if !h.EventTypes["identity.user_activated"] {
 			continue
 		}
 		raw, _ := json.Marshal(map[string]any{"user_id": instructor, "full_name": "Iso Instructor", "role": "instructor"})
 		if err := conn.Transaction(func(tx *gorm.DB) error {
-			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: "identity.user_registered", Payload: raw})
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: "identity.user_activated", Payload: raw})
 		}); err != nil {
 			t.Fatalf("course handler on restricted path: %v", err)
 		}

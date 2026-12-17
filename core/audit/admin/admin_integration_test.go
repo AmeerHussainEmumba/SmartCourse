@@ -1,9 +1,11 @@
 //go:build integration
 
 // The admin HTTP surface end to end: real MongoDB for failed_events and
-// audit_log, real Redis for the token-version check. The producer is a
+// audit_log, real Redis for the authorization entries every request reads (the
+// user's role and status, the session). The producer is a
 // recording stand-in here (the real Kafka path is in replay_kafka_integration_test.go
-// at the module root). The matrix is who may call (401/403/stale), what each
+// at the module root). The matrix is who may call (401/403, a demoted or
+// suspended admin, missing entries), what each
 // route answers (200/400/404/422/503) and that a replay produces, marks and
 // audits exactly as designed.
 //
@@ -14,6 +16,7 @@ package admin_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -25,6 +28,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -92,7 +97,7 @@ type env struct {
 func testConfig() *config.Config {
 	return &config.Config{
 		Env: "test", MaxBodyBytes: 1 << 20,
-		JWT: config.JWTConfig{SigningKey: "test-signing-key-0123456789-abcdefghij", AccessTokenTTL: time.Hour, RefreshTokenTTL: time.Hour, Issuer: "smartcourse"},
+		JWT: authtest.JWT(),
 	}
 }
 
@@ -124,8 +129,9 @@ func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 	return e
 }
 
-// token issues a version-1 token. An admin's version is also written to Redis,
-// as identity does at login: the admin routes fail closed on a cache miss.
+// token signs a new user in with role, as identity's login would: both
+// authorization entries are written to Redis (the admin routes fail closed,
+// 401 auth_entry_missing, when one is missing) and the access token returned.
 func (e *env) token(role string) string {
 	e.t.Helper()
 	tok, _ := e.tokenFor(role)
@@ -135,16 +141,30 @@ func (e *env) token(role string) string {
 func (e *env) tokenFor(role string) (string, uuid.UUID) {
 	e.t.Helper()
 	id := uuid.New()
-	tok, err := auth.IssueAccessToken(e.cfg.JWT, id, role, 1)
+	return authtest.Token(e.t, e.sh.pg.RDB, id, role), id
+}
+
+// setUserEntry rewrites the user entry behind tok (same session), as identity
+// does when it changes the user's role or status: the token is unchanged.
+func (e *env) setUserEntry(tok, role, status string) {
+	e.t.Helper()
+	userID, sessionID, err := auth.ParseAccessToken(e.cfg.JWT, tok)
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	if role == "admin" {
-		if err := e.sh.pg.RDB.Set(context.Background(), auth.TokenVersionRedisKey(id.String()), 1, 0).Err(); err != nil {
-			e.t.Fatal(err)
-		}
+	if err := authtest.Entries(e.sh.pg.RDB).Write(context.Background(), userID, auth.UserEntry{Role: role, Status: status}, sessionID, time.Hour); err != nil {
+		e.t.Fatal(err)
 	}
-	return tok, id
+}
+
+// wantEntryMissing checks the answer for a token whose entries are gone: 401
+// auth_entry_missing with a Retry-After telling the client when to refresh.
+func wantEntryMissing(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	wantStatus(t, rec, 401, "auth_entry_missing")
+	if rec.Header().Get("Retry-After") == "" {
+		t.Fatal("auth_entry_missing without a Retry-After header")
+	}
 }
 
 func (e *env) do(method, path, token string, body []byte) *httptest.ResponseRecorder {
@@ -170,7 +190,7 @@ func (e *env) parkFor(c string, userID uuid.UUID, name string, outboxID int64, s
 	payload, _ := json.Marshal(map[string]any{"user_id": userID, "full_name": name})
 	evt := eventing.DecodedEvent{
 		Seq: outboxID, EventID: uuid.New(), AggregateType: "user", AggregateID: userID,
-		EventType: "identity.user_profile_updated", SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
+		EventType: "identity.user_activated", SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
 	}
 	if err := e.sink.Park(context.Background(), deadletter.Parked{Event: evt, Consumer: c, SchemaID: schemaID, Topic: topics.Identity, Err: errors.New("db down"), Attempts: 5}); err != nil {
 		e.t.Fatal(err)
@@ -255,56 +275,60 @@ func TestAdmin(t *testing.T) {
 		wantStatus(t, e.do("GET", base, e.admin(), nil), 200, "")
 	})
 
-	run("stale admin token is refused", func(t *testing.T, e *env) {
-		adminID := uuid.New()
-		tok, _ := auth.IssueAccessToken(e.cfg.JWT, adminID, "admin", 1)
-		if err := sh.pg.RDB.Set(context.Background(), auth.TokenVersionRedisKey(adminID.String()), 2, 0).Err(); err != nil {
-			t.Fatal(err)
+	// A demotion or suspension rewrites the user entry; the admin's existing
+	// token is judged by it on the very next request.
+	run("demoted or suspended admin token is refused", func(t *testing.T, e *env) {
+		tok := e.admin()
+		wantStatus(t, e.do("GET", base, tok, nil), 200, "")
+		routes := []struct{ m, path string }{{"GET", base}, {"POST", base + "/" + uuid.NewString() + "/replay"}}
+		e.setUserEntry(tok, "instructor", auth.StatusActive)
+		for _, p := range routes {
+			wantStatus(t, e.do(p.m, p.path, tok, nil), 403, "forbidden")
 		}
-		for _, p := range []struct{ m, path string }{{"GET", base}, {"POST", base + "/" + uuid.NewString() + "/replay"}} {
-			wantStatus(t, e.do(p.m, p.path, tok, nil), 401, "token_stale")
+		e.setUserEntry(tok, "admin", "suspended")
+		for _, p := range routes {
+			wantStatus(t, e.do(p.m, p.path, tok, nil), 401, "unauthorized")
 		}
 	})
 
-	// The E10 defect: after a Redis flush a version-1 token of an admin who was
-	// demoted (database version 2) has no cached version to compare with. A miss
-	// must refuse, not read as version 1.
-	run("token-version cache miss fails closed", func(t *testing.T, e *env) {
-		adminID := uuid.New()
-		tok, _ := auth.IssueAccessToken(e.cfg.JWT, adminID, "admin", 1) // nothing cached for this admin
-		for _, p := range []struct{ m, path string }{{"GET", base}, {"GET", base + "/" + uuid.NewString()}, {"POST", base + "/" + uuid.NewString() + "/replay"}} {
-			wantStatus(t, e.do(p.m, p.path, tok, nil), 401, "token_stale")
+	// The E10 defect: a missing entry must refuse, never let the token through
+	// unchecked. Once identity writes the entries (login or refresh), the same
+	// token passes.
+	run("missing authorization entries fail closed", func(t *testing.T, e *env) {
+		adminID, sessionID := uuid.New(), uuid.New()
+		tok, _, err := auth.IssueAccessToken(e.cfg.JWT, adminID, sessionID, time.Now()) // no entries written
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := sh.pg.RDB.Set(context.Background(), auth.TokenVersionRedisKey(adminID.String()), 1, 0).Err(); err != nil {
+		for _, p := range []struct{ m, path string }{{"GET", base}, {"GET", base + "/" + uuid.NewString()}, {"POST", base + "/" + uuid.NewString() + "/replay"}} {
+			wantEntryMissing(t, e.do(p.m, p.path, tok, nil))
+		}
+		if err := authtest.Entries(sh.pg.RDB).Write(context.Background(), adminID, auth.UserEntry{Role: "admin", Status: auth.StatusActive}, sessionID, time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		wantStatus(t, e.do("GET", base, tok, nil), 200, "")
 	})
 
 	// S-01 (adversarial pass): a Redis flush must not resurrect a demoted admin.
+	// The flush removes the entries, so the token is refused with
+	// auth_entry_missing until identity writes them again (with the demoted role).
 	run("redis flush does not resurrect a demoted admin", func(t *testing.T, e *env) {
-		adminID := uuid.New()
-		tok, _ := auth.IssueAccessToken(e.cfg.JWT, adminID, "admin", 1)
-		key := auth.TokenVersionRedisKey(adminID.String())
-		if err := sh.pg.RDB.Set(context.Background(), key, 2, 0).Err(); err != nil {
-			t.Fatal(err)
-		}
-		if rec := e.do("GET", base, tok, nil); rec.Code != 401 {
-			t.Fatalf("precondition: stale token must be refused, got %d", rec.Code)
+		tok := e.admin()
+		e.setUserEntry(tok, "student", auth.StatusActive)
+		if rec := e.do("GET", base, tok, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("precondition: demoted admin's token must be refused with 403, got %d", rec.Code)
 		}
 		if err := sh.pg.RDB.FlushAll(context.Background()).Err(); err != nil {
 			t.Fatal(err)
 		}
-		if rec := e.do("GET", base, tok, nil); rec.Code == http.StatusOK {
-			t.Fatal("after a Redis flush the demoted admin's stale token was ACCEPTED on the list")
-		}
+		wantEntryMissing(t, e.do("GET", base, tok, nil))
 		id := e.parkProfile(uuid.New(), "N", 77)
-		if rec := e.do("POST", base+"/"+id.String()+"/replay", tok, nil); rec.Code == http.StatusOK {
-			t.Fatal("stale admin token replayed an event after a Redis flush")
-		}
+		wantEntryMissing(t, e.do("POST", base+"/"+id.String()+"/replay", tok, nil))
 		if e.prod.count() != 0 {
 			t.Fatal("a refused replay produced a record")
 		}
+		// A fresh sign-in writes the entries again and works.
+		wantStatus(t, e.do("GET", base, e.admin(), nil), 200, "")
 	})
 
 	run("list: filters, pagination, validation", func(t *testing.T, e *env) {
@@ -483,7 +507,7 @@ func TestAdmin(t *testing.T) {
 		tok, adminID := e.tokenFor("admin")
 		garbage := uuid.New()
 		if _, err := e.store.ParkFailedEvent(context.Background(), mongostore.ParkInput{
-			EventID: garbage.String(), Consumer: consumer, EventType: "identity.user_profile_updated", SchemaID: 7, SchemaVersion: 1,
+			EventID: garbage.String(), Consumer: consumer, EventType: "identity.user_activated", SchemaID: 7, SchemaVersion: 1,
 			AggregateID: uuid.NewString(), Payload: []byte("\x00\xff{not json"), Attempts: 1, Err: "x", FailedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -695,16 +719,24 @@ func asMap(v any) bson.M {
 
 // ---- the adversarial reproducers that still make sense on this service ----
 
-func forge(t *testing.T, method jwt.SigningMethod, key any, mut func(*auth.Claims)) string {
+// forge signs claims for an active admin whose entries are written to Redis,
+// so the only reason to refuse the token is the defect mut introduces.
+func forge(t *testing.T, e *env, method jwt.SigningMethod, key any, kid string, mut func(*auth.Claims)) string {
 	t.Helper()
-	c := auth.Claims{Role: "admin", TokenVersion: 1, RegisteredClaims: jwt.RegisteredClaims{
-		Subject: uuid.NewString(), Issuer: "smartcourse", IssuedAt: jwt.NewNumericDate(time.Now()),
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	userID, sessionID := uuid.New(), uuid.New()
+	if err := authtest.Entries(e.sh.pg.RDB).Write(context.Background(), userID, auth.UserEntry{Role: "admin", Status: auth.StatusActive}, sessionID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	c := auth.Claims{SessionID: sessionID.String(), RegisteredClaims: jwt.RegisteredClaims{
+		Subject: userID.String(), Issuer: e.cfg.JWT.Issuer, Audience: jwt.ClaimStrings{e.cfg.JWT.Audience},
+		IssuedAt: jwt.NewNumericDate(time.Now()), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	}}
 	if mut != nil {
 		mut(&c)
 	}
-	s, err := jwt.NewWithClaims(method, c).SignedString(key)
+	tok := jwt.NewWithClaims(method, c)
+	tok.Header["kid"] = kid
+	s, err := tok.SignedString(key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -727,21 +759,34 @@ func (f failingReplayer) Replay(context.Context, string) (*replay.Result, error)
 func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *env))) {
 	// HELD: forged, mangled and wrong-type tokens never reach the failed-events routes.
 	run("adversarial: JWT forgery matrix", func(t *testing.T, e *env) {
-		good := []byte(e.cfg.JWT.SigningKey)
-		otherKey := []byte("a-completely-different-signing-key-0123456789")
+		good, kid := e.cfg.JWT.PrivateKey, e.cfg.JWT.KeyID
+		_, otherKey, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eddsa := jwt.SigningMethodEdDSA
+		if rec := e.do("GET", base, forge(t, e, eddsa, good, kid, nil), nil); rec.Code != 200 {
+			t.Fatalf("control: an unmodified token must pass, got %d %s", rec.Code, rec.Body.String())
+		}
 		cases := map[string]string{
-			"alg none":       forge(t, jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, nil),
-			"wrong key":      forge(t, jwt.SigningMethodHS256, otherKey, nil),
-			"wrong issuer":   forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Issuer = "evil" }),
-			"empty issuer":   forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Issuer = "" }),
-			"expired":        forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Minute)) }),
-			"no expiry":      forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.ExpiresAt = nil }),
-			"non-uuid sub":   forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Subject = "admin" }),
-			"empty sub":      forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Subject = "" }),
-			"role Admin":     forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Role = "Admin" }),
-			"role admin+sp":  forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Role = "admin " }),
-			"role empty":     forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Role = "" }),
-			"role superuser": forge(t, jwt.SigningMethodHS256, good, func(c *auth.Claims) { c.Role = "superuser" }),
+			"alg none":                  forge(t, e, jwt.SigningMethodNone, jwt.UnsafeAllowNoneSignatureType, kid, nil),
+			"wrong key":                 forge(t, e, eddsa, otherKey, kid, nil),
+			"unknown kid":               forge(t, e, eddsa, good, "other", nil),
+			"HS256 with the public key": forge(t, e, jwt.SigningMethodHS256, []byte(e.cfg.JWT.PublicKeys[kid]), kid, nil),
+			"wrong issuer":              forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Issuer = "evil" }),
+			"empty issuer":              forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Issuer = "" }),
+			"wrong audience":            forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Audience = jwt.ClaimStrings{"evil"} }),
+			"expired":                   forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-time.Minute)) }),
+			"no expiry":                 forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.ExpiresAt = nil }),
+			"non-uuid sub":              forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Subject = "admin" }),
+			"empty sub":                 forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Subject = "" }),
+			"non-uuid sid":              forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.SessionID = "admin" }),
+			"empty sid":                 forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.SessionID = "" }),
+			"another user's session":    forge(t, e, eddsa, good, kid, func(c *auth.Claims) { c.Subject = uuid.NewString() }),
+		}
+		// The role lives in the user entry, not the token: only "admin" exactly passes.
+		for _, role := range []string{"Admin", "admin ", "", "superuser"} {
+			cases["entry role "+fmt.Sprintf("%q", role)] = e.token(role)
 		}
 		refresh, _, err := auth.GenerateOpaqueToken()
 		if err != nil {
@@ -750,7 +795,7 @@ func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *en
 		cases["opaque refresh token as access"] = refresh
 		cases["refresh hash"] = base64.RawURLEncoding.EncodeToString(auth.HashOpaqueToken(refresh))
 		cases["empty"] = ""
-		cases["truncated"] = forge(t, jwt.SigningMethodHS256, good, nil)[:40]
+		cases["truncated"] = forge(t, e, eddsa, good, kid, nil)[:40]
 		for name, tok := range cases {
 			if rec := e.do("GET", base, tok, nil); rec.Code != 401 && rec.Code != 403 {
 				t.Errorf("%s: status %d, want 401/403 (body %s)", name, rec.Code, rec.Body.String())
@@ -885,7 +930,7 @@ func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *en
 		payload, _ := json.Marshal(map[string]string{"x": pad})
 		eid := uuid.New()
 		if _, err := e.store.ParkFailedEvent(context.Background(), mongostore.ParkInput{
-			EventID: eid.String(), Consumer: consumer, EventType: "identity.user_profile_updated",
+			EventID: eid.String(), Consumer: consumer, EventType: "identity.user_activated",
 			Payload: payload, Attempts: 1, Err: "boom", FailedAt: time.Now().UTC(),
 		}); err != nil {
 			t.Fatal(err)
@@ -911,7 +956,7 @@ func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *en
 		payload, _ := json.Marshal(map[string]any{"user_id": uuid.New(), "full_name": "Forged"})
 		for _, c := range []string{"not-a-consumer", "../course-instructor-mirror", "course-instructor-mirror\x00", "retry.x"} {
 			_, _ = e.store.ParkFailedEvent(context.Background(), mongostore.ParkInput{
-				EventID: eid.String(), Consumer: c, EventType: "identity.user_profile_updated", AggregateID: uuid.NewString(),
+				EventID: eid.String(), Consumer: c, EventType: "identity.user_activated", AggregateID: uuid.NewString(),
 				SchemaID: 7, SchemaVersion: 1, Payload: payload, Seq: 1, Attempts: 1, Err: "x", FailedAt: time.Now().UTC(),
 			})
 		}

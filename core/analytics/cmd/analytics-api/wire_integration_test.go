@@ -15,11 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
@@ -30,7 +31,7 @@ const issuesPath = "/api/v1/analytics/issues"
 
 func cfgFor(mongoURI string) *config.Config {
 	return &config.Config{
-		JWT: config.JWTConfig{SigningKey: "test-signing-key-0123456789-abcdefghij", AccessTokenTTL: time.Hour, Issuer: "smartcourse"},
+		JWT: authtest.JWT(),
 		Mongo: config.MongoConfig{
 			URI: mongoURI, Database: "analytics_wire_test", ConnectTimeout: time.Second,
 			ServerSelectionTimeout: 500 * time.Millisecond, OpTimeout: time.Second,
@@ -41,7 +42,6 @@ func cfgFor(mongoURI string) *config.Config {
 type harness struct {
 	t   *testing.T
 	r   *gin.Engine
-	cfg *config.Config
 	rdb *redis.Client
 }
 
@@ -52,20 +52,13 @@ func newHarness(t *testing.T, pg *testenv.Env, mongoURI string) *harness {
 	r := gin.New()
 	closeFn := registerRoutes(r, &infra.Dependencies{DB: pg.DB, Auth: pg.RDB, Queues: pg.RDB, Cache: pg.RDB}, cfg)
 	t.Cleanup(func() { closeFn(context.Background()) })
-	return &harness{t: t, r: r, cfg: cfg, rdb: pg.RDB}
+	return &harness{t: t, r: r, rdb: pg.RDB}
 }
 
 func (h *harness) get(path, role string) *httptest.ResponseRecorder {
-	id := uuid.New()
-	// The issues route checks the token version against Redis and fails closed
-	// when the key is missing, so a valid session has the key set.
-	if err := h.rdb.Set(context.Background(), auth.TokenVersionRedisKey(id.String()), 1, 0).Err(); err != nil {
-		h.t.Fatal(err)
-	}
-	tok, err := auth.IssueAccessToken(h.cfg.JWT, id, role, 1)
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	// Every route reads the authorization entries from the auth Redis and fails
+	// closed when they are missing, so a signed-in user has them written there.
+	tok := authtest.Token(h.t, h.rdb, uuid.New(), role)
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()

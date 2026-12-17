@@ -11,6 +11,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
 	identityjobs "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
 	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
@@ -144,7 +145,7 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 		return nil, nil, err
 	}
 	if sender != nil {
-		if err := servers.Register(identityjobs.TaskSendLink, asynqx.QueueCritical, identityjobs.SendLink(sender)); err != nil {
+		if err := servers.Register(linkmail.TaskSendLink, asynqx.QueueCritical, linkmail.SendLink(sender)); err != nil {
 			scheduler.Shutdown()
 			return nil, nil, err
 		}

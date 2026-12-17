@@ -135,7 +135,11 @@ func readDotenv(path string) map[string]string {
 	return out
 }
 
-const signingKeyVar = "JWT_SIGNING_KEY"
+// signingKeyVar is identity's access-token signing seed (EdDSA). The refresh
+// token key is the other identity secret with a published dev value.
+const signingKeyVar = "JWT_PRIVATE_KEY"
+
+const refreshKeyVar = "REFRESH_TOKEN_KEY"
 
 // payloadKeyVar is the Temporal payload codec key (ADR-0038). It is a published
 // dev placeholder exactly like the signing key, so the same two checks cover it.
@@ -143,9 +147,9 @@ const payloadKeyVar = "TEMPORAL_PAYLOAD_KEY"
 
 // secretKeyVars are the variables whose published values must be refused outside
 // development (check B) and whose services must be pinned to development (check A).
-var secretKeyVars = []string{signingKeyVar, payloadKeyVar}
+var secretKeyVars = []string{signingKeyVar, refreshKeyVar, payloadKeyVar}
 
-// checkA: every compose service that carries a JWT_SIGNING_KEY pins
+// checkA: every compose service that carries a signing key pins
 // APP_ENV to the literal "development". A value that is not a literal
 // (${APP_ENV:-production}, an empty value) cannot be shown to be development,
 // so it fails too.
@@ -171,7 +175,7 @@ func checkA(cf *composeFile) Finding {
 	return ok("A", "every compose service with a signing key is pinned to APP_ENV=development")
 }
 
-// publishedKeys are the JWT_SIGNING_KEY and TEMPORAL_PAYLOAD_KEY values published
+// publishedKeys are the signing-key and payload-key values published
 // in docker-compose.yml (check B needs them to prove the production rejection
 // covers them).
 func (cf *composeFile) publishedKeys() []string {

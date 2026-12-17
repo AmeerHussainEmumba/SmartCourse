@@ -21,7 +21,7 @@ Schema `analytics` (migrations in `migrations/analytics`): the event-fed mirrors
 
 | Event | Effect |
 |---|---|
-| `identity.user_registered`, `identity.user_role_changed` | `user_role_mirror`, `platform_snapshot` |
+| `identity.user_activated`, `identity.user_role_changed` | `user_role_mirror`, `platform_snapshot` |
 | `course.course_published` | `course_mirror` (with the owner), `course_stats` |
 | `enrollment.student_enrolled`, `enrollment.student_withdrawn` | `enrollment_mirror`, `course_stats`, `daily_enrollments` |
 | `progress.course_completed` | `enrollment_mirror`, `course_stats` |

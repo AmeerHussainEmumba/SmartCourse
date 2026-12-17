@@ -261,14 +261,14 @@ DD=scripts/check-dev-defaults.sh
 # A: a service with a signing key must pin APP_ENV: development, in every form compose accepts
 d=$(fresh dd1); perl -0pi -e 's/APP_ENV: development/APP_ENV: production/g' "$d/docker-compose.yml"
 expect_fail "dev-defaults A: map-form APP_ENV: production" "FAIL \[A\]" "$d" $DD
-d=$(fresh dd2); perl -0pi -e 's/\nvolumes:\n/\n  zz-list:\n    image: alpine:3.20\n    environment:\n      - APP_ENV=production\n      - JWT_SIGNING_KEY=local-dev-only-signing-key-do-not-use-elsewhere-32b\n\nvolumes:\n/' "$d/docker-compose.yml"
+d=$(fresh dd2); perl -0pi -e 's/\nvolumes:\n/\n  zz-list:\n    image: alpine:3.20\n    environment:\n      - APP_ENV=production\n      - JWT_PRIVATE_KEY=c21hcnRjb3Vyc2UtZGV2LWp3dC1lZDI1NTE5LXNlZWQ=\n\nvolumes:\n/' "$d/docker-compose.yml"
 expect_fail "dev-defaults A: list-form environment with APP_ENV=production (S-12e)" "FAIL \[A\]" "$d" $DD
 d=$(fresh dd3); perl -0pi -e 's/APP_ENV: development/APP_ENV: \$\{APP_ENV:-production\}/' "$d/docker-compose.yml"
 expect_fail "dev-defaults A: APP_ENV from a substitution that defaults to production" "FAIL \[A\]" "$d" $DD
 # B: a comment (or an unused list) is not a rejection of the published keys
-d=$(fresh dd4); perl -0pi -e 's/var knownPlaceholderKeyMarkers = \[\]string\{.*?\n\}/var knownPlaceholderKeyMarkers = []string{} \/\/ production placeholder weak keys: replace-with local-dev-only/s' "$d/libs/config/config.go"
+d=$(fresh dd4); perl -0pi -e 's/var publishedPayloadKeyMarkers = \[\]string\{.*?\n\}/var publishedPayloadKeyMarkers = []string{} \/\/ production placeholder weak keys: c21hcnrjb3vyc2ut/s' "$d/libs/config/payloadkey.go"
 expect_fail "dev-defaults B: markers list emptied, a comment still says production and placeholder (S-12a)" "FAIL \[B\]" "$d" $DD
-d=$(fresh dd5); perl -0pi -e 's/if reason := weakSigningKey\(cfg\.JWT\.SigningKey\); reason != ""/if reason := ""; reason != ""/' "$d/libs/config/config.go"
+d=$(fresh dd5); perl -0pi -e 's/if reason := weakPayloadKey\([^)]*\); reason != ""/if reason := ""; reason != ""/g' "$d/libs/config/auth.go" "$d/libs/config/payloadkey.go"
 expect_fail "dev-defaults B: the check is no longer called" "FAIL \[B\]" "$d" $DD
 # C: credential literals in every string form
 d=$(fresh dd6); printf 'package inject\n\nconst dbPassword = `hunter2hunter2hunter2`\n' >"$d/libs/errors/zz_inject.go"

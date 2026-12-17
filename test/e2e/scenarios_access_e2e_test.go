@@ -82,7 +82,7 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //
 // Assertions (the policy is the one in DR-022 to DR-025 and ADR-0031):
 //   - Failed-events list, get and replay: admin 200; student and instructor 403;
-//     no token 401; a stale admin token 401 token_stale. A non-admin replay
+//     no token 401; a demoted admin's token 401 auth_entry_missing. A non-admin replay
 //     changes nothing (the document stays parked with its attempt count and no
 //     effect appears). A malformed event id is 400, an unknown one 404. The
 //     admin's replay of the parked event is 200, once.
@@ -101,9 +101,11 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //     Idempotent-Replayed: true; the same key with another body is 422
 //     idempotency_key_reused; an invalid key is 400; another user's identical
 //     key is independent; a refused request (4xx) does not store the key.
-//   - A token made stale by a role change is refused as token_stale on the
-//     instructor's course write, the admin role route and the audit-api failed-events API
-//     (never accepted, never a 5xx).
+//   - A role change deletes the user's authorization entry, so the user's
+//     existing token is refused with 401 auth_entry_missing on the instructor's
+//     course write, the admin role route and the audit-api failed-events API
+//     (never accepted, never a 5xx); identity's own /me reads Postgres and
+//     answers 200 for the (still active) demoted user.
 //   - Every error uses the standard {code, message} shape and none is a 5xx.
 //
 // Also checked: GET /analytics/issues refuses a stale admin token (401; it used
@@ -182,7 +184,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			{"outsider student", outsider.Token, 403, "forbidden"},
 			{"owner instructor", owner.Token, 403, "forbidden"},
 			{"other instructor", other.Token, 403, "forbidden"},
-			{"stale admin", staleAdmin.Token, 401, "token_stale"},
+			{"demoted admin", staleAdmin.Token, 401, "auth_entry_missing"},
 			{"admin", admin.Token, 200, ""},
 		} {
 			rows = append(rows,
@@ -417,13 +419,13 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		}
 	})
 
-	t.Run("token_stale after a role change", func(t *testing.T) {
+	t.Run("an old token after a role change", func(t *testing.T) {
 		rows := []accessRow{
 			{"stale instructor creates a course", "POST", C + "/courses", staleInstructor.Token,
-				map[string]any{"title": "x", "slug": "stale-" + uuid.NewString()[:8], "description": "d"}, 401, "token_stale"},
+				map[string]any{"title": "x", "slug": "stale-" + uuid.NewString()[:8], "description": "d"}, 401, "auth_entry_missing"},
 			{"stale admin changes a role", "PATCH", I + "/admin/users/" + outsider.ID.String() + "/role", staleAdmin.Token,
-				map[string]string{"role": "instructor", "status": "active"}, 401, "token_stale"},
-			{"stale admin reads /me", "GET", I + "/me", staleAdmin.Token, nil, 401, "token_stale"},
+				map[string]string{"role": "instructor", "status": "active"}, 403, "forbidden"},
+			{"stale admin reads /me", "GET", I + "/me", staleAdmin.Token, nil, 200, ""},
 			{"student changes a role", "PATCH", I + "/admin/users/" + outsider.ID.String() + "/role", outsider.Token,
 				map[string]string{"role": "instructor", "status": "active"}, 403, "forbidden"},
 			{"no token changes a role", "PATCH", I + "/admin/users/" + outsider.ID.String() + "/role", "",

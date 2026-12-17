@@ -216,4 +216,3 @@ func TestMailBudget_StopsSilently(t *testing.T) {
 	}
 	require.Len(t, f.kit.Queue.Jobs, 5)
 }
-

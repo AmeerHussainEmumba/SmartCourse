@@ -51,7 +51,7 @@ func eventsOf(t *testing.T, s *harness.Stack, eventType, key, value string) []ha
 // Assertions:
 //   - student_enrolled carries the student's id as actor_id.
 //   - user_role_changed (the admin promotes an instructor) carries the admin's id.
-//   - Events nobody authenticated for (user_registered, course_published, which
+//   - Events nobody authenticated for (user_activated, course_published, which
 //     the publish workflow produces) carry no actor.
 func TestE2E_F1_EventsKeepTheirActor(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -76,8 +76,8 @@ func TestE2E_F1_EventsKeepTheirActor(t *testing.T) {
 	if got := one("identity.user_role_changed", "user_id", inst.ID.String()).ActorID; got != admin.ID.String() {
 		t.Errorf("user_role_changed actor_id %q, want the admin %s", got, admin.ID)
 	}
-	if got := one("identity.user_registered", "user_id", student.ID.String()).ActorID; got != "" {
-		t.Errorf("user_registered actor_id %q, want none (nobody was authenticated)", got)
+	if got := one("identity.user_activated", "user_id", student.ID.String()).ActorID; got != "" {
+		t.Errorf("user_activated actor_id %q, want none (nobody was authenticated)", got)
 	}
 	if got := one("course.course_published", "course_id", course.ID.String()).ActorID; got != "" {
 		t.Errorf("course_published actor_id %q, want none (the publish workflow is a system flow)", got)

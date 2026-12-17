@@ -133,9 +133,9 @@ func scenario() []advEvent {
 	s1, s2, s3 := uuid.New(), uuid.New(), uuid.New()
 	enrolledAt := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	return []advEvent{
-		ev(1, "identity.user_registered", map[string]any{"user_id": u1, "role": "student"}),
-		ev(2, "identity.user_registered", map[string]any{"user_id": u2, "role": "student"}),
-		ev(3, "identity.user_registered", map[string]any{"user_id": u3, "role": "student"}),
+		ev(1, "identity.user_activated", map[string]any{"user_id": u1, "role": "student"}),
+		ev(2, "identity.user_activated", map[string]any{"user_id": u2, "role": "student"}),
+		ev(3, "identity.user_activated", map[string]any{"user_id": u3, "role": "student"}),
 		ev(4, "identity.user_role_changed", map[string]any{"user_id": u3, "role": "instructor"}),
 		ev(5, "course.course_published", map[string]any{"course_id": course}),
 		ev(6, "enrollment.student_enrolled", map[string]any{"enrollment_id": e1, "student_id": s1, "course_id": course, "enrolled_at": enrolledAt}),
@@ -237,7 +237,7 @@ func TestAdvAnalytics_ShuffledAndDuplicatedDeliveryConverges(t *testing.T) {
 func TestAdvAnalytics_UserRoleEvents_OutOfOrderAndDuplicated(t *testing.T) {
 	env := setup(t)
 	uid := uuid.New()
-	registered := ev(10, "identity.user_registered", map[string]any{"user_id": uid, "role": "student"})
+	registered := ev(10, "identity.user_activated", map[string]any{"user_id": uid, "role": "student"})
 	promoted := ev(20, "identity.user_role_changed", map[string]any{"user_id": uid, "role": "instructor"})
 	demoted := ev(30, "identity.user_role_changed", map[string]any{"user_id": uid, "role": "student"})
 
@@ -265,11 +265,11 @@ func TestAdvAnalytics_UserRoleEvents_OutOfOrderAndDuplicated(t *testing.T) {
 		}
 	}
 
-	// Raw events straight from the user_role_changed-before-user_registered
+	// Raw events straight from the user_role_changed-before-user_activated
 	// case: the registration (older id) must not overwrite the newer role.
 	truncateAnalytics(t, env)
 	_ = deliver(env, advEvent{outboxID: 50, eventID: uuid.New(), typ: "identity.user_role_changed", payload: map[string]any{"user_id": uid, "role": "instructor"}})
-	_ = deliver(env, advEvent{outboxID: 40, eventID: uuid.New(), typ: "identity.user_registered", payload: map[string]any{"user_id": uid, "role": "student"}})
+	_ = deliver(env, advEvent{outboxID: 40, eventID: uuid.New(), typ: "identity.user_activated", payload: map[string]any{"user_id": uid, "role": "student"}})
 	var role string
 	env.DB.Raw(`SELECT role FROM user_role_mirror WHERE user_id = ?`, uid).Row().Scan(&role)
 	if role != "instructor" {
@@ -313,7 +313,7 @@ func TestAdvAnalytics_CompletedBeforeEnrolled_FailsThenSucceedsAfterEnrolled(t *
 // counter or panic.
 func TestAdvAnalytics_MalformedAndHostilePayloads(t *testing.T) {
 	env := setup(t)
-	for _, typ := range []string{"identity.user_registered", "course.course_published", "enrollment.student_enrolled", "enrollment.student_withdrawn", "progress.course_completed"} {
+	for _, typ := range []string{"identity.user_activated", "course.course_published", "enrollment.student_enrolled", "enrollment.student_withdrawn", "progress.course_completed"} {
 		for _, raw := range []string{`not json`, `[]`, `{"user_id": 5}`, `{"course_id":"nope"}`} {
 			for _, h := range analytics.Handlers() {
 				if !h.EventTypes[typ] {

@@ -21,7 +21,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	sessionrepo "github.com/AmeerHussainEmumba/SmartCourse/core/identity/repository/session"
 	userrepo "github.com/AmeerHussainEmumba/SmartCourse/core/identity/repository/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
@@ -53,7 +53,7 @@ type Service struct {
 	sessions *sessionrepo.Repository
 	entries  *auth.Entries
 	limiter  *ratelimit.Limiter
-	queue    jobs.Enqueuer
+	queue    linkmail.Enqueuer
 	runner   eventflow.Runner
 	argon    config.Argon2Config
 	gate     *auth.ArgonGate
@@ -62,7 +62,7 @@ type Service struct {
 
 // NewService returns the account service. gate is the pool that hashes new
 // passwords, apart from the login pool.
-func NewService(db *gorm.DB, entries *auth.Entries, authRedis *redis.Client, queue jobs.Enqueuer, runner eventflow.Runner, argon config.Argon2Config, gate *auth.ArgonGate) *Service {
+func NewService(db *gorm.DB, entries *auth.Entries, authRedis *redis.Client, queue linkmail.Enqueuer, runner eventflow.Runner, argon config.Argon2Config, gate *auth.ArgonGate) *Service {
 	return &Service{
 		users: userrepo.New(db), sessions: sessionrepo.New(db), entries: entries, limiter: ratelimit.New(authRedis),
 		queue: queue, runner: runner, argon: argon, gate: gate, now: time.Now,
@@ -270,7 +270,7 @@ func (s *Service) send(ctx context.Context, scope string, l mail.Link) {
 	if s.limiter.Allow(ctx, ratelimit.AccountKey("email:"+scope, l.Email), emailPerAddressLimit) != nil {
 		return
 	}
-	if err := jobs.QueueLink(ctx, s.queue, l); err != nil {
+	if err := linkmail.QueueLink(ctx, s.queue, l); err != nil {
 		slog.ErrorContext(ctx, "link mail not queued", slog.String("kind", string(l.Kind)), slog.Any("error", err))
 	}
 }
