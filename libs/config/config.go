@@ -26,19 +26,22 @@ type Config struct {
 	Temporal    TemporalConfig
 	InternalAPI InternalAPIConfig
 	SMTP        SMTPConfig
-	Asynq       AsynqConfig
-	Jobs        JobsConfig
-	Mongo       MongoConfig
-	Kafka       KafkaConfig
+	// AppPublicURL is APP_PUBLIC_URL (default http://localhost:3000): the
+	// frontend's address, which the emailed links point at.
+	AppPublicURL string
+	Asynq        AsynqConfig
+	Jobs         JobsConfig
+	Mongo        MongoConfig
+	Kafka        KafkaConfig
 
 	Telemetry TelemetryConfig
 
-	JWT   JWTConfig
+	JWT JWTConfig
 	// Session and AuthRedis are identity's session and auth-entry settings
 	// (auth.go).
 	Session   SessionConfig
 	AuthRedis AuthRedisConfig
-	Argon Argon2Config
+	Argon     Argon2Config
 
 	CORSAllowedOrigins []string
 
@@ -405,6 +408,7 @@ func LoadWith(need Requirements) (*Config, error) {
 
 	var smtpErrs []string
 	cfg.SMTP, smtpErrs = loadSMTP()
+	cfg.AppPublicURL = strings.TrimRight(envOr("APP_PUBLIC_URL", "http://localhost:3000"), "/")
 	errs = append(errs, smtpErrs...)
 	cfg.Asynq, cfg.Jobs = loadAsynq(optInt, optDuration, &errs)
 	var mongoErrs []string

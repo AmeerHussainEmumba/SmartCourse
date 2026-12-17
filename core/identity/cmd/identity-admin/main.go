@@ -20,13 +20,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
+	"github.com/google/uuid"
+
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
@@ -36,8 +40,26 @@ import (
 const defaultName = "Administrator"
 
 // bootstrapper is the part of *identity.Service the command uses.
+// bootstrapper creates the first admin: the CLI's whole job.
 type bootstrapper interface {
-	BootstrapAdmin(ctx context.Context, email, password, fullName string) (*identity.BootstrapAdminResult, error)
+	Bootstrap(ctx context.Context, email, password, fullName string) (id uuid.UUID, created bool, err error)
+}
+
+// adminBootstrapper hashes the password and runs usersvc.Bootstrap.
+type adminBootstrapper struct {
+	svc   *usersvc.Service
+	argon config.Argon2Config
+}
+
+func (b adminBootstrapper) Bootstrap(ctx context.Context, email, password, name string) (uuid.UUID, bool, error) {
+	if len(password) < 8 || len(password) > 128 || !strings.Contains(email, "@") {
+		return uuid.Nil, false, fmt.Errorf("invalid admin credentials: the email must be an address and the password 8 to 128 characters")
+	}
+	hash, err := auth.HashPassword(b.argon, password)
+	if err != nil {
+		return uuid.Nil, false, err
+	}
+	return b.svc.Bootstrap(ctx, email, hash, name)
 }
 
 func main() {
@@ -70,8 +92,10 @@ func connect(_ context.Context) (bootstrapper, func(), error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("build temporal client: %w", err)
 	}
-	svc := identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
-		WithRunner(eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
+	svc := adminBootstrapper{
+		svc:   usersvc.NewService(deps.DB, auth.NewEntries(deps.Auth, cfg.AuthRedis), eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue}),
+		argon: cfg.Argon,
+	}
 	closeAll := func() {
 		tc.Close()
 		if sqlDB, err := deps.DB.DB(); err == nil {
@@ -104,7 +128,7 @@ func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writ
 	}
 	defer closeAll()
 
-	res, err := svc.BootstrapAdmin(ctx, email, password, name)
+	id, created, err := svc.Bootstrap(ctx, email, password, name)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "identity-admin:", err)
 		if isInputError(err) {
@@ -112,16 +136,16 @@ func run(ctx context.Context, getenv func(string) string, stdout, stderr io.Writ
 		}
 		return 1
 	}
-	if res.Created {
-		_, _ = fmt.Fprintf(stdout, "identity-admin: created admin %s (user id %s)\n", email, res.UserID)
+	if created {
+		_, _ = fmt.Fprintf(stdout, "identity-admin: created admin %s (user id %s)\n", email, id)
 		return 0
 	}
-	_, _ = fmt.Fprintf(stdout, "identity-admin: %s already exists (user id %s, role %s); nothing changed\n", email, res.UserID, res.Role)
+	_, _ = fmt.Fprintf(stdout, "identity-admin: %s already exists (user id %s); bootstrap confirmed\n", email, id)
 	return 0
 }
 
 // isInputError reports a validation failure (the registration rules) rather
 // than an infrastructure one.
 func isInputError(err error) bool {
-	return strings.HasPrefix(err.Error(), "invalid admin credentials")
+	return strings.HasPrefix(err.Error(), "invalid admin credentials") || errors.Is(err, usersvc.ErrAdminExists)
 }
