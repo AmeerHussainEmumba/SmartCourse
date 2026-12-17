@@ -278,7 +278,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	close(stopBG)
 	// Accepted is not enrolled: every background request must end active.
 	accepted.Range(func(k, v any) bool {
-		if st, err := s.SettleEnrollment(v.(*harness.User), k.(uuid.UUID), 3*time.Minute); err != nil || st.Status != "active" {
+		u := s.Login(t, v.(*harness.User).Email) // the last flush removed its entries
+		if st, err := s.SettleEnrollment(u, k.(uuid.UUID), 3*time.Minute); err != nil || st.Status != "active" {
 			t.Errorf("background enrollment %s settled as %+v (err %v), want active", k, st, err)
 		}
 		return true
