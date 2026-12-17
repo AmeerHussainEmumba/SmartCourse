@@ -1,0 +1,141 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+)
+
+// The authorization entries live in the auth Redis and are written only by
+// identity (system design): one per user (role and status) and one per session
+// (the user it belongs to). Every API reads both in one call on every request.
+// A missing entry never grants access.
+//
+// Identity writes an entry only while it holds the user row lock (login and
+// refresh share-lock it, a role change takes it exclusively), so an old role can
+// never be written back. It deletes an entry before the database change it
+// reflects and waits for the standby to confirm (WAIT), so a failure in between
+// leaves a missing entry (401, refresh) and never a stale one, and a failover
+// cannot bring a deleted entry back.
+
+// UserEntry is the user's authorization entry.
+type UserEntry struct {
+	Role   string
+	Status string
+}
+
+func (e UserEntry) encode() string { return e.Role + "|" + e.Status }
+
+func decodeUserEntry(s string) (UserEntry, bool) {
+	role, status, ok := strings.Cut(s, "|")
+	return UserEntry{Role: role, Status: status}, ok && role != "" && status != ""
+}
+
+// UserKey and SessionKey are the Redis keys of the entries.
+func UserKey(userID uuid.UUID) string       { return "auth:user:" + userID.String() }
+func SessionKey(sessionID uuid.UUID) string { return "auth:session:" + sessionID.String() }
+
+// ErrNotConfirmed is a delete the standby did not confirm in time: the caller
+// refuses its change (503) and an alert is raised, because a failover now could
+// bring the entry back.
+var ErrNotConfirmed = errors.New("auth: the standby did not confirm the delete")
+
+// Entries reads and writes the authorization entries.
+type Entries struct {
+	rdb  *redis.Client
+	wait config.AuthRedisConfig
+}
+
+// NewEntries returns Entries over the auth Redis. wait says how many standbys
+// must confirm a delete (0 in a test or a single development Redis).
+func NewEntries(rdb *redis.Client, wait config.AuthRedisConfig) *Entries {
+	return &Entries{rdb: rdb, wait: wait}
+}
+
+// Write sets the user entry and the session entry, both expiring after ttl (the
+// session's remaining life). Call it only while holding the user row lock.
+func (e *Entries) Write(ctx context.Context, userID uuid.UUID, u UserEntry, sessionID uuid.UUID, ttl time.Duration) error {
+	if ttl <= 0 {
+		return errors.New("auth: an entry needs a positive lifetime")
+	}
+	_, err := e.rdb.TxPipelined(ctx, func(p redis.Pipeliner) error {
+		p.Set(ctx, UserKey(userID), u.encode(), ttl)
+		p.Set(ctx, SessionKey(sessionID), userID.String(), ttl)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("write auth entries: %w", err)
+	}
+	return nil
+}
+
+// Lookup is what one request's read found.
+type Lookup struct {
+	User UserEntry
+	// Found is true when both entries exist and the session belongs to the user.
+	Found bool
+}
+
+// Read fetches the user entry and the session entry in one call.
+func (e *Entries) Read(ctx context.Context, userID, sessionID uuid.UUID) (Lookup, error) {
+	vals, err := e.rdb.MGet(ctx, UserKey(userID), SessionKey(sessionID)).Result()
+	if err != nil {
+		return Lookup{}, fmt.Errorf("read auth entries: %w", err)
+	}
+	us, _ := vals[0].(string)
+	ss, _ := vals[1].(string)
+	u, ok := decodeUserEntry(us)
+	if !ok || ss != userID.String() {
+		return Lookup{}, nil
+	}
+	return Lookup{User: u, Found: true}, nil
+}
+
+// DeleteUser deletes the user's entry and waits for the standby.
+func (e *Entries) DeleteUser(ctx context.Context, userID uuid.UUID) error {
+	return e.del(ctx, UserKey(userID))
+}
+
+// DeleteSessions deletes session entries and waits for the standby.
+func (e *Entries) DeleteSessions(ctx context.Context, sessionIDs ...uuid.UUID) error {
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	keys := make([]string, len(sessionIDs))
+	for i, id := range sessionIDs {
+		keys[i] = SessionKey(id)
+	}
+	return e.del(ctx, keys...)
+}
+
+// del deletes keys and, with standbys configured, runs WAIT on the same
+// connection (a pipeline), so the wait covers this delete.
+func (e *Entries) del(ctx context.Context, keys ...string) error {
+	if e.wait.WaitReplicas == 0 {
+		if err := e.rdb.Del(ctx, keys...).Err(); err != nil {
+			return fmt.Errorf("delete auth entries: %w", err)
+		}
+		return nil
+	}
+	// WAIT is not in the Pipeliner interface; Do sends it raw on the pipeline's
+	// connection, right after the DEL it must cover.
+	acked := redis.NewIntCmd(ctx, "wait", e.wait.WaitReplicas, e.wait.WaitTimeout.Milliseconds())
+	_, err := e.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		p.Del(ctx, keys...)
+		return p.Process(ctx, acked)
+	})
+	if err != nil {
+		return fmt.Errorf("delete auth entries: %w", err)
+	}
+	if acked.Val() < int64(e.wait.WaitReplicas) {
+		return ErrNotConfirmed
+	}
+	return nil
+}

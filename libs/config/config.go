@@ -34,6 +34,10 @@ type Config struct {
 	Telemetry TelemetryConfig
 
 	JWT   JWTConfig
+	// Session and AuthRedis are identity's session and auth-entry settings
+	// (auth.go).
+	Session   SessionConfig
+	AuthRedis AuthRedisConfig
 	Argon Argon2Config
 
 	CORSAllowedOrigins []string
@@ -154,13 +158,6 @@ type TemporalConfig struct {
 	PreviousPayloadKeys map[string][]byte
 }
 
-type JWTConfig struct {
-	SigningKey      string
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	Issuer          string
-}
-
 type Argon2Config struct {
 	MemoryKiB   uint32
 	Iterations  uint32
@@ -225,8 +222,12 @@ type Requirements struct {
 	Redis bool
 	// MinIO requires MINIO_ENDPOINT, MINIO_ACCESS_KEY_ID and MINIO_SECRET_ACCESS_KEY.
 	MinIO bool
-	// JWT requires JWT_SIGNING_KEY (length and strength rules) and validates the TTLs.
+	// JWT requires JWT_PUBLIC_KEYS (the Ed25519 keys access tokens may be signed
+	// with) and validates JWT_*: every API that checks access tokens.
 	JWT bool
+	// JWTSigner requires JWT_PRIVATE_KEY and REFRESH_TOKEN_KEY and validates the
+	// session settings: identity-api, the only service that issues tokens.
+	JWTSigner bool
 	// Argon validates the ARGON2_* settings.
 	Argon bool
 	// Kafka requires KAFKA_BROKERS (host:port seeds) and SCHEMA_REGISTRY_URL
@@ -383,12 +384,6 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublishMaxConcurrentActivities: optInt("TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES", 16),
 			MaxConcurrentActivities:        optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
 		},
-		JWT: JWTConfig{
-			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
-			AccessTokenTTL:  optDuration("JWT_ACCESS_TTL", 15*time.Minute),
-			RefreshTokenTTL: optDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
-			Issuer:          envOr("JWT_ISSUER", "smartcourse"),
-		},
 		Argon: Argon2Config{
 			MemoryKiB:   uint32(argonMem),
 			Iterations:  uint32(argonIter),
@@ -420,22 +415,13 @@ func LoadWith(need Requirements) (*Config, error) {
 	errs = append(errs, mongoErrs...)
 	cfg.Kafka = loadKafka(need.Kafka || need.KafkaBrokers, need.Kafka, os.Getenv, optInt, optDuration, &errs)
 
-	if need.JWT {
-		if len(cfg.JWT.SigningKey) < 32 {
-			// Only enforced once the key is present; the presence check above
-			// already reported a missing key.
-			if cfg.JWT.SigningKey != "" {
-				errs = append(errs, "JWT_SIGNING_KEY must be at least 32 bytes")
-			}
-		}
-
-		if cfg.JWT.AccessTokenTTL <= 0 {
-			errs = append(errs, "JWT_ACCESS_TTL must be greater than zero")
-		}
-		if cfg.JWT.RefreshTokenTTL <= 0 {
-			errs = append(errs, "JWT_REFRESH_TTL must be greater than zero")
-		}
-	}
+	var jwtErrs, sessErrs, authRedisErrs []string
+	cfg.JWT, jwtErrs = loadJWT(cfg.Env, need.JWT, need.JWTSigner)
+	cfg.Session, sessErrs = loadSession(cfg.Env, need.JWTSigner, optInt)
+	cfg.AuthRedis, authRedisErrs = loadAuthRedis(optInt)
+	errs = append(errs, jwtErrs...)
+	errs = append(errs, sessErrs...)
+	errs = append(errs, authRedisErrs...)
 
 	if cfg.MaxBodyBytes <= 0 {
 		errs = append(errs, "MAX_BODY_BYTES must be greater than zero")
@@ -445,11 +431,6 @@ func LoadWith(need Requirements) (*Config, error) {
 	} {
 		if d <= 0 {
 			errs = append(errs, key+" must be greater than zero")
-		}
-	}
-	if need.JWT && cfg.Env != "development" && len(cfg.JWT.SigningKey) >= 32 {
-		if reason := weakSigningKey(cfg.JWT.SigningKey); reason != "" {
-			errs = append(errs, "JWT_SIGNING_KEY is not acceptable outside APP_ENV=development: "+reason)
 		}
 	}
 

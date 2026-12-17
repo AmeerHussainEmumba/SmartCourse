@@ -1,37 +1,9 @@
 package config
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
-
-func TestLoad_SigningKeyPolicyByEnvironment(t *testing.T) {
-	const strong = "q8Zr3vLk0pXw7TnB2sYd9HcJf5GmEa1U"
-	cases := []struct {
-		env, key string
-		wantErr  bool
-	}{
-		{"production", strong, false},
-		{"production", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", true},
-		{"production", "abababababababababababababababababab", true},
-		{"test", "local-dev-only-signing-key-do-not-use-elsewhere-32b", true},
-		{"development", "local-dev-only-signing-key-do-not-use-elsewhere-32b", false},
-		{"development", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", false},
-	}
-	for _, c := range cases {
-		setValidEnv(t)
-		t.Setenv("APP_ENV", c.env)
-		t.Setenv("JWT_SIGNING_KEY", c.key)
-		_, err := Load()
-		if (err != nil) != c.wantErr {
-			t.Errorf("env=%s key=%q: err=%v wantErr=%v", c.env, c.key, err, c.wantErr)
-		}
-		if err != nil && strings.Contains(err.Error(), c.key) {
-			t.Errorf("error echoes the signing key")
-		}
-	}
-}
 
 func TestLoad_HTTPHardeningDefaultsAndTrustedProxies(t *testing.T) {
 	setValidEnv(t)
