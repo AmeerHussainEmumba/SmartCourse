@@ -75,10 +75,19 @@ func registerDelivery(logger *slog.Logger, servers *asynqx.Servers, db *gorm.DB,
 }
 
 // deliveryTaskID derives the Asynq task ID from the payload and the current
-// time bucket of length bucket.
+// time bucket of length bucket. A bucket under a second (a config built
+// without NOTIFICATION_REQUEUE_AFTER) falls back to defaultRequeueAfter rather
+// than dividing by zero.
 func deliveryTaskID(taskType string, payload []byte, now time.Time, bucket time.Duration) string {
+	if bucket < time.Second {
+		bucket = defaultRequeueAfter
+	}
 	return asynqx.DeterministicID(taskType, string(payload), strconv.FormatInt(now.Unix()/int64(bucket/time.Second), 10))
 }
+
+// defaultRequeueAfter is NOTIFICATION_REQUEUE_AFTER's default (libs/config),
+// used when a config carries no value (tests that build config.Config by hand).
+const defaultRequeueAfter = 5 * time.Minute
 
 // notificationEnqueuer adapts asynqx.Client to notification.Enqueuer. Enqueuing
 // a row the sweep already queued within the same time bucket is a no-op that

@@ -110,3 +110,13 @@ func TestBuildJobs_SchedulesTheProcessedEventsPrune(t *testing.T) {
 		t.Error("a zero retention was accepted")
 	}
 }
+
+// A config built without NOTIFICATION_REQUEUE_AFTER has a zero bucket; the ID
+// must still be derived (5-minute default), not panic on a division by zero.
+func TestDeliveryTaskID_ZeroBucketUsesTheDefault(t *testing.T) {
+	payload := []byte(`{"delivery_id":"11111111-1111-1111-1111-111111111111"}`)
+	now := time.Unix(1_700_000_100, 0)
+	if got, want := deliveryTaskID("notification:deliver", payload, now, 0), deliveryTaskID("notification:deliver", payload, now, defaultRequeueAfter); got != want {
+		t.Errorf("zero bucket ID %q, want the default bucket's %q", got, want)
+	}
+}

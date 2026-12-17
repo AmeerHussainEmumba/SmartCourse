@@ -117,6 +117,9 @@ func wire(p *runtime.Process) error {
 		p.OnShutdown("asynq-client", func(context.Context) error { return client.Close() })
 		p.Go("sweeper", func(ctx context.Context) error {
 			requeue := cfg.Jobs.NotificationRequeueAfter
+			if requeue <= 0 {
+				requeue = defaultRequeueAfter
+			}
 			notification.RunSweeper(ctx, db, notificationEnqueuer{c: client, bucket: requeue}, sweepInterval, notification.SweepOptions{RequeueAfter: requeue})
 			return nil
 		})
