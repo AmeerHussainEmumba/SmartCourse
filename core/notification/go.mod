@@ -12,6 +12,7 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/smtp v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
 	github.com/google/uuid v1.6.0
@@ -166,6 +167,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore => ../../libs/mongostore
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime => ../../libs/runtime
+	github.com/AmeerHussainEmumba/SmartCourse/libs/smtp => ../../libs/smtp
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../../libs/telemetry
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../../libs/testenv
 )

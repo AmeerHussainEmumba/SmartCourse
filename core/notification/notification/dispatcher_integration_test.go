@@ -10,8 +10,8 @@
 package notification
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp/smtptest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/smtptest"
 
 	"context"
 	"encoding/json"

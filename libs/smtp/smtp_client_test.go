@@ -1,7 +1,7 @@
 package smtp
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp/smtptest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/smtptest"
 
 	"context"
 	"crypto/tls"

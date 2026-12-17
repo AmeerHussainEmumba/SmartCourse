@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 
 	"context"
 	"errors"

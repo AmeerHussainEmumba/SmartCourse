@@ -1,7 +1,7 @@
 package smtp
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/sanitize"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/sanitize"
 
 	"context"
 	"crypto/rand"
