@@ -24,3 +24,9 @@ type Link struct {
 type Sender interface {
 	Send(ctx context.Context, l Link) error
 }
+
+// SenderFunc adapts a function to Sender.
+type SenderFunc func(ctx context.Context, l Link) error
+
+// Send calls f.
+func (f SenderFunc) Send(ctx context.Context, l Link) error { return f(ctx, l) }

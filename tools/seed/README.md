@@ -122,3 +122,5 @@ analytics-api against disposable Postgres and Redis, with `identity-admin`)
 was exercised by hand and is covered end to end by the compose stack run, not
 by a committed integration test: it would duplicate the E2E harness and pull
 the container libraries into this otherwise dependency-free module.
+
+**Signup through the link (redesign).** Signup takes the email only and the account is activated through the emailed link, so the tool reads the verification mail from Mailpit's API (`MAILPIT_URL`, default `http://localhost:8025`), posts the token back with the password and name, then logs in and reads the user's id and role from `GET /me`.

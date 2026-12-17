@@ -20,8 +20,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/temporal"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/handlers/internalapi"
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
@@ -39,14 +39,14 @@ import (
 // when its acknowledgement was lost (a worker killed after the commit, a timeout
 // while the attempt was still running), so every step must be safe to run twice:
 // the second call returns the first call's committed result and changes nothing,
-// a registration activates one user and describes one event, a role change bumps
-// token_version once, and the Redis write only ever raises the version.
+// an activation activates one user and describes one event, and a role change
+// commits once, deletes the authorization entry and describes one event.
 
 var signingKey = []byte("0123456789abcdef0123456789abcdef")
 
 type fixture struct {
 	env *testenv.Env
-	svc *identity.Service
+	svc *usersvc.Service
 	srv *httptest.Server
 	c   *internalapi.Client
 	n   atomic.Int64
@@ -57,9 +57,7 @@ func newFixture(t *testing.T) *fixture {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 	env.DB = db
-	jwt := config.JWTConfig{SigningKey: "integration-test-signing-key-32-bytes!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: time.Hour, Issuer: "t"}
-	argon := config.Argon2Config{MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
-	svc := identity.NewService(identity.NewRepository(db), env.RDB, jwt, argon, identity.LoggingEmailSender{})
+	svc := usersvc.NewService(db, auth.NewEntries(env.RDB, config.AuthRedisConfig{}), nil)
 
 	gin.SetMode(gin.TestMode)
 	v, err := internalapi.NewVerifier("identity", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
@@ -105,8 +103,9 @@ func (f *fixture) seed(t *testing.T, email, status string) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
 	require.NoError(t, f.env.DB.Exec(
-		`INSERT INTO users (id, email, password_hash, full_name, role, status, token_version) VALUES (?, ?, '$argon2id$v=19$stub', 'Lost Ack', 'student', ?, 1)`,
+		`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, ?, '$argon2id$v=19$stub', 'Lost Ack', ?)`,
 		id, email, status).Error)
+	require.NoError(t, f.env.DB.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, 1)`, id).Error)
 	return id
 }
 
@@ -147,7 +146,7 @@ func TestActivateUser_RunTwiceActivatesOnceAndKeepsOneEvent(t *testing.T) {
 	require.NotNil(t, out1.Event)
 	require.Equal(t, out1.Event.EventID, out2.Event.EventID, "the same event is returned, not a new one")
 	require.Equal(t, out1.Event.Seq, out2.Event.Seq)
-	require.Equal(t, "identity.user_registered", out1.Event.EventType)
+	require.Equal(t, "identity.user_activated", out1.Event.EventType)
 	var payload map[string]any
 	require.NoError(t, json.Unmarshal(out1.Event.Payload, &payload))
 	require.Equal(t, "lost@example.com", payload["email"])
@@ -175,9 +174,10 @@ func TestActivateUser_OnlyAPendingUserChangesAndOnlyOnceDescribesAnEvent(t *test
 	require.Nil(t, again.Event, "an already active user describes no event")
 
 	suspended := f.seed(t, "suspended@example.com", "suspended")
-	none, err := f.call(f.freshCtx(), identityflow.PathActivateUser, identityflow.ActivateInput{UserID: suspended})
-	require.NoError(t, err)
-	require.Nil(t, none.Event)
+	_, err = f.call(f.freshCtx(), identityflow.PathActivateUser, identityflow.ActivateInput{UserID: suspended})
+	status, code := rejection(t, err)
+	require.Equal(t, http.StatusConflict, status)
+	require.Equal(t, "not_pending", code)
 	require.Equal(t, "suspended", f.status(t, suspended), "activation never reinstates a suspended user")
 }
 
@@ -223,9 +223,12 @@ func TestActivateUser_RacingAttemptsActivateOnce(t *testing.T) {
 	require.Equal(t, "active", f.status(t, uid))
 }
 
-func TestChangeRole_RunTwiceBumpsTheTokenVersionOnce(t *testing.T) {
+func TestChangeRole_RunTwiceChangesOnceDeletesTheEntryAndKeepsOneEvent(t *testing.T) {
 	f := newFixture(t)
 	uid := f.seed(t, "role@example.com", "active")
+	sid := uuid.New()
+	entries := auth.NewEntries(f.env.RDB, config.AuthRedisConfig{})
+	require.NoError(t, entries.Write(context.Background(), uid, auth.UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
 	ctx := retryCtx("wf-role-" + uid.String())
 	change := identityflow.RoleChangeInput{TargetUserID: uid, Role: "instructor", Status: "active"}
 
@@ -237,12 +240,13 @@ func TestChangeRole_RunTwiceBumpsTheTokenVersionOnce(t *testing.T) {
 	var v1, v2 identityflow.RoleChanged
 	require.NoError(t, json.Unmarshal(out1.Result, &v1))
 	require.NoError(t, json.Unmarshal(out2.Result, &v2))
-	require.Equal(t, int16(2), v1.TokenVersion)
+	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "instructor", Status: "active"}, v1)
 	require.Equal(t, v1, v2)
 	require.Equal(t, out1.Event.Seq, out2.Event.Seq)
-	var tv int
-	require.NoError(t, f.env.DB.Raw(`SELECT token_version FROM users WHERE id = ?`, uid).Row().Scan(&tv))
-	require.Equal(t, 2, tv, "token_version moved once for a repeated activity")
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`))
+	look, err := entries.Read(context.Background(), uid, sid)
+	require.NoError(t, err)
+	require.False(t, look.Found, "the old entry is gone")
 }
 
 func TestChangeRole_AnUnknownUserIsARejectionWithNoEvent(t *testing.T) {
@@ -252,46 +256,6 @@ func TestChangeRole_AnUnknownUserIsARejectionWithNoEvent(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status)
 	require.Nil(t, out.Event)
 	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM flow_results`))
-}
-
-// The Redis write only raises the stored version: a late or repeated write of an
-// older version never reinstates a revoked token.
-func TestSetTokenVersion_OnlyEverRaisesTheVersion(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-	id := uuid.New()
-	key := auth.TokenVersionRedisKey(id.String())
-	get := func() int { v, err := f.env.RDB.Get(ctx, key).Int(); require.NoError(t, err); return v }
-	set := func(v int16) {
-		var out identityflow.Empty
-		require.NoError(t, f.c.Call(f.freshCtx(), identityflow.PathSetSessionVersion, identityflow.TokenVersionInput{UserID: id, Version: v}, &out))
-	}
-
-	set(5)
-	require.Equal(t, 5, get(), "an absent key is set")
-	set(3)
-	require.Equal(t, 5, get(), "a lower version is ignored")
-	set(5)
-	require.Equal(t, 5, get())
-	set(6)
-	require.Equal(t, 6, get(), "a higher version is written")
-}
-
-func TestUpdateProfile_RunTwiceRenamesOnceAndKeepsOneEvent(t *testing.T) {
-	f := newFixture(t)
-	uid := f.seed(t, "rename@example.com", "active")
-	ctx := retryCtx("wf-profile-" + uid.String())
-	p := identityflow.ProfileInput{UserID: uid, FullName: "Renamed"}
-
-	out1, err := f.call(ctx, identityflow.PathUpdateProfile, p)
-	require.NoError(t, err)
-	out2, err := f.call(ctx, identityflow.PathUpdateProfile, p)
-	require.NoError(t, err)
-	require.Equal(t, out1.Event.Seq, out2.Event.Seq)
-	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`)) // the rename only: the user was seeded
-	var name string
-	require.NoError(t, f.env.DB.Raw(`SELECT full_name FROM users WHERE id = ?`, uid).Row().Scan(&name))
-	require.Equal(t, "Renamed", name)
 }
 
 // A request without a valid service token runs no step: no token, a token signed

@@ -36,13 +36,19 @@ mod=github.com/AmeerHussainEmumba/SmartCourse
 # identity events are published by workflows (ADR-0037): identity-api and
 # identity-admin start them, identity-worker runs them (658, 657 and 766 packages
 # when measured, budgets are that plus about 5%).
+# 2026-12-18 (redesign): identity-api may link libs/asynqx, the queue client
+# only: verification and reset mail is queued as an identity job after the
+# commit (system design), and identity-worker sends it. The scheduled jobs
+# (libs/jobs) stay forbidden; the link job is its own package
+# (core/identity/jobs/linkmail) so identity-api does not pull them in.
+# identity-api 703 packages when measured; budget 740.
 # course-api serves HTTP only and must not link Kafka (libs/kafka, libs/eventbus),
 # Asynq, MongoDB or libs/jobs; those are course-worker's (docs/plans/microservices-split.md §6).
 # 2026-12-17: course-api 765 -> 785. The role-folder layout (core/course/README.md)
 # split four subject packages into about twenty of the module's own (754 -> 768
 # linked); no new library or third-party package is linked.
 rules=(
-  "core/identity  identity-api  core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
+  "core/identity  identity-api  core/course,core/analytics,libs/mongostore,libs/kafka,libs/eventbus,libs/jobs  no  740"
   "core/identity  identity-admin core/course,core/analytics,libs/mongostore,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs  no  690"
   "core/identity  identity-worker core/course,core/analytics                                                 no  805"
   "core/analytics analytics-api core/identity,core/course,libs/temporal,libs/asynqx,libs/kafka,libs/eventbus,libs/jobs   yes 650"

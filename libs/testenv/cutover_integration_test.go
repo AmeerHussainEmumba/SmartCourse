@@ -350,8 +350,8 @@ func TestNewTableMigrationsHaveWorkingDownPaths(t *testing.T) {
 		tables []string
 		steps  int // migrations from the one that creates the tables to the set's latest
 	}{
-		// identity/000002 (outbox, dropped by 000004) and 000003 (event_seq, flow_results).
-		{"identity", []string{"identity.flow_results"}, 3},
+		// identity/000001 creates every identity table.
+		{"identity", []string{"identity.flow_results"}, 1}, // the one fresh 000001 (redesign)
 		// course/000008 (processed_events, idempotency_keys), 000009 (idempotency_keys
 		// response_raw and response_headers), 000010 (event_seq, flow_results) and
 		// 000011 (drops the outbox) sit on top of each other.

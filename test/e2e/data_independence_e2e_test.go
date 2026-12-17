@@ -32,7 +32,7 @@ import (
 //     course.flow_results, identity.flow_results, course/analytics/
 //     notification.processed_events); each producing service has its own
 //     event_seq; no table outside the service schemas has an event_id column.
-//   - A registration (identity.user_registered) and an enrollment
+//   - A registration (identity.user_activated) and an enrollment
 //     (enrollment.student_enrolled) are each on their topic exactly once,
 //     produced under the owning service's workflow queue, and nowhere in
 //     the database as a row; the consumers' markers are in the consuming
@@ -134,8 +134,8 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 			}
 			return n
 		}
-		// Registration: identity.user_registered, aggregate = the new user.
-		if n := onTopic("identity.user_registered", student.ID.String()); n != 1 {
+		// Registration: identity.user_activated, aggregate = the new user.
+		if n := onTopic("identity.user_activated", student.ID.String()); n != 1 {
 			t.Errorf("the registration event is on its topic %d times, want 1", n)
 		}
 		// Enrollment: keyed by the course id (ADR-0007).

@@ -20,7 +20,7 @@ import (
 // processed_events, idempotency_keys), which the split moved into the owning
 // service's schema and which must never be reachable from another service.
 var probeTables = map[string][]string{
-	"identity":     {"users", "refresh_tokens", "flow_results"},
+	"identity":     {"users", "sessions", "flow_results"},
 	"course":       {"courses", "enrollments", "flow_results", "processed_events", "idempotency_keys"},
 	"analytics":    {"course_mirror", "course_stats", "processed_events"},
 	"notification": {"recipients", "deliveries", "processed_events"},
@@ -250,7 +250,7 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 			switch role {
 			case "identity":
 				id := uuid.New()
-				if err := g.Exec(`INSERT INTO users (id, email, password_hash, full_name) VALUES (?, 'Ada@Example.COM', 'x', 'Ada')`, id).Error; err != nil {
+				if err := g.Exec(`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, 'Ada@Example.COM', 'x', 'Ada', 'active')`, id).Error; err != nil {
 					t.Fatalf("insert user with citext email: %v", err)
 				}
 				var n int

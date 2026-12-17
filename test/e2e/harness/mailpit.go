@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -176,4 +178,49 @@ func freePort() (int, error) {
 	}
 	defer func() { _ = l.Close() }()
 	return l.Addr().(*net.TCPAddr).Port, nil
+}
+
+// Text is the plain-text body of message id.
+func (m *Mailpit) Text(id string) (string, error) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(m.HTTPURL + "/api/v1/message/" + id)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("mailpit GET message %s: HTTP %d", id, resp.StatusCode)
+	}
+	var body struct {
+		Text string `json:"Text"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return "", err
+	}
+	return body.Text, nil
+}
+
+var linkToken = regexp.MustCompile(`token=([A-Za-z0-9_%-]+)`)
+
+// LinkToken waits up to within for the newest mail to email whose subject
+// contains subject ("Confirm", "Reset") and returns the token of its link.
+func (m *Mailpit) LinkToken(email, subject string, within time.Duration) (string, error) {
+	deadline := time.Now().Add(within)
+	for {
+		msgs, err := m.MessagesToWithSubject(email, subject)
+		if err == nil && len(msgs) > 0 {
+			text, terr := m.Text(msgs[0].ID) // newest first
+			if terr != nil {
+				return "", terr
+			}
+			if mm := linkToken.FindStringSubmatch(text); mm != nil {
+				return url.QueryUnescape(mm[1])
+			}
+			return "", fmt.Errorf("no link in the mail: %q", text)
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("no %q mail to %s within %s (last error %v)", subject, email, within, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }

@@ -1,12 +1,12 @@
 //go:build integration
 
 // What this file checks, against real Postgres (RFC §18.2): that
-// identity.user_registered and identity.user_profile_updated actually
+// identity.user_activated and identity.user_role_changed actually
 // populate/update instructor_mirror through the registered consumer handlers
 // (course.Handlers), exactly as a Kafka delivery runs them — not a direct call to
 // UpsertInstructorMirror (that's instructor_mirror_integration_test.go's job),
-// which would only prove the upsert works, not that handleUserRegistered /
-// handleUserProfileUpdated correctly decode a real event's payload. Also checks
+// which would only prove the upsert works, not that handleUserState
+// correctly decode a real event's payload. Also checks
 // that a malformed payload is treated as a genuine handler failure (the consumer
 // retries it, then parks it) rather than silently succeeding with zero effect.
 package course_test
@@ -53,9 +53,9 @@ func TestHandleUserRegistered_PopulatesInstructorMirror(t *testing.T) {
 	env.DB = env.ServiceDB(t, "course")
 	userID := uuid.Must(uuid.NewV7())
 
-	if err := handle(t, env.DB, "identity.user_registered", userID,
+	if err := handle(t, env.DB, "identity.user_activated", userID,
 		map[string]any{"user_id": userID, "email": "a@example.com", "role": "instructor", "full_name": "Real Handler Name"}, 1); err != nil {
-		t.Fatalf("handle identity.user_registered: %v", err)
+		t.Fatalf("handle identity.user_activated: %v", err)
 	}
 	var count int
 	env.DB.Raw(`SELECT count(*) FROM instructor_mirror WHERE user_id = ? AND full_name = ?`, userID, "Real Handler Name").Row().Scan(&count)
@@ -75,9 +75,9 @@ func TestHandleUserProfileUpdated_UpdatesInstructorMirror(t *testing.T) {
 	if err := env.DB.Exec(`INSERT INTO instructor_mirror (user_id, full_name, last_event_id) VALUES (?, 'Old Name', 0)`, userID).Error; err != nil {
 		t.Fatalf("seed instructor_mirror: %v", err)
 	}
-	if err := handle(t, env.DB, "identity.user_profile_updated", userID,
+	if err := handle(t, env.DB, "identity.user_role_changed", userID,
 		map[string]any{"user_id": userID, "full_name": "Updated Via Handler"}, 5); err != nil {
-		t.Fatalf("handle identity.user_profile_updated: %v", err)
+		t.Fatalf("handle identity.user_role_changed: %v", err)
 	}
 	var name string
 	env.DB.Raw(`SELECT full_name FROM instructor_mirror WHERE user_id = ?`, userID).Row().Scan(&name)
@@ -99,7 +99,7 @@ func TestHandleUserRegistered_MalformedPayload_FailsRatherThanSucceeding(t *test
 	env.DB = env.ServiceDB(t, "course")
 	aggID := uuid.Must(uuid.NewV7())
 
-	if err := handle(t, env.DB, "identity.user_registered", aggID,
+	if err := handle(t, env.DB, "identity.user_activated", aggID,
 		map[string]any{"user_id": "not-a-uuid", "full_name": "Should Never Land"}, 1); err == nil {
 		t.Fatal("a malformed payload was accepted; the handler must fail it")
 	}

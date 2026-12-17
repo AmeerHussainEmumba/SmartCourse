@@ -26,18 +26,18 @@ import (
 //
 // Steps:
 //  1. Stack as E01. An instructor and a second admin are promoted through the
-//     admin API (token version 2); the bootstrap admin is the one created
-//     straight in the database (token version 1, like the seed tool's).
+//     admin API; the bootstrap admin is the one the identity-admin CLI
+//     created.
 //  2. A background client enrolls a dozen students in a course the whole time,
 //     and one student completes a lesson, so consumers and Asynq are active
 //     across the flushes; its status codes (and those of every request below)
 //     are collected: none may be a 5xx.
-//  3. FLUSHALL. The pre-flush instructor token is refused with token_stale on
-//     a course write (never a 5xx, never accepted); the same flush with the
-//     second admin's token on audit-api gives token_stale; the
+//  3. FLUSHALL. The pre-flush instructor token is refused with 401
+//     auth_entry_missing on a course write (never a 5xx, never accepted); the
+//     second admin's token on audit-api is refused the same way; the
 //     analytics read and the public routes keep working.
 //  4. Log in again: both tokens work (course write 201, worker admin 200) and
-//     the cached version is re-seeded. FLUSHALL again, refresh instead of
+//     the entries are written again. FLUSHALL again, refresh instead of
 //     login: the new access token works.
 //  5. Demote the instructor, FLUSHALL, log the demoted user in: the old
 //     instructor token stays refused, the demoted user's own token is 403.
@@ -78,11 +78,13 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 		obs.add(method+" "+url, resp.Status)
 		return resp
 	}
-	stale := func(resp *harness.Response) bool { return resp.Status == 401 && resp.ErrorCode() == "token_stale" }
+	// stale: a token whose authorization entries are gone (a flush) or whose
+	// user may no longer act: refused 401 auth_entry_missing.
+	stale := func(resp *harness.Response) bool { return resp.Status == 401 && resp.ErrorCode() == "auth_entry_missing" }
 
 	inst := s.NewInstructor(t)
 	admin2 := promoted(t, s, "admin")
-	bootstrap := s.Login(t, s.AdminEmail()) // token version 1
+	bootstrap := s.Login(t, s.AdminEmail())
 	course := s.PublishedCourse(t, inst, 1)
 	students := s.NewStudents(t, 14, 7)
 	s.WaitSettled(t, time.Minute)
@@ -101,8 +103,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	if r := workerAdmin(admin2.Token); r.Status != 200 {
 		t.Fatalf("second admin on the audit-api failed-events API before any flush: HTTP %d %s", r.Status, r.Body)
 	}
-	if v, err := s.Env.RDB.Get(ctx, auth.TokenVersionRedisKey(inst.ID.String())).Result(); err != nil || v != "2" {
-		t.Fatalf("cached token version of the instructor before the flush: %q (err %v), want 2", v, err)
+	if n, err := s.Env.RDB.Exists(ctx, auth.UserKey(inst.ID)).Result(); err != nil || n != 1 {
+		t.Fatalf("the instructor's authorization entry before the flush: exists=%d (err %v), want 1", n, err)
 	}
 
 	// Step 2: traffic that spans the flushes. students[0..11] enroll one after
@@ -149,20 +151,20 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 
 	// Step 3: the flush.
 	flush()
-	if _, err := s.Env.RDB.Get(ctx, auth.TokenVersionRedisKey(inst.ID.String())).Result(); err == nil {
+	if n, _ := s.Env.RDB.Exists(ctx, auth.UserKey(inst.ID)).Result(); n != 0 {
 		t.Fatal("precondition: the cached version should be gone after the flush")
 	}
 	if r := createCourse(inst.Token); !stale(r) {
-		t.Fatalf("after a flush the pre-flush instructor token must be refused as token_stale on a course write: HTTP %d %s", r.Status, r.Body)
+		t.Fatalf("after a flush the pre-flush instructor token must be refused as auth_entry_missing on a course write: HTTP %d %s", r.Status, r.Body)
 	}
 	if r := workerAdmin(admin2.Token); !stale(r) {
-		t.Fatalf("after a flush the pre-flush admin token must be refused as token_stale by the audit-api failed-events API: HTTP %d %s", r.Status, r.Body)
+		t.Fatalf("after a flush the pre-flush admin token must be refused as auth_entry_missing by the audit-api failed-events API: HTTP %d %s", r.Status, r.Body)
 	}
-	if r := call("GET", s.AnalyticsURL+"/api/v1/analytics/platform", inst.Token, nil, nil); r.Status != 200 {
-		t.Errorf("analytics platform read with the pre-flush token after the flush: HTTP %d %s, want 200 (it has no token-version check)", r.Status, r.Body)
+	if r := call("GET", s.AnalyticsURL+"/api/v1/analytics/platform", inst.Token, nil, nil); !stale(r) {
+		t.Errorf("analytics platform read with the pre-flush token after the flush: HTTP %d %s, want 401 auth_entry_missing like every protected route", r.Status, r.Body)
 	}
 	if r := call("GET", s.IdentityURL+"/api/v1/me", inst.Token, nil, nil); r.Status != 200 {
-		t.Errorf("identity /me with the pre-flush token after the flush: HTTP %d %s, want 200 (Postgres fallback re-seeds the version)", r.Status, r.Body)
+		t.Errorf("identity /me with the pre-flush token after the flush: HTTP %d %s, want 200 (identity-api reads its own Postgres)", r.Status, r.Body)
 	}
 	if r := call("GET", s.CourseURL+"/api/v1/courses", "", nil, nil); r.Status != 200 {
 		t.Errorf("public catalogue after the flush: HTTP %d, want 200", r.Status)
@@ -172,8 +174,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	// Step 4: logging in again restores access; so does a refresh.
 	inst = s.Login(t, inst.Email)
 	admin2 = s.Login(t, admin2.Email)
-	if v, err := s.Env.RDB.Get(ctx, auth.TokenVersionRedisKey(inst.ID.String())).Result(); err != nil || v != "2" {
-		t.Errorf("login after the flush should re-seed the cached version (want 2): %q (err %v)", v, err)
+	if n, err := s.Env.RDB.Exists(ctx, auth.UserKey(inst.ID)).Result(); err != nil || n != 1 {
+		t.Errorf("login after the flush should write the authorization entry again (exists=%d, err %v)", n, err)
 	}
 	if r := createCourse(inst.Token); r.Status != 201 {
 		t.Errorf("instructor after a re-login: HTTP %d %s, want 201", r.Status, r.Body)
@@ -210,21 +212,21 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 		t.Errorf("the demoted user's own token: HTTP %d %s, want 403", r.Status, r.Body)
 	}
 
-	// Step 6: the bootstrap admin (token version 1) is demoted; a flush must
-	// not bring its old token back.
+	// Step 6: the bootstrap admin is demoted; a flush must not bring its old
+	// token back.
 	if r := call("PATCH", s.IdentityURL+"/api/v1/admin/users/"+bootstrap.ID.String()+"/role", admin2.Token,
 		map[string]string{"role": "student", "status": "active"}, nil); r.Status != 200 {
 		t.Fatalf("demote the bootstrap admin: HTTP %d %s", r.Status, r.Body)
 	}
 	if r := workerAdmin(bootstrap.Token); !stale(r) {
-		t.Fatalf("the demoted admin's token on the audit-api failed-events API before any flush: HTTP %d %s, want token_stale", r.Status, r.Body)
+		t.Fatalf("the demoted admin's token on the audit-api failed-events API before any flush: HTTP %d %s, want 401 auth_entry_missing (the role change deleted the entry)", r.Status, r.Body)
 	}
 	flush()
 	t.Run("a demoted admin's token stays refused by the audit-api failed-events API after a flush", func(t *testing.T) {
 		if r := workerAdmin(bootstrap.Token); r.Status == 200 {
-			t.Errorf("PRODUCT DEFECT: after FLUSHALL the audit-api failed-events API (a token-version cache miss reads as version 1) accepts the old token of an admin demoted from token version 1 to 2: a cache miss reads as version 1. The demoted admin can list failed events and replay them until they log in. HTTP %d", r.Status)
+			t.Errorf("PRODUCT DEFECT: after FLUSHALL the audit-api failed-events API accepts the old token of a demoted admin: a missing authorization entry must never grant access. HTTP %d", r.Status)
 		} else if !stale(r) {
-			t.Errorf("worker admin API with the demoted admin's token after a flush: HTTP %d %s, want 401 token_stale", r.Status, r.Body)
+			t.Errorf("worker admin API with the demoted admin's token after a flush: HTTP %d %s, want 401 auth_entry_missing", r.Status, r.Body)
 		}
 	})
 

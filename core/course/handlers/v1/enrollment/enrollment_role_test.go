@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
+
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/enrollmenttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -44,12 +45,12 @@ func enrollmentCount(t *testing.T, env *testenv.Env, courseID uuid.UUID) int64 {
 // with the standard 403; no token is 401. A refused request creates nothing.
 func TestEnrollRoute_StudentsOnly(t *testing.T) {
 	env, svc, runner := roleFixture(t)
-	r := newTestEngine(svc)
+	r := newTestEngine(env, svc)
 	courseID := enrollmenttest.SeedCourse(t, env, nil)
 	body := apiv1.EnrollRequest{CourseID: courseID.String()}
 
 	tokenFor := func(role string) string {
-		tok, err := auth.IssueAccessToken(testJWTCfg(), uuid.Must(uuid.NewV7()), role, 1)
+		tok, err := coursetest.IssueToken(t, uuid.Must(uuid.NewV7()), role)
 		if err != nil {
 			t.Fatal(err)
 		}

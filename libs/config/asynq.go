@@ -42,12 +42,6 @@ type JobsConfig struct {
 	PruneInterval              time.Duration // JOBS_PRUNE_INTERVAL, default 1h
 	PendingUsersInterval       time.Duration // JOBS_PENDING_USERS_INTERVAL, default 1m (identity-worker's sweeper)
 
-	// PendingUserGrace is how long a user may stay pending before the sweeper
-	// starts the activation workflow for it (PENDING_USER_GRACE, default 2m): long
-	// enough that the workflow the API just started has finished, short enough
-	// that a user whose start failed waits little.
-	PendingUserGrace time.Duration
-
 	// FlowResultsRetention is how long a workflow step's stored result is kept
 	// before the prune job may delete it (FLOW_RESULTS_RETENTION, default 168h =
 	// 7 days); it must exceed Temporal's workflow retention.
@@ -79,12 +73,10 @@ const (
 	// DefaultProcessedEventsRetention is PROCESSED_EVENTS_RETENTION's default.
 	DefaultProcessedEventsRetention = 14 * 24 * time.Hour
 
-	minPendingUserGrace = 30 * time.Second
 	// NOTIFICATION_REQUEUE_AFTER bounds: below 15s a normal queue delay would
 	// make every sweep queue a duplicate; above 1h a lost task waits too long.
 	minNotificationRequeueAfter = 15 * time.Second
 	maxNotificationRequeueAfter = time.Hour
-	maxPendingUserGrace         = 24 * time.Hour
 	minFlowResultsRetention     = time.Hour
 	maxFlowResultsRetention     = 365 * 24 * time.Hour
 )
@@ -170,7 +162,6 @@ func loadAsynq(
 		IdempotencyPruneInterval:   optDuration("JOBS_IDEMPOTENCY_PRUNE_INTERVAL", time.Hour),
 		PruneInterval:              optDuration("JOBS_PRUNE_INTERVAL", time.Hour),
 		PendingUsersInterval:       optDuration("JOBS_PENDING_USERS_INTERVAL", time.Minute),
-		PendingUserGrace:           optDuration("PENDING_USER_GRACE", 2*time.Minute),
 		FlowResultsRetention:       optDuration("FLOW_RESULTS_RETENTION", 7*24*time.Hour),
 		ProcessedEventsRetention:   optDuration("PROCESSED_EVENTS_RETENTION", DefaultProcessedEventsRetention),
 		NotificationRequeueAfter:   optDuration("NOTIFICATION_REQUEUE_AFTER", 5*time.Minute),
@@ -187,9 +178,6 @@ func loadAsynq(
 		if _, err := CronSpec(d); err != nil {
 			bad("%s: %v", key, err)
 		}
-	}
-	if j.PendingUserGrace < minPendingUserGrace || j.PendingUserGrace > maxPendingUserGrace {
-		bad("PENDING_USER_GRACE must be between %v and %v", minPendingUserGrace, maxPendingUserGrace)
 	}
 	if j.FlowResultsRetention < minFlowResultsRetention || j.FlowResultsRetention > maxFlowResultsRetention {
 		bad("FLOW_RESULTS_RETENTION must be between %v and %v", minFlowResultsRetention, maxFlowResultsRetention)

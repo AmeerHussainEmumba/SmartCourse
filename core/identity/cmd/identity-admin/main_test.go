@@ -8,21 +8,19 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
 )
 
 type fakeBootstrapper struct {
-	res    *identity.BootstrapAdminResult
-	err    error
-	called int
-	gotPW  string
+	created bool
+	err     error
+	called  int
+	gotPW   string
 }
 
-func (f *fakeBootstrapper) BootstrapAdmin(_ context.Context, _, password, _ string) (*identity.BootstrapAdminResult, error) {
+func (f *fakeBootstrapper) Bootstrap(_ context.Context, _, password, _ string) (uuid.UUID, bool, error) {
 	f.called++
 	f.gotPW = password
-	return f.res, f.err
+	return uuid.New(), f.created, f.err
 }
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
@@ -51,16 +49,15 @@ func TestRun_MissingCredentialsIsAUsageError(t *testing.T) {
 }
 
 func TestRun_CreatedAndExistingBothExitZeroAndNeverPrintTheSecret(t *testing.T) {
-	id := uuid.New()
 	m := map[string]string{"IDENTITY_ADMIN_EMAIL": "root@example.com", "IDENTITY_ADMIN_PASSWORD": secretPW}
 	for name, tc := range map[string]struct {
-		res  *identity.BootstrapAdminResult
-		want string
+		created bool
+		want    string
 	}{
-		"created": {&identity.BootstrapAdminResult{UserID: id, Created: true, Role: identity.RoleAdmin}, "created admin"},
-		"exists":  {&identity.BootstrapAdminResult{UserID: id, Role: identity.RoleAdmin}, "already exists"},
+		"created": {true, "created admin"},
+		"exists":  {false, "already exists"},
 	} {
-		f := &fakeBootstrapper{res: tc.res}
+		f := &fakeBootstrapper{created: tc.created}
 		var out, errb bytes.Buffer
 		if code := run(context.Background(), env(m), &out, &errb, opener(f, nil)); code != 0 {
 			t.Errorf("%s: exit %d (%s)", name, code, errb.String())
@@ -106,7 +103,7 @@ func TestRun_DefaultsTheName(t *testing.T) {
 
 type nameSpy struct{ name *string }
 
-func (n *nameSpy) BootstrapAdmin(_ context.Context, _, _, name string) (*identity.BootstrapAdminResult, error) {
+func (n *nameSpy) Bootstrap(_ context.Context, _, _, name string) (uuid.UUID, bool, error) {
 	*n.name = name
-	return &identity.BootstrapAdminResult{UserID: uuid.New(), Created: true, Role: identity.RoleAdmin}, nil
+	return uuid.New(), true, nil
 }

@@ -9,7 +9,6 @@
 package analytics_test
 
 import (
-	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -20,22 +19,17 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 )
 
-// S-06 (possibly in flight): GET /analytics/issues returns dead-letter
-// summaries (event types, consumers, ages) to a token that carries role=admin
-// even when the token is STALE (the admin was demoted: token_version bumped).
-// The route has RequireAuth + RequireRole only, no RequireFreshPrivilege, so a
-// demoted admin keeps reading operational detail for the rest of the access
-// token's TTL. The worker's own admin routes do check freshness.
-func TestBugrepro_AnalyticsIssues_StaleAdminTokenAccepted(t *testing.T) {
+// HELD (was S-06): GET /analytics/issues returns dead-letter summaries (event
+// types, consumers, ages). A demoted admin's already-issued token must not keep
+// reading them: every request reads the user entry identity rewrote on the
+// demotion, so the role check refuses at once (403).
+func TestAdversarial_AnalyticsIssues_DemotedAdminTokenRefused(t *testing.T) {
 	fe := &fakeFailedEvents{sum: &analytics.FailedEventsSummary{Total: 1, Unresolved: 1, ByEventType: map[string]int64{"x": 1}}}
 	s := issuesEnv(t, fe, nil)
-	adminID := uuid.New()
-	tok, _ := auth.IssueAccessToken(testJWTCfg(), adminID, "admin", 1)
-	if err := s.env.RDB.Set(context.Background(), auth.TokenVersionRedisKey(adminID.String()), 2, 0).Err(); err != nil {
-		t.Fatal(err)
-	}
-	if rec := s.get(issuesPath, tok); rec.Code == 200 {
-		t.Fatalf("stale (demoted) admin token read /analytics/issues: 200 %s", rec.Body.String())
+	tok := s.token("admin")
+	setUserEntry(t, s.env.RDB, tok, "student", auth.StatusActive)
+	if rec := s.get(issuesPath, tok); rec.Code != 403 {
+		t.Fatalf("demoted admin token on /analytics/issues: want 403, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -72,7 +66,7 @@ func TestAdversarial_Analytics_WithdrawnStudentLosesAccess(t *testing.T) {
 	course, student, enr := uuid.New(), uuid.New(), uuid.New()
 	feed(t, s.env, ev(1, "course.course_published", map[string]any{"course_id": course, "instructor_id": uuid.New()}))
 	feed(t, s.env, ev(2, "enrollment.student_enrolled", map[string]any{"course_id": course, "student_id": student, "enrollment_id": enr}))
-	tok := tokenFor(t, student, "student")
+	tok := tokenFor(t, s.env.RDB, student, "student")
 	p := courseRoutes(course)[0]
 	if rec := s.get(p, tok); rec.Code != 200 {
 		t.Fatalf("enrolled student: %d (precondition)", rec.Code)

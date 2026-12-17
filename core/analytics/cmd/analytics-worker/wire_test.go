@@ -43,7 +43,7 @@ func TestBuildConsumers_OneGroupOnSourceTopicsAndRetryTopic(t *testing.T) {
 	got := c.Topics("analytics-aggregator")
 	for _, want := range []string{
 		topics.Retry("analytics-aggregator"),
-		"identity.user_registered", "identity.user_role_changed", "course.course_published",
+		"identity.user_activated", "identity.user_role_changed", "course.course_published",
 		"enrollment.student_enrolled", "enrollment.student_withdrawn", "progress.course_completed", "course.publish_failed",
 	} {
 		if !slices.Contains(got, want) && !slices.ContainsFunc(got, func(topic string) bool { return topicCarries(topic, want) }) {

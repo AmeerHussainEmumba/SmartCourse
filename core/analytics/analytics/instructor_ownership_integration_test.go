@@ -25,7 +25,7 @@ func TestInstructorOwnership_CoursePublishedEventDecidesAccess(t *testing.T) {
 	s := newSecEnv(t)
 	course := uuid.New()
 	owner, other := uuid.New(), uuid.New()
-	tok := func(id uuid.UUID, role string) string { return tokenFor(t, id, role) }
+	tok := func(id uuid.UUID, role string) string { return tokenFor(t, s.env.RDB, id, role) }
 
 	// Published by the owner; the owner appears in the mirror via the real handler.
 	feed(t, s.env, ev(1, "course.course_published", map[string]any{"course_id": course, "instructor_id": owner}))
@@ -59,7 +59,7 @@ func TestInstructorOwnership_RowWithoutOwner_AdminOnly_UntilNextPublished(t *tes
 	s := newSecEnv(t)
 	course := uuid.New()
 	owner := uuid.New()
-	tok := func(id uuid.UUID, role string) string { return tokenFor(t, id, role) }
+	tok := func(id uuid.UUID, role string) string { return tokenFor(t, s.env.RDB, id, role) }
 
 	// A pre-migration mirror row: published, no instructor_id.
 	if err := s.env.DB.Exec(`INSERT INTO course_mirror (course_id, published) VALUES (?, true)`, course).Error; err != nil {

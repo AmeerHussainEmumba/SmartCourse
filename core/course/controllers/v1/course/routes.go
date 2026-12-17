@@ -6,14 +6,13 @@ import (
 	coursehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	identityauth "github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
 // postMW runs after authentication on the non-idempotent POST routes only
 // (create course, add module/lesson, new draft, publish, archive, upload URL); wire.go
 // passes the Idempotency-Key middleware here (RFC §15.1). PATCH and DELETE are
 // idempotent by construction and are left alone.
-func RegisterRoutes(r *gin.RouterGroup, svc *coursesvc.Service, jwtCfg config.JWTConfig, postMW ...gin.HandlerFunc) {
+func RegisterRoutes(r *gin.RouterGroup, svc *coursesvc.Service, authn *identityauth.Authenticator, postMW ...gin.HandlerFunc) {
 	h := coursehandler.NewHandler(svc)
 	post := func(fn gin.HandlerFunc) []gin.HandlerFunc {
 		return append(append([]gin.HandlerFunc{}, postMW...), fn)
@@ -28,11 +27,9 @@ func RegisterRoutes(r *gin.RouterGroup, svc *coursesvc.Service, jwtCfg config.JW
 
 	// Authoring — instructor-owned, ownership itself checked in service.go.
 	instructor := r.Group("/courses")
-	// RequireFreshPrivilege (token-version check) on every instructor write:
-	// a demoted or suspended instructor's old access token must not keep
-	// authoring, publishing or archiving until its TTL runs out (F-11).
-	fresh := identityauth.RequireFreshPrivilege(svc.RDB())
-	instructor.Use(identityauth.RequireAuth(jwtCfg), identityauth.RequireRole("instructor"), fresh)
+	// The authenticator reads the role from the auth Redis on every request: a
+	// demoted or suspended instructor is refused on the next call.
+	instructor.Use(authn.Require(), identityauth.RequireRole("instructor"))
 	instructor.POST("", post(h.CreateCourse)...)
 	instructor.PATCH("/:id", h.UpdateDraft)
 	instructor.POST("/:id/modules", post(h.AddModule)...)
@@ -51,7 +48,7 @@ func RegisterRoutes(r *gin.RouterGroup, svc *coursesvc.Service, jwtCfg config.JW
 	instructor.POST("/:id/archive", post(h.ArchiveCourse)...)
 
 	modules := r.Group("/modules")
-	modules.Use(identityauth.RequireAuth(jwtCfg), identityauth.RequireRole("instructor"), fresh)
+	modules.Use(authn.Require(), identityauth.RequireRole("instructor"))
 	modules.POST("/:id/lessons", post(h.AddLesson)...)
 	modules.PATCH("/:id", h.UpdateModule)
 	modules.DELETE("/:id", h.DeleteModule)
@@ -60,11 +57,11 @@ func RegisterRoutes(r *gin.RouterGroup, svc *coursesvc.Service, jwtCfg config.JW
 	// named in the body is checked in service.go. Admins have no instructor
 	// write access, so RequireRole("instructor") excludes them.
 	assets := r.Group("/assets")
-	assets.Use(identityauth.RequireAuth(jwtCfg), identityauth.RequireRole("instructor"), fresh)
+	assets.Use(authn.Require(), identityauth.RequireRole("instructor"))
 	assets.POST("/upload-url", post(h.CreateUploadURL)...)
 
 	lessons := r.Group("/lessons")
-	lessons.Use(identityauth.RequireAuth(jwtCfg), identityauth.RequireRole("instructor"), fresh)
+	lessons.Use(authn.Require(), identityauth.RequireRole("instructor"))
 	lessons.PATCH("/:id", h.UpdateLesson)
 	lessons.DELETE("/:id", h.DeleteLesson)
 }

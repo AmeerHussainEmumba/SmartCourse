@@ -7,7 +7,6 @@ package config
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -462,43 +461,6 @@ const (
 	maxArgonIterations  = 100
 	maxArgonParallelism = 64
 )
-
-// knownPlaceholderKeyMarkers are fragments of the signing keys published in
-// env.example and docker-compose.yml (and typical placeholders); a key
-// containing any of them is a public value.
-var knownPlaceholderKeyMarkers = []string{
-	"replace-with", "local-dev-only", "do-not-use", "changeme", "change-me",
-	"your-secret", "your_secret", "example", "placeholder",
-}
-
-// weakSigningKey returns a non-empty reason when key is a known placeholder
-// or obviously low-entropy. It never echoes the key.
-func weakSigningKey(key string) string {
-	lower := strings.ToLower(key)
-	for _, m := range knownPlaceholderKeyMarkers {
-		if strings.Contains(lower, m) {
-			return "it looks like a published placeholder/default key"
-		}
-	}
-	freq := map[rune]int{}
-	n := 0
-	for _, r := range key {
-		freq[r]++
-		n++
-	}
-	if len(freq) < 10 {
-		return "it has too few distinct characters"
-	}
-	var h float64
-	for _, c := range freq {
-		p := float64(c) / float64(n)
-		h -= p * math.Log2(p)
-	}
-	if h < 3.0 {
-		return "its entropy is too low"
-	}
-	return ""
-}
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {

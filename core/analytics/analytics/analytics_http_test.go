@@ -5,7 +5,8 @@
 // repo's first HTTP-level test tier — a router-registration panic found
 // live elsewhere in this project would never have been caught by any
 // Service-level test, only by actually starting the server), that
-// GET /analytics/platform enforces RequireAuth, and that a real HTTP
+// GET /analytics/platform requires a signed-in user (the access token and
+// its authorization entries in Redis), and that a real HTTP
 // request returns a real seeded snapshot row's data end to end through
 // routing, middleware, and JSON serialization — not just what Service
 // returns when called directly in Go.
@@ -16,44 +17,36 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 )
 
-func testJWTCfg() config.JWTConfig {
-	return config.JWTConfig{
-		SigningKey:      "test-signing-key-at-least-32-bytes-long!!",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		Issuer:          "smartcourse-test",
-	}
-}
-
-func newTestEngine(t *testing.T, svc *analytics.Service) *gin.Engine {
+// newTestEngine registers the routes behind an Authenticator that reads the
+// authorization entries from rdb (the test's own Redis).
+func newTestEngine(t *testing.T, svc *analytics.Service, rdb *redis.Client) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1")
-	analytics.RegisterRoutes(api, svc, testJWTCfg())
+	analytics.RegisterRoutes(api, svc, authtest.Authenticator(rdb))
 	return r
 }
 
 func TestRegisterRoutes_BootsWithoutPanicking(t *testing.T) {
 	env := setup(t)
 	svc := analytics.NewService(analytics.NewRepository(env.DB))
-	_ = newTestEngine(t, svc) // the test is that this line doesn't panic
+	_ = newTestEngine(t, svc, env.RDB) // the test is that this line doesn't panic
 }
 
 func TestGetPlatformSnapshot_NoAuthHeader_Rejected(t *testing.T) {
 	env := setup(t)
 	svc := analytics.NewService(analytics.NewRepository(env.DB))
-	r := newTestEngine(t, svc)
+	r := newTestEngine(t, svc, env.RDB)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/platform", nil)
 	rec := httptest.NewRecorder()
@@ -67,7 +60,7 @@ func TestGetPlatformSnapshot_NoAuthHeader_Rejected(t *testing.T) {
 func TestGetPlatformSnapshot_RealRequest_ReflectsSeededRow(t *testing.T) {
 	env := setup(t)
 	svc := analytics.NewService(analytics.NewRepository(env.DB))
-	r := newTestEngine(t, svc)
+	r := newTestEngine(t, svc, env.RDB)
 
 	// Seed a real platform_snapshot row directly, same as
 	// service_integration_test.go's own convention for this module.
@@ -78,10 +71,7 @@ func TestGetPlatformSnapshot_RealRequest_ReflectsSeededRow(t *testing.T) {
 		t.Fatalf("seed platform_snapshot: %v", err)
 	}
 
-	token, err := auth.IssueAccessToken(testJWTCfg(), uuid.New(), "instructor", 1)
-	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
-	}
+	token := authtest.Token(t, env.RDB, uuid.New(), "instructor")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/platform", nil)
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -112,7 +102,7 @@ func TestGetPlatformSnapshot_RealRequest_ReflectsSeededRow(t *testing.T) {
 func TestGetCourseStats_RealRequest_ReflectsSeededRow(t *testing.T) {
 	env := setup(t)
 	svc := analytics.NewService(analytics.NewRepository(env.DB))
-	r := newTestEngine(t, svc)
+	r := newTestEngine(t, svc, env.RDB)
 	courseID := uuid.Must(uuid.NewV7())
 
 	if err := env.DB.Exec(`
@@ -126,10 +116,7 @@ func TestGetCourseStats_RealRequest_ReflectsSeededRow(t *testing.T) {
 	if err := env.DB.Exec(`INSERT INTO course_mirror (course_id, published, instructor_id) VALUES (?, true, ?)`, courseID, instructorID).Error; err != nil {
 		t.Fatalf("seed course_mirror: %v", err)
 	}
-	token, err := auth.IssueAccessToken(testJWTCfg(), instructorID, "instructor", 1)
-	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
-	}
+	token := authtest.Token(t, env.RDB, instructorID, "instructor")
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/courses/"+courseID.String(), nil)
 	req.Header.Set("Authorization", "Bearer "+token)

@@ -68,7 +68,7 @@ func start(t *testing.T, mongoURI string) *stack {
 
 	for k, v := range map[string]string{
 		"POSTGRES_DSN": env.ServiceDSN(t, "analytics"), "POSTGRES_SEARCH_PATH": "analytics,public",
-		"REDIS_AUTH_ADDR": env.RDB.Options().Addr, "REDIS_QUEUES_ADDR": env.RDB.Options().Addr, "REDIS_CACHE_ADDR": env.RDB.Options().Addr, "JWT_SIGNING_KEY": "test-signing-key-0123456789-abcdefghij",
+		"REDIS_AUTH_ADDR": env.RDB.Options().Addr, "REDIS_QUEUES_ADDR": env.RDB.Options().Addr, "REDIS_CACHE_ADDR": env.RDB.Options().Addr, "JWT_PUBLIC_KEYS": "k1=OvhepbGK7dEjh5MMQQP8t8eZY9OQk26QSBUCr2jzAUE=",
 		"MINIO_ENDPOINT": "127.0.0.1:1", "MINIO_ACCESS_KEY_ID": "x", "MINIO_SECRET_ACCESS_KEY": "y",
 		"KAFKA_BROKERS": strings.Join(kb.Brokers, ","), "SCHEMA_REGISTRY_URL": reg.URL,
 		"METRICS_HTTP_ADDR": s.internal, "MONGO_URI": mongoURI,
@@ -202,7 +202,7 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 		u := uuid.New()
 		raw, _ := json.Marshal(map[string]any{"user_id": u, "email": u.String() + "@example.com", "role": role, "full_name": "N"})
 		return eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: u,
-			EventType: "identity.user_registered", SchemaVersion: 1, Payload: raw, OccurredAt: time.Now().UTC()}
+			EventType: "identity.user_activated", SchemaVersion: 1, Payload: raw, OccurredAt: time.Now().UTC()}
 	}
 	mirrored := func(e eventing.DecodedEvent) bool {
 		return s.count(`SELECT count(*) FROM user_role_mirror WHERE user_id = ?`, e.AggregateID) == 1

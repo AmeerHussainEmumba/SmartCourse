@@ -36,7 +36,7 @@ Six modules, eleven binaries (ten long-running processes and the `identity-admin
 | Service | Binary | Host port (public / internal) | What it does |
 |---|---|---|---|
 | identity | `identity-api` | 8090 / 9101 | register, login, tokens, profile, roles (`/auth/*`, `/me`, `/admin/users/*`) |
-| identity | `identity-worker` | internal 9111 | token-version re-seeder, housekeeping jobs and the pending-user sweeper (it starts workflows as a client; no Temporal worker, no Kafka, ADR-0039) |
+| identity | `identity-worker` | internal 9111 | link mails (SMTP), signup cleanup, stuck-activation restart and session pruning (it starts workflows as a client; no Temporal worker, no Kafka, ADR-0039) |
 | identity | `identity-admin` | none (CLI) | creates the first admin (`make seed`, `make stack-up`) |
 | course | `course-api` | 8091 / 9102 | courses, modules, lessons, assets, publish, enrollments, progress, certificates |
 | course | `course-worker` | internal 9112 | consumers (instructor mirror, enrollment archival, certificate issuer), scheduled jobs; runs no Temporal worker and publishes no events (it only starts workflows) |

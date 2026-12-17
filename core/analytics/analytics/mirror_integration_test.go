@@ -98,11 +98,11 @@ func TestRecomputeCourseStats_ReflectsEnrollmentMirror(t *testing.T) {
 
 // TestUpsertUserRoleMirror_IgnoresOutOfOrderDelivery is a regression test:
 // the relay's worker pool (default 4 workers, libs/eventing) has
-// no per-aggregate ordering, so a user's identity.user_registered and a
+// no per-aggregate ordering, so a user's identity.user_activated and a
 // later identity.user_role_changed can have their handlers finish in
 // either order. Without last_event_id's ordering guard, whichever commits
 // last would win — silently reverting a promotion back to 'student' if
-// the older registered event's handler happened to finish second. This
+// the older activated event's handler happened to finish second. This
 // was caught live (a seeded instructor showing up as a student in
 // analytics.platform_snapshot) before this guard existed.
 func TestUpsertUserRoleMirror_IgnoresOutOfOrderDelivery(t *testing.T) {

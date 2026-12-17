@@ -33,7 +33,7 @@ func (f *fakeParker) ParkFailedEvent(_ context.Context, in mongostore.ParkInput)
 }
 
 func sampleJob() asynqx.FailedTask {
-	return asynqx.FailedTask{Queue: "identity:low", ID: "task-1", Type: typeActivatePending, Payload: []byte(`{}`), Retried: 4, Err: errors.New("boom")}
+	return asynqx.FailedTask{Queue: "identity:low", ID: "task-1", Type: "identity:cleanup-signups", Payload: []byte(`{}`), Retried: 4, Err: errors.New("boom")}
 }
 
 func TestParkSink_ParksTheJobAndCountsOnlyWhatWasParked(t *testing.T) {

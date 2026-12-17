@@ -1,0 +1,236 @@
+//go:build integration
+
+package user_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
+	userrepo "github.com/AmeerHussainEmumba/SmartCourse/core/identity/repository/user"
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
+)
+
+type fixture struct {
+	db  *gorm.DB
+	rdb *redis.Client
+	kit *identitytest.Kit
+}
+
+func setup(t *testing.T) fixture {
+	t.Helper()
+	env := testenv.Setup(t)
+	db := env.ServiceDB(t, "identity")
+	return fixture{db: db, rdb: env.RDB, kit: identitytest.New(t, db, env.RDB)}
+}
+
+func (f fixture) user(t *testing.T, email string, role domain.Role, status domain.Status) uuid.UUID {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	roleID, _ := role.ID()
+	require.NoError(t, f.db.Exec(`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, ?, 'h', 'Name '||?, ?)`, id, email, email, string(status)).Error)
+	require.NoError(t, f.db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, id, roleID).Error)
+	return id
+}
+
+func flow() step.Flow {
+	id := uuid.NewString()
+	return step.Flow{Key: id, WorkflowID: "wf-" + id, Step: identityflow.ActivityChangeRole}
+}
+
+func TestDoActivate_ActivatesOnceAndRefusesWhatItCannot(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := f.user(t, "p@example.com", domain.RoleStudent, domain.StatusPending)
+	require.NoError(t, f.db.Exec(`INSERT INTO email_verification_tokens (user_id, token_hash) VALUES (?, 'x')`, id).Error)
+	ev, err := f.kit.Users.DoActivate(ctx, flow(), id)
+	require.NoError(t, err)
+	require.NotNil(t, ev)
+	require.Equal(t, domain.EventUserActivated, ev.EventType)
+	ev, err = f.kit.Users.DoActivate(ctx, flow(), id)
+	require.NoError(t, err)
+	require.Nil(t, ev, "an already active user changes nothing")
+	_, err = f.kit.Users.DoActivate(ctx, flow(), uuid.New())
+	require.ErrorIs(t, err, domain.ErrUserNotFound)
+	noPw := uuid.Must(uuid.NewV7())
+	require.NoError(t, f.db.Exec(`INSERT INTO users (id, email, status) VALUES (?, 'np@example.com', 'pending')`, noPw).Error)
+	_, err = f.kit.Users.DoActivate(ctx, flow(), noPw)
+	require.ErrorIs(t, err, domain.ErrNotPending)
+}
+
+// A role change deletes the user's entry (no entry is written), commits, and
+// describes the full row; a retried step returns its first answer.
+func TestDoChangeRole_DeletesTheEntryAndDescribesTheFullRow(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := f.user(t, "s@example.com", domain.RoleStudent, domain.StatusActive)
+	sid := uuid.New()
+	require.NoError(t, f.kit.Entries.Write(ctx, id, auth.UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
+	fl := flow()
+	in := identityflow.RoleChangeInput{TargetUserID: id, Role: "instructor", Status: "active"}
+	res, err := f.kit.Users.DoChangeRole(ctx, fl, in)
+	require.NoError(t, err)
+	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "instructor", Status: "active"}, res.Result)
+	look, _ := f.kit.Entries.Read(ctx, id, sid)
+	require.False(t, look.Found, "the entry is deleted, and nothing writes it back")
+	var st domain.UserState
+	require.NoError(t, json.Unmarshal(res.Event.Payload, &st))
+	require.Equal(t, "instructor", st.Role)
+	require.Equal(t, "s@example.com", st.Email)
+
+	again, err := f.kit.Users.DoChangeRole(ctx, fl, in)
+	require.NoError(t, err)
+	require.Equal(t, res.Event.EventID, again.Event.EventID, "a retried step returns the first answer")
+
+	same, err := f.kit.Users.DoChangeRole(ctx, flow(), in)
+	require.NoError(t, err)
+	require.False(t, same.Result.Changed)
+	require.Nil(t, same.Event)
+}
+
+func TestDoChangeRole_Refusals(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	admin := f.user(t, "admin@example.com", domain.RoleAdmin, domain.StatusActive)
+	pending := f.user(t, "pending@example.com", domain.RoleStudent, domain.StatusPending)
+	for name, tc := range map[string]struct {
+		in   identityflow.RoleChangeInput
+		want error
+	}{
+		"last admin demoted":   {identityflow.RoleChangeInput{TargetUserID: admin, Role: "student", Status: "active"}, domain.ErrLastAdmin},
+		"last admin suspended": {identityflow.RoleChangeInput{TargetUserID: admin, Role: "admin", Status: "suspended"}, domain.ErrLastAdmin},
+		"unknown user":         {identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"}, domain.ErrUserNotFound},
+		"unknown role":         {identityflow.RoleChangeInput{TargetUserID: admin, Role: "root", Status: "active"}, domain.ErrUnknownRole},
+		"pending user":         {identityflow.RoleChangeInput{TargetUserID: pending, Role: "admin", Status: "active"}, domain.ErrNotPending},
+	} {
+		_, err := f.kit.Users.DoChangeRole(ctx, flow(), tc.in)
+		require.ErrorIs(t, err, tc.want, name)
+	}
+	_, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: admin, Role: "admin", Status: "pending"})
+	require.Error(t, err, "pending is not a status an admin can set")
+}
+
+// Two admins demoting each other at once: the admin-set lock serialises them,
+// so exactly one succeeds and one active admin remains.
+func TestDoChangeRole_TwoAdminsCannotDemoteEachOtherToNone(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	a := f.user(t, "a@example.com", domain.RoleAdmin, domain.StatusActive)
+	b := f.user(t, "b@example.com", domain.RoleAdmin, domain.StatusActive)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, target := range []uuid.UUID{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: "active"})
+		}()
+	}
+	wg.Wait()
+	failed := 0
+	for _, err := range errs {
+		if errors.Is(err, domain.ErrLastAdmin) {
+			failed++
+		} else {
+			require.NoError(t, err)
+		}
+	}
+	require.Equal(t, 1, failed)
+	n, err := userrepo.New(f.db).CountActiveAdmins(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+}
+
+// With a standby configured but not confirming, the delete fails and nothing
+// commits: the old role is still in Postgres and the step can be retried.
+func TestDoChangeRole_AnUnconfirmedDeleteCommitsNothing(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := f.user(t, "u@example.com", domain.RoleStudent, domain.StatusActive)
+	strict := usersvc.NewService(f.db, auth.NewEntries(f.rdb, config.AuthRedisConfig{WaitReplicas: 1, WaitTimeout: 100 * time.Millisecond}), nil)
+	_, err := strict.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: id, Role: "instructor", Status: "active"})
+	require.ErrorIs(t, err, auth.ErrNotConfirmed)
+	u, err := f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleStudent, u.Role)
+}
+
+func TestChangeRole_ThroughTheWorkflow(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := f.user(t, "w@example.com", domain.RoleStudent, domain.StatusActive)
+	u, err := f.kit.Users.ChangeRole(ctx, uuid.NewString(), id, domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleInstructor, u.Role)
+	require.Len(t, f.kit.Flows.Events(), 1)
+	// No change: answered at once, no workflow, no event.
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), id, domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, err)
+	require.Len(t, f.kit.Flows.Events(), 1)
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), id, "root", domain.StatusActive)
+	require.ErrorIs(t, err, domain.ErrUnknownRole)
+	p := f.user(t, "pp@example.com", domain.RoleStudent, domain.StatusPending)
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), p, domain.RoleAdmin, domain.StatusActive)
+	require.ErrorIs(t, err, domain.ErrUserNotFound)
+}
+
+func TestList_KeysetPagesAndFilter(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	for _, e := range []string{"ann@example.com", "bob@example.com", "cat@example.com"} {
+		f.user(t, e, domain.RoleStudent, domain.StatusActive)
+	}
+	f.user(t, "pending@example.com", domain.RoleStudent, domain.StatusPending)
+	page, err := f.kit.Users.List(ctx, userrepo.ListFilter{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, page, 2)
+	next, err := f.kit.Users.List(ctx, userrepo.ListFilter{Limit: 2, After: &page[1].ID})
+	require.NoError(t, err)
+	require.Len(t, next, 1, "pending users are not listed")
+	found, err := f.kit.Users.List(ctx, userrepo.ListFilter{Limit: 10, Query: "BOB"})
+	require.NoError(t, err)
+	require.Len(t, found, 1)
+	none, err := f.kit.Users.List(ctx, userrepo.ListFilter{Limit: 10, Query: "%"})
+	require.NoError(t, err)
+	require.Empty(t, none, "LIKE wildcards in the query are literal")
+}
+
+func TestBootstrap_CreatesTheFirstAdminOnce(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	id, created, err := f.kit.Users.Bootstrap(ctx, "Root@Example.com", hash, "Root")
+	require.NoError(t, err)
+	require.True(t, created)
+	u, err := f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleAdmin, u.Role)
+	require.Equal(t, domain.StatusActive, u.Status)
+	types := []string{}
+	for _, e := range f.kit.Flows.Events() {
+		types = append(types, e.EventType)
+	}
+	require.Equal(t, []string{domain.EventUserActivated, domain.EventUserRoleChanged}, types, "both events, in order")
+
+	again, created, err := f.kit.Users.Bootstrap(ctx, "root@example.com", hash, "Root")
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, id, again)
+	_, _, err = f.kit.Users.Bootstrap(ctx, "other@example.com", hash, "Other")
+	require.ErrorIs(t, err, usersvc.ErrAdminExists)
+}

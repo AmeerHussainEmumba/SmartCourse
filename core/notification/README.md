@@ -10,7 +10,7 @@ The notification service: it turns events into email without ever blocking the e
 | Schema | `notification` (migrations `migrations/notification`): `recipients`, `course_titles`, `enrollment_courses`, `deliveries`, `processed_events` |
 | Postgres role | `svc_notification`, `search_path` `notification,public` |
 | Produces | nothing: no events, no workflows |
-| Consumes | `identity.user_registered`, `identity.user_profile_updated`, `enrollment.student_enrolled`, `progress.course_completed`, `progress.certificate_issued`, `course.course_published`, `course.publish_failed`; consumer group `notification-dispatcher` plus `retry.notification-dispatcher` |
+| Consumes | `identity.user_activated`, `identity.user_role_changed`, `enrollment.student_enrolled`, `progress.course_completed`, `progress.certificate_issued`, `course.course_published`, `course.publish_failed`; consumer group `notification-dispatcher` plus `retry.notification-dispatcher` |
 
 ## Flow
 

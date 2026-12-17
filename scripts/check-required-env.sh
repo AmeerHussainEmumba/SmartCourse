@@ -52,7 +52,8 @@ group_vars() {
     Postgres)     echo POSTGRES_DSN POSTGRES_SEARCH_PATH ;;
     Redis)        echo REDIS_AUTH_ADDR REDIS_QUEUES_ADDR REDIS_CACHE_ADDR ;;
     MinIO)        echo MINIO_ENDPOINT MINIO_ACCESS_KEY_ID MINIO_SECRET_ACCESS_KEY ;;
-    JWT)          echo JWT_SIGNING_KEY ;;
+    JWT)          echo JWT_PUBLIC_KEYS ;;
+    JWTSigner)    echo JWT_PRIVATE_KEY REFRESH_TOKEN_KEY ;;
     Kafka)        echo KAFKA_BROKERS SCHEMA_REGISTRY_URL ;;
     KafkaBrokers) echo KAFKA_BROKERS ;;
     Mongo)        echo MONGO_URI ;;

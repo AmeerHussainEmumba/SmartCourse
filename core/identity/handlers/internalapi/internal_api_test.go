@@ -9,7 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/handlers/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
@@ -25,7 +25,6 @@ var key = []byte("0123456789abcdef0123456789abcdef")
 
 var allPaths = []string{
 	identityflow.PathActivateUser, identityflow.PathChangeRole,
-	identityflow.PathUpdateProfile, identityflow.PathSetSessionVersion,
 }
 
 func router(t *testing.T) (*gin.Engine, *internalapi.Signer) {
