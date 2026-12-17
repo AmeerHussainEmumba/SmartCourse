@@ -22,12 +22,33 @@ const (
 )
 
 // Claims are what a token says: who made the call (the calling service), for
-// which service it is meant, and when.
+// which service it is meant, when, and which request it is for. The request
+// binding (method, path, SHA-256 of the body) means a token captured in flight
+// authorizes that one call only, not any route of the service for its minute.
 type Claims struct {
+	Version  int    `json:"v"`
 	Issuer   string `json:"iss"`
 	Audience string `json:"aud"`
 	IssuedAt int64  `json:"iat"`
 	Expires  int64  `json:"exp"`
+	Method   string `json:"mth"`
+	Path     string `json:"pth"`
+	BodyHash string `json:"bh"`
+}
+
+// claimsVersion is the Claims shape this package makes and accepts.
+const claimsVersion = 1
+
+// Binding is the request a token is made for.
+type Binding struct {
+	Method string
+	Path   string
+	Body   []byte
+}
+
+func (b Binding) hash() string {
+	sum := sha256.Sum256(b.Body)
+	return b64.EncodeToString(sum[:])
 }
 
 // KeyRing is the signing keys: the current one signs and verifies, previous ones
@@ -111,17 +132,20 @@ func mac(key []byte, signed string) []byte {
 
 var b64 = base64.RawURLEncoding
 
-// Token returns a token for a call to the service audience, signed with that
-// service's current key: <key id>.<claims>.<HMAC-SHA256 over the first two
+// Token returns a token for the request b to the service audience, signed with
+// that service's current key: <key id>.<claims>.<HMAC-SHA256 over the first two
 // parts>. It returns "" when s has no key for audience (NewClient refuses that
 // case up front).
-func (s *Signer) Token(audience string) string {
+func (s *Signer) Token(audience string, b Binding) string {
 	ring, ok := s.rings[audience]
 	if !ok {
 		return ""
 	}
 	now := s.now()
-	claims, _ := json.Marshal(Claims{Issuer: s.issuer, Audience: audience, IssuedAt: now.Unix(), Expires: now.Add(s.ttl).Unix()})
+	claims, _ := json.Marshal(Claims{
+		Version: claimsVersion, Issuer: s.issuer, Audience: audience, IssuedAt: now.Unix(), Expires: now.Add(s.ttl).Unix(),
+		Method: b.Method, Path: b.Path, BodyHash: b.hash(),
+	})
 	signed := ring.CurrentID + "." + b64.EncodeToString(claims)
 	return signed + "." + b64.EncodeToString(mac(ring.Current, signed))
 }
@@ -157,8 +181,9 @@ func NewVerifier(audience string, ring KeyRing, issuers ...string) (*Verifier, e
 	return &Verifier{audience: audience, ring: ring, issuers: allowed, now: time.Now}, nil
 }
 
-// Verify returns the token's claims, or ErrUnauthorized.
-func (v *Verifier) Verify(token string) (Claims, error) {
+// Verify returns the token's claims if it is valid and made for the request b,
+// or ErrUnauthorized.
+func (v *Verifier) Verify(token string, b Binding) (Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return Claims{}, ErrUnauthorized
@@ -187,6 +212,9 @@ func (v *Verifier) Verify(token string) (Claims, error) {
 	case now.After(expires.Add(leeway)), issued.After(now.Add(leeway)):
 		return Claims{}, ErrUnauthorized
 	case expires.Sub(issued) > maxTokenLifetime:
+		return Claims{}, ErrUnauthorized
+	case c.Version != claimsVersion, c.Method != b.Method, c.Path != b.Path,
+		!hmac.Equal([]byte(c.BodyHash), []byte(b.hash())):
 		return Claims{}, ErrUnauthorized
 	}
 	return c, nil

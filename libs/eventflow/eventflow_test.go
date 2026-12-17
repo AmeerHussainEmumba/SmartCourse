@@ -188,3 +188,20 @@ func TestEventID_DependsOnEveryPart(t *testing.T) {
 		}
 	}
 }
+
+// A batch step about many rows of one aggregate (500 withdrawals of one course)
+// names each event apart by its subject; the aggregate is the fallback.
+func TestWithID_UsesTheSubjectWhenSet(t *testing.T) {
+	course := uuid.New()
+	a := eventflow.EventInput{EventType: "enrollment.student_withdrawn", AggregateID: course, Subject: uuid.NewString()}
+	b := a
+	b.Subject = uuid.NewString()
+	require.NotEqual(t, a.WithID("wf", "Withdraw").EventID, b.WithID("wf", "Withdraw").EventID)
+	c := eventflow.EventInput{EventType: "x", AggregateID: course}
+	require.Equal(t, eventflow.EventID("wf", "S", "x", course.String()), c.WithID("wf", "S").EventID)
+}
+
+// Length prefixes keep ("a|b", "c") and ("a", "b|c") apart.
+func TestEventID_PartsCannotRunTogether(t *testing.T) {
+	require.NotEqual(t, eventflow.EventID("a|b", "c", "t", "s"), eventflow.EventID("a", "b|c", "t", "s"))
+}

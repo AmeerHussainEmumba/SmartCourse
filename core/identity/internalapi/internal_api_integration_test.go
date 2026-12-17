@@ -318,11 +318,11 @@ func TestInternalAPI_RefusesARequestWithoutAValidServiceToken(t *testing.T) {
 
 	other, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": {CurrentID: "k1", Current: []byte("ffffffffffffffffffffffffffffffff")}}, 0)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusUnauthorized, do("Bearer "+other.Token("identity")))
+	require.Equal(t, http.StatusUnauthorized, do("Bearer "+other.Token("identity", internalapi.Binding{Method: http.MethodPost, Path: identityflow.PathActivateUser, Body: []byte(body)})))
 
 	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"identity": {CurrentID: "k1", Current: signingKey}}, 0)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusUnauthorized, do("Bearer "+signer.Token("course")))
+	require.Equal(t, http.StatusUnauthorized, do("Bearer "+signer.Token("course", internalapi.Binding{Method: http.MethodPost, Path: identityflow.PathActivateUser, Body: []byte(body)})))
 
 	require.Equal(t, "pending", f.status(t, uid), "a refused request ran no step")
 	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM flow_results`))

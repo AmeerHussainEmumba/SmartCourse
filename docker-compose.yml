@@ -173,27 +173,32 @@ services:
     volumes:
       - redisauthdata:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     environment:
       REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+      REDISCLI_AUTH: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
 
   redis-auth-standby:
     image: redis:7-alpine
     profiles: *profiles-core
     command: ["redis-server", "--replicaof", "redis-auth", "6379", "--masterauth", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--requirepass", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisauthstandbydata:/data
     depends_on:
       redis-auth:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      # Healthy only while it is replicating: WAIT 1 needs a live link.
+      test: ["CMD-SHELL", "redis-cli info replication | grep -q master_link_status:up"]
       interval: 5s
       timeout: 3s
       retries: 10
     environment:
       REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+      REDISCLI_AUTH: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
 
   redis-queues:
     image: redis:7-alpine
@@ -203,25 +208,27 @@ services:
     volumes:
       - redisqueuesdata:/data
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     environment:
       REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+      REDISCLI_AUTH: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
 
   redis-cache:
     image: redis:7-alpine
     profiles: *profiles-core
-    command: ["redis-server", "--requirepass", "${REDIS_CACHE_PASSWORD:-redis_cache_dev}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["redis-server", "--requirepass", "${REDIS_CACHE_PASSWORD:-redis_cache_dev}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
     ports: ["127.0.0.1:6382:6379"]
     healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping"]
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
       interval: 5s
       timeout: 3s
       retries: 10
     environment:
       REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
+      REDISCLI_AUTH: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
   # Object store: pgsty/minio, a community fork of MinIO with prebuilt images,
   # because the official minio/minio and minio/mc images can no longer be pulled
@@ -328,10 +335,13 @@ services:
     command:
       - |
         set -euo pipefail
+        if [ "$$KAFKA_MIN_INSYNC_REPLICAS" -gt "$$KAFKA_TOPIC_REPLICATION_FACTOR" ]; then
+          echo "KAFKA_MIN_INSYNC_REPLICAS exceeds KAFKA_TOPIC_REPLICATION_FACTOR: no write could succeed" >&2; exit 1
+        fi
         grep -v '^[[:space:]]*\(#\|$$\)' /etc/kafka-topics.conf | while read -r name partitions retention; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
             --topic "$$name" --partitions "$$partitions" --replication-factor "$$KAFKA_TOPIC_REPLICATION_FACTOR" \
-            --config retention.ms="$$retention" --config min.insync.replicas="$$KAFKA_MIN_INSYNC_REPLICAS"
+            --config retention.ms="$$retention" --config min.insync.replicas="$$KAFKA_MIN_INSYNC_REPLICAS" </dev/null
         done
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
 
@@ -440,6 +450,8 @@ services:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -468,6 +480,8 @@ services:
       postgres:
         condition: service_healthy
       redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
         condition: service_healthy
       redis-queues:
         condition: service_healthy
@@ -506,6 +520,8 @@ services:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -540,6 +556,8 @@ services:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -568,6 +586,8 @@ services:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -591,6 +611,8 @@ services:
       postgres:
         condition: service_healthy
       redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
         condition: service_healthy
       redis-queues:
         condition: service_healthy
@@ -624,6 +646,8 @@ services:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -653,6 +677,8 @@ services:
     healthcheck: *healthcheck-internal
     depends_on:
       redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
         condition: service_healthy
       redis-queues:
         condition: service_healthy
@@ -862,6 +888,8 @@ services:
     depends_on:
       redis-auth:
         condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
       redis-queues:
         condition: service_healthy
       redis-cache:
@@ -887,5 +915,6 @@ volumes:
   miniodata:
   temporaldata:
   redisauthdata:
+  redisauthstandbydata:
   redisqueuesdata:
 

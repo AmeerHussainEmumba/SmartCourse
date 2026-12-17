@@ -145,3 +145,14 @@ func TestInternalAPI_PreviousKeysAreParsedForRotation(t *testing.T) {
 		t.Errorf("config = %+v", cfg.InternalAPI)
 	}
 }
+
+func TestInternalAPI_TargetsMustHaveTheirOwnKeysOutsideDevelopment(t *testing.T) {
+	internalEnv(t, "production", "")
+	clientEnv(t)
+	same := randomKey(t)
+	t.Setenv("INTERNAL_API_COURSE_SIGNING_KEY", same)
+	t.Setenv("INTERNAL_API_IDENTITY_SIGNING_KEY", same)
+	if _, err := LoadWith(Requirements{InternalAPIClient: true}); err == nil || !strings.Contains(err.Error(), "must differ") {
+		t.Fatalf("one key for two services accepted: %v", err)
+	}
+}

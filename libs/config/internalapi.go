@@ -104,6 +104,16 @@ func loadInternalAPI(cfg *Config, server, client bool, defaultAddr string) []str
 			}
 			c.Targets[name] = t
 		}
+		if cfg.Env != "development" {
+			seen := map[string]string{}
+			for _, name := range InternalAPITargets {
+				k := string(c.Targets[name].SigningKey)
+				if other, ok := seen[k]; ok && k != "" {
+					errs = append(errs, fmt.Sprintf("INTERNAL_API_%s_SIGNING_KEY and INTERNAL_API_%s_SIGNING_KEY must differ outside APP_ENV=development (each service has its own key)", strings.ToUpper(other), strings.ToUpper(name)))
+				}
+				seen[k] = name
+			}
+		}
 	}
 	sort.Strings(errs)
 	return errs

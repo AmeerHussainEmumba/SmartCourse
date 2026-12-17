@@ -54,6 +54,23 @@ func (f Flow) Event(ctx context.Context, tx *gorm.DB, eventType, aggregateType s
 	return e.WithID(f.WorkflowID, f.Step), nil
 }
 
+// EventAbout is Event for an event whose subject is not its aggregate (see
+// eventflow.EventInput.Subject): the id is built from subject, so the events of
+// one step that touches many rows of one aggregate never share an id.
+func (f Flow) EventAbout(ctx context.Context, tx *gorm.DB, eventType, aggregateType string, aggregateID, subject uuid.UUID, payload any, actor *uuid.UUID) (eventflow.EventInput, error) {
+	if actor == nil {
+		if id, ok := eventflow.ActorFrom(ctx); ok {
+			actor = &id
+		}
+	}
+	e, err := NewEvent(ctx, tx, eventType, aggregateType, aggregateID, payload, actor)
+	if err != nil {
+		return eventflow.EventInput{}, err
+	}
+	e.Subject = subject.String()
+	return e.WithID(f.WorkflowID, f.Step), nil
+}
+
 // Run executes fn in one transaction at most once per Flow.Key: the first run
 // stores what fn returned in flow_results in the same transaction, and every
 // later run with the same key (Temporal retrying an activity whose

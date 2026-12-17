@@ -40,7 +40,7 @@ Creates the first admin through `BootstrapAdminWorkflow` (the service layer's `S
 ## Run and test
 
 ```
-go run ./core/identity/cmd/identity-api      # needs POSTGRES_DSN (svc_identity), REDIS_ADDR, JWT_SIGNING_KEY, ...
+go run ./core/identity/cmd/identity-api      # needs POSTGRES_DSN (svc_identity), REDIS_{AUTH,QUEUES,CACHE}_ADDR, JWT_SIGNING_KEY, ...
 go run ./core/identity/cmd/identity-worker   # no Kafka (optional MONGO_URI: parks a job that gave up)
 go test ./...                                    # unit
 go test -race -tags=integration -count=1 ./...   # Docker: Postgres, Redis and (worker dead-letter test) MongoDB containers, service-role connections

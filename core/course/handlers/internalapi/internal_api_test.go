@@ -64,7 +64,7 @@ func TestEveryInternalRouteRequiresAValidServiceToken(t *testing.T) {
 	for _, path := range allPaths {
 		require.Equal(t, 401, post(r, path, ""), path+": no token")
 		require.Equal(t, 401, post(r, path, "not-a-token"), path+": a bad token")
-		require.Equal(t, 401, post(r, path, s.Token("identity")), path+": a token made for another service")
+		require.Equal(t, 401, post(r, path, s.Token("identity", internalapi.Binding{Method: http.MethodPost, Path: path, Body: []byte(`{}`)})), path+": a token made for another service")
 	}
 }
 
@@ -73,14 +73,14 @@ func TestEveryInternalRouteRequiresAValidServiceToken(t *testing.T) {
 func TestAValidTokenReachesTheHandler_WhichNeedsTheFlowIdentity(t *testing.T) {
 	r, s := router(t)
 	for _, path := range allPaths {
-		require.Equal(t, 400, post(r, path, s.Token("course")), path)
+		require.Equal(t, 400, post(r, path, s.Token("course", internalapi.Binding{Method: http.MethodPost, Path: path, Body: []byte(`{}`)})), path)
 	}
 }
 
 func TestOnlyPostIsServed(t *testing.T) {
 	r, s := router(t)
 	req := httptest.NewRequest(http.MethodGet, publishflow.PathValidateMetadata, nil)
-	req.Header.Set("Authorization", "Bearer "+s.Token("course"))
+	req.Header.Set("Authorization", "Bearer "+s.Token("course", internalapi.Binding{Method: http.MethodGet, Path: publishflow.PathValidateMetadata}))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, 404, w.Code)

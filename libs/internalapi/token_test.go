@@ -29,7 +29,7 @@ func pair(t *testing.T) (*Signer, *Verifier) {
 
 func TestToken_RoundTrip(t *testing.T) {
 	s, v := pair(t)
-	c, err := v.Verify(s.Token("course"))
+	c, err := v.Verify(s.Token("course", bind), bind)
 	require.NoError(t, err)
 	require.Equal(t, "orchestrator", c.Issuer)
 	require.Equal(t, "course", c.Audience)
@@ -42,7 +42,7 @@ func TestToken_WrongAudienceIsRefused(t *testing.T) {
 	// Even signed with the course key, a token for identity is not for course.
 	s, err := NewSigner("orchestrator", map[string]KeyRing{"identity": ring("k1", keyA, nil)}, 0)
 	require.NoError(t, err)
-	_, err = v.Verify(s.Token("identity"))
+	_, err = v.Verify(s.Token("identity", bind), bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
 }
 
@@ -50,10 +50,10 @@ func TestToken_ExpiredAndFutureTokensAreRefused(t *testing.T) {
 	s, v := pair(t)
 	now := time.Now()
 	s.now = func() time.Time { return now.Add(-2 * time.Minute) } // lived 1 minute, expired 1 minute ago
-	_, err := v.Verify(s.Token("course"))
+	_, err := v.Verify(s.Token("course", bind), bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
 	s.now = func() time.Time { return now.Add(time.Hour) } // issued in the future
-	_, err = v.Verify(s.Token("course"))
+	_, err = v.Verify(s.Token("course", bind), bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
 }
 
@@ -64,9 +64,9 @@ func TestToken_LifetimeIsCapped(t *testing.T) {
 
 func TestToken_TamperedPartsAreRefused(t *testing.T) {
 	s, v := pair(t)
-	parts := strings.Split(s.Token("course"), ".")
+	parts := strings.Split(s.Token("course", bind), ".")
 	other, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 4*time.Minute)
-	otherParts := strings.Split(other.Token("course"), ".")
+	otherParts := strings.Split(other.Token("course", bind), ".")
 	for name, tok := range map[string]string{
 		"payload swapped": parts[0] + "." + otherParts[1] + "." + parts[2],
 		"signature cut":   parts[0] + "." + parts[1] + "." + parts[2][:10],
@@ -75,7 +75,7 @@ func TestToken_TamperedPartsAreRefused(t *testing.T) {
 		"empty":           "",
 		"garbage":         "a.b.c",
 	} {
-		_, err := v.Verify(tok)
+		_, err := v.Verify(tok, bind)
 		require.ErrorIs(t, err, ErrUnauthorized, name)
 	}
 }
@@ -84,8 +84,8 @@ func TestToken_WrongKeyAndUnknownKeyIDAreRefusedAlike(t *testing.T) {
 	_, v := pair(t)
 	wrongKey, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k1", keyB, nil)}, 0)
 	unknownID, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k9", keyA, nil)}, 0)
-	e1 := func() error { _, err := v.Verify(wrongKey.Token("course")); return err }()
-	e2 := func() error { _, err := v.Verify(unknownID.Token("course")); return err }()
+	e1 := func() error { _, err := v.Verify(wrongKey.Token("course", bind), bind); return err }()
+	e2 := func() error { _, err := v.Verify(unknownID.Token("course", bind), bind); return err }()
 	require.ErrorIs(t, e1, ErrUnauthorized)
 	require.Equal(t, e1.Error(), e2.Error(), "the error must not say which part was wrong")
 }
@@ -97,12 +97,12 @@ func TestToken_Rotation(t *testing.T) {
 	newSigner, _ := NewSigner("orchestrator", map[string]KeyRing{"course": ring("k2", keyB, nil)}, 0)
 	v, err := NewVerifier("course", ring("k2", keyB, map[string][]byte{"k1": keyA}), "orchestrator")
 	require.NoError(t, err)
-	_, err = v.Verify(oldSigner.Token("course"))
+	_, err = v.Verify(oldSigner.Token("course", bind), bind)
 	require.NoError(t, err)
-	_, err = v.Verify(newSigner.Token("course"))
+	_, err = v.Verify(newSigner.Token("course", bind), bind)
 	require.NoError(t, err)
 	retired, _ := NewVerifier("course", ring("k2", keyB, nil), "orchestrator")
-	_, err = retired.Verify(oldSigner.Token("course"))
+	_, err = retired.Verify(oldSigner.Token("course", bind), bind)
 	require.ErrorIs(t, err, ErrUnauthorized, "a key that is no longer configured verifies nothing")
 }
 
@@ -129,15 +129,15 @@ func TestToken_EachServiceHasItsOwnKey(t *testing.T) {
 	require.NoError(t, err)
 	course, _ := NewVerifier("course", ring("k1", keyA, nil), "orchestrator")
 	identity, _ := NewVerifier("identity", ring("k1", keyB, nil), "orchestrator")
-	_, err = course.Verify(s.Token("course"))
+	_, err = course.Verify(s.Token("course", bind), bind)
 	require.NoError(t, err)
-	_, err = identity.Verify(s.Token("identity"))
+	_, err = identity.Verify(s.Token("identity", bind), bind)
 	require.NoError(t, err)
-	parts := strings.Split(s.Token("identity"), ".")
+	parts := strings.Split(s.Token("identity", bind), ".")
 	forged, _ := json.Marshal(Claims{Issuer: "orchestrator", Audience: "course", IssuedAt: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix()})
-	_, err = course.Verify(parts[0] + "." + b64.EncodeToString(forged) + "." + parts[2])
+	_, err = course.Verify(parts[0] + "." + b64.EncodeToString(forged) + "." + parts[2], bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
-	require.Empty(t, s.Token("analytics"), "no key, no token")
+	require.Empty(t, s.Token("analytics", bind), "no key, no token")
 }
 
 // The issuer is checked: a token signed with the right key by a service that is
@@ -146,8 +146,27 @@ func TestToken_IssuerNotAllowedIsRefused(t *testing.T) {
 	s, err := NewSigner("analytics", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
 	require.NoError(t, err)
 	_, v := pair(t)
-	_, err = v.Verify(s.Token("course"))
+	_, err = v.Verify(s.Token("course", bind), bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
 	_, err = NewVerifier("course", ring("k1", keyA, nil))
 	require.Error(t, err, "a verifier with no allowed issuer is refused")
+}
+
+var bind = Binding{Method: "POST", Path: "/internal/v1/x", Body: []byte(`{"a":1}`)}
+
+// A token authorizes the one request it was made for: another method, path or
+// body is refused, so a captured token cannot be replayed elsewhere.
+func TestToken_IsBoundToItsRequest(t *testing.T) {
+	s, v := pair(t)
+	tok := s.Token("course", bind)
+	_, err := v.Verify(tok, bind)
+	require.NoError(t, err)
+	for name, b := range map[string]Binding{
+		"method": {Method: "GET", Path: bind.Path, Body: bind.Body},
+		"path":   {Method: bind.Method, Path: "/internal/v1/other", Body: bind.Body},
+		"body":   {Method: bind.Method, Path: bind.Path, Body: []byte(`{"a":2}`)},
+	} {
+		_, err := v.Verify(tok, b)
+		require.ErrorIs(t, err, ErrUnauthorized, name)
+	}
 }

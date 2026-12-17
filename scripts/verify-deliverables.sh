@@ -527,7 +527,7 @@ kafka_end_offsets() { # topic -> sum of end offsets over partitions
   dc exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic "$1" --time -1 | awk -F: '{n+=$3} END{print n+0}'
 }
 mongo_events() { dc exec -T mongodb mongosh smartcourse --quiet --eval 'db.events.countDocuments()' | tail -1 | tr -dc '0-9'; }
-asynq_processed() { dc exec -T redis redis-cli get "asynq:{$1}:processed" | tr -dc '0-9' | sed 's/^$/0/'; }
+asynq_processed() { dc exec -T redis-queues redis-cli get "asynq:{$1}:processed" | tr -dc '0-9' | sed 's/^$/0/'; }
 probe_enrollment() {
   [ "$PROBE_DONE" = 1 ] && return 0
   PROBE_DONE=1
@@ -588,7 +588,7 @@ check_TS_MONGO() {
 }
 check_TS_ASYNQ() {
   probe_or_stop || return
-  local q; q=$(dc exec -T redis redis-cli smembers asynq:queues | tr -d '\r' | sort | tr '\n' ' ')
+  local q; q=$(dc exec -T redis-queues redis-cli smembers asynq:queues | tr -d '\r' | sort | tr '\n' ' ')
   case $q in *notification:critical*) ;; *) fail "queue notification:critical not registered (have: $q)"; return ;; esac
   if [ "$PROBE_ASQ_AFTER" -gt "$PROBE_ASQ_BEFORE" ]; then pass "queues per service: $q; notification:critical processed $PROBE_ASQ_BEFORE -> $PROBE_ASQ_AFTER (production runs one server per queue, pools from asynqx.DefaultPoolSizes 10/5/3 by default, not 6:3:1 weights; pools are unit-tested, not checked here)"
   else fail "processed counter did not grow"; fi

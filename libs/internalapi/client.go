@@ -120,7 +120,7 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 		return fmt.Errorf("internalapi: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.signer.Token(c.audience))
+	req.Header.Set("Authorization", "Bearer "+c.signer.Token(c.audience, Binding{Method: http.MethodPost, Path: path, Body: body}))
 	req.Header.Set(HeaderWorkflowID, id.WorkflowID)
 	req.Header.Set(HeaderRunID, id.RunID)
 	req.Header.Set(HeaderActivityID, id.ActivityID)

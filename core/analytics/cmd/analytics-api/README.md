@@ -23,7 +23,7 @@ Admin only, token version checked and **failing closed** (a missing Redis key is
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_analytics`), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_ADDR`, `JWT_SIGNING_KEY` (groups Postgres, Redis, JWT).
+**Required:** `POSTGRES_DSN` (`svc_analytics`), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `JWT_SIGNING_KEY` (groups Postgres, Redis, JWT).
 
 **Optional:** `HTTP_PORT`, `MONGO_URI` and `MONGO_*` (without it the failed-events route answers 503), `JWT_ISSUER`, `CORS_ALLOWED_ORIGINS`, the HTTP hardening settings, `METRICS_HTTP_ADDR`, `OTEL_*`.
 

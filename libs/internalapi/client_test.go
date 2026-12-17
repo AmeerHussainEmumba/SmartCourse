@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -44,9 +45,11 @@ func TestCall_SendsTokenIdentityAndActorAndDecodesTheAnswer(t *testing.T) {
 	var body map[string]string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got = r.Header.Clone()
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &body)
 		require.Equal(t, "/internal/v1/x", r.URL.Path)
-		_, err := v.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		_, err := v.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
+			internalapi.Binding{Method: r.Method, Path: r.URL.Path, Body: raw})
 		require.NoError(t, err)
 		_ = json.NewEncoder(w).Encode(map[string]string{"ok": "yes"})
 	}))

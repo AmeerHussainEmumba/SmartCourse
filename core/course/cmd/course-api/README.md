@@ -37,7 +37,7 @@ This service's database connection is the `svc_course` role with search path `co
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_course`), `POSTGRES_SEARCH_PATH=course,public`, `REDIS_ADDR`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY`, `JWT_SIGNING_KEY` (groups Postgres, Redis, MinIO, JWT).
+**Required:** `POSTGRES_DSN` (`svc_course`), `POSTGRES_SEARCH_PATH=course,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY`, `JWT_SIGNING_KEY` (groups Postgres, Redis, MinIO, JWT).
 
 **Optional:** `HTTP_PORT`, `MINIO_USE_SSL`, `MINIO_BUCKET_ASSETS`, `MINIO_PUBLIC_ENDPOINT`, `TEMPORAL_*` (dialled lazily), `JWT_ISSUER` and TTLs, `CORS_ALLOWED_ORIGINS`, the HTTP hardening settings, `METRICS_HTTP_ADDR`, `OTEL_*`.
 
