@@ -11,6 +11,7 @@ package httpx
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -113,11 +114,15 @@ type errorResponse struct {
 }
 
 // Fail writes err as a stable JSON error response. Non-*AppError values are
-// treated as internal errors — the original error is never serialized, only
-// logged by the caller.
+// treated as internal errors. The original error is never serialized; for a
+// 5xx answer it is logged (logServerError), so the cause of every server error
+// is on record with the request id the client was given.
 func Fail(c *gin.Context, err error) {
 	var appErr *apperrors.AppError
 	if errors.As(err, &appErr) {
+		if appErr.HTTPStatus >= http.StatusInternalServerError {
+			logServerError(c, appErr.HTTPStatus, appErr.Code, err)
+		}
 		c.AbortWithStatusJSON(appErr.HTTPStatus, errorResponse{
 			Code:    appErr.Code,
 			Message: appErr.Message,
@@ -125,10 +130,25 @@ func Fail(c *gin.Context, err error) {
 		})
 		return
 	}
+	logServerError(c, http.StatusInternalServerError, apperrors.ErrInternal.Code, err)
 	c.AbortWithStatusJSON(http.StatusInternalServerError, errorResponse{
 		Code:    apperrors.ErrInternal.Code,
 		Message: apperrors.ErrInternal.Message,
 	})
+}
+
+// logServerError records why a request was answered with a 5xx: the error
+// chain (what AppError.Wrap attached), the request id, and the route template
+// rather than the raw path, so ids in the URL are not logged twice. 4xx answers
+// are the client's doing and are not logged here.
+func logServerError(c *gin.Context, status int, code string, err error) {
+	slog.ErrorContext(c.Request.Context(), "request failed",
+		slog.String("request_id", RequestIDFromContext(c)),
+		slog.String("method", c.Request.Method),
+		slog.String("route", c.FullPath()),
+		slog.Int("status", status),
+		slog.String("code", code),
+		slog.Any("error", err))
 }
 
 // BindJSON decodes and validates a request DTO. Validation failures map to
