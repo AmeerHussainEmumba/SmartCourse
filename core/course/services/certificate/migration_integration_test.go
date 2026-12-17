@@ -27,7 +27,7 @@ import (
 func execScript(t *testing.T, db *gorm.DB, name string) {
 	t.Helper()
 	_, thisFile, _, _ := runtime.Caller(0)
-	script, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "migrations", "course", name))
+	script, err := os.ReadFile(filepath.Join(filepath.Dir(thisFile), "..", "..", "..", "..", "migrations", "course", name))
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
