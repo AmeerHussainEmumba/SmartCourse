@@ -62,6 +62,9 @@ func TestAuditAPI_MongoUnreachable_Degraded503NoCrash(t *testing.T) {
 	t.Setenv("MONGO_URI", "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=500")
 	t.Setenv("MONGO_SERVER_SELECTION_TIMEOUT", "500ms")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:1")
+	// Temporal is never contacted (the client is lazy); the dev key is enough.
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("TEMPORAL_PAYLOAD_KEY", "c21hcnRjb3Vyc2UtZGV2LXBheWxvYWQta2V5LTAwMDE=")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

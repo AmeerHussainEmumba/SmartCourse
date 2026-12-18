@@ -314,6 +314,12 @@ type courseCalls struct {
 	// waiting is what the unarchive steps report as held, one per call
 	// (0 once used up).
 	waiting []int
+	// claimWaiting is what the claim steps report as held, one per call.
+	claimWaiting []int
+	// parked records the park activity's inputs; parkFails fails its first
+	// calls (MongoDB down).
+	parked    []identity.ParkCourseStepsInput
+	parkFails int
 }
 
 func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
@@ -334,9 +340,24 @@ func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
 		}
 		c.ops = append(c.ops, op)
 		c.seqs = append(c.seqs, in.Seq)
+		res := courseflow.ClaimedArchives{}
+		if len(c.claimWaiting) > 0 {
+			res.Waiting, c.claimWaiting = c.claimWaiting[0], c.claimWaiting[1:]
+		}
 		c.mu.Unlock()
-		return eventflow.NewOutcome(courseflow.ClaimedArchives{}, nil)
+		return eventflow.NewOutcome(res, nil)
 	}, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
+	env.RegisterActivityWithOptions(func(_ context.Context, in identity.ParkCourseStepsInput) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.parkFails > 0 {
+			c.parkFails--
+			return errors.New("mongodb is not connected")
+		}
+		c.ops = append(c.ops, "park")
+		c.parked = append(c.parked, in)
+		return nil
+	}, activity.RegisterOptions{Name: identity.ActivityParkCourseSteps})
 	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
@@ -519,16 +540,63 @@ func TestCourseSteps_APromotionWaitsForTheDemotionsArchive(t *testing.T) {
 	require.Equal(t, []int64{5, 5, 5}, calls.seqs)
 }
 
-// The unarchive never gives up while a course is held (it used to fail the
-// run after an hour, leaving the course archived for good).
-func TestCourseSteps_APromotionWaitsWithoutLimit(t *testing.T) {
-	held := make([]int, 90)
-	for i := range held {
-		held[i] = 1
+// The unarchive tries a held course for an hour (60 tries, one a minute),
+// then parks the course side for an admin's replay and ends without failing.
+func TestCourseSteps_APromotionParksAfterAnHour(t *testing.T) {
+	calls := &courseCalls{waiting: repeat(1, 90), parkFails: 2}
+	user := uuid.New()
+	in := identity.CourseStepsInput{UserID: user, Kind: "promoted", Status: "active", Role: "instructor", RoleChangeWorkflow: "rc-5", Seq: 5}
+	runCourseStepsFor(t, in, calls)
+	require.Len(t, calls.ops, 61, "60 held tries, then the park")
+	require.Equal(t, "park", calls.ops[60])
+	require.Len(t, calls.parked, 1, "a failed park (MongoDB down) is retried; one park counts")
+	p := calls.parked[0]
+	require.Equal(t, in, p.Steps)
+	require.Equal(t, 60, p.Attempts)
+	require.Equal(t, 1, p.Held)
+	require.Contains(t, p.Reason, "still archived")
+}
+
+// A course still held after an hour of claims parks the course side; the
+// second pass does not run, and the stored input replays both passes.
+func TestCourseSteps_ADemotionParksAfterAnHourOfClaims(t *testing.T) {
+	calls := &courseCalls{claimWaiting: repeat(2, 60)}
+	in := identity.CourseStepsInput{UserID: uuid.New(), Kind: "demoted", Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}
+	runCourseStepsFor(t, in, calls)
+	require.Len(t, calls.ops, 61)
+	require.Equal(t, "park", calls.ops[60])
+	require.Len(t, calls.parked, 1)
+	require.Equal(t, 0, calls.parked[0].Steps.Pass)
+	require.Equal(t, 2, calls.parked[0].Held)
+	require.Contains(t, calls.parked[0].Reason, "demoted user are still live")
+}
+
+// A suspension's claims park the same way, after its withdrawals.
+func TestCourseSteps_ASuspensionParksAfterAnHourOfClaims(t *testing.T) {
+	calls := &courseCalls{claimWaiting: repeat(1, 60)}
+	in := identity.CourseStepsInput{UserID: uuid.New(), Kind: "suspended", Status: "deleted", RoleChangeWorkflow: "rc-5", Seq: 5}
+	runCourseStepsFor(t, in, calls)
+	require.Equal(t, "withdraw", calls.ops[0])
+	require.Equal(t, "park", calls.ops[len(calls.ops)-1])
+	require.Contains(t, calls.parked[0].Reason, "deleted user are still live")
+}
+
+// A newer change signalled while the course side waits still runs after it
+// parks the older one.
+func TestCourseSteps_ANewerChangeRunsAfterAPark(t *testing.T) {
+	calls := &courseCalls{claimWaiting: repeat(1, 60)}
+	in := identity.CourseStepsInput{UserID: uuid.New(), Kind: "demoted", Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}
+	runCourseStepsFor(t, in, calls, identity.CourseStepsChange{Kind: "promoted", Status: "active", Role: "instructor", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Contains(t, calls.ops, "unarchive", "the promotion runs")
+	require.NotContains(t, calls.ops, "park", "the newer change stopped the claims before the hour")
+}
+
+func repeat(v, n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = v
 	}
-	calls := &courseCalls{waiting: held}
-	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Kind: "promoted", Status: "active", Role: "instructor", RoleChangeWorkflow: "rc-5", Seq: 5}, calls)
-	require.Len(t, calls.ops, 91, "90 held tries, then the one that unarchives")
+	return out
 }
 
 // Demote, promote, demote in quick succession, whatever order the signals
