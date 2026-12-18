@@ -36,7 +36,7 @@ const (
 const RetryPrefix = "retry."
 
 // Consumer names, the Kafka consumer group ids of the handlers that exist
-// today (the ConsumerName of each relay.Handler). A service that adds a consumer
+// today (the ConsumerName of each delivery.Handler). A service that adds a consumer
 // adds its name here, which creates its retry topic; a test fails when the
 // compose file's list differs.
 const (

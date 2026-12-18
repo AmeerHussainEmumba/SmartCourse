@@ -19,7 +19,7 @@ import (
 const (
 	// parkTimeout bounds one Park call.
 	parkTimeout = 5 * time.Second
-	// maxErrorLen caps one stored error message, like the relay's last_error.
+	// maxErrorLen caps one stored error message.
 	maxErrorLen = 2000
 )
 

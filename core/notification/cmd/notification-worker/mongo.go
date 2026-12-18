@@ -17,7 +17,7 @@ import (
 
 var errMongoNotReady = errors.New("mongodb is not connected")
 
-// maxParkedErrorLen caps one stored error message, like the relay's last_error.
+// maxParkedErrorLen caps one stored error message.
 const maxParkedErrorLen = 2000
 
 // parkTimeout bounds one Park call.

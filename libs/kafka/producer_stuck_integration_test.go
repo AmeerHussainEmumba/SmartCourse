@@ -14,7 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-// The relay's usage, which TestBrokerRestart (one long delivery timeout, no
+// The publish step's usage, which TestBrokerRestart (one long delivery timeout, no
 // caller retries) does not cover: a SHORT delivery timeout, callers that retry a
 // failed Produce themselves, and a broker that goes away and comes back. A
 // version of Produce that waited on franz-go alone was seen to hang for ever in

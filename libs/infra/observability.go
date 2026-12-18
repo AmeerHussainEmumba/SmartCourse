@@ -26,10 +26,9 @@ type (
 //     hooks. Without it neither hook is registered, so disabled means zero
 //     overhead on the query path.
 //   - Metrics (METRICS_ENABLED, default true): the registry of observe.New plus
-//     db_connections_in_use/max and, with ObserveOptions.Outbox, the outbox
-//     gauges, both from d's Postgres.
+//     db_connections_in_use/max from d's Postgres.
 //
-// A nil or empty Dependencies is allowed: no hook and no db_* or outbox series.
+// A nil or empty Dependencies is allowed: no hook and no db_* series.
 func (d *Dependencies) Observe(ctx context.Context, cfg *config.Config, o ObserveOptions) *Observability {
 	if d != nil && d.DB != nil {
 		if sqlDB, err := d.DB.DB(); err != nil {

@@ -5,7 +5,7 @@
 //	func main() {
 //		runtime.Main("course-worker", func(p *runtime.Process) error {
 //			// wire from p.Config, p.Deps, p.Logger, p.Obs; then register components
-//			p.Go("relay", relay.Run)                          // independent: its failure is logged, the rest keep running
+//			p.Go("consumers", consumers.Run)                  // independent: its failure is logged, the rest keep running
 //			p.Go("activities", runActivities, runtime.Critical()) // its failure stops the process
 //			p.Ready("kafka", kafka.HealthCheck(brokers), runtime.NonFatal())
 //			return nil

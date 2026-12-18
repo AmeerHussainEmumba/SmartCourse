@@ -21,9 +21,9 @@ import (
 
 // Record headers the producer sets next to the framed envelope. event_id and
 // event_type duplicate envelope fields so a tool can route or dedupe without
-// decoding Protobuf; event_seq has no envelope field and carries the outbox row
-// id the handlers use to guard against out-of-order upserts (analytics and
-// course mirrors compare it with their last_event_id).
+// decoding Protobuf; event_seq has no envelope field and carries the writer's
+// event_seq number the handlers use to guard against out-of-order upserts
+// (analytics and course mirrors compare it with their last_event_seq).
 const (
 	HeaderEventID   = "event_id"
 	HeaderEventType = "event_type"
@@ -43,7 +43,7 @@ type Schemas struct {
 	PayloadVersions map[string]int32
 }
 
-// Codec encodes outbox rows to Kafka messages. Decoding needs no registry state
+// Codec encodes events to Kafka messages. Decoding needs no registry state
 // (the frame's schema id is carried but not required to decode), so Decode is a
 // plain function.
 type Codec struct {
@@ -53,13 +53,13 @@ type Codec struct {
 // NewCodec returns a Codec over schemas.
 func NewCodec(s Schemas) *Codec { return &Codec{schemas: s} }
 
-// ErrUnencodable marks a row that cannot become a message however often it is
+// ErrUnencodable marks an event that cannot become a message however often it is
 // retried: an unknown event type or a payload that does not match its schema.
 var ErrUnencodable = errors.New("eventbus: event cannot be encoded")
 
-// Encode turns an outbox row into the message the relay produces: the topic by
+// Encode turns an event into the message the publish step produces: the topic by
 // event-type prefix, the aggregate id as the partition key (per-aggregate order,
-// RFC §6.5), and the registry-framed Envelope as the value. The row's JSON
+// RFC §6.5), and the registry-framed Envelope as the value. The event's JSON
 // payload is parsed strictly into the Protobuf message the event type names; an
 // unknown event type, a field the schema does not have, a mistyped value or a
 // payload that sets none of the event's fields ({}, null ids) is an
@@ -179,14 +179,14 @@ func encodeTo(topic string, schemaID uint32, version int32, evt eventing.Decoded
 
 // Decode turns a consumed record back into the eventing.DecodedEvent the handlers
 // take, so the handlers get the event the writer recorded. The payload becomes JSON
-// with the proto field names (snake_case), the keys the outbox payloads use.
+// with the proto field names (snake_case), the keys the writers' payloads use.
 //
-// Differences from the outbox row's event, all harmless to the handlers in this
+// Differences from the event as written, all harmless to the handlers in this
 // repository but worth knowing: SchemaVersion is the registry version of the
-// payload subject, not the outbox row's schema_version; Attempts is 0; fields
+// payload subject, not the writer's schema_version; Attempts is 0; fields
 // the producer left at their zero value are absent from the JSON; timestamps are
 // UTC. A record with no event_seq header (written by something other than the
-// relay) decodes with Seq 0, which the mirror handlers' last_event_id guard
+// orchestrator's publish step) decodes with Seq 0, which the mirror handlers' last_event_seq guard
 // treats as older than anything already applied.
 func Decode(rec kafka.Record) (eventing.DecodedEvent, error) {
 	evt, _, err := DecodeFramed(rec)

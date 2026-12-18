@@ -15,9 +15,10 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
 
-// Publisher is the relay's Kafka publish step (eventing.Publisher). Publish
-// returns nil only after the broker acknowledged the record (acks=all), which is
-// the moment the relay may mark the outbox row published.
+// Publisher is the Kafka publish step (eventing.Publisher) the orchestrator's
+// publish activity (libs/eventflow) calls. Publish returns nil only after the
+// broker acknowledged the record (acks=all), which is the moment the event
+// counts as published.
 type Publisher struct {
 	codec    *Codec
 	producer *kafka.Producer
@@ -28,10 +29,11 @@ type Publisher struct {
 type PublisherConfig struct {
 	Brokers []string
 	// ProduceTimeout bounds one publish, retries included. Keep it below the
-	// relay's 30 s claim timeout so a failed publish can still be recorded.
+	// publish activity's 30 s StartToCloseTimeout (libs/eventflow) so a failed
+	// publish can still be parked.
 	ProduceTimeout time.Duration
 	Schemas        Schemas
-	// Tracing makes every publish a PRODUCER span (a child of the relay's span
+	// Tracing makes every publish a PRODUCER span (a child of the publish step's span
 	// in ctx) and puts its traceparent in the record's traceparent header, which
 	// the consumer continues from. Off, no span is started and no header added.
 	Tracing bool
@@ -52,9 +54,9 @@ func NewPublisher(cfg PublisherConfig) (*Publisher, error) {
 
 // Publish encodes evt and produces it, keyed by aggregate id.
 //
-// An unencodable row returns its error unmarked, so the relay spends the row's
-// attempt budget on it and then dead-letters it. A broker problem is marked
-// eventing.Transient: an outage must not use up the budget of good events. The
+// An unencodable event returns its error unmarked, so the publish step parks it
+// (libs/eventflow). A broker problem is marked eventing.Transient and retried
+// without limit: an outage must not dead-letter good events. The
 // exceptions are the broker rejecting the record itself (too large, corrupt),
 // which no retry can fix.
 func (p *Publisher) Publish(ctx context.Context, evt eventing.DecodedEvent) error {

@@ -3,8 +3,8 @@
 // The retry topic (docs/plans/microservices-split.md §4.1) against real Kafka and
 // Postgres: a consumer group also reads retry.<its name>, and a record from
 // there goes through the same idempotent delivery.Deliver path as any other. A
-// service builds its consumers from its own handlers (no *eventing.Relay) and its
-// relay publishes with no handler registered.
+// service builds its consumers from its own handlers; the publisher needs no
+// handler registered.
 package eventbus_test
 
 import (
@@ -86,8 +86,7 @@ func TestConsumers_RetryOfAnAlreadyProcessedEventIsAbsorbed(t *testing.T) {
 	}
 }
 
-// A service whose events are published by workflows has no relay value: its
-// consumers are built from its own handlers and read what the Publisher put on
+// A service whose events are published by workflows: its consumers are built from its own handlers and read what the Publisher put on
 // the topics, in order.
 func TestPublishedEventsFeedConsumersBuiltFromHandlers(t *testing.T) {
 	s := newStack(t)

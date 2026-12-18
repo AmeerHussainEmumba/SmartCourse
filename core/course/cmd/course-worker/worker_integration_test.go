@@ -2,9 +2,9 @@
 
 // What this file checks, against real Postgres (as svc_course), Redis, Kafka and
 // MongoDB: course-worker boots through libs/runtime with every component and the
-// readiness checks it should have; a course.course_archived event published to
-// Kafka comes back into its OWN consumer (enrollment archival) with the marker in
-// course.processed_events; the dead-letter connection parks into MongoDB.
+// readiness checks it should have; an identity.user_activated event published to
+// Kafka is applied by its OWN consumer (the user directory, keyed by
+// last_event_seq); the dead-letter connection parks into MongoDB.
 package main
 
 import (
@@ -117,8 +117,7 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 
 // The whole worker through libs/runtime: ready with Kafka reported, and an
 // identity.user_activated event on Kafka is applied by the worker's own
-// user-directory consumer, with no processed_events marker (it is keyed by
-// last_event_seq).
+// user-directory consumer (it is keyed by last_event_seq).
 func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	env := testenv.Setup(t)
 	kb := testenv.SetupKafka(t)

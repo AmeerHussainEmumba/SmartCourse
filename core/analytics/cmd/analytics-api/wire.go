@@ -102,9 +102,9 @@ func wire(p *runtime.Process) error {
 	return nil
 }
 
-// registerRoutes wires core/analytics/analytics's HTTP routes onto r. Read-only
+// registerRoutes wires core/analytics's HTTP routes onto r. Read-only
 // and already decoupled — analytics learns about the rest of the system
-// through the relay/outbox, never a direct call into another module's
+// through Kafka events, never a direct call into another module's
 // service layer, which made it the lowest-risk candidate to split out first
 // (ADR-0023). The returned func releases what the routes hold (the MongoDB
 // connection); call it on shutdown.

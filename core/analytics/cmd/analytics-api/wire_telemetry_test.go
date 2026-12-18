@@ -2,8 +2,7 @@
 
 // analytics-api's telemetry and listeners as deployed (design §6): /metrics is
 // served only on the internal listener (METRICS_HTTP_ADDR), never on the public
-// API port, and carries RED by route template and the DB pool but no outbox
-// gauges (analytics has no outbox).
+// API port, and carries RED by route template and the DB pool.
 package main
 
 import (
@@ -85,7 +84,7 @@ func TestAnalyticsAPI_PublicRouterHasNoMetrics(t *testing.T) {
 
 // The whole binary under libs/runtime: public port serves the API and no
 // /metrics, the internal listener serves /metrics (RED by route template, DB
-// pool, no outbox gauges) and readiness with Postgres and Redis.
+// pool) and readiness with Postgres and Redis.
 func TestAnalyticsAPI_RunsUnderRuntime_MetricsOnInternalListenerOnly(t *testing.T) {
 	env := setup(t)
 	pub, internal := freeAddr(t), freeAddr(t)

@@ -19,9 +19,9 @@ import (
 
 // TestE2E_E10_RedisFlushWithNewServices is E10, matrix row E10 (Phase 3).
 //
-// The existing test TestE2E_InstructorAfterRedisRestart_LoginReseedsAndCourseAPIWorks
-// (redis_flush_e2e_test.go, tag integration) stays as it is and keeps running.
-// This scenario re-runs its steps against the nine real binaries with the Week
+// The existing test TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly
+// (redis_flush_e2e_test.go) stays as it is and keeps running.
+// This scenario re-runs its steps against the ten real binaries with the Week
 // 3 pipeline (Kafka, consumers, Asynq, Temporal) running over the same Redis.
 //
 // Steps:
@@ -41,7 +41,7 @@ import (
 //     login: the new access token works.
 //  5. Demote the instructor, FLUSHALL, log the demoted user in: the old
 //     instructor token stays refused, the demoted user's own token is 403.
-//  6. Demote the bootstrap admin (version 1 to 2), then FLUSHALL without any
+//  6. Demote the bootstrap admin, then FLUSHALL without any
 //     login: the old admin token must still be refused by the worker admin
 //     API (revocation survives a flush).
 //  7. The rate limit on the public certificate verification route is exhausted

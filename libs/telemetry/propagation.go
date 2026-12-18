@@ -17,10 +17,10 @@ const traceparentHeader = "traceparent"
 const TraceparentHeader = traceparentHeader
 
 // TraceparentFromIDs builds a W3C traceparent from the trace_id and span_id
-// columns of an outbox row (32 and 16 lowercase hex characters, RFC §6.4), for
-// a writer that stored the two ids and not the header. The sampled flag is set:
-// a row only has ids because a recording span existed when it was written, and
-// the ids alone do not say whether the head sampler kept it, so a relay or
+// fields of an event envelope (32 and 16 lowercase hex characters, RFC §6.4),
+// for a record that carries the two ids and not the header. The sampled flag is
+// set: an event only has ids because a recording span existed when it was
+// published, and the ids alone do not say whether the head sampler kept it, so a
 // consumer continuing the trace exports its spans even for a trace the HTTP
 // side dropped (a fragment with no root, never a lost error). It returns "" for
 // ids that are empty, mis-sized, not hex or all zero.
@@ -44,8 +44,8 @@ func TraceparentFromIDs(traceID, spanID string) string {
 }
 
 // InjectTraceContext captures the trace context of the active span in ctx at
-// the moment of a state change, so it can be stored on the outbox row and the
-// event envelope (RFC §6.4: trace_id, span_id) and continued later.
+// the moment of a state change, so it can be stored (a delivery row, a Kafka
+// record or Asynq task header) and continued later (RFC §6.4).
 //
 // traceparent is the W3C header value ("00-<trace>-<span>-<flags>"); store it
 // as the authoritative carrier. With no valid span in ctx (tracing disabled,
@@ -61,8 +61,8 @@ func InjectTraceContext(ctx context.Context) (traceID, spanID, traceparent strin
 }
 
 // ContinueFromEvent returns a context whose next span is a child of the
-// remote span described by traceparent, which the relay, Kafka consumer or
-// Asynq job read back from the envelope.
+// remote span described by traceparent, which a Kafka consumer or Asynq job
+// read back from the record, the envelope or its task.
 //
 // A missing or malformed traceparent is not an error: the returned context
 // carries no parent, so the next span starts a fresh trace, even when ctx
@@ -92,7 +92,7 @@ func TraceIDsFromContext(ctx context.Context) (traceID, spanID string) {
 func tracer() trace.Tracer { return otel.Tracer(tracerName) }
 
 // StartProduce starts a PRODUCER span around publishing one event to Kafka.
-// Call it with the context continued from the outbox row's traceparent. The
+// Call it with the context of the publish step. The
 // span's own context is what InjectTraceContext should capture to put on the
 // Kafka message headers, so the consumer becomes its child.
 func StartProduce(ctx context.Context, topic, eventType, eventID string) (context.Context, trace.Span) {

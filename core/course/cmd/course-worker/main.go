@@ -1,14 +1,16 @@
 // Command course-worker is the background half of the course service
-// (docs/plans/microservices-split.md §6). It runs four independent components
+// (docs/plans/microservices-split.md §6). It runs independent components
 // beside each other; a failure in one never stops another:
 //
-//   - consumers: one Kafka consumer set for the instructor mirror, enrollment
-//     archival and the certificate issuer (libs/eventbus);
-//   - jobs: the Asynq scheduler and pool for the stale-publish and
-//     enrollment-count reconciliations and the flow_results and
-//     idempotency-key pruning (libs/jobs, libs/asynqx);
-//   - temporal: the Temporal worker for the publish workflow
-//     (core/course/publishflow) and its activities, both on one task queue.
+//   - consumers: one Kafka consumer set for the user directory (identity's
+//     user events, libs/eventbus);
+//   - jobs: the Asynq scheduler and pool for the stale-publish release, the
+//     restart of stopped archives and deletes, the unused-file cleanup and the
+//     flow_results and idempotency-key pruning (libs/jobs, libs/asynqx).
+//
+// It hosts no Temporal worker and publishes no event: the course workflows and
+// the Kafka producer belong to the orchestrator (ADR-0039). It only starts
+// workflows (the release and the lifecycle restarts), as a client.
 //
 // Bootstrap is libs/runtime. It connects as the svc_course role (search_path
 // course,public), so every unqualified flow_results and
@@ -26,7 +28,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It consumes Kafka and runs the publish workflow and its activities (which write to the object store); MONGO_URI stays optional (dead-letter parking).
+// the variables of any other group. It consumes Kafka, starts workflows as a Temporal client and runs the jobs (the unused-file cleanup reads the object store); MONGO_URI stays optional (dead-letter parking).
 var requirements = config.Requirements{Postgres: true, Redis: true, KafkaBrokers: true, TemporalCodec: true, MinIO: true}
 
 // loadConfig is the runtime's configuration loader for this binary.

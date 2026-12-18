@@ -1,15 +1,14 @@
 // Package eventbus is the Kafka side of the event transport (ADR-0029), shared
-// by every service (docs/plans/microservices-split.md §4): it encodes an outbox
-// row into the framed Envelope the topics carry and produces it (the relay's
-// Publisher), decodes a consumed record back into the eventing.DecodedEvent the
+// by every service (docs/plans/microservices-split.md §4): it encodes an event
+// into the framed Envelope the topics carry and produces it (the Publisher the
+// orchestrator's publish step uses), decodes a consumed record back into the eventing.DecodedEvent the
 // handlers take, and runs one consumer group per consumer name (Consumers),
 // each also reading its own retry topic. libs/eventing stays free of any Kafka
 // client; this package is the only place the two meet.
 //
-// The relay remains the only path from an outbox to Kafka (RFC §6.2): nothing
-// here reads the outbox, and the Publisher is only ever called by the eventing. A
-// service wires two independent things: eventing.New(db, p)
-// (it takes no handler), and NewConsumers(cfg, handlers, db) for the events
+// The orchestrator's publish step (libs/eventflow) is the only path to the
+// source topics (ADR-0039); audit-api's replay produces only to retry topics. A
+// consumer service wires consume.NewConsumers(cfg, handlers, db) for the events
 // it consumes.
 package eventbus
 
@@ -21,7 +20,7 @@ import (
 )
 
 // topicByPrefix is RFC §6.5: the topic follows the event type's prefix (the
-// text before the first dot), not the outbox aggregate_type. progress.* events
+// text before the first dot), not the aggregate_type. progress.* events
 // (course completion, certificate) are enrollment events and share
 // enrollment.events with them, keyed by the enrollment id, so each
 // enrollment's events stay in order.

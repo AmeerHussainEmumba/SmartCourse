@@ -1,13 +1,12 @@
 // Command identity-worker is identity's background process (design:
-// docs/plans/microservices-split.md §6). It runs independent components side by
-// side, built on libs/runtime so a failure in one never stops the others:
+// docs/plans/microservices-split.md §6), built on libs/runtime so a failure in
+// one component never stops the others:
 //
-//   - token-version-reseeder: repairs the `user:tv:<id>` Redis keys after a
-//     Redis flush (F-38);
 //   - jobs: the Asynq scheduler and servers running housekeeping (the
-//     flow_results prune) and the pending-user sweeper, which starts the
-//     activation workflow for users the API saved and could not start one for
-//     (ADR-0038).
+//     flow_results, session and reset-link prunes, the signup cleanup), the
+//     link mails, and the activation restart (the pending-user sweeper), which
+//     starts the activation workflow again for users who clicked their link and
+//     are still pending (ADR-0038).
 //
 // It hosts no Temporal worker and publishes no event: the identity workflows and
 // the Kafka producer belong to the orchestrator (ADR-0039), and the steps the
@@ -30,9 +29,8 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It runs the token-version re-seeder and the
-// jobs and starts workflows as a client (hence the payload codec key); it signs no
-// token, hashes no password and needs no Kafka; MONGO_URI stays optional
+// the variables of any other group. It runs the jobs and starts workflows as a
+// client (hence the payload codec key); it signs no token, hashes no password and needs no Kafka; MONGO_URI stays optional
 // (dead-letter parking of jobs), and the Temporal settings are optional and
 // defaulted.
 var requirements = config.Requirements{Postgres: true, Redis: true, TemporalCodec: true}
