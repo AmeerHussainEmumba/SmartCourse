@@ -657,11 +657,14 @@ type Platform struct {
 	AvgCoursesPerStudent  float64 `json:"avg_courses_per_student"`
 }
 
-// CourseStats is GET /analytics/courses/{id}.
+// CourseStats is GET /analytics/courses/{id}. TotalEnrollments counts every
+// enrollment row, withdrawn ones included (active + completed + withdrawn);
+// the completion rate is completed over those not withdrawn.
 type CourseStats struct {
 	TotalEnrollments  int64    `json:"enrollments"`
 	ActiveEnrollments int64    `json:"active"`
 	Completions       int64    `json:"completed"`
+	Withdrawn         int64    `json:"withdrawn"`
 	CompletionRate    float64  `json:"completion_rate"`
 	AvgCompletionS    *float64 `json:"avg_seconds_to_complete"`
 }
@@ -676,7 +679,7 @@ func (c CourseStats) Same(o CourseStats) bool {
 		return false
 	}
 	return c.TotalEnrollments == o.TotalEnrollments && c.ActiveEnrollments == o.ActiveEnrollments &&
-		c.Completions == o.Completions && c.CompletionRate == o.CompletionRate
+		c.Completions == o.Completions && c.Withdrawn == o.Withdrawn && c.CompletionRate == o.CompletionRate
 }
 
 // PlatformStats reads the platform snapshot as user.

@@ -614,34 +614,33 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 
 // TestE2E_E07_SMTPProviderDown is E7, matrix row E07 (Phase 5).
 //
+// SLOW: about 7 minutes. The redesign retries a mail by its claim lease, not
+// by Asynq's back-off: Send claims the delivery row (one more attempt), a
+// temporary failure (the provider refuses the connection) keeps the claim, and
+// the 2 s sweep queues the row again only once the claim is older than the
+// lease (services/delivery DefaultLease, 5 minutes, not configurable). So the
+// spec's "growing delay between Asynq retries" is now one attempt per lease,
+// and the mails arrive within one lease after the provider returns.
+//
 // Steps:
-//  1. Stack as E01 with Mailpit as the SMTP sink and short Asynq retry
-//     backoff (1 s base, 8 s cap) configured on notification-worker, the
-//     process that sends the mail (the queue gauges are read from its
-//     /metrics).
-//  2. Stop Mailpit. Enroll three students.
-//  3. Observe for several retry intervals. Start Mailpit again.
+//  1. Stack as E01 with Mailpit as the SMTP sink. Wait until the welcome and
+//     publish mails are sent.
+//  2. Stop Mailpit's SMTP listener. Enroll three students.
+//  3. Observe the deliveries for a while. Start Mailpit again.
 //
 // Assertions:
 //   - The enroll requests are all 201 and the Kafka offsets for the
 //     notification consumer advance (the consumer writes the delivery row and
 //     commits at once, ADR-0014): delivery trouble does not block event
 //     processing.
-//   - While down: asynq_queue_depth plus asynq_retry_count show the three
-//     jobs pending or retrying; asynq_retry_count increases; attempts are
-//     spaced with growing delay (the timestamps of each delivery's attempts,
-//     read from notification.deliveries.attempts, are polled and each gap is
-//     at least the previous one, within the 20% jitter of the backoff).
-//   - After Mailpit returns: all three mails arrive; the number of mails per
-//     student is exactly 1 (a delivery record prevents a repeat send); queue
-//     depth returns to 0.
+//   - While down: each of the three enrollment deliveries made one attempt and
+//     stays pending (a refused connection is a temporary failure, never
+//     failed), and Mailpit holds no message.
+//   - After Mailpit returns: all three mails arrive within one lease; the
+//     number of mails per student is exactly 1 (the delivery row is marked
+//     sent); each delivery is sent after more than one attempt.
 func TestE2E_E07_SMTPProviderDown(t *testing.T) {
-	s := harness.Start(t, harness.Options{BinaryEnv: map[string]map[string]string{
-		harness.NotificationWorker: {
-			"ASYNQ_BACKOFF_BASE": "1s",
-			"ASYNQ_BACKOFF_MAX":  "8s",
-		},
-	}})
+	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
 	students := []*harness.User{s.NewStudentNamed(t, "One"), s.NewStudentNamed(t, "Two"), s.NewStudentNamed(t, "Three")}
 	course := s.PublishedCourse(t, inst, 1)
@@ -653,6 +652,7 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
+	mailsBefore := mailCount(t, s)
 
 	s.StopSMTP(t)
 	for _, st := range students {
@@ -660,86 +660,40 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 	}
 	s.WaitSettled(t, time.Minute) // the notification consumer's offsets advanced
 
-	// Observe the retries: record when each delivery's attempt counter moves.
-	type attempt struct {
-		at time.Time
-		n  int
+	type row struct {
+		ID       string
+		Attempts int
+		Status   string
 	}
-	history := map[string][]attempt{}
-	sample := func() error {
-		var rows []struct {
-			ID       string
-			Attempts int
-			Status   string
-		}
-		if err := s.DB().Raw(`SELECT event_id::text || '.' || recipient_id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY 1`).Scan(&rows).Error; err != nil {
+	deliveries := func() ([]row, error) {
+		var rows []row
+		err := s.DB().Raw(`SELECT event_id::text || '.' || recipient_id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY 1`).Scan(&rows).Error
+		return rows, err
+	}
+	attemptedAndPending := func() error {
+		rows, err := deliveries()
+		if err != nil {
 			return err
 		}
 		if len(rows) != len(students) {
 			return harness.Errf("%d enrollment deliveries, want %d", len(rows), len(students))
 		}
 		for _, r := range rows {
-			h := history[r.ID]
-			if len(h) == 0 || h[len(h)-1].n != r.Attempts {
-				history[r.ID] = append(h, attempt{time.Now(), r.Attempts})
+			if r.Attempts < 1 || r.Status != "pending" {
+				return harness.Errf("delivery %s: attempts %d, status %s; want at least 1 attempt and pending", r.ID, r.Attempts, r.Status)
 			}
 		}
 		return nil
 	}
-	// The queue gauges carry the worker's queue name, "critical" or, with the
-	// per-service namespace, "notification:critical": the fragment `critical"`
-	// matches both. A notification-worker that exports no asynq gauge at all is
-	// asserted through the delivery rows and the attempt timing below instead.
-	const critical = `critical"`
-	var retryMax, queueMax float64
-	haveGauges := false
-	harness.Eventually(t, 2*time.Minute, "every delivery to be retried at least 4 times", func() error {
-		if err := sample(); err != nil {
-			return err
-		}
-		if m, err := s.Metrics(harness.NotificationWorker); err == nil {
-			haveGauges = haveGauges || m.Has("asynq_queue_depth") || m.Has("asynq_retry_count")
-			retryMax = max(retryMax, m.SumWhere("asynq_retry_count", critical))
-			queueMax = max(queueMax, m.SumWhere("asynq_queue_depth", critical)+m.SumWhere("asynq_retry_count", critical))
-		}
-		for id, h := range history {
-			if h[len(h)-1].n < 4 {
-				return harness.Errf("delivery %s at attempt %d", id, h[len(h)-1].n)
-			}
-		}
-		return nil
-	})
-	if !haveGauges {
-		t.Log("notification-worker exports no asynq_queue_depth or asynq_retry_count: the retry evidence is the delivery rows (attempts, status) and the attempt timing below")
-	} else {
-		if queueMax < float64(len(students)) {
-			t.Errorf("asynq_queue_depth + asynq_retry_count peaked at %v while the provider was down, want at least %d", queueMax, len(students))
-		}
-		if retryMax < 1 {
-			t.Errorf("asynq_retry_count never rose above %v while the provider was down", retryMax)
-		}
-	}
-	// Attempts are spaced with a delay that does not shrink: each gap is at
-	// least the previous one, less the backoff's 20% jitter and the polling
-	// resolution (a sample can be up to a second late).
-	for id, h := range history {
-		var gaps []time.Duration
-		for i := 1; i < len(h); i++ {
-			gaps = append(gaps, h[i].at.Sub(h[i-1].at))
-		}
-		t.Logf("delivery %s: attempts %d..%d, gaps between attempts %v", id, h[0].n, h[len(h)-1].n, gaps)
-		for i := 1; i < len(gaps); i++ {
-			if tolerance := gaps[i-1]/4 + time.Second; gaps[i]+tolerance < gaps[i-1] {
-				t.Errorf("delivery %s: the gap before attempt %d (%v) is shorter than the gap before it (%v): retries are not backing off", id, h[i+1].n, gaps[i], gaps[i-1])
-			}
-		}
-	}
-	if msgs, _ := s.Mailpit.Messages(); len(msgs) != 0 {
-		t.Errorf("mailpit holds %d messages while it was stopped", len(msgs))
+	harness.Eventually(t, time.Minute, "every enrollment delivery to have tried once and stay pending", attemptedAndPending)
+	harness.Never(t, 10*time.Second, "the deliveries to stay pending while the provider is down", attemptedAndPending)
+	if n := mailCount(t, s); n != mailsBefore {
+		t.Errorf("mailpit holds %d messages while its SMTP listener was stopped, %d before", n, mailsBefore)
 	}
 
 	s.StartSMTP(t)
-	harness.Eventually(t, 3*time.Minute, "all three enrollment mails after the provider returns", func() error {
+	began := time.Now()
+	harness.Eventually(t, 7*time.Minute, "all three enrollment mails after the provider returns (within one 5-minute lease)", func() error {
 		for i, st := range students {
 			if msgs, err := s.Mailpit.MessagesToWithSubject(st.Email, "enrolled"); err != nil || len(msgs) != 1 {
 				return harness.Errf("student %d: %d enrollment mails (err %v), want 1", i, len(msgs), err)
@@ -747,6 +701,7 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
+	t.Logf("the three mails arrived %s after the provider returned", time.Since(began).Round(time.Second))
 	harness.Never(t, 5*time.Second, "exactly one mail per student", func() error {
 		for i, st := range students {
 			if msgs, err := s.Mailpit.MessagesToWithSubject(st.Email, "enrolled"); err != nil || len(msgs) != 1 {
@@ -755,21 +710,16 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
-	if n := s.MustCount(t, `SELECT count(*) FROM notification.deliveries WHERE kind = 'enrollment_confirmation' AND status = 'sent'`); n != 3 {
-		t.Errorf("sent enrollment deliveries: %d, want 3", n)
-	}
-	// The queue gauges refresh every 15 s, so the drain shows within a minute.
-	// Without gauges the drain is already shown by every delivery being sent.
-	if haveGauges {
-		harness.Eventually(t, time.Minute, "asynq queue depth and retry count back to 0", func() error {
-			m, err := s.Metrics(harness.NotificationWorker)
-			if err != nil {
-				return err
+	harness.Eventually(t, 30*time.Second, "the three enrollment deliveries marked sent after a retry", func() error {
+		rows, err := deliveries()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.Status != "sent" || r.Attempts < 2 {
+				return harness.Errf("delivery %s: attempts %d, status %s; want sent after at least 2 attempts", r.ID, r.Attempts, r.Status)
 			}
-			if got := m.SumWhere("asynq_queue_depth", critical) + m.SumWhere("asynq_retry_count", critical); got != 0 {
-				return harness.Errf("asynq_queue_depth + asynq_retry_count on the critical queue = %v, want 0", got)
-			}
-			return nil
-		})
-	}
+		}
+		return nil
+	})
 }
