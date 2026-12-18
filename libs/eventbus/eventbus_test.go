@@ -32,6 +32,7 @@ func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 		"course.course_archived":     {"course_id": agg},
 		"course.course_unarchived":   {"course_id": agg},
 		"course.course_deleted":      {"course_id": agg},
+		"course.category_deleted":    {"category_id": agg},
 		"enrollment.student_enrolled": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now,
 			"course_title": "Distributed Systems"},
 		"enrollment.student_withdrawn": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg,
@@ -74,7 +75,7 @@ func rowFor(t *testing.T, eventType string, payload map[string]any, agg uuid.UUI
 
 func TestTopicFor_RoutesByEventTypePrefix(t *testing.T) {
 	cases := map[string]string{
-		"identity.user_activated":     topics.Identity,
+		"identity.user_activated":      topics.Identity,
 		"course.course_published":      topics.Course,
 		"enrollment.student_enrolled":  topics.Enrollment,
 		"progress.course_completed":    topics.Enrollment, // an enrollment event: ordered with the enrollment's others

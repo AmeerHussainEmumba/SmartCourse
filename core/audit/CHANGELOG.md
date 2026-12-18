@@ -4,6 +4,8 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Schema redesign PR 6: `course.course_unarchived` and `course.course_deleted` are audited. An admin's category delete (`course.category_deleted`, resource `category`, the admin as actor) is audited too, now that it is a workflow with an event (owner's decision on DR-031).
+
 - `replay` refuses a record whose consumer is `job:<task type>` (an Asynq job that used its retries, parked by a worker): `422 replay_refused`, the record stays parked. Test: `TestReplay_UndecodableRecordIsRefused/a_failed_Asynq_job`.
 
 - `services/worker` no longer exists; every concern it ran now lives in the owning service's binaries (microservices split, ADR-0033). The failed-event list and replay that used to be the worker's admin HTTP surface on :8093 are `audit-api` (host port 8093); `api/openapi.yaml` lists them with their own server entry.

@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -46,7 +47,8 @@ func asMap(v any) map[string]any {
 //     step fails), CourseDeleted (a fourth course deleted), CourseArchived and
 //     CourseUnarchived (the second course archived, which withdraws its
 //     student, then unarchived), StudentEnrolled, StudentWithdrawn,
-//     CourseCompleted, CertificateIssued. progress.lesson_completed is still in
+//     CourseCompleted, CertificateIssued, CategoryDeleted (an admin creates
+//     and deletes a category). progress.lesson_completed is still in
 //     the catalogue but no longer emitted (an ordinary lesson is one
 //     transaction with no event): asserted absent.
 //  3. Wait for every consumer group's lag to reach 0 and note the document
@@ -116,6 +118,16 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		}
 		return nil
 	})
+	// CategoryDeleted: the admin creates a category and deletes it (DR-031).
+	var category struct{ ID string }
+	if code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/admin/categories", admin.Token, map[string]string{"name": "E13 " + uuid.NewString()[:8]}); err != nil || code != http.StatusCreated {
+		t.Fatalf("create category: HTTP %d %s (err %v), want 201", code, body, err)
+	} else if err := json.Unmarshal(body, &category); err != nil || category.ID == "" {
+		t.Fatalf("create category answer %s (err %v)", body, err)
+	}
+	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/admin/categories/"+category.ID, admin.Token, nil); err != nil || code != http.StatusNoContent {
+		t.Fatalf("delete category: HTTP %d %s (err %v), want 204", code, body, err)
+	}
 	s.WaitSettled(t, time.Minute)
 	enrA := s.Enroll(t, a, course1)
 	s.CompleteAll(t, a, enrA) // course_completed
@@ -251,7 +263,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		// The five audited types of RFC 4.6.
 		audited := []string{
 			"identity.user_role_changed", "course.course_published", "course.course_archived",
-			"course.publish_failed", "progress.certificate_issued",
+			"course.publish_failed", "progress.certificate_issued", "course.category_deleted",
 		}
 		var auditable int64
 		for _, action := range audited {
@@ -282,10 +294,14 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 			{"course.course_published", course1.ID.String()},
 			{"course.course_archived", course2.ID.String()},
 			{"course.publish_failed", course3.ID.String()},
+			{"course.category_deleted", category.ID},
 		} {
 			if docs, err := s.Mongo.Find("audit_log", bson.M{"action": want.action, "resource_id": want.resource}); err != nil || len(docs) != 1 {
 				t.Errorf("%d audit entries for %s of %s (err %v), want 1", len(docs), want.action, want.resource, err)
 			}
+		}
+		if docs, err := s.Mongo.Find("audit_log", bson.M{"action": "course.category_deleted", "resource_id": category.ID}); err == nil && len(docs) == 1 && docs[0]["actor_id"] != admin.ID.String() {
+			t.Errorf("category delete audited with actor %v, want the admin %s", docs[0]["actor_id"], admin.ID)
 		}
 		// Every other event type is archived only: nothing else is audited.
 		if n, err := s.Mongo.Count("audit_log", nil); err != nil || n != auditable {
