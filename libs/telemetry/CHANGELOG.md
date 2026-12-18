@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `activity_retries_total{activity}` (`Metrics.ActivityRetriesTotal`): Temporal activity attempts after the first; feeds the `ActivityRetrying` alert (redesign todo 0.5.4).
+
 - `identity_pending_users_stale` gauge (`Metrics.IdentityPendingUsersStale`): users still pending after the activation grace period (ADR-0038).
 
 - Added `workflow_rejected_total` (`Metrics.WorkflowRejectedTotal`): workflows that ended by rejecting the request. `workflow_failed_total` now means real failures only.

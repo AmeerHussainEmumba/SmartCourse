@@ -14,7 +14,9 @@
 #   kafka_consumer_lag, event_processed_total,   the workers' consumers (per consumer group)
 #   dead_letter_total
 #   asynq_*                                      the workers that run Asynq pools
-#   workflow_*                                   the Temporal workers (orchestrator-worker)
+#   workflow_*, activity_retries_total           the Temporal workers (orchestrator-worker)
+#   redis_*                                      redis_exporter, one per Redis (job `redis`,
+#                                                label `redis`: auth, auth-standby, queues, cache)
 #
 # Events are published by Temporal workflows, not relayed from an outbox
 # (ADR-0037): there is no outbox backlog to watch, the publish step's own
@@ -117,6 +119,69 @@ groups:
         annotations:
           summary: "Users stuck pending after the activation grace period ({{ $labels.service }})"
           description: "They cannot log in. Check the orchestrator, identity-worker (its sweeper) and Temporal; see the registration runbook entry in ADR-0038."
+
+      # A Temporal activity that keeps failing, or hangs, never surfaces as a
+      # failed workflow: Temporal retries it (most steps without an attempt
+      # limit) and the flow just waits. Every attempt after the first counts in
+      # activity_retries_total, and a hung attempt ends at its StartToCloseTimeout
+      # (at most 1m for every step) and is retried, so a stuck step shows as a
+      # steady rate (backoff is capped at 1m: at least one retry every ~2m).
+      # PublishEvent is left to EventPublishRetrying, which names Kafka.
+      # PLACEHOLDER 3 retries in 10m, held 15m: one transient blip retries once
+      # or twice; no retry rate has been observed to tune against.
+      - alert: ActivityRetrying
+        expr: sum by (service, activity) (increase(activity_retries_total{activity!="PublishEvent"}[10m])) >= 3
+        for: 15m
+        labels: {severity: warn}
+        annotations:
+          summary: "Temporal activity {{ $labels.activity }} ({{ $labels.service }}) keeps retrying"
+          description: "It has been retried at least 3 times in every 10 minutes for 15 minutes: the step fails or hangs on each attempt and the flows that run it are stuck. Find the runs in the Temporal UI (pending activity, last failure) and check the internal API it calls."
+
+  - name: smartcourse-redis
+    rules:
+      # schema.txt "Outside Postgres": the durable Redis instances run with
+      # noeviction, so a full one refuses writes (logins, rate limits, new jobs)
+      # instead of dropping data. The cache is allkeys-LRU and sits at its limit
+      # by design, so it is excluded. redis_memory_max_bytes is 0 without a
+      # maxmemory, which is excluded rather than divided by.
+      # PLACEHOLDER 90% for 5m: the design asks for "an alert near the limit";
+      # 90% leaves headroom to act before writes fail.
+      - alert: RedisMemoryNearLimit
+        expr: redis_memory_used_bytes{redis!="cache"} / (redis_memory_max_bytes{redis!="cache"} > 0) > 0.9
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Redis {{ $labels.redis }} is above 90% of its maxmemory"
+          description: "It uses noeviction: at the limit, writes fail (logins and rate limits on auth, new jobs on queues). Find what grows, or raise maxmemory."
+
+      # Not a tuned number: the exporter cannot reach its Redis.
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Redis {{ $labels.redis }} is not answering its exporter"
+
+      # The auth standby confirms every auth-entry delete (WAIT 1); without a
+      # live replication link identity refuses role changes, logouts and
+      # resets with 503. Seen from both ends: the primary has no replica, or the
+      # standby's link to it is down. Not a tuned number.
+      - alert: RedisAuthStandbyDown
+        expr: (redis_connected_slaves{redis="auth"} < 1) or (redis_master_link_up{redis="auth-standby"} == 0)
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "The auth Redis standby is not replicating"
+          description: "Deletes of auth entries cannot be confirmed (WAIT 1), so role changes, logouts and password resets answer 503. Check redis-auth-standby."
+
+      # The redis_* series stop when an exporter cannot be scraped, which would
+      # silence the rules above. Not a tuned number.
+      - alert: RedisExporterDown
+        expr: up{job="redis"} == 0
+        for: 2m
+        labels: {severity: warn}
+        annotations:
+          summary: "Prometheus cannot scrape the exporter of Redis {{ $labels.redis }}"
 
   - name: smartcourse-http-and-db
     rules:
