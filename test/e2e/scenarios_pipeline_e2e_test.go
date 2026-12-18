@@ -50,10 +50,10 @@ func topicOf(eventType string) string {
 //     a certificate row exists for A exactly once (RFC 8.4) after the final
 //     lesson.
 //   - Kafka: one message per event on identity.events, course.events,
-//     enrollment.events (StudentEnrolled, StudentWithdrawn) and
-//     progress.events (CourseCompleted, CertificateIssued), each keyed as RFC
-//     6.5 says (the aggregate id), each carrying a schema id. An ordinary
-//     lesson emits no event in the redesign: no LessonCompleted.
+//     enrollment.events (StudentEnrolled, StudentWithdrawn, CourseCompleted,
+//     CertificateIssued), each keyed as RFC 6.5 says (the aggregate id, the
+//     enrollment), each carrying a schema id. An ordinary lesson emits no
+//     event in the redesign: no LessonCompleted.
 //   - analytics: the platform counters and the course's stats moved by the
 //     deltas this run caused (the baseline of each is read first); the
 //     popular-courses ranking, the daily enrollments and the issues report

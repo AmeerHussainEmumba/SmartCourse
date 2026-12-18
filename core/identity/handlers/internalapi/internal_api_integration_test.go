@@ -230,7 +230,9 @@ func TestChangeRole_RunTwiceChangesOnceDeletesTheEntryAndKeepsOneEvent(t *testin
 	entries := auth.NewEntries(f.env.RDB, config.AuthRedisConfig{})
 	require.NoError(t, entries.Write(context.Background(), uid, auth.UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
 	ctx := retryCtx("wf-role-" + uid.String())
-	change := identityflow.RoleChangeInput{TargetUserID: uid, Role: "instructor", Status: "active"}
+	admin := uuid.New()
+	require.NoError(t, entries.Write(context.Background(), admin, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Minute))
+	change := identityflow.RoleChangeInput{ActorID: admin, TargetUserID: uid, Role: "instructor", Status: "active"}
 
 	out1, err := f.call(ctx, identityflow.PathChangeRole, change)
 	require.NoError(t, err)

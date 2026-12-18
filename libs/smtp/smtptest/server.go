@@ -22,7 +22,7 @@ import (
 
 // Server is a minimal in-process SMTP server with failure injection. It
 // speaks just enough of RFC 5321 for net/smtp: EHLO, STARTTLS, AUTH PLAIN,
-// MAIL, RCPT, DATA, QUIT.
+// MAIL, RCPT, DATA, RSET, QUIT.
 type Server struct {
 	Ln       net.Listener
 	tlsConf  *tls.Config
@@ -32,6 +32,7 @@ type Server struct {
 	messages []Message
 	auths    []string // decoded AUTH PLAIN payloads, "authzid\x00user\x00pass"
 	commands []string
+	conns    int // sessions accepted
 
 	// Knobs (set before traffic).
 	AdvertiseSTARTTLS bool
@@ -40,6 +41,7 @@ type Server struct {
 	FailRcpt          string
 	FailData          string // reply after the final "."
 	DropAfterData     bool   // close the connection instead of replying after the final "."
+	DropAfterMessage  bool   // accept a message, then close the connection (an idle drop)
 	Hang              bool   // accept, then never speak
 	RequireTLSForMail bool
 }
@@ -89,12 +91,22 @@ func (f *Server) Commands() []string {
 	return append([]string(nil), f.commands...)
 }
 
+// Conns reports how many connections the server has accepted.
+func (f *Server) Conns() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.conns
+}
+
 func (f *Server) serve() {
 	for {
 		c, err := f.Ln.Accept()
 		if err != nil {
 			return
 		}
+		f.mu.Lock()
+		f.conns++
+		f.mu.Unlock()
 		go f.session(c)
 	}
 }
@@ -187,6 +199,12 @@ func (f *Server) session(c net.Conn) {
 			f.messages = append(f.messages, cur)
 			f.mu.Unlock()
 			say("250 queued")
+			if f.DropAfterMessage {
+				return
+			}
+		case verb == "RSET":
+			cur = Message{}
+			say("250 ok")
 		case verb == "QUIT":
 			say("221 bye")
 			return
