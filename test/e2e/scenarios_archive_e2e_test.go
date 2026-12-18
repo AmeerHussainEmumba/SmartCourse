@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
@@ -72,7 +73,8 @@ func asMap(v any) map[string]any {
 //     (and an instructor's removal of a student, not driven here). Each
 //     driven one has an entry (the role change with the acting admin),
 //     nothing else is audited from the events (not a student's own
-//     withdrawal, not the withdrawal an archive causes), and the admin
+//     withdrawal, not the withdrawal an archive causes), the category delete
+//     is also on GET /admin/audit-log with the admin as actor, and the admin
 //     replay has its own entry (own subtest).
 //   - After step 4 the events document count is unchanged (replay and duplicate
 //     delivery do not duplicate the archive).
@@ -317,6 +319,11 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		}
 		if docs, err := s.Mongo.Find("audit_log", bson.M{"action": "course.category_deleted", "resource_id": category.ID}); err == nil && len(docs) == 1 && docs[0]["actor_id"] != admin.ID.String() {
 			t.Errorf("category delete audited with actor %v, want the admin %s", docs[0]["actor_id"], admin.ID)
+		}
+		// The admin's audit-log endpoint shows the category delete too.
+		if code, items, _, raw := auditPage(t, s, admin.Token, "resource="+category.ID); code != http.StatusOK || len(items) != 1 ||
+			items[0].Action != "course.category_deleted" || items[0].ActorID != admin.ID.String() {
+			t.Errorf("GET /admin/audit-log?resource=<category>: HTTP %d %s, want one course.category_deleted by the admin", code, raw)
 		}
 		// Every other event type is archived only: nothing else is audited.
 		if n, err := s.Mongo.Count("audit_log", nil); err != nil || n != auditable {
@@ -670,5 +677,200 @@ func archiveCompleteWith(s *harness.Stack, eventIDs func() []string, extra ...st
 			return harness.Errf("events collection holds %d documents (err %v), want %d", total, err, len(ids))
 		}
 		return nil
+	}
+}
+
+// TestE2E_E16_DemotionArchivesPromotionUnarchives covers DR-036: an admin's
+// demotion of an active instructor archives their live courses as the system,
+// and a promotion back unarchives exactly those.
+//
+// Steps:
+//  1. Stack as E01. An instructor publishes two courses, Live and Own; a
+//     student enrolls in Live. The instructor archives Own themselves.
+//  2. The admin demotes the instructor to student
+//     (PATCH /admin/users/{id}/role, status active).
+//  3. The admin promotes the user back to instructor.
+//  4. The admin replays a parked course side of the old demotion.
+//
+// Assertions:
+//   - After the demotion: Live is archived with archive_cause demoted and its
+//     claim cleared, it is gone from the catalogue (outline 404, not in
+//     GET /courses), the student's enrollment is withdrawn, with one
+//     student_withdrawn of reason archived, and Live has one course_archived.
+//     Own is still archived with no archive_cause.
+//   - After the promotion: Live is unarchived (archive_cause cleared, outline
+//     200, back in GET /courses, one course_unarchived); the student stays
+//     withdrawn (enrollment status withdrawn, still one withdrawal); Own stays
+//     archived (outline 404, no course_unarchived, still one course_archived).
+//   - Step 4: a parked course side of the old demotion (a failed_events
+//     record as the orchestrator writes it after an hour of held courses) is
+//     replayed by the admin: 202 replayed naming role-change-courses-<user>,
+//     the rerun completes in Temporal, the record is replayed and audited
+//     with the workflow id, and Live stays live (the older change stops).
+func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	admin := s.Login(t, s.AdminEmail())
+	inst := s.NewInstructor(t)
+	student := s.NewStudent(t)
+	live := s.PublishedCourse(t, inst, 1)
+	own := s.PublishedCourse(t, inst, 1)
+	enr := s.Enroll(t, student, live)
+	s.Archive(t, inst, own)
+
+	// outline answers the public outline's status for c.
+	outline := func(c *harness.Course) int {
+		code, _, err := harness.Do("GET", s.CourseURL+"/api/v1/courses/"+c.Slug, "", nil)
+		if err != nil {
+			t.Fatalf("GET outline of %s: %v", c.ID, err)
+		}
+		return code
+	}
+	// listed says whether c is on the first catalogue page (the stack holds
+	// only this scenario's two courses).
+	listed := func(c *harness.Course) bool {
+		code, raw, err := harness.Do("GET", s.CourseURL+"/api/v1/courses?limit=100", "", nil)
+		if err != nil || code != http.StatusOK {
+			t.Fatalf("GET /courses: HTTP %d %s (err %v)", code, raw, err)
+		}
+		var p struct {
+			Items []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			t.Fatalf("decode /courses %s: %v", raw, err)
+		}
+		for _, it := range p.Items {
+			if it.ID == c.ID.String() {
+				return true
+			}
+		}
+		return false
+	}
+	// state reads a course's archive columns: archived, its cause ("" for
+	// NULL), and whether a lifecycle run still claims it.
+	state := func(c *harness.Course) (archived bool, cause string, claimed bool) {
+		var row struct {
+			Archived bool
+			Cause    *string
+			Claimed  bool
+		}
+		if err := s.DB().Raw(`SELECT archived_at IS NOT NULL AS archived, archive_cause AS cause, lifecycle_workflow_id IS NOT NULL AS claimed
+			FROM course.courses WHERE id = ?`, c.ID).Scan(&row).Error; err != nil {
+			t.Fatalf("read course %s: %v", c.ID, err)
+		}
+		if row.Cause != nil {
+			cause = *row.Cause
+		}
+		return row.Archived, cause, row.Claimed
+	}
+	harness.Eventually(t, time.Minute, "the owner's archive to finish", func() error {
+		if archived, cause, claimed := state(own); !archived || cause != "" || claimed {
+			return harness.Errf("own course: archived %v cause %q claimed %v", archived, cause, claimed)
+		}
+		return nil
+	})
+	s.WaitSettled(t, time.Minute)
+
+	// Step 2: the demotion.
+	changeRole(t, s, admin.Token, inst.ID, "student", "active")
+	harness.Eventually(t, 3*time.Minute, "the demotion to archive the live course", func() error {
+		if archived, cause, claimed := state(live); !archived || cause != "demoted" || claimed {
+			return harness.Errf("live course: archived %v cause %q claimed %v, want archived, demoted, unclaimed", archived, cause, claimed)
+		}
+		if outline(live) != http.StatusNotFound || listed(live) {
+			return harness.Errf("live course still in the catalogue")
+		}
+		return nil
+	})
+	s.WaitEnrollment(t, student, enr, "withdrawn")
+	s.WaitSettled(t, time.Minute)
+	if w := eventsOf(t, s, "enrollment.student_withdrawn", "student_id", student.ID.String()); len(w) != 1 || w[0].Payload["reason"] != "archived" {
+		t.Errorf("the student's withdrawals after the demotion: %+v, want one with reason archived", w)
+	}
+	if n := len(eventsOf(t, s, "course.course_archived", "course_id", live.ID.String())); n != 1 {
+		t.Errorf("%d course_archived events for the live course, want 1", n)
+	}
+	if archived, cause, _ := state(own); !archived || cause != "" {
+		t.Errorf("own course after the demotion: archived %v cause %q, want archived with no cause", archived, cause)
+	}
+
+	// Step 3: the promotion back.
+	changeRole(t, s, admin.Token, inst.ID, "instructor", "active")
+	harness.Eventually(t, 3*time.Minute, "the promotion to unarchive the live course", func() error {
+		if archived, cause, claimed := state(live); archived || cause != "" || claimed {
+			return harness.Errf("live course: archived %v cause %q claimed %v, want live, no cause, unclaimed", archived, cause, claimed)
+		}
+		if outline(live) != http.StatusOK || !listed(live) {
+			return harness.Errf("live course not back in the catalogue")
+		}
+		return nil
+	})
+	s.WaitSettled(t, time.Minute)
+	if n := len(eventsOf(t, s, "course.course_unarchived", "course_id", live.ID.String())); n != 1 {
+		t.Errorf("%d course_unarchived events for the live course, want 1", n)
+	}
+	if st, err := s.EnrollmentStatus(student, enr); err != nil || st.Status != "withdrawn" {
+		t.Errorf("the student's enrollment after the promotion: %+v (err %v), want withdrawn", st, err)
+	}
+	if w := eventsOf(t, s, "enrollment.student_withdrawn", "student_id", student.ID.String()); len(w) != 1 {
+		t.Errorf("%d withdrawals of the student after the promotion, want 1", len(w))
+	}
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND withdrawn_at IS NOT NULL`, enr); n != 1 {
+		t.Errorf("the student's enrollment row is not withdrawn after the promotion")
+	}
+	if archived, cause, _ := state(own); !archived || cause != "" {
+		t.Errorf("own course after the promotion: archived %v cause %q, want still archived with no cause", archived, cause)
+	}
+	if outline(own) != http.StatusNotFound || listed(own) {
+		t.Errorf("own course is back in the catalogue after the promotion")
+	}
+	if n := len(eventsOf(t, s, "course.course_unarchived", "course_id", own.ID.String())); n != 0 {
+		t.Errorf("%d course_unarchived events for the course the instructor archived, want 0", n)
+	}
+	if n := len(eventsOf(t, s, "course.course_archived", "course_id", own.ID.String())); n != 1 {
+		t.Errorf("%d course_archived events for the course the instructor archived, want 1", n)
+	}
+
+	// Step 4 (owner decision 2026-12-19): a course side parked after an hour
+	// of held courses is rerun by an admin's replay. The record is the one
+	// the orchestrator would write for the old demotion (seq 1, older than the
+	// promotion): audit-api starts role-change-courses-<user> again with that
+	// input through the real Temporal and payload codec, and the rerun stops
+	// at its first step, so the newer promotion is not undone.
+	parked := s.ParkCourseSide(t, inst.ID, map[string]any{
+		"UserID": inst.ID.String(), "Kind": "demoted", "Status": "active", "Role": "student",
+		"RoleChangeWorkflow": "e2e-parked-demotion", "Seq": int64(1), "Pass": 0,
+	})
+	wantRun := harness.CourseStepsWorkflowID(inst.ID)
+	var replay *harness.ReplayResult
+	harness.Eventually(t, time.Minute, "the replay of the parked course side", func() error {
+		code, res, raw := s.ReplayFailedEvent(t, parked)
+		if code == http.StatusConflict { // the promotion's run is still closing
+			return harness.Errf("HTTP 409 %s", raw)
+		}
+		if code != http.StatusAccepted {
+			t.Fatalf("replay of a parked course side: HTTP %d %s", code, raw)
+		}
+		replay = res
+		return nil
+	})
+	if !replay.Replayed || len(replay.Outcomes) != 1 || replay.Outcomes[0].Status != "replayed" || replay.Outcomes[0].WorkflowID != wantRun {
+		t.Fatalf("replay = %+v, want one replayed outcome naming %s", replay, wantRun)
+	}
+	if st := s.WaitWorkflowClosed(t, wantRun, 2*time.Minute); st != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
+		t.Errorf("the rerun course side closed %s, want Completed", st)
+	}
+	if docs, err := s.Mongo.FailedEvents(parked); err != nil || len(docs) != 1 || docs[0]["status"] != "replayed" {
+		t.Errorf("parked record after the replay: %v (err %v), want replayed", docs, err)
+	}
+	if n, err := s.Mongo.Count("audit_log", bson.M{"action": "failed_event_replayed", "resource_id": parked, "after.workflow_id": wantRun}); err != nil || n != 1 {
+		t.Errorf("audit entries of the replay naming the run: %d (err %v), want 1", n, err)
+	}
+	if archived, cause, _ := state(live); archived || cause != "" {
+		t.Errorf("live course after replaying the old demotion: archived %v cause %q, want still live (the older change stops)", archived, cause)
+	}
+	if n := len(eventsOf(t, s, "course.course_archived", "course_id", live.ID.String())); n != 1 {
+		t.Errorf("%d course_archived events for the live course after the replay, want still 1", n)
 	}
 }

@@ -4,11 +4,11 @@
 //
 // It is built like the other services' HTTP layer: libs/router's hardened
 // engine (body cap, security headers, request id, recovery), libs/auth for the
-// JWT (the same JWT_SIGNING_KEY as every service), errors as
-// {code, message, details}. The failed-events routes demand an admin role and
-// a fresh token (RequireFreshPrivilegeStrict: this service cannot read
-// identity's tables, so a token-version cache miss fails closed, 401
-// token_stale). A replay is a republish to the consumer's retry topic (package
+// token (verified with JWT_PUBLIC_KEYS, like every API), errors as
+// {code, message, details}. The failed-events routes demand an admin role,
+// read on every request from the auth Redis entries (auth.Authenticator.Require:
+// this service cannot read identity's tables, so a missing entry is 401
+// auth_entry_missing and Redis unreachable is 503). A replay is a republish to the consumer's retry topic (package
 // replay) and is written to the audit_log (who, which event, which consumer,
 // the outcome). MongoDB being unreachable answers 503 on those routes and shows
 // as degraded, not failed, on /health/ready. /metrics is never served here: it
@@ -208,7 +208,7 @@ const auditTimeout = 5 * time.Second
 // counted.
 func (h *handler) auditReplay(c *gin.Context, res *replay.Result) {
 	id, ok := auth.FromContext(c.Request.Context())
-	if !ok { // RequireAuth ran, so this cannot happen; do not guess an actor
+	if !ok { // Require ran, so this cannot happen; do not guess an actor
 		h.auditFailed(res.EventID, "", errors.New("no verified identity on the request"))
 		return
 	}

@@ -22,8 +22,14 @@ import (
 // box, real dependencies, no fixed sleeps).
 
 // topicOf is RFC 6.5: the topic follows the event type's prefix.
+// topicOf follows libs/eventbus routing: the prefix names the topic, except
+// that progress.* events travel on enrollment.events with the enrollment's
+// other events.
 func topicOf(eventType string) string {
 	prefix, _, _ := strings.Cut(eventType, ".")
+	if prefix == "progress" {
+		prefix = "enrollment"
+	}
 	return prefix + ".events"
 }
 
@@ -31,9 +37,9 @@ func topicOf(eventType string) string {
 // Phases 2 to 7).
 //
 // Steps:
-//  1. Start the nine binaries (identity, course, analytics, notification,
-//     publishing, audit; each API and worker its own process, its own
-//     Postgres role) against fresh containers; Mailpit is the SMTP sink. The
+//  1. Start the ten long-running binaries (identity, course, analytics,
+//     notification, audit and the orchestrator; each API and worker its own
+//     process, each service its own Postgres role) against fresh containers; Mailpit is the SMTP sink. The
 //     first admin is created by the identity-admin CLI.
 //  2. Register an admin-promoted instructor and two students through the API
 //     (register 202, login 200, admin PATCH /admin/users/{id}/role, re-login).
@@ -373,7 +379,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 	}
 	before := duplicates()
 
-	// Step 3: re-deliver the exact same record twice more, bypassing the relay.
+	// Step 3: re-deliver the exact same record twice more, bypassing the publish step.
 	recs, err := s.ReadTopic("enrollment.events")
 	if err != nil {
 		t.Fatal(err)

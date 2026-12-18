@@ -3,11 +3,11 @@ name: smartcourse
 # Compose profiles (ADR-0018, docs/plans/microservices-split.md section 6):
 #   core          Postgres, Redis, MinIO (+init), Mailpit, Kafka (+init), Schema
 #                 Registry (+schema-init), MongoDB, Temporal, Swagger UI and all
-#                 nine binaries: identity-api/-worker, course-api/-worker,
-#                 analytics-api/-worker, notification-worker, audit-api/-worker.
-#                 Temporal is in core because every write that publishes an event
-#                 (registration, enrollment, progress, publishing) is a Temporal
-#                 workflow (ADR-0037).
+#                 ten binaries: identity-api/-worker, course-api/-worker,
+#                 orchestrator-worker, analytics-api/-worker, notification-worker,
+#                 audit-api/-worker. Temporal is in core because every write that
+#                 publishes an event (activation, role changes, enrollment,
+#                 progress, publishing, archiving) is a Temporal workflow (ADR-0037).
 #   workflow      core + Temporal UI.
 #   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin,
 #                 Redis Commander, Mongo Express.
@@ -235,10 +235,11 @@ services:
       retries: 10
 
   # Three Redis instances, each with its own job (system design, "Redis"), a
-  # password and maxmemory. auth holds the login entries and rate limits: AOF and
+  # password and maxmemory. auth holds the authorization entries: AOF and
   # noeviction, with a standby that confirms every delete (WAIT 1), so a role
-  # change is never undone by a failover. queues holds the Asynq queues (AOF,
-  # noeviction): a full queue refuses new jobs rather than dropping old ones.
+  # change is never undone by a failover. queues holds the Asynq queues and the
+  # rate limits, login's included (AOF, noeviction): a full queue refuses new
+  # jobs rather than dropping old ones.
   # cache holds only what Postgres can rebuild (allkeys-LRU).
   redis-auth:
     image: redis:7-alpine
@@ -494,7 +495,8 @@ services:
     ports: ["127.0.0.1:8089:8080"]
 
   # -------------------------------------------------------------------------
-  # The nine long-running binaries (docs/plans/microservices-split.md sections 2 and 6).
+  # The ten long-running binaries (ADR-0033, ADR-0039; first laid out in
+  # docs/plans/microservices-split.md sections 2 and 6, now historical).
   # Each connects to Postgres with its OWN role (svc_<service>, created by
   # scripts/db-roles.sh) and a search_path of `<schema>,public` (ADR-0024).
   # API host ports: identity 8090, course 8091, analytics 8092, audit 8093
@@ -616,8 +618,7 @@ services:
       minio-init:
         condition: service_completed_successfully
 
-  # course-worker: the consumers (instructor mirror, enrollment archival,
-  # user directory), the jobs (housekeeping, stale-publish release, restart of
+  # course-worker: the user-directory consumer, the jobs (housekeeping, stale-publish release, restart of
   # stopped archives and deletes, unused-file cleanup in MinIO). It starts
   # workflows; orchestrator-worker runs them.
   course-worker:

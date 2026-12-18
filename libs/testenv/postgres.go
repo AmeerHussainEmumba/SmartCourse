@@ -129,7 +129,7 @@ func (e *Env) ServiceDB(t *testing.T, svc string) *gorm.DB {
 }
 
 // Qualify returns the schema-qualified, quoted name of a table for owner-side
-// SQL, e.g. Qualify("course", "outbox") is "course"."outbox". Env.DB has no
+// SQL, e.g. Qualify("course", "courses") is "course"."courses". Env.DB has no
 // service schema on its search_path, so owner fixtures and assertions must
 // qualify.
 func Qualify(schema, table string) string {

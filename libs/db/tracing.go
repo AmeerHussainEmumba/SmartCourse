@@ -27,8 +27,8 @@ const spanKey = "smartcourse:otel:span"
 // db.collection.name and the statement text (GORM sends values as bind
 // parameters, so the text holds placeholders, not data; it is truncated).
 //
-// A statement with no active span in its context starts nothing: the relay,
-// Asynq jobs and pollers query constantly and would otherwise create a root
+// A statement with no active span in its context starts nothing: Asynq
+// jobs and pollers query constantly and would otherwise create a root
 // trace per query. Call it once, only when tracing is on; with it never
 // called there is no callback and no overhead. It returns an error if GORM
 // rejects a callback registration (a duplicate name means it was already

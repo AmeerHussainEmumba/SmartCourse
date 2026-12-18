@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Docs (schema redesign PR 12 wrap-up, 2026-12-18): README says partitions come from `scripts/kafka-topics.conf`, not `KAFKA_TOPIC_PARTITIONS` (which nothing reads). No code change.
 - **Breaking (schema redesign PR 5):** `topics.Progress` and the `progress.events` topic are gone (also from `scripts/kafka-topics.conf`); course completion and certificate events go to `enrollment.events`, whose key is now documented as the enrollment id.
 
 - Topic `resync.events` (key `aggregate_id`).

@@ -7,8 +7,8 @@
 # can't import any service.
 #
 # What's left for depguard is the boundary INSIDE one module: core/course
-# holds course, enrollment, progress, certificate and the orchestrator's internal
-# API together (ADR-0012 needs them in one process), so Go can't separate them.
+# holds course, enrollment (with progress), certificate and the orchestrator's
+# internal API together (ADR-0012 needs them in one process), so Go can't separate them.
 # The module is laid out by role, then subject (core/course/README.md), so two
 # kinds of rule apply: a subject never imports another subject's packages, and
 # the layers point one way (controllers, handlers, services, repository, domain). No package there imports
@@ -37,7 +37,6 @@ linters:
             - "**/core/course/repository/course/**"
             - "**/core/course/handlers/v1/course/**"
             - "**/core/course/controllers/v1/course/**"
-            - "**/core/course/consumers/course/**"
           deny:
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment$
               desc: "course must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
@@ -47,18 +46,6 @@ linters:
               desc: "course must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment$
               desc: "course must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment$
-              desc: "course must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress$
-              desc: "course must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress$
-              desc: "course must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/progress$
-              desc: "course must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress$
-              desc: "course must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/progress$
-              desc: "course must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate$
               desc: "course must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate$
@@ -66,8 +53,6 @@ linters:
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/certificate$
               desc: "course must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate$
-              desc: "course must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate$
               desc: "course must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi
               desc: "only cmd wires the internal API; nothing imports it"
@@ -77,7 +62,6 @@ linters:
             - "**/core/course/repository/enrollment/**"
             - "**/core/course/handlers/v1/enrollment/**"
             - "**/core/course/controllers/v1/enrollment/**"
-            - "**/core/course/consumers/enrollment/**"
           deny:
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course$
               desc: "enrollment must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
@@ -87,18 +71,6 @@ linters:
               desc: "enrollment must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course$
               desc: "enrollment must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course$
-              desc: "enrollment must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress$
-              desc: "enrollment must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress$
-              desc: "enrollment must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/progress$
-              desc: "enrollment must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress$
-              desc: "enrollment must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/progress$
-              desc: "enrollment must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate$
               desc: "enrollment must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate$
@@ -107,48 +79,6 @@ linters:
               desc: "enrollment must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate$
               desc: "enrollment must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate$
-              desc: "enrollment must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi
-              desc: "only cmd wires the internal API; nothing imports it"
-        progress:
-          files:
-            - "**/core/course/services/progress/**"
-            - "**/core/course/repository/progress/**"
-            - "**/core/course/handlers/v1/progress/**"
-            - "**/core/course/controllers/v1/progress/**"
-            - "**/core/course/consumers/progress/**"
-          deny:
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course$
-              desc: "progress must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course$
-              desc: "progress must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/course$
-              desc: "progress must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course$
-              desc: "progress must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course$
-              desc: "progress must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment$
-              desc: "progress must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment$
-              desc: "progress must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/enrollment$
-              desc: "progress must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment$
-              desc: "progress must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment$
-              desc: "progress must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate$
-              desc: "progress must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate$
-              desc: "progress must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/certificate$
-              desc: "progress must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate$
-              desc: "progress must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate$
-              desc: "progress must not import certificate (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi
               desc: "only cmd wires the internal API; nothing imports it"
         certificate:
@@ -157,7 +87,6 @@ linters:
             - "**/core/course/repository/certificate/**"
             - "**/core/course/handlers/v1/certificate/**"
             - "**/core/course/controllers/v1/certificate/**"
-            - "**/core/course/consumers/certificate/**"
           deny:
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course$
               desc: "certificate must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
@@ -167,8 +96,6 @@ linters:
               desc: "certificate must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course$
               desc: "certificate must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course$
-              desc: "certificate must not import course (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment$
               desc: "certificate must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment$
@@ -177,18 +104,6 @@ linters:
               desc: "certificate must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment$
               desc: "certificate must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment$
-              desc: "certificate must not import enrollment (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress$
-              desc: "certificate must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress$
-              desc: "certificate must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/progress$
-              desc: "certificate must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress$
-              desc: "certificate must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
-            - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/progress$
-              desc: "certificate must not import progress (RFC §4.4): declare a consumer-side interface or go through an event"
             - pkg: github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi
               desc: "only cmd wires the internal API; nothing imports it"
         layer-domain:

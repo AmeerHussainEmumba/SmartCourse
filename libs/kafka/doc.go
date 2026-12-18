@@ -1,6 +1,6 @@
 // Package kafka is the pure-Go Kafka transport for SmartCourse (ADR-0030,
-// RFC §6.2, §6.5, §6.6, §6.9), built on franz-go. Nothing imports it yet; it is
-// the layer the relay and the consumers will sit on.
+// RFC §6.2, §6.5, §6.6, §6.9), built on franz-go: the layer libs/eventbus's
+// publisher and consumers sit on.
 //
 //   - Producer: a synchronous produce (key, headers, context) that returns
 //     after the broker acknowledges, with the idempotent producer, acks from

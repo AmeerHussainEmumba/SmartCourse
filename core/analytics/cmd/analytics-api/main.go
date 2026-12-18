@@ -1,8 +1,8 @@
-// Command analytics-api serves core/analytics/analytics's public HTTP
+// Command analytics-api serves core/analytics's public HTTP
 // routes (docs/plans/microservices-split.md §6). It is a thin main over
 // libs/runtime: config, Postgres as svc_analytics, Redis, telemetry, the
 // internal /metrics and health listener, and graceful shutdown. The wiring is
-// in wire.go. The service's consumers and reconciler run in analytics-worker.
+// in wire.go. The service's consumers and its prune job run in analytics-worker.
 package main
 
 import (

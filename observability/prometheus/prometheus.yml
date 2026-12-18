@@ -2,14 +2,14 @@
 # docs/plans/microservices-split.md section 6). Mounted at /etc/prometheus
 # (docker-compose.yml). Reload after editing: docker compose restart prometheus
 #
-# Targets are the nine binaries' INTERNAL listeners (METRICS_HTTP_ADDR, :9100 in
+# Targets are the ten long-running binaries' INTERNAL listeners (METRICS_HTTP_ADDR, :9100 in
 # every container), addressed by compose service name on the compose network.
 # /metrics is never on a public API port. It is unauthenticated by design
 # (RFC 12.3); compose publishes the listeners on 127.0.0.1 only (APIs 9101-9104,
-# workers 9111-9116). Keep it that way outside a laptop.
+# workers 9111-9117). Keep it that way outside a laptop.
 #
 # Every target carries two labels: `service` (the owning service: identity,
-# course, analytics, notification, audit) and `binary` (the
+# course, analytics, notification, audit, orchestrator) and `binary` (the
 # binary: identity-api, ...). The scrape job name equals the binary name, so
 # `job` and `binary` agree; alerts and panels group by `service` or `binary`.
 #

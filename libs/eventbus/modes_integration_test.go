@@ -1,7 +1,7 @@
 //go:build integration
 
 // Both delivery modes of Consumers against a real broker: NewConsumers (the
-// handler and its processed_events marker in one Postgres transaction) and
+// handler in one Postgres transaction, idempotent by its own keys) and
 // NewStreamConsumers (no database: the handler is delivered plainly, for a
 // service whose idempotency lives elsewhere). Every test here runs the same
 // scenario in both and asserts the same outcome, because everything but the
@@ -402,11 +402,11 @@ func TestModes_InFlightIsBounded(t *testing.T) {
 	})
 }
 
-// What the stream mode deliberately does not do: there is no processed_events
-// marker, so a replay of an event the handler already handled runs the handler
-// again. The handler's own idempotency (the archiver's first-write-wins by event
-// id) is what makes that safe. The transactional counterpart, a replay absorbed
-// by the marker, is TestConsumers_RetryOfAnAlreadyProcessedEventIsAbsorbed.
+// In both modes a replay of an event the handler already handled runs the
+// handler again (there is no processed-event marker). The handler's own
+// idempotency (the archiver's first-write-wins by event id) is what
+// makes that safe. The transactional counterpart, a replay absorbed by the
+// handler's keyed insert, is TestConsumers_RetryOfAnAlreadyProcessedEventIsAbsorbed.
 func TestStream_ReplayOfAHandledEventRunsTheHandlerAgain(t *testing.T) {
 	m := newModeStack(t, deliveryMode{"stream", true})
 	if m.env != nil {

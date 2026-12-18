@@ -15,7 +15,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// DecodedEvent is an outbox row, decoded for handler consumption.
+// DecodedEvent is one event, as published and as decoded for handler consumption.
 type DecodedEvent struct {
 	Seq           int64
 	EventID       uuid.UUID
@@ -26,9 +26,9 @@ type DecodedEvent struct {
 	Payload       json.RawMessage
 	OccurredAt    time.Time
 	Attempts      int
-	// TraceID/SpanID are the W3C trace context the writer recorded (RFC
-	// §6.4); empty when the row had none. ActorID is nil for
-	// system-originated events or rows written before migration 000003.
+	// TraceID/SpanID are the W3C trace context of the publish step (RFC
+	// §6.4); empty when it had none. ActorID is nil for system-originated
+	// events.
 	TraceID string
 	SpanID  string
 	ActorID *uuid.UUID

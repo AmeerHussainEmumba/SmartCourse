@@ -3,7 +3,7 @@
 # variable, when unset, stops the process at start-up with an error that names
 # it, and no server is started.
 #
-# For each of the twelve binaries the script
+# For each of the eleven binaries the script
 #   1. builds it (GOWORK=off, in its own module, into a temp dir),
 #   2. reads the groups the binary asks libs/config for from its
 #      config.Requirements{...} literal (so the list cannot drift from the code)
@@ -59,8 +59,9 @@ group_vars() {
     Mongo)        echo MONGO_URI ;;
     TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
     InternalAPIServer) echo INTERNAL_API_SIGNING_KEY ;;
-    InternalAPIClient) echo INTERNAL_API_COURSE_URL INTERNAL_API_COURSE_SIGNING_KEY INTERNAL_API_IDENTITY_URL INTERNAL_API_IDENTITY_SIGNING_KEY ;;
-    Argon|Relay)  ;;
+    InternalAPIClient) echo INTERNAL_API_COURSE_URL INTERNAL_API_COURSE_SIGNING_KEY INTERNAL_API_IDENTITY_URL INTERNAL_API_IDENTITY_SIGNING_KEY \
+                         INTERNAL_API_ANALYTICS_URL INTERNAL_API_ANALYTICS_SIGNING_KEY INTERNAL_API_NOTIFICATION_URL INTERNAL_API_NOTIFICATION_SIGNING_KEY ;;
+    Argon)        ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac
 }

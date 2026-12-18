@@ -25,7 +25,7 @@ import (
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.
 	parkTimeout = 5 * time.Second
-	// maxErrorLen caps one stored error message, like the relay's last_error.
+	// maxErrorLen caps one stored error message.
 	maxErrorLen = 2000
 )
 
@@ -91,7 +91,7 @@ func (m *mongoConn) run(ctx context.Context, logger *slog.Logger) error {
 			return nil
 		}
 		// err comes from mongostore and never contains the URI.
-		logger.Error("mongodb unavailable: dead-letter parking is degraded; the relay keeps running",
+		logger.Error("mongodb unavailable: dead-letter parking is degraded; the jobs and the link mails keep running",
 			slog.Any("error", err), slog.Duration("retry_in", backoff))
 		select {
 		case <-ctx.Done():

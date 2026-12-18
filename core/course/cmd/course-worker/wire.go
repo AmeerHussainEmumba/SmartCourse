@@ -24,8 +24,8 @@ import (
 // wire registers course-worker's components (see main.go): the Kafka consumers
 // of the service and its scheduled jobs. It runs no Temporal worker and publishes
 // no events: the course workflows and the Kafka publish run in the orchestrator
-// (ADR-0039), and this process only STARTS workflows (the certificate issuer
-// consumer, the stale-publish reconciler) through a lazily dialled Temporal client.
+// (ADR-0039), and this process only STARTS workflows (the stale-publish release
+// and the lifecycle restart jobs) through a lazily dialled Temporal client.
 // Every component is non-critical: a failure is logged, shown in /health/ready as
 // degraded and leaves the others running. Readiness: Postgres and Redis are fatal
 // (the runtime adds them); Kafka and Temporal are non-fatal because the consumers
@@ -76,8 +76,7 @@ func wire(p *runtime.Process) error {
 		return runConsumers(ctx, logger, consumers, obs.Metrics)
 	})
 
-	// (c) the jobs. The stale-publish reconciliation asks Temporal about
-	// workflows and starts the release workflow, so the jobs share the lazy
+	// (c) the jobs. The stale-publish release starts the release workflow, so the jobs share the lazy
 	// client built above: a Temporal outage fails that job's tick, never the
 	// process.
 	// The release job starts ReleasePublishWorkflow on the publish queue.

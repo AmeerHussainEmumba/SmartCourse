@@ -3,7 +3,7 @@
 // (ADR-0023). The domains stay together, not one binary each, because
 // enrollment locks the `courses` row in the SAME database transaction it writes
 // an enrollment row in (ADR-0012's seat-limit guarantee). Its background half
-// (relay, consumers, jobs, Temporal activities) is cmd/course-worker.
+// (consumers, jobs) is cmd/course-worker; its workflows run in the orchestrator.
 //
 // Bootstrap is libs/runtime: config, logger, Postgres (the svc_course role) and
 // Redis, telemetry, graceful shutdown. /metrics, /health/live and /health/ready

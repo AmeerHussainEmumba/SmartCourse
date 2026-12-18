@@ -1,6 +1,6 @@
-# The identity-worker image (docs/plans/microservices-split.md §6): the identity
-# outbox relay (publish-only), the token-version re-seeder and the housekeeping
-# jobs. Template: core/identity/cmd/identity-api/Dockerfile (same module, same COPY set; see its
+# The identity-worker image (docs/plans/microservices-split.md §6): identity's
+# scheduled jobs (signup cleanup, activation restart, pruning) and the link
+# mails. Template: core/identity/cmd/identity-api/Dockerfile (same module, same COPY set; see its
 # header). Build context is the repo root:
 #   docker build -f core/identity/cmd/identity-worker/Dockerfile .
 FROM golang:1.26.12-alpine AS build

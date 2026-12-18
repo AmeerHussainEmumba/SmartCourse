@@ -1,7 +1,7 @@
 //go:build integration
 
 // Retry timing as the worker configures it (E07 finding, Week 3): Servers built
-// exactly as services/worker builds them, with NO DelayedTaskCheckInterval,
+// exactly as the workers build them, with NO DelayedTaskCheckInterval,
 // must retry a failing task at the configured backoff (Base, doubling), to
 // within the one-second resolution Asynq stores retry times at. Asynq only
 // moves a due retry back to pending when its delayed-task check runs, every 5
@@ -24,7 +24,7 @@ func TestServers_RetryGapsFollowTheBackoffWithDefaultCheckInterval(t *testing.T)
 	env := testenv.Setup(t)
 	redis := asynqx.RedisClient(env.RDB.Options().Addr, "", 0)
 
-	// The production shape: services/worker/cmd/worker/wire.go.
+	// The production shape: the workers' buildAsynq (e.g. core/course/cmd/course-worker/jobs.go).
 	ss, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis: redis,
 		Pools: map[string]int{asynqx.QueueCritical: 2},
