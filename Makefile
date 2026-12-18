@@ -38,7 +38,7 @@ MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 #
 # Profiles are cumulative:
 #   dev-core           Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry,
-#                      MongoDB, Temporal, Swagger UI and all nine binaries
+#                      MongoDB, Temporal, Swagger UI and all ten long-running binaries
 #                      (Temporal is in core: every write that publishes an event
 #                      is a workflow, ADR-0037).
 #   dev-workflow       core + Temporal UI.
@@ -84,7 +84,7 @@ register-schemas:
 
 # Optional first-run convenience on a FRESH stack: starts the infrastructure,
 # applies the migrations and the per-service roles, registers the schemas, starts
-# every service of STACK_PROFILE (default workflow: all nine long-running binaries), then
+# every service of STACK_PROFILE (default workflow: all ten long-running binaries), then
 # creates the first admin when IDENTITY_ADMIN_EMAIL and IDENTITY_ADMIN_PASSWORD
 # are set (env or .env). It runs against the compose project's published ports
 # with the dev DSN unless .env overrides POSTGRES_DSN. Safe to repeat: migrations,

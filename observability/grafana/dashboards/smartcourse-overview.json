@@ -168,7 +168,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "Event publish attempts (per second, by outcome)",
-      "description": "Attempts of the workflow step that publishes an event to Kafka, per service and outcome: sent, retry (Kafka unreachable; Temporal retries without limit), parked (permanent failure stored for replay), failed (permanent and not parked). Source: identity and course workers (event_publish_total). Alert: EventPublishRetrying, EventPublishFailed.",
+      "description": "Attempts of the workflow step that publishes an event to Kafka, per service and outcome: sent, retry (Kafka unreachable; Temporal retries without limit), parked (permanent failure stored for replay), failed (permanent and not parked). Source: orchestrator-worker, the only Kafka publisher (event_publish_total). Alert: EventPublishRetrying, EventPublishFailed.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -375,7 +375,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Workflows started / completed / failed (rate)",
-      "description": "Source: the Temporal worker (course-worker, which runs the publish workflow and its activities). Counts runs first executed live on a worker process; replays after a restart are not counted.",
+      "description": "Source: the Temporal workers in orchestrator-worker, which runs every workflow and activity (ADR-0039). Rejected = a workflow that ended by refusing the request (not a failure). Counts runs first executed live on a worker process; replays after a restart are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -477,7 +477,7 @@
       "id": 13,
       "type": "timeseries",
       "title": "Scrape targets up (1 = scraped)",
-      "description": "Prometheus up for each of the nine binaries' internal listeners (label binary; the service label names the owning service). Alert: ScrapeTargetDown.",
+      "description": "Prometheus up for each of the ten long-running binaries' internal listeners (label binary; the service label names the owning service). Alert: ScrapeTargetDown.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
