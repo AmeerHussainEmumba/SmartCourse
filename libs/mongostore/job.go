@@ -24,9 +24,14 @@ func IsJobConsumer(consumer string) bool { return strings.HasPrefix(consumer, Jo
 // addresses records by UUID) from the queue and the Asynq task id. It is
 // deterministic, so a task parked twice updates one record.
 func JobEventID(queue, taskID string) string {
+	return nameUUID(jobNamespace, queue+"/"+taskID)
+}
+
+// nameUUID is a name-based UUID (RFC 4122 version 5) of name in namespace.
+func nameUUID(namespace [16]byte, name string) string {
 	h := sha1.New() //nolint:gosec // see the import
-	h.Write(jobNamespace[:])
-	h.Write([]byte(queue + "/" + taskID))
+	h.Write(namespace[:])
+	h.Write([]byte(name))
 	s := h.Sum(nil)[:16]
 	s[6] = s[6]&0x0f | 0x50 // version 5
 	s[8] = s[8]&0x3f | 0x80 // RFC 4122 variant
@@ -54,6 +59,53 @@ func JobParkInput(queue, taskID, taskType string, payload []byte, attempts int, 
 		AggregateType: "asynq_job",
 		AggregateID:   taskID,
 		Payload:       payload,
+		Attempts:      attempts,
+		Err:           errMsg,
+	}
+}
+
+// WorkflowConsumerPrefix starts the Consumer of a failed-event record that is a
+// Temporal workflow which used its whole retry budget and parked itself
+// ("workflow:<workflow type>"). Its Topic is the task queue, its Payload the
+// workflow input; a replay starts the workflow again with that input.
+const WorkflowConsumerPrefix = "workflow:"
+
+// WorkflowEventType is the EventType of a workflow record.
+const WorkflowEventType = "temporal.workflow_parked"
+
+// IsWorkflowConsumer reports whether consumer names a workflow record.
+func IsWorkflowConsumer(consumer string) bool {
+	return strings.HasPrefix(consumer, WorkflowConsumerPrefix)
+}
+
+// WorkflowType returns the workflow type a workflow record's consumer names.
+func WorkflowType(consumer string) string { return strings.TrimPrefix(consumer, WorkflowConsumerPrefix) }
+
+// WorkflowEventID derives a workflow record's event id from the workflow type
+// and a key that names the parked work (for the course side of a role change:
+// its workflow id and the role change's). It is deterministic, so a rerun that
+// parks again updates the same record, back to parked.
+func WorkflowEventID(workflowType, key string) string {
+	return nameUUID(workflowNamespace, workflowType+"/"+key)
+}
+
+// workflowNamespace is the fixed namespace of WorkflowEventID (random, never changed).
+var workflowNamespace = [16]byte{0x2e, 0x91, 0x47, 0xc3, 0x05, 0xda, 0x4b, 0x6f, 0x9c, 0x38, 0x71, 0xe4, 0x0b, 0x5a, 0xd6, 0x82}
+
+// WorkflowParkInput describes a parked workflow as a failed-event record:
+// Consumer is "workflow:<workflow type>", EventType is WorkflowEventType, Topic
+// is the task queue, the aggregate is what the workflow works on and Payload
+// is its input (JSON). attempts is the number of tries the workflow made.
+func WorkflowParkInput(workflowType, key, taskQueue, aggregateType, aggregateID string, payload []byte, seq int64, attempts int, errMsg string) ParkInput {
+	return ParkInput{
+		EventID:       WorkflowEventID(workflowType, key),
+		Consumer:      WorkflowConsumerPrefix + workflowType,
+		EventType:     WorkflowEventType,
+		Topic:         taskQueue,
+		AggregateType: aggregateType,
+		AggregateID:   aggregateID,
+		Payload:       payload,
+		Seq:           seq,
 		Attempts:      attempts,
 		Err:           errMsg,
 	}
