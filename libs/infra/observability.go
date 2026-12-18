@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"github.com/redis/go-redis/v9"
 	"log/slog"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/cache"
@@ -43,8 +44,12 @@ func (d *Dependencies) Observe(ctx context.Context, cfg *config.Config, o Observ
 				slog.Warn("database tracing not enabled", slog.String("error", err.Error()))
 			}
 		}
-		if d != nil && d.RDB != nil {
-			cache.EnableTracing(d.RDB)
+		if d != nil {
+			for _, c := range []*redis.Client{d.Auth, d.Queues, d.Cache} {
+				if c != nil {
+					cache.EnableTracing(c)
+				}
+			}
 		}
 	}
 	return observe.New(ctx, cfg, o)

@@ -30,7 +30,7 @@ import (
 func TestIdentityAPI_RegisterRunsTheWorkflowAndExposesMetrics(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
-	deps := &infra.Dependencies{DB: db, RDB: env.RDB}
+	deps := &infra.Dependencies{DB: db, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 	cfg := &config.Config{
 		Env:   "test",
 		JWT:   config.JWTConfig{SigningKey: "integration-test-signing-key-32-bytes!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: time.Hour, Issuer: "smartcourse-test"},

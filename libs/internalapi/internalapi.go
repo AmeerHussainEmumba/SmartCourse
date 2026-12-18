@@ -21,7 +21,9 @@ const (
 	HeaderWorkflowID = "X-Flow-Workflow-Id"
 	HeaderRunID      = "X-Flow-Run-Id"
 	HeaderActivityID = "X-Flow-Activity-Id"
-	HeaderActor      = "X-Actor-Id"
+	// HeaderStep is the activity's type name (the step), part of every event id.
+	HeaderStep  = "X-Flow-Step"
+	HeaderActor = "X-Actor-Id"
 )
 
 // CodeStepFailed is the code of a 422 answer: the step ran and failed with a
@@ -34,10 +36,14 @@ type Identity struct {
 	WorkflowID string
 	RunID      string
 	ActivityID string
+	// Step is the activity's type name; with WorkflowID it names the events.
+	Step string
 }
 
 // Valid reports whether every part is set.
-func (i Identity) Valid() bool { return i.WorkflowID != "" && i.RunID != "" && i.ActivityID != "" }
+func (i Identity) Valid() bool {
+	return i.WorkflowID != "" && i.RunID != "" && i.ActivityID != "" && i.Step != ""
+}
 
 // Key is the identity of the activity run: the same on every retry of it.
 func (i Identity) Key() string { return i.WorkflowID + "/" + i.RunID + "/" + i.ActivityID }

@@ -1,10 +1,10 @@
 # libs/cache
 
-The Redis connection. Redis holds cache, hot counters, rate-limiter state, and (eventually) Asynq's queues — never a source of truth (RFC §5.1). Every key written anywhere in this codebase must be reconstructible from PostgreSQL.
+The Redis connection. `Open` connects to one of the three instances (auth: login entries and rate limits; queues: Asynq; cache: rebuildable data). Redis holds — never a source of truth (RFC §5.1). Every key written anywhere in this codebase must be reconstructible from PostgreSQL.
 
 **Used by** `libs/infra` (`Connect` opens Redis for every binary that has dependencies: identity, course, analytics and notification binaries) and directly by `audit-api` (token-version checks). `audit-worker` does not use Redis.
 
-`Open` connects and pings with a bounded timeout, the same fail-fast-at-boot shape as `libs/db.Open` — a misconfigured `REDIS_ADDR` fails loudly at startup rather than surfacing as a mysterious failure on first use.
+`Open` connects and pings with a bounded timeout, the same fail-fast-at-boot shape as `libs/db.Open` — a misconfigured `REDIS_<ROLE>_ADDR` fails loudly at startup rather than surfacing as a mysterious failure on first use.
 
 ## Who uses it, and for what
 

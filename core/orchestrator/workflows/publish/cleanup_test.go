@@ -39,7 +39,7 @@ func (p *publisher) Publish(_ context.Context, e eventing.DecodedEvent) error {
 func failedEvent() eventflow.EventInput {
 	id := uuid.New()
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), "course.publish_failed"), EventType: "course.publish_failed",
+		EventID: eventflow.EventID(id.String(), "Step", "course.publish_failed", id.String()), EventType: "course.publish_failed",
 		AggregateType: "course", AggregateID: id, SchemaVersion: 1, Payload: json.RawMessage(`{}`),
 		OccurredAt: time.Now().UTC(), Seq: 3,
 	}

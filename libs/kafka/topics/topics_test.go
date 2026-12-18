@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -30,24 +31,36 @@ func TestAll_IsTheRFCList(t *testing.T) {
 	}
 }
 
-// TestAll_MatchesComposeKafkaInit fails when docker-compose's kafka-init
-// creates a different set of topics than this package, so the two provisioning
-// paths cannot drift apart silently.
-func TestAll_MatchesComposeKafkaInit(t *testing.T) {
-	data, err := os.ReadFile("../../../docker-compose.yml")
+// TestProvisioned_MatchesTheTopicsConfig fails when scripts/kafka-topics.conf
+// (what kafka-init and the deploy job create) lists a different set of topics
+// than this package, or a line is malformed, so the two cannot drift apart.
+func TestProvisioned_MatchesTheTopicsConfig(t *testing.T) {
+	data, err := os.ReadFile("../../../scripts/kafka-topics.conf")
 	if err != nil {
-		t.Skipf("docker-compose.yml not reachable from this module: %v", err)
+		t.Skipf("scripts/kafka-topics.conf not reachable from this module: %v", err)
 	}
-	m := regexp.MustCompile(`for t in ([a-z.\- ]+); do`).FindSubmatch(data)
-	if m == nil {
-		t.Fatal("kafka-init's `for t in ...; do` loop not found in docker-compose.yml; update this test with the file")
+	var fromConfig []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("line %q: want <name> <partitions> <retention.ms>", line)
+		}
+		for _, n := range f[1:] {
+			if v, err := strconv.ParseInt(n, 10, 64); err != nil || v <= 0 {
+				t.Fatalf("line %q: %q is not a positive number", line, n)
+			}
+		}
+		fromConfig = append(fromConfig, f[0])
 	}
-	fromCompose := strings.Fields(string(m[1]))
 	got := ProvisionedNames()
-	slices.Sort(fromCompose)
+	slices.Sort(fromConfig)
 	slices.Sort(got)
-	if !slices.Equal(fromCompose, got) {
-		t.Fatalf("compose creates %v, topics.Provisioned() has %v", fromCompose, got)
+	if !slices.Equal(fromConfig, got) {
+		t.Fatalf("the config creates %v, topics.Provisioned() has %v", fromConfig, got)
 	}
 }
 

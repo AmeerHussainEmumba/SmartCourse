@@ -55,7 +55,7 @@ SMTP_HOST=localhost SMTP_PORT=1025 ... go run ./core/notification/cmd/notificati
 open http://localhost:8025               # Mailpit UI
 ```
 
-Environment: `POSTGRES_DSN` (the `svc_notification` login), `POSTGRES_SEARCH_PATH=notification,public`, `REDIS_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `SMTP_*`, `ASYNQ_*`, optional `MONGO_URI`, `PROCESSED_EVENTS_RETENTION`, `METRICS_HTTP_ADDR`. See `env.example`.
+Environment: `POSTGRES_DSN` (the `svc_notification` login), `POSTGRES_SEARCH_PATH=notification,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `SMTP_*`, `ASYNQ_*`, optional `MONGO_URI`, `PROCESSED_EVENTS_RETENTION`, `METRICS_HTTP_ADDR`. See `env.example`.
 
 ## Tests
 

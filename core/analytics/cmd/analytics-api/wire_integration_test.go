@@ -50,7 +50,7 @@ func newHarness(t *testing.T, pg *testenv.Env, mongoURI string) *harness {
 	gin.SetMode(gin.TestMode)
 	cfg := cfgFor(mongoURI)
 	r := gin.New()
-	closeFn := registerRoutes(r, &infra.Dependencies{DB: pg.DB, RDB: pg.RDB}, cfg)
+	closeFn := registerRoutes(r, &infra.Dependencies{DB: pg.DB, Auth: pg.RDB, Queues: pg.RDB, Cache: pg.RDB}, cfg)
 	t.Cleanup(func() { closeFn(context.Background()) })
 	return &harness{t: t, r: r, cfg: cfg, rdb: pg.RDB}
 }

@@ -27,7 +27,7 @@ func RegisterRoutes(r *gin.RouterGroup, svc *Service, jwtCfg config.JWTConfig) {
 	g.Use(auth.RequireAuth(jwtCfg))
 	g.GET("/platform", h.getPlatformSnapshot)
 	g.GET("/popular-courses", h.listPopularCourses)
-	g.GET("/issues", auth.RequireRole("admin"), requireFreshAdmin(svc.rdb), h.getIssues)
+	g.GET("/issues", auth.RequireRole("admin"), requireFreshAdmin(svc.authRedis()), h.getIssues)
 	g.GET("/courses/:id", h.authorizeCourse, h.getCourseStats)
 	g.GET("/courses/:id/daily-enrollments", h.authorizeCourse, h.listDailyEnrollments)
 }

@@ -21,7 +21,7 @@ Nothing outside the service reads its tables; every other module reads the calle
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (the `svc_identity` login), `POSTGRES_SEARCH_PATH=identity,public`, `REDIS_ADDR`, `JWT_SIGNING_KEY` (groups Postgres, Redis, JWT; Argon is validated, it has defaults).
+**Required:** `POSTGRES_DSN` (the `svc_identity` login), `POSTGRES_SEARCH_PATH=identity,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `JWT_SIGNING_KEY` (groups Postgres, Redis, JWT; Argon is validated, it has defaults).
 
 **Optional:** `HTTP_PORT`, `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL`, `JWT_ISSUER`, `ARGON2_*`, `CORS_ALLOWED_ORIGINS`, the HTTP hardening settings, `METRICS_HTTP_ADDR`, `OTEL_*`.
 

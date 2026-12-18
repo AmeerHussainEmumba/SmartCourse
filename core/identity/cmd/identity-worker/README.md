@@ -16,7 +16,7 @@ Tests: unit wiring guards and the `temporal` readiness check (`wire_test.go`); `
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_identity`), `POSTGRES_SEARCH_PATH=identity,public`, `REDIS_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, Kafka).
+**Required:** `POSTGRES_DSN` (`svc_identity`), `POSTGRES_SEARCH_PATH=identity,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, Kafka).
 
 **Optional:** `TEMPORAL_*` (`TEMPORAL_IDENTITY_TASK_QUEUE`, `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, host and namespace), `KAFKA_*` tuning, `ASYNQ_*`, `JOBS_PRUNE_INTERVAL`, `METRICS_HTTP_ADDR`, `OTEL_*`, `MONGO_URI` (+ `MONGO_*`: dead-letter parking; optional, as in course-worker; MongoDB connects in the background and never blocks the worker, its readiness is not checked).
 

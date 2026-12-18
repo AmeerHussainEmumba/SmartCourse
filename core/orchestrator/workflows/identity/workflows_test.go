@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -53,6 +54,8 @@ type stubs struct {
 	pub *recPub
 	mu  sync.Mutex
 	log []string // activity names, in the order they ran
+	// children counts the publish workflows started.
+	children int
 }
 
 func (s *stubs) ran(name string) { s.mu.Lock(); s.log = append(s.log, name); s.mu.Unlock() }
@@ -65,6 +68,7 @@ func newStubs(t *testing.T) *stubs {
 	ev := &eventflow.Activities{Pub: s.pub}
 	s.env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
 	s.env.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	s.env.SetOnChildWorkflowStartedListener(func(*workflow.Info, workflow.Context, converter.EncodedValues) { s.children++ })
 	return s
 }
 
@@ -229,7 +233,7 @@ func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
 
 // The first-admin bootstrap runs its steps in order, one event each: the account is
 // registered, then promoted, then the token version is written (the activities run
-// in that order; the two events are published independently).
+// in that order), and the two events are handed to one publish in that order.
 func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) {
 	s := newStubs(t)
 	in := identityflow.BootstrapInput{UserID: uuid.New()}
@@ -252,9 +256,9 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
-	// Each event goes out through its own detached publish workflow, and the design
-	// does not order events across workflows (ADR-0037): compare as a set.
-	require.ElementsMatch(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	// Both events go out through ONE detached publish, in step order.
+	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	require.Equal(t, 1, s.children)
 }
 
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {

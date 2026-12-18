@@ -4,8 +4,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -30,7 +32,20 @@ func RequireToken(v *internalapi.Verifier) gin.HandlerFunc {
 			httpx.Fail(c, apperrors.ErrUnauthorized)
 			return
 		}
-		if _, err := v.Verify(h[len(p):]); err != nil {
+		// The token is bound to this request: read the body (already capped by the
+		// listener's body limit), hash it, and put it back for the handler.
+		var body []byte
+		if c.Request.Body != nil {
+			b, err := io.ReadAll(c.Request.Body)
+			if err != nil {
+				httpx.Fail(c, apperrors.ErrUnauthorized)
+				return
+			}
+			body = b
+			c.Request.Body = io.NopCloser(bytes.NewReader(b))
+		}
+		binding := internalapi.Binding{Method: c.Request.Method, Path: c.Request.URL.Path, Body: body}
+		if _, err := v.Verify(h[len(p):], binding); err != nil {
 			httpx.Fail(c, apperrors.ErrUnauthorized)
 			return
 		}
@@ -62,6 +77,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 			WorkflowID: c.GetHeader(internalapi.HeaderWorkflowID),
 			RunID:      c.GetHeader(internalapi.HeaderRunID),
 			ActivityID: c.GetHeader(internalapi.HeaderActivityID),
+			Step:       c.GetHeader(internalapi.HeaderStep),
 		}
 		if !id.Valid() {
 			httpx.Fail(c, apperrors.ErrValidation.Wrap(errors.New("the flow identity headers are required")))
@@ -77,7 +93,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 				ctx = eventflow.WithActor(ctx, actor)
 			}
 		}
-		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID}, in)
+		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID, Step: id.Step}, in)
 		if err != nil {
 			fail(c, err)
 			return
@@ -95,5 +111,25 @@ func fail(c *gin.Context, err error) {
 		})
 		return
 	}
+	var ae *apperrors.AppError
+	if errors.As(err, &ae) && reservedStatus(ae.HTTPStatus) {
+		// 401, 403, 408, 423, 425 and 429 mean something to the client about the
+		// call itself (a key problem, "try later"). A step refusing for a business
+		// reason with one of them would be retried forever or raise a false key
+		// alert, so it is answered as a final 409 with its own code.
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"code": ae.Code, "message": ae.Message, "details": ae.Details})
+		return
+	}
 	httpx.Fail(c, err) // an AppError keeps its status and code; anything else is a 500 without its text
+}
+
+// reservedStatus reports the statuses the internal-API client reads as about the
+// transport, not the business step.
+func reservedStatus(s int) bool {
+	switch s {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout,
+		http.StatusLocked, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return false
 }

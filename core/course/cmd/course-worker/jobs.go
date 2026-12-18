@@ -27,7 +27,7 @@ const queueGaugeInterval = 15 * time.Second
 // ASYNQ_LOW_CONCURRENCY, and the scheduler that enqueues js on their ticks.
 // Nothing is started here.
 func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
-	redis := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
+	redis := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis:           redis,
@@ -59,7 +59,7 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 // Asynq queue gauges.
 func runJobs(ctx context.Context, logger *slog.Logger, cfg *config.Config, servers *asynqx.Servers, scheduler *asynqx.Scheduler, scheduled int, m *telemetry.Metrics) error {
 	if m != nil {
-		inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
+		inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 		stop := telemetry.StartPoller(ctx, queueGaugeInterval, inspector.Gauges(m))
 		defer func() {
 			stop()

@@ -59,7 +59,7 @@ func (r *recorder) Publish(_ context.Context, e eventing.DecodedEvent) error {
 func event(typ string) eventflow.EventInput {
 	id := uuid.New()
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "course", AggregateID: id,
+		EventID: eventflow.EventID(id.String(), "Step", typ, id.String()), EventType: typ, AggregateType: "course", AggregateID: id,
 		SchemaVersion: 1, Payload: json.RawMessage(`{}`), OccurredAt: time.Now().UTC(), Seq: 7,
 	}
 }
@@ -90,6 +90,7 @@ func TestWorkflows_ReturnTheResultAndHandOffEveryEvent(t *testing.T) {
 			require.NoError(t, e.GetWorkflowResult(&out))
 			require.JSONEq(t, `{"ok":"yes"}`, string(out))
 			require.Len(t, rec.seen, 2, "both events must be published")
+			require.Equal(t, []string{"x.first", "x.second"}, []string{rec.seen[0].EventType, rec.seen[1].EventType}, "in the order the step returned them")
 		})
 	}
 }

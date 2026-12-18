@@ -42,25 +42,33 @@ func wire(p *runtime.Process) error {
 
 	// The services' internal APIs: the steps of the publish, course and identity
 	// flows.
-	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
-	signer, err := internalapi.NewSigner("orchestrator", ring, 0)
+	rings := map[string]internalapi.KeyRing{}
+	for name, t := range cfg.InternalAPI.Targets {
+		rings[name] = internalapi.KeyRing{CurrentID: t.KeyID, Current: t.SigningKey, Previous: t.PreviousKeys}
+	}
+	signer, err := internalapi.NewSigner("orchestrator", rings, 0)
 	if err != nil {
 		return fmt.Errorf("internal API signer: %w", err)
 	}
-	courseClient, err := internalapi.NewClient(internalapi.ClientConfig{
-		BaseURL: cfg.InternalAPI.CourseURL, Audience: "course", Signer: signer, Timeout: cfg.InternalAPI.Timeout,
-	})
-	if err != nil {
-		return fmt.Errorf("course internal API client: %w", err)
+	client := func(name string) (*internalapi.Client, error) {
+		url := cfg.InternalAPI.Targets[name].URL
+		c, err := internalapi.NewClient(internalapi.ClientConfig{
+			BaseURL: url, Audience: name, Signer: signer, Timeout: cfg.InternalAPI.Timeout,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s internal API client: %w", name, err)
+		}
+		p.Ready(name+"-internal-api", reachable(name, url), runtime.NonFatal())
+		return c, nil
 	}
-	p.Ready("course-internal-api", reachable("course", cfg.InternalAPI.CourseURL), runtime.NonFatal())
-	identityClient, err := internalapi.NewClient(internalapi.ClientConfig{
-		BaseURL: cfg.InternalAPI.IdentityURL, Audience: "identity", Signer: signer, Timeout: cfg.InternalAPI.Timeout,
-	})
+	courseClient, err := client("course")
 	if err != nil {
-		return fmt.Errorf("identity internal API client: %w", err)
+		return err
 	}
-	p.Ready("identity-internal-api", reachable("identity", cfg.InternalAPI.IdentityURL), runtime.NonFatal())
+	identityClient, err := client("identity")
+	if err != nil {
+		return err
+	}
 
 	// Temporal. The Kafka publish activity runs on a queue of its own.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled(), Metrics: p.Obs.Metrics})

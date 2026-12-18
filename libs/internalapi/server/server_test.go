@@ -33,14 +33,20 @@ func router(t *testing.T, fn func(context.Context, step.Flow, in) (out, error)) 
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	ring := internalapi.KeyRing{CurrentID: "k1", Current: key}
-	v, err := internalapi.NewVerifier("course", ring)
+	v, err := internalapi.NewVerifier("course", ring, "orchestrator")
 	require.NoError(t, err)
-	s, err := internalapi.NewSigner("orchestrator", ring, 0)
+	s, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": ring}, 0)
 	require.NoError(t, err)
 	r := gin.New()
 	g := r.Group("/internal/v1", server.RequireToken(v))
 	g.POST("/step", server.Handle(fn))
 	return r, s
+}
+
+// tok makes a token for the POST of body to the test route.
+func tok(s *internalapi.Signer, aud string, body any) string {
+	b, _ := json.Marshal(body)
+	return s.Token(aud, internalapi.Binding{Method: http.MethodPost, Path: "/internal/v1/step", Body: b})
 }
 
 func do(r *gin.Engine, token string, headers map[string]string, body any) *httptest.ResponseRecorder {
@@ -58,7 +64,7 @@ func do(r *gin.Engine, token string, headers map[string]string, body any) *httpt
 	return w
 }
 
-var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3"}
+var ids = map[string]string{internalapi.HeaderWorkflowID: "wf", internalapi.HeaderRunID: "run", internalapi.HeaderActivityID: "3", internalapi.HeaderStep: "Enroll"}
 
 func ok(_ context.Context, f step.Flow, i in) (out, error) {
 	return out{Key: f.Key, Workflow: f.WorkflowID}, nil
@@ -69,7 +75,7 @@ func TestRequireToken_NoTokenAndBadTokenAre401_AndTheStepDoesNotRun(t *testing.T
 	r, s := router(t, func(context.Context, step.Flow, in) (out, error) { ran = true; return out{}, nil })
 	require.Equal(t, 401, do(r, "", ids, in{Name: "x"}).Code)
 	require.Equal(t, 401, do(r, "not-a-token", ids, in{Name: "x"}).Code)
-	require.Equal(t, 401, do(r, s.Token("identity"), ids, in{Name: "x"}).Code, "a token for another service")
+	require.Equal(t, 401, do(r, tok(s, "identity", in{Name: "x"}), ids, in{Name: "x"}).Code, "a token for another service")
 	require.False(t, ran)
 }
 
@@ -85,7 +91,7 @@ func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 		h[k] = v
 	}
 
-	w := do(r, s.Token("course"), h, in{Name: "x"})
+	w := do(r, tok(s, "course", in{Name: "x"}), h, in{Name: "x"})
 
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var o out
@@ -97,8 +103,8 @@ func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 
 func TestHandle_MissingIdentityHeadersAndBadBodyAre400(t *testing.T) {
 	r, s := router(t, ok)
-	require.Equal(t, 400, do(r, s.Token("course"), nil, in{Name: "x"}).Code)
-	require.Equal(t, 400, do(r, s.Token("course"), ids, map[string]string{}).Code)
+	require.Equal(t, 400, do(r, tok(s, "course", in{Name: "x"}), nil, in{Name: "x"}).Code)
+	require.Equal(t, 400, do(r, tok(s, "course", map[string]string{}), ids, map[string]string{}).Code)
 }
 
 func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
@@ -113,9 +119,29 @@ func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
 	}
 	for name, c := range cases {
 		r, s := router(t, func(context.Context, step.Flow, in) (out, error) { return out{}, c.err })
-		w := do(r, s.Token("course"), ids, in{Name: "x"})
+		w := do(r, tok(s, "course", in{Name: "x"}), ids, in{Name: "x"})
 		require.Equal(t, c.status, w.Code, name)
 		require.Contains(t, w.Body.String(), c.code, name)
 		require.NotContains(t, w.Body.String(), "password", name+": the text of an unexpected error must not leak")
 	}
+}
+
+// A step that refuses with a status the client reads as "transport" (429, 423,
+// 403...) is answered as a final 409 keeping its code.
+func TestHandle_ReservedStatusesBecomeAFinal409(t *testing.T) {
+	for _, st := range []int{401, 403, 408, 423, 425, 429} {
+		r, s := router(t, func(context.Context, step.Flow, in) (out, error) {
+			return out{}, apperrors.New(st, "busy_thing", "no")
+		})
+		w := do(r, tok(s, "course", in{Name: "x"}), ids, in{Name: "x"})
+		require.Equal(t, http.StatusConflict, w.Code, st)
+		require.Contains(t, w.Body.String(), `"busy_thing"`, st)
+	}
+}
+
+// A valid token for another request (here: another body) is refused before the
+// step runs.
+func TestRequireToken_ATokenForAnotherRequestIs401(t *testing.T) {
+	r, s := router(t, ok)
+	require.Equal(t, 401, do(r, tok(s, "course", in{Name: "other"}), ids, in{Name: "x"}).Code)
 }

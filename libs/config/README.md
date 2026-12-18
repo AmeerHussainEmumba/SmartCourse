@@ -6,7 +6,7 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 "Fail-fast" means two specific things here, both load-bearing enough to be worth stating explicitly rather than left implicit in the code:
 
-- **No secret has a default.** `JWT_SIGNING_KEY`, `POSTGRES_DSN`, `REDIS_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
+- **No secret has a default.** `JWT_SIGNING_KEY`, `POSTGRES_DSN`, `REDIS_AUTH_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
 - **Every error is collected, not just the first.** `Load()` doesn't return on the first missing/malformed var; it appends every validation failure into one slice and returns them together. An operator fixing a broken `.env` sees every problem in one run instead of fixing one var, rerunning, hitting the next one, repeating.
 
 `PostgresConfig.SearchPath` and `TemporalConfig` are the two fields worth knowing about if you're new to this codebase: the former is the connection-level `search_path` (`<schema>,public`; ADR-0024, ADR-0033), which differs per service and is paired with that service's own Postgres role in its `POSTGRES_DSN`; the latter is all-optional with working defaults, deliberately — see `TemporalConfig`'s own doc comment for why requiring it would be disproportionate (the course and identity binaries use it, and only when a flow starts or runs, not at boot — ADR-0025, ADR-0037). `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`) are each service's one queue for its workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16, at least 1) caps the activities one worker process runs at once.
@@ -59,7 +59,7 @@ All optional; validated at `Load`, never dialled (an unreachable collector must 
 | Group | Required when requested |
 |---|---|
 | `Postgres` | `POSTGRES_DSN`, `POSTGRES_SEARCH_PATH`; pool sizes are checked |
-| `Redis` | `REDIS_ADDR` |
+| `Redis` | `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` (each with optional `_PASSWORD` and `_DB`) |
 | `MinIO` | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY` |
 | `JWT` | `JWT_SIGNING_KEY` (length and strength rules), TTLs checked |
 | `Argon` | `ARGON2_*` validated (they have defaults) |
@@ -67,3 +67,7 @@ All optional; validated at `Load`, never dialled (an unreachable collector must 
 | `Mongo` | `MONGO_URI` |
 
 Unrequested groups are not required and not validated; their fields keep their zero value or documented default. Optional settings (Temporal, Telemetry, SMTP, Asynq and jobs, the Kafka and Mongo tuning, HTTP limits) are always read and shape-validated. The per-binary choices are in `env.example` and each `cmd/*/README.md`; `LoadWith(config.Requirements{})` asks for no required group. Tests: `requirements_test.go`, `kafka_test.go`, `mongo_test.go`, `asynq_test.go`.
+
+## Internal API keys
+
+A service that exposes steps (`InternalAPIServer`) reads its own key, `INTERNAL_API_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`), and `INTERNAL_API_ISSUERS` (default `orchestrator`), the services allowed to call it. The orchestrator (`InternalAPIClient`) reads, for every service in `InternalAPITargets`, `INTERNAL_API_<NAME>_URL` and that service's key, `INTERNAL_API_<NAME>_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`). A key that leaks from one service cannot forge calls to another.

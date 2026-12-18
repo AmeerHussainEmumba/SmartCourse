@@ -28,7 +28,7 @@ const shutdownGrace = 15 * time.Second
 // while Kafka is down, and nothing crashes). Postgres is not used.
 func wire(p *rt.Process) error {
 	cfg := p.Config
-	rdb, err := cache.Open(cfg.Redis)
+	rdb, err := cache.Open(cfg.Redis.Auth)
 	if err != nil {
 		return fmt.Errorf("connect to redis: %w", err)
 	}
