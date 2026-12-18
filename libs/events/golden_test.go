@@ -20,6 +20,7 @@ import (
 	enrollmentv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/enrollment/v1"
 	identityv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/identity/v1"
 	progressv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/progress/v1"
+	resyncv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/resync/v1"
 )
 
 // The golden files are the CI guard for BACKWARD compatibility (ADR-0008,
@@ -57,6 +58,9 @@ func samples() map[string]proto.Message {
 		"enrollment.student_enrolled":  &enrollmentv1.StudentEnrolled{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], EnrolledAt: when},
 		"enrollment.student_withdrawn": &enrollmentv1.StudentWithdrawn{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1]},
 		"progress.certificate_issued":  &progressv1.CertificateIssued{CertificateId: uid[3], EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], CourseTitle: "Go in Depth", IssuedAt: when},
+		"resync.user_state":            &resyncv1.UserState{UserId: uid[0], Email: "ada@example.com", FullName: "Ada", Role: "student", Status: "active"},
+		"resync.course_state":          &resyncv1.CourseState{CourseId: uid[1], InstructorId: uid[0], Status: "live"},
+		"resync.enrollment_state":      &resyncv1.EnrollmentState{EnrollmentId: uid[2], CourseId: uid[1], StudentId: uid[0], Status: "completed", EnrolledAt: when, CompletedAt: when},
 		"progress.course_completed":    &progressv1.CourseCompleted{EnrollmentId: uid[2], StudentId: uid[0], CompletedAt: when},
 	}
 }

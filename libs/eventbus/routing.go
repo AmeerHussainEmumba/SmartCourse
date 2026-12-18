@@ -28,6 +28,7 @@ var topicByPrefix = map[string]string{
 	"course":     topics.Course,
 	"enrollment": topics.Enrollment,
 	"progress":   topics.Progress,
+	"resync":     topics.Resync,
 }
 
 // TopicFor returns the topic an event type is published to.
