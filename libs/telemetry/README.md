@@ -81,6 +81,7 @@ _ = telemetry.RegisterDBStats(reg, sqlDB)    // db_connections_*
 | `workflow_started_total` | counter | | `m.WorkflowStartedTotal.Inc()` |
 | `workflow_completed_total` | counter | | `m.WorkflowCompletedTotal.Inc()` |
 | `workflow_failed_total` | counter | | `m.WorkflowFailedTotal.Inc()` |
+| `activity_retries_total` | counter | `activity` | the `libs/temporal` activity interceptor (attempts after the first) |
 | `db_connections_in_use` | gauge | | `RegisterDBStats` (read at scrape) |
 | `db_connections_max` | gauge | | `RegisterDBStats` (0 means unlimited) |
 | `event_processed_total` | counter | `consumer`, `outcome` | `m.EventProcessed(consumer, outcome)` |

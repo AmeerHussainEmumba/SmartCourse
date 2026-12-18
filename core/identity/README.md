@@ -47,7 +47,8 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
 - **Activation** (workflow): `POST /auth/verify-email/confirm` (token, password, name) saves the argon2id hash and the name, then starts `activate-USERID` with the user id alone; the password never enters Temporal.
   - It waits about 5 s: 200 if active, 202 "being activated" otherwise.
   - The `ActivateUser` step sets the user active, deletes the link and describes `identity.user_activated` with the full row.
-  - A second click joins the running activation. The restart job starts activation again for a verified user who is still pending.
+  - A second click joins the running activation. The restart job starts activation again for a verified user who is still pending and whose link is more than 2 minutes old (`domain.ActivationRestartGrace`). It only picks users who still hold a verification link, so it never activates a first admin the `identity-admin` CLI saved.
+  - Every flow that touches a link (signup, resend, click, reset request, reset confirmation, activation) locks the user row first and the link row after it, one order.
 - **Login, refresh, logout** (direct):
   - Login checks the password on its own argon2 pool. It opens a session (at most `SESSION_MAX_PER_USER`; the oldest ends) and writes the authorization entries while the user row is share-locked. It returns an EdDSA access token (user and session, 15 min) and a signed refresh token.
   - Refresh locks the session and the user:
@@ -57,9 +58,9 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
   - A session ends 7 days after its last refresh and never later than 30 days after login.
   - Logout deletes the entry, then the row.
 - **The check on every request**: `libs/auth`. identity-api reads its own Postgres for a missing entry (`Sessions.Fallback`); the other APIs answer 401 `auth_entry_missing`.
-- **Role change** (workflow `role-change-REQUESTID`): `PATCH /admin/users/{id}/role` (admin, rate-limited per admin). A change that changes nothing answers at once. The `ChangeRole` step locks the set of admins, then the user, deletes the user's entry with the standby's confirmation, refuses to leave no active admin, commits, and describes `identity.user_role_changed`. No entry is written; the next request rebuilds it under the lock. `GET /admin/users` (paged, name or email filter) gives the frontend the ids.
+- **Role change** (workflow `role-change-REQUESTID`): `PATCH /admin/users/{id}/role` (admin, rate-limited per admin). A change that changes nothing answers at once. The API puts the calling admin's id in the workflow input; the `ChangeRole` step, the deciding step, first re-reads that admin's authorization entry (before any lock) and refuses with 409 `not_authorized` unless it says an active admin. It then locks the set of admins, then the user, deletes the user's entry with the standby's confirmation, refuses to leave no active admin, commits, and describes `identity.user_role_changed`. No entry is written; the next request rebuilds it under the lock. `GET /admin/users` (paged, name or email filter) gives the frontend the ids.
 - **Password reset** (direct): the link lives 1 hour. Confirming it deletes every session entry (confirmed by the standby, 503 if not), then sets the hash and deletes the sessions.
-- **Bootstrap**: `identity-admin` saves the first admin as pending with the password it was given, then runs `BootstrapAdminWorkflow`: activate, then make admin, both events in order. Run again, it confirms and changes nothing.
+- **Bootstrap**: `identity-admin` saves the first admin as pending with the password it was given, then runs `BootstrapAdminWorkflow`: activate, then make admin, both events in order. Run again, it confirms and changes nothing; if it stopped before activating, a rerun with the same email resumes it (a pending user with a password and no verification link is the CLI's own). The make-admin step runs with no actor, which the `ChangeRole` step allows only to make the first active admin.
 
 ## Stats check
 

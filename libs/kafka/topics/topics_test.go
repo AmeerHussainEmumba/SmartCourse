@@ -15,7 +15,6 @@ func TestAll_IsTheRFCList(t *testing.T) {
 		"identity.events":   "user_id",
 		"course.events":     "course_id",
 		"enrollment.events": "enrollment_id",
-		"progress.events":   "enrollment_id",
 		"resync.events":     "aggregate_id",
 	}
 	all := All()
