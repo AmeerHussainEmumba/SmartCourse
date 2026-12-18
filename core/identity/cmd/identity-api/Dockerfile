@@ -21,7 +21,6 @@ COPY libs/config ./libs/config
 COPY libs/contracts ./libs/contracts
 COPY libs/db ./libs/db
 COPY libs/errors ./libs/errors
-COPY libs/eventbus ./libs/eventbus
 COPY libs/events ./libs/events
 COPY libs/eventflow ./libs/eventflow
 COPY libs/httpx ./libs/httpx
@@ -29,7 +28,6 @@ COPY libs/idempotency ./libs/idempotency
 COPY libs/infra ./libs/infra
 COPY libs/internalapi ./libs/internalapi
 COPY libs/jobs ./libs/jobs
-COPY libs/kafka ./libs/kafka
 COPY libs/logging ./libs/logging
 COPY libs/mongostore ./libs/mongostore
 COPY libs/ratelimit ./libs/ratelimit
