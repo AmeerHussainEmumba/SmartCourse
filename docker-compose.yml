@@ -157,6 +157,23 @@ x-limits-binary: &limits-binary
     limits: { cpus: "1.0", memory: 512M }
     reservations: { memory: 128M }
 
+# Small sidecars (the Redis exporters): far less than a binary needs.
+x-limits-sidecar: &limits-sidecar
+  resources:
+    limits: { cpus: "0.25", memory: 64M }
+    reservations: { memory: 16M }
+
+# One redis_exporter per Redis (oliver006/redis_exporter, MIT; pinned by tag and
+# digest), scraped by Prometheus on :9121 over the compose network and never
+# published. Each reads its instance's password from the same variable the
+# instance uses. Feeds the RedisMemoryNearLimit, RedisDown and
+# RedisAuthStandbyDown alerts (observability/prometheus/rules/smartcourse.yml).
+x-redis-exporter: &redis-exporter
+  image: oliver006/redis_exporter:v1.90.0@sha256:a129504e65b87c54f79bc92f1afc403475e8ff646a3d7512de469904ceddf986
+  profiles: *profiles-observability
+  restart: unless-stopped
+  deploy: *limits-sidecar
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -791,6 +808,9 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     deploy: *limits-binary
+    # Workers drain running activities for up to 20 s (WorkerStopTimeout) inside
+    # the 25 s runtime shutdown; Docker's default 10 s would kill them first.
+    stop_grace_period: 30s
     environment:
       <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api-client]
     ports: ["127.0.0.1:9117:9100"]
@@ -864,6 +884,42 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports: ["127.0.0.1:9090:9090"]
+
+  redis-auth-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth:
+        condition: service_healthy
+
+  redis-auth-standby-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth-standby:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth-standby:
+        condition: service_started
+
+  redis-queues-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-queues:6379
+      REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+    depends_on:
+      redis-queues:
+        condition: service_healthy
+
+  redis-cache-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-cache:6379
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
+    depends_on:
+      redis-cache:
+        condition: service_healthy
 
   grafana:
     image: grafana/grafana:13.3.1

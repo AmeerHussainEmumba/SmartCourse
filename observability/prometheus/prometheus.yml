@@ -30,6 +30,21 @@ scrape_configs:
     static_configs:
       - targets: ["localhost:9090"]
 
+  # The four Redis instances, through one redis_exporter each (docker-compose.yml,
+  # observability profile; :9121, not published). Label `redis` is the
+  # instance's role; there is no `binary` label, so ScrapeTargetDown does not
+  # cover them (RedisExporterDown does).
+  - job_name: redis
+    static_configs:
+      - targets: ["redis-auth-exporter:9121"]
+        labels: {redis: auth}
+      - targets: ["redis-auth-standby-exporter:9121"]
+        labels: {redis: auth-standby}
+      - targets: ["redis-queues-exporter:9121"]
+        labels: {redis: queues}
+      - targets: ["redis-cache-exporter:9121"]
+        labels: {redis: cache}
+
   - job_name: identity-api
     metrics_path: /metrics
     static_configs:
