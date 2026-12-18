@@ -361,7 +361,8 @@ func startArchives(ctx workflow.Context, courses []courseflow.ClaimedArchive) {
 // (identity.user_role_changed). The identity-admin CLI saved the user, pending
 // and with the password it was given. Both events go to one detached publish,
 // in that order: a consumer never sees the role change of a user it has not
-// yet seen activated.
+// yet seen activated. If the promotion fails after the activation committed,
+// user_activated is still handed off before the workflow returns the error.
 func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
 	activated, err := eventflow.RunStep(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
@@ -370,6 +371,13 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput
 	}
 	promoted, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	if err != nil {
+		// The activation is committed even though the promotion was refused
+		// (an active admin already exists) or the workflow was cancelled: its
+		// event still goes out, on a context a cancellation does not stop.
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		if hErr := eventflow.HandOffOutcomes(dctx, activated); hErr != nil {
+			workflow.GetLogger(ctx).Error("hand off user_activated after the promotion failed", "error", hErr)
+		}
 		return nil, err
 	}
 	if err := eventflow.HandOffOutcomes(ctx, activated, promoted); err != nil {

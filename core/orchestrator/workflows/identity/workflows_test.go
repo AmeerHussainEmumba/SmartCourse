@@ -236,6 +236,26 @@ func TestBootstrapAdmin_ActivatesThenPromotes(t *testing.T) {
 	require.Equal(t, 1, s.children)
 }
 
+// A refused promotion (an active admin already exists) leaves the activation
+// committed: user_activated is still published, and the workflow ends with the
+// refusal.
+func TestBootstrapAdmin_ARefusedPromotionStillPublishesTheActivation(t *testing.T) {
+	s := newStubs(t)
+	in := identityflow.BootstrapInput{UserID: uuid.New()}
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_activated", a.UserID))
+	})
+	s.activity(identityflow.ActivityChangeRole, func(context.Context, identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "not_authorized", "not authorized"))
+	})
+	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
+	require.Equal(t, "not_authorized", ae.Code)
+	require.Equal(t, []string{"identity.user_activated"}, s.pub.types())
+	require.Equal(t, 1, s.children)
+}
+
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	u := uuid.New()
 	require.Equal(t, "role-change-a", identityflow.RoleChangeWorkflowID("a"))
