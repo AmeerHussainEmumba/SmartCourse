@@ -84,3 +84,8 @@ const (
 	VerificationLinkTTL = 24 * time.Hour
 	ResetLinkTTL        = time.Hour
 )
+
+// ActivationRestartGrace is how old a clicked signup's link must be before the
+// sweeper restarts its activation: twice the sweeper's default 1-minute tick,
+// so a click whose own request is still starting the workflow is left to it.
+const ActivationRestartGrace = 2 * time.Minute

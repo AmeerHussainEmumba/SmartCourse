@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -53,6 +54,8 @@ type stubs struct {
 	pub *recPub
 	mu  sync.Mutex
 	log []string // activity names, in the order they ran
+	// children counts the publish workflows started.
+	children int
 }
 
 func (s *stubs) ran(name string) { s.mu.Lock(); s.log = append(s.log, name); s.mu.Unlock() }
@@ -65,6 +68,7 @@ func newStubs(t *testing.T) *stubs {
 	ev := &eventflow.Activities{Pub: s.pub}
 	s.env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
 	s.env.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	s.env.SetOnChildWorkflowStartedListener(func(*workflow.Info, workflow.Context, converter.EncodedValues) { s.children++ })
 	return s
 }
 
@@ -224,7 +228,9 @@ func TestBootstrapAdmin_ActivatesThenPromotes(t *testing.T) {
 	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole}, s.log)
-	require.ElementsMatch(t, []string{"identity.user_activated", "identity.user_role_changed"}, s.pub.types())
+	// Both events go out through ONE detached publish, in step order.
+	require.Equal(t, []string{"identity.user_activated", "identity.user_role_changed"}, s.pub.types())
+	require.Equal(t, 1, s.children)
 }
 
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {

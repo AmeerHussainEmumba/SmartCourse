@@ -18,8 +18,8 @@
 set -euo pipefail
 topic=${1:-course.events}
 case "$topic" in
-  identity.events|course.events|enrollment.events|progress.events) ;;
-  *) echo "usage: $0 [identity.events|course.events|enrollment.events|progress.events]" >&2; exit 2 ;;
+  identity.events|course.events|enrollment.events) ;;
+  *) echo "usage: $0 [identity.events|course.events|enrollment.events]" >&2; exit 2 ;;
 esac
 marker="demo-poison-$(date +%s)"
 printf '%s\n' "$marker" | docker compose exec -T kafka \
