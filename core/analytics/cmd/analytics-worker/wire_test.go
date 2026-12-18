@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"log/slog"
 	"slices"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
