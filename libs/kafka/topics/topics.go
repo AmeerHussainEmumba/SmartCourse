@@ -89,7 +89,7 @@ func All() []Topic {
 	return []Topic{
 		{Name: Identity, Key: "user_id"},
 		{Name: Course, Key: "course_id"},
-		{Name: Enrollment, Key: "course_id"},
+		{Name: Enrollment, Key: "enrollment_id"},
 		{Name: Progress, Key: "enrollment_id"},
 		{Name: Resync, Key: "aggregate_id"},
 	}
