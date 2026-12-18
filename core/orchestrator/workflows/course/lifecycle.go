@@ -141,11 +141,8 @@ func run(ctx workflow.Context, name string, opts workflow.ActivityOptions, in an
 	return out, err
 }
 
+// publishAll hands a batch's events, in order, to one detached publish (the
+// design's "detached publish, in order"): the run never waits on Kafka.
 func publishAll(ctx workflow.Context, out eventflow.Outcome) error {
-	for _, ev := range out.All() {
-		if err := eventflow.Publish(ctx, ev); err != nil {
-			return err
-		}
-	}
-	return nil
+	return eventflow.HandOffAll(ctx, out.All())
 }
