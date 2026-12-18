@@ -176,9 +176,13 @@ func (s *Store) ready() error {
 // EventRetention is how long the event archive keeps an event (by its
 // occurred_at), and the age past which a parked event is not replayed: a replay
 // must not outlive the consumers' tombstones. AuditRetention is audit_log's.
+// ReplayLimit is a day under EventRetention: a replayed event must reach its
+// consumer while the tombstones it is judged against (kept 90 days from the
+// deletion, which came after the event) still exist.
 const (
 	EventRetention = 90 * 24 * time.Hour
 	AuditRetention = 120 * 24 * time.Hour
+	ReplayLimit    = EventRetention - 24*time.Hour
 )
 
 func (s *Store) ensureIndexes(ctx context.Context) error {

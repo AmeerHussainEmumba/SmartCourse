@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -146,6 +147,11 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 		Headers:       h,
 		ArchivedAt:    a.now(),
 	}
+	if doc.OccurredAt.Year() < 2020 {
+		// No usable time (a nil timestamp decodes to 1970): the TTL index on
+		// occurred_at would expire the document at once, so it ages from now.
+		doc.OccurredAt = doc.ArchivedAt
+	}
 	src, fromBroker := eventing.SourceFrom(ctx)
 	if fromBroker && src.SchemaID != 0 {
 		doc.SchemaID = int32(src.SchemaID)
@@ -231,11 +237,39 @@ func auditEntry(evt eventing.DecodedEvent) (mongostore.AuditEntry, bool) {
 		Action:       evt.EventType,
 		ResourceType: spec.resourceType,
 		ResourceID:   resource,
-		At:           evt.OccurredAt.UTC(),
+		At:           auditTime(evt.OccurredAt),
 		TraceID:      evt.TraceID,
 	}
 	if payload != nil {
-		e.After = payload
+		e.After = auditable(payload)
 	}
 	return e, true
+}
+
+// auditable keeps the fields of a payload an audit record needs (ids, times,
+// role, status, reason, titles) and drops personal ones (email, names): the
+// record outlives a deleted user's account by up to 120 days.
+func auditable(p map[string]any) map[string]any {
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		switch {
+		case strings.HasSuffix(k, "_id"), strings.HasSuffix(k, "_at"), auditFields[k]:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+var auditFields = map[string]bool{
+	"role": true, "status": true, "previous_role": true, "previous_status": true, "reason": true,
+	"title": true, "course_title": true, "failed_activity": true, "slug": true,
+}
+
+// auditTime is when the audited thing happened, or now when the event has no
+// usable time (the record would otherwise expire at once by its TTL).
+func auditTime(t time.Time) time.Time {
+	if t.Year() < 2020 {
+		return time.Now().UTC()
+	}
+	return t.UTC()
 }

@@ -407,7 +407,7 @@ func (h *handler) get(c *gin.Context) {
 
 // replay backs POST /api/v1/admin/failed-events/{event_id}/replay. Replaying
 // an already replayed event is a 202 that says so (replayed=false); an event
-// older than 90 days is 409 replay_too_old and stays parked. A record
+// older than 89 days is 409 replay_too_old and stays parked. A record
 // that cannot be decoded or encoded is refused with 422 replay_refused and stays
 // parked; a store or broker failure is 503 with no detail and leaves the record
 // parked.
@@ -454,7 +454,7 @@ func (h *handler) replay(c *gin.Context) {
 	}
 	if res.TooOld() {
 		e := *apperrors.New(http.StatusConflict, "replay_too_old",
-			"The event is older than 90 days, so it is not replayed. It stays parked.")
+			"The event is older than 89 days, so it is not replayed. It stays parked.")
 		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
 		httpx.Fail(c, &e)
 		return
