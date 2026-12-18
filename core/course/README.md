@@ -2,12 +2,12 @@
 
 The course service: categories, courses and their versions, the public catalogue, enrollment, progress and certificates. One Go module, two binaries, one Postgres schema.
 
-> **Redesign in progress (PR 3 of the schema redesign).** The schema was rebuilt (`migrations/course/000001_course`) and this PR brings back authoring, the catalogue and categories. Publish returns in PR 4, enrollment, progress and certificates in PR 5, archive, unarchive and delete in PR 6. Until then those routes and workflows do not exist.
+> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3) and publishing (PR 4) are back. Enrollment, progress and certificates return in PR 5, archive, unarchive and delete in PR 6. Until then those routes and workflows do not exist.
 
 | Binary | What it is |
 |---|---|
-| `cmd/course-api` | The public HTTP API (below) and an internal listener for the orchestrator's steps (none registered until PR 4). |
-| `cmd/course-worker` | The Kafka consumer (`course-user-directory`) and the scheduled housekeeping. It runs no Temporal worker and publishes no events (ADR-0039). |
+| `cmd/course-api` | The public HTTP API (below), and an internal listener serving the publish flow's steps to the orchestrator. Starts `PublishCourseWorkflow`; never runs it. |
+| `cmd/course-worker` | The Kafka consumer (`course-user-directory`) and the scheduled jobs (housekeeping, stale-publish release). It runs no Temporal worker and publishes no events (ADR-0039). |
 
 Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/health/ready` on the INTERNAL listener (`METRICS_HTTP_ADDR`, default `:9100`). `course-api` also serves its public health routes on the API port, and never `/metrics`.
 
@@ -25,6 +25,9 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | `POST /courses/{id}/modules`, `PATCH`, `DELETE /modules/{id}`, `POST /modules/{id}/lessons`, `PATCH`, `DELETE /lessons/{id}` | owner | draft content; positions stay 0..n-1, a moved lesson keeps its `lesson_key`; every edit answers 409 while a publish runs on the draft |
 | `POST /courses/{id}/prerequisites`, `DELETE .../{prerequisiteId}` | owner | prerequisites must be published, not archived, and make no cycle |
 | `GET /courses/{id}/students` | owner | active students, newest first, names from `user_directory` |
+| `GET /courses/{id}/draft/changes` | owner | lessons the draft adds and removes (by `lesson_key`) and the active students affected |
+| `POST /courses/{id}/publish[?confirm_removals=true]` | owner | 202 with the run; a second click gets the running one; 409 `removals_not_confirmed` with the counts when lessons are removed unconfirmed |
+| `GET /courses/{id}/publish-status` | owner | `draft` (never published), `publishing`, `live`, or `failed` with the step and reason |
 | `POST /assets/upload-url` | owner | a presigned PUT for `courses/{id}/assets/{uuid}.{ext}` |
 
 Not the owner answers 404; admins may read the owner's view but never change it.
@@ -35,10 +38,23 @@ Both binaries connect as the Postgres role `svc_course` (`POSTGRES_DSN`, `POSTGR
 
 Locking: lock in its own statement, then read; one order everywhere (advisory course locks in id order, then courses, then versions, then child rows).
 
+## Publishing (sequence doc, flows 7 and 8)
+
+`POST /courses/{id}/publish` locks the course and the draft, claims the draft for a run (`workflow_id` = `publish-<draft>-<request>`, `publish_started_at`), then starts `PublishCourseWorkflow` on the publish queue with a 15 minute execution timeout; if the start fails the claim is dropped and the caller gets 503. A second click starts the stored run again, which joins it, or starts it if course-api died between the claim and the start. While a run holds the draft every edit answers 409. The orchestrator calls the steps in `handlers/internalapi`; each checks, under the draft lock, that the calling run still owns the draft:
+
+- **Validate:** a title, at least one lesson, at most 50 modules and 100 lessons per module; a failure is final.
+- **VerifyAssets:** every `asset_key` exists in MinIO under this course (a missing one is retried, then recorded).
+- **BuildOutline:** warms the outline cache under the draft version's key (`clients/outlinecache`), which the version keeps once live; the catalogue reads live outlines through it. A draft keeps its id across failed runs, so Release drops the key and Promote rewrites it from the database after the commit (or deletes it if the write fails).
+- **Promote** (deciding): re-reads the instructor's authorization entry (refused if not an active instructor), then under the course's exclusive advisory lock deletes the live version, makes the draft live, sets `first_published_at` once and describes `course.course_published`; the old version's cache key is dropped. Progress carries over by `lesson_key`.
+- **Release:** only while the run still owns the draft: unlocks it, records `<step>: <reason>` in `publish_error` (shown by publish-status), describes `course.publish_failed`. The live version is never touched by a failure.
+
+course-worker's stale-publish job (`JOBS_RECONCILE_PUBLISHES_INTERVAL`, 1 m) starts `ReleasePublishWorkflow` for drafts still locked 17 minutes after their publish started.
+
 ## Events
 
 | Direction | Event | Where |
 |---|---|---|
+| produces | `course.course_published` (course, version, title, instructor), `course.publish_failed` (also the step and reason) | described by the Promote and Release steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) and writes no `processed_events` marker; the course schema has no `processed_events` table. A suspended or deleted user's row stays (certificates still need the name). |
 
 The course events come back with their workflows (PRs 4 to 6). Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
@@ -49,6 +65,7 @@ The course events come back with their workflows (PRs 4 to 6). Each consumer nam
 |---|---|
 | Idempotency-Key pruning (24 h after `created_at`, 5000 rows a batch) | `JOBS_IDEMPOTENCY_PRUNE_INTERVAL` (1 h) |
 | `flow_results` pruning | `JOBS_PRUNE_INTERVAL` (1 h); `FLOW_RESULTS_RETENTION` |
+| stale-publish release (`ReleasePublishWorkflow` for drafts locked past `publishflow.ReleaseAfter`) | `JOBS_RECONCILE_PUBLISHES_INTERVAL` (1 m) |
 
 ## Layout
 
@@ -59,12 +76,13 @@ core/course/
 ├── cmd/course-api/, cmd/course-worker/   entry points: main.go, wiring and the Dockerfile
 ├── controllers/v1/<subject>/             routes (category, course)
 ├── handlers/v1/<subject>/                HTTP handlers (category, catalogue, course); handlers/v1/request.go holds the shared helpers
-├── handlers/internalapi/                 the internal routes the orchestrator calls (empty until PR 4)
+├── handlers/internalapi/                 the publish steps the orchestrator calls
 ├── services/<subject>/                   business logic (category, catalogue, course)
 ├── repository/<subject>/                 database access (category, catalogue, course, directory)
 ├── consumers/directory/                  the user-directory consumer
 ├── jobs/                                 scheduled jobs
-├── clients/objectstore/                  S3/MinIO client for upload URLs
+├── clients/objectstore/                  S3/MinIO client for upload URLs and VerifyAssets
+├── clients/outlinecache/                 outlines per version in the cache Redis
 ├── domain/                               business types and errors
 ├── api/v1/                               request and response JSON types
 ├── mappers/                              domain to api/v1 conversions

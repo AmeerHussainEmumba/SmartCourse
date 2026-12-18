@@ -1,11 +1,10 @@
-// Package publishflow is the course publish workflow and what its two sides
-// share: course-api starts it, course-worker runs it and its activities on one
-// task queue. This file is the shared part: the workflow name, the task queue,
-// the activity names and the DTOs the activities exchange.
+// Package publishflow is what the course publish workflow's two sides share:
+// course-api starts the workflow and serves its steps on its internal API, the
+// orchestrator runs it (ADR-0039). This file holds the workflow and activity
+// names, the internal paths and the inputs.
 //
-// The workflow calls every activity by name and imports no database or service
-// code. Names and JSON shapes here are wire format: Temporal stores them in
-// workflow history, so changing one breaks workflows already running.
+// Names and JSON shapes here are wire format: Temporal stores them in workflow
+// history, so changing one breaks workflows already running.
 package publishflow
 
 import (
@@ -14,100 +13,94 @@ import (
 	"github.com/google/uuid"
 )
 
-// WorkflowName is the registered Temporal workflow type of the publish workflow.
-// The starter passes it to client.ExecuteWorkflow and the orchestrating worker
-// registers the workflow function under it.
-const WorkflowName = "PublishCourseWorkflow"
-
-// ReleaseStaleWorkflowName is the registered type of the workflow the
-// stale-publish reconciler starts to release one stale claim and publish the
-// resulting course.publish_failed. ActivityReleaseStalePublish is its one
-// database step.
+// Workflow names.
 const (
-	ReleaseStaleWorkflowName    = "ReleaseStalePublishWorkflow"
-	ActivityReleaseStalePublish = "ReleaseStalePublish"
+	// WorkflowName publishes a course's draft (sequence doc, flow 7).
+	WorkflowName = "PublishCourseWorkflow"
+	// ReleaseWorkflowName unlocks a draft whose publish workflow is gone
+	// (flow 8); course-worker starts it.
+	ReleaseWorkflowName = "ReleasePublishWorkflow"
 )
 
-// TaskQueue is the default task queue of the publish flow: the workflow and its
-// steps run on it, served by the orchestrator (ADR-0039). TEMPORAL_PUBLISH_FLOW_TASK_QUEUE
-// (libs/config) overrides it per deployment. The orchestrator's Kafka publish
-// activity runs on a queue of its own (TEMPORAL_PUBLISH_TASK_QUEUE).
+// TaskQueue is the default queue of the publish workflows and their steps
+// (TEMPORAL_PUBLISH_FLOW_TASK_QUEUE); the orchestrator polls it.
 const TaskQueue = "publish-flows"
 
-// The activity names, as registered by the activity worker and as the workflow
-// calls them. They equal the method names of the activity implementation, so a
-// struct registered with RegisterActivity answers to them unchanged.
+// Activity names, one per step on course's internal API.
 const (
-	ActivityValidateMetadata  = "ValidateMetadata"
-	ActivityVerifyAssets      = "VerifyAssets"
-	ActivityComputeMetadata   = "ComputeMetadata"
-	ActivityBuildOutline      = "BuildOutline"
-	ActivityIndexSearch       = "IndexSearch"
-	ActivityWarmCache         = "WarmCache"
-	ActivityPromoteAndPublish = "PromoteAndPublish"
-	ActivityMarkPublishFailed = "MarkPublishFailed"
-	// ActivityCleanupFailedPublish removes what a failed publish left in the
-	// derived stores (its search-index row and its cache key). Best-effort and
-	// idempotent; the workflow never waits on its outcome.
-	ActivityCleanupFailedPublish = "CleanupFailedPublish"
+	ActivityStart        = "PublishStart"
+	ActivityValidate     = "PublishValidate"
+	ActivityVerifyAssets = "PublishVerifyAssets"
+	ActivityBuildOutline = "PublishBuildOutline"
+	ActivityPromote      = "PublishPromote"
+	ActivityRelease      = "PublishRelease"
 )
 
-// ActivityNames lists every activity in the order of the activity graph, for a
-// worker that registers them one by one and for tests that check both sides
-// agree.
+// ActivityNames lists every step, for registration checks.
 func ActivityNames() []string {
-	return []string{
-		ActivityValidateMetadata, ActivityVerifyAssets, ActivityComputeMetadata, ActivityBuildOutline,
-		ActivityIndexSearch, ActivityWarmCache, ActivityPromoteAndPublish, ActivityMarkPublishFailed,
-		ActivityCleanupFailedPublish,
-	}
+	return []string{ActivityStart, ActivityValidate, ActivityVerifyAssets, ActivityBuildOutline, ActivityPromote, ActivityRelease}
 }
 
-// FailureType is the Temporal ApplicationError type an activity uses for a
-// failure whose message is already a bounded, fixed-vocabulary reason. The
-// workflow trusts the message of an error of this type, and only that one, when
-// it records why a publish failed.
+// Internal API paths of the steps.
+const (
+	PathStart        = "/internal/v1/publish/start"
+	PathValidate     = "/internal/v1/publish/validate"
+	PathVerifyAssets = "/internal/v1/publish/verify-assets"
+	PathBuildOutline = "/internal/v1/publish/build-outline"
+	PathPromote      = "/internal/v1/publish/promote"
+	PathRelease      = "/internal/v1/publish/release"
+)
+
+// FailureType is the Temporal error type of a step failure the workflow records
+// as the publish's failed step and reason (a missing asset, for example).
 const FailureType = "PublishFailure"
 
-// PublishWorkflowInput is the workflow's sole parameter: plain,
-// JSON-serializable data only (Temporal marshals workflow arguments).
-type PublishWorkflowInput struct {
-	CourseID     uuid.UUID
-	VersionID    uuid.UUID
-	OldVersionID *uuid.UUID
-	Title        string
+// WorkflowID names a publish run: the draft and the request. A second click
+// joins the run whose id is stored on the draft; a new request after it ended
+// gets a new id, so its events get new ids.
+func WorkflowID(draftID, requestID uuid.UUID) string {
+	return "publish-" + draftID.String() + "-" + requestID.String()
 }
 
-// ReleaseStaleInput is the stale claim ReleaseStalePublishWorkflow releases: the
-// version, and the workflow id and claim time the reconciler read, which guard the
-// release against a claim that changed since.
-type ReleaseStaleInput struct {
-	VersionID  uuid.UUID
-	WorkflowID string
-	StartedAt  *time.Time
-	Reason     string
+// ReleaseWorkflowID names the release of a publish run, so the job that finds
+// a stale lock twice starts one release.
+func ReleaseWorkflowID(publishWorkflowID string) string { return "release-" + publishWorkflowID }
+
+// Timeout bounds a publish run (its workflow execution timeout). course-worker
+// releases a draft still locked ReleaseAfter after its publish started: by
+// then its run is certainly closed.
+const (
+	Timeout      = 15 * time.Minute
+	ReleaseAfter = Timeout + 2*time.Minute
+)
+
+// Input is the publish workflow's input and every step's: ids only, never the
+// content. The step checks that the calling run (the workflow id in its
+// identity headers) still owns the draft's lock.
+type Input struct {
+	CourseID  uuid.UUID `json:"course_id" binding:"required"`
+	VersionID uuid.UUID `json:"version_id" binding:"required"`
 }
 
-// ReleaseStaleResult says whether the release changed the version. False means
-// the guard failed (the publish finished, failed or was claimed again meanwhile).
-type ReleaseStaleResult struct{ Released bool }
+// ReleaseInput unlocks the draft of WorkflowID's run and records the failed
+// step and reason.
+type ReleaseInput struct {
+	CourseID   uuid.UUID `json:"course_id" binding:"required"`
+	VersionID  uuid.UUID `json:"version_id" binding:"required"`
+	WorkflowID string    `json:"workflow_id" binding:"required"`
+	Step       string    `json:"step" binding:"required,max=64"`
+	Reason     string    `json:"reason" binding:"required,max=200"`
+}
 
-// PublishOutline is BuildOutline's result and IndexSearch/WarmCache's input (RFC
-// §7.4): everything about a draft needed to index it for search and warm its
-// detail cache, assembled once rather than twice. DetailJSON is the
-// pre-marshaled course detail response WarmCache writes verbatim into Redis, so
-// a cache hit never re-serializes anything.
-type PublishOutline struct {
-	CourseID        uuid.UUID
-	VersionID       uuid.UUID
-	VersionNumber   int
-	Slug            string
-	Title           string
-	Description     string
-	InstructorName  string
-	Category        *string
-	Level           *string
-	Tags            []string
-	EnrollmentCount int
-	DetailJSON      []byte
+// Promoted is the Promote step's result.
+type Promoted struct {
+	// RemovedLessons says the publish removed lessons, so the recheck of active
+	// enrollments has work (redesign PR 5).
+	RemovedLessons bool `json:"removed_lessons"`
+}
+
+// Released is the Release step's result.
+type Released struct {
+	// Released is false when the run no longer owned the draft's lock.
+	Released bool `json:"released"`
 }

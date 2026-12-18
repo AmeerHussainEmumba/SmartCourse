@@ -9,11 +9,11 @@ docker compose --profile core up -d   # or containerized, alongside the other se
 
 ## Internal listener (ADR-0039)
 
-A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the orchestrator's course steps from `core/course/handlers/internalapi`: the same hardened router, a signed, request-bound service token on every route, a 4 MiB body cap and timeouts. It is never published to the host in compose. During the schema redesign it has no steps until the publish flow returns (PR 4). A bind failure stops the process (critical component).
+A second listener, `INTERNAL_API_ADDR` (default `:8191`), serves the orchestrator's course steps from `core/course/handlers/internalapi`: the same hardened router, a signed, request-bound service token on every route, a 4 MiB body cap and timeouts. It is never published to the host in compose. It serves the publish flow's steps (`publishflow` paths); enrollment and the course lifecycle steps return in PRs 5 and 6. A bind failure stops the process (critical component).
 
 ## What's here
 
-`main.go` is one `runtime.Main` call (`libs/runtime`); `wire.go` builds the lazy Temporal client, the public router (`newRouter`), the asset store (nil when MinIO cannot be configured) and the HTTP server as a critical component, and mounts the category, catalogue and authoring routes (`registerRoutes`). Every protected route goes through `auth.Authenticator` (the caller's entries in the auth Redis); `GET /courses/{id}` runs `Optional()`, so a visitor reads the public outline without a token. `POST /courses` has the Idempotency-Key middleware.
+`main.go` is one `runtime.Main` call (`libs/runtime`); `wire.go` builds the lazy Temporal client (publish starts `PublishCourseWorkflow` on `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` with the instructor as actor), the public router (`newRouter`), the asset store (nil when MinIO cannot be configured) and the HTTP server as a critical component, and mounts the category, catalogue and authoring routes (`registerRoutes`). Every protected route goes through `auth.Authenticator` (the caller's entries in the auth Redis); `GET /courses/{id}` runs `Optional()`, so a visitor reads the public outline without a token. `POST /courses` has the Idempotency-Key middleware.
 
 **`/metrics` is not on this binary's public router.** The runtime serves `/metrics`, `/health/live` and `/health/ready` on the internal listener (`METRICS_HTTP_ADDR`, default `:9100`); the public port keeps only its `/health` routes. `boot_integration_test.go` and `TestNewRouter_HasNoMetricsRoute` pin it.
 

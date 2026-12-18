@@ -1,7 +1,7 @@
-// Package jobs holds course-worker's scheduled jobs. Redesign PR 3 keeps the
-// housekeeping (flow_results and Idempotency-Key pruning); the publish
-// release, the archive and delete restarts and the unused-file cleanup come
-// with their workflows (PRs 4 and 6).
+// Package jobs holds course-worker's scheduled jobs: housekeeping
+// (flow_results and Idempotency-Key pruning) and the stale-publish release.
+// The archive and delete restarts and the unused-file cleanup come with their
+// workflows (PR 6).
 package jobs
 
 import (
@@ -9,12 +9,18 @@ import (
 
 	"gorm.io/gorm"
 
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libjobs "github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 )
 
 // Build returns course-worker's scheduled jobs from cfg.
-func Build(db *gorm.DB, cfg *config.Config) ([]libjobs.Job, error) {
+func Build(db *gorm.DB, cfg *config.Config, svc *coursesvc.Service, starter eventflow.Starter) ([]libjobs.Job, error) {
+	release, err := config.CronSpec(cfg.Jobs.ReconcilePublishesInterval)
+	if err != nil {
+		return nil, fmt.Errorf("stale-publish interval: %w", err)
+	}
 	prune, err := config.CronSpec(cfg.Jobs.PruneInterval)
 	if err != nil {
 		return nil, fmt.Errorf("prune interval: %w", err)
@@ -27,5 +33,5 @@ func Build(db *gorm.DB, cfg *config.Config) ([]libjobs.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []libjobs.Job{flows, libjobs.PruneIdempotencyKeys(db, idem)}, nil
+	return []libjobs.Job{flows, libjobs.PruneIdempotencyKeys(db, idem), ReleaseStalePublishes(svc, starter, release)}, nil
 }
