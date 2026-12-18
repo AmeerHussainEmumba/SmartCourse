@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- The event archive keeps 90 days (TTL index on `occurred_at`, `EventRetention`) and `audit_log` 120 days (TTL on `at`, `AuditRetention`); `failed_events` has no TTL. New `ListAudit` with `AuditFilter`, `AuditRecord` and `AuditPage` (newest first, keyset-paged, filter by actor, resource and time range) and an index on `(resource_id, at)`.
+
 - ADR-0037: the stored replay metadata field `OutboxID` (BSON `outbox_id`) is now `Seq` (BSON `event_seq`), the producer's ordering number carried in the `event_seq` record header. Records parked before this change carry the old `outbox_id` key; how replay treats them was not checked (the system is pre-production).
 - `JobParkInput`, `JobEventID`, `JobConsumerPrefix`, `JobEventType` and `IsJobConsumer`: record an Asynq task that used its retries as a failed-event record (consumer `job:<type>`, a UUID event id derived from queue and task id). Additive. Tests: `TestJobEventID_IsADeterministicUUID`, `TestJobParkInput`.
 

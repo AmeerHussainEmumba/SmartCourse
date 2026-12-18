@@ -1,8 +1,7 @@
 // Package eventing is the seam between Kafka and the handlers that act on events
 // (ADR-0033, ADR-0037): the decoded event, the handler a consumer runs, the
 // dead-letter record and sink, the Publisher interface that libs/eventbus
-// implements, and Deliver, which applies one event and its processed_events
-// marker in one transaction. This package imports no Kafka client.
+// implements, and Deliver, which applies one event in one transaction. This package imports no Kafka client.
 //
 // Events are published by Temporal workflows (libs/eventflow); there is no
 // outbox and no relay. The package kept the name relay until ADR-0037 removed

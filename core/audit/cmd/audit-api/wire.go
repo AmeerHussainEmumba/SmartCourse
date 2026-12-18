@@ -56,6 +56,7 @@ func wire(p *rt.Process) error {
 		Failed:   mongo,
 		Replayer: replay.New(mongo, pub, replay.WithProduceTimeout(cfg.Kafka.ProduceTimeout), replay.WithLogger(p.Logger)),
 		Auditor:  mongo,
+		AuditLog: mongo,
 		Required: map[string]router.Checker{"redis": redisCheck},
 		Optional: map[string]router.Checker{"mongodb": mongo.Ping, "kafka": kafkaCheck},
 		Observe:  p.Obs.Middleware(),

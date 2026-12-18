@@ -96,7 +96,7 @@ func (c *Codec) Encode(evt eventing.DecodedEvent) (kafka.Message, error) {
 // The record is for the named consumer only in the sense that it lands on that
 // consumer's retry topic: the consumer group runs it through the same idempotent
 // delivery.Deliver path as any record, so a replay of an event it already processed
-// is absorbed by processed_events. An event that cannot be framed is an
+// is absorbed by the handler's own keys. An event that cannot be framed is an
 // ErrUnencodable error and must stay parked.
 func EncodeForRetry(consumer string, schemaID uint32, evt eventing.DecodedEvent) (kafka.Message, error) {
 	if consumer == "" {

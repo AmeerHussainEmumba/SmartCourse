@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Removed `PruneProcessedEvents`: there is no `processed_events` table any more.
+
 - `PruneIdempotencyKeys` deletes in batches of 5000 per run.
 
 ## [0.1.0] - not yet tagged

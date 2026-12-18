@@ -129,7 +129,7 @@ func TestArchiveEventIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestOpenCreatesIndexesIdempotentlyWithoutTTL(t *testing.T) {
+func TestOpenCreatesIndexesIdempotently_WithTheRetentionTTLs(t *testing.T) {
 	env := testenv.SetupMongo(t)
 	s := openStore(t, env.URI)
 	if err := s.Close(context.Background()); err != nil {
@@ -148,13 +148,29 @@ func TestOpenCreatesIndexesIdempotentlyWithoutTTL(t *testing.T) {
 			t.Fatalf("read indexes %s: %v", coll, err)
 		}
 		uniqueCompound := false
+		wantTTL := map[string]int32{
+			mongostore.CollEvents:   int32(mongostore.EventRetention.Seconds()),
+			mongostore.CollAuditLog: int32(mongostore.AuditRetention.Seconds()),
+		}[coll]
+		var gotTTL int32
 		for _, sp := range specs {
-			if _, ttl := sp["expireAfterSeconds"]; ttl {
-				t.Errorf("%s has a TTL index %v; the archive is permanent", coll, sp["name"])
+			if v, ttl := sp["expireAfterSeconds"]; ttl {
+				n, _ := v.(int32)
+				if n == 0 {
+					if f, ok := v.(float64); ok {
+						n = int32(f)
+					} else if i, ok := v.(int64); ok {
+						n = int32(i)
+					}
+				}
+				gotTTL = n
 			}
 			if u, _ := sp["unique"].(bool); u && sp["name"] == "event_id_1_consumer_1" {
 				uniqueCompound = true
 			}
+		}
+		if gotTTL != wantTTL {
+			t.Errorf("%s TTL = %ds, want %ds (events 90 days, audit_log 120, failed_events none)", coll, gotTTL, wantTTL)
 		}
 		if coll == mongostore.CollFailedEvents && !uniqueCompound {
 			t.Errorf("failed_events lacks the unique (event_id, consumer) index: %v", specs)

@@ -1,8 +1,7 @@
 // Package dispatcher is notification's Kafka consumer (notification-dispatcher):
 // it keeps recipients current from identity's events and queues one delivery
 // per mail an event causes. Keyed: recipients skip an event whose event_seq is
-// not newer, and a delivery's primary key stops a mail being queued twice, so
-// there is no processed_events marker.
+// not newer, and a delivery's primary key stops a mail being queued twice.
 package dispatcher
 
 import (

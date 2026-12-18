@@ -27,10 +27,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
-// Consumer is the consumer name: the processed_events marker, the failed_events
+// Consumer is the consumer name: the failed_events
 // consumer and the Kafka consumer group all use it (RFC §6.5).
 const Consumer = "audit-archiver"
 
@@ -64,7 +65,7 @@ type archiver struct {
 }
 
 // Handlers returns the audit-archiver's relay handlers: one that consumes
-// every event type in the catalogue (libs/events). A nil store yields a
+// every event type in the catalogue (libs/events) except the resync ones. A nil store yields a
 // handler that fails every event with ErrNoStore instead of panicking.
 func Handlers(store Store, opts ...Option) []delivery.Handler {
 	a := &archiver{store: store, schemaID: func(string, int) int32 { return 0 }, now: func() time.Time { return time.Now().UTC() }}
@@ -74,6 +75,12 @@ func Handlers(store Store, opts ...Option) []delivery.Handler {
 	types := events.Types()
 	names := make([]string, 0, len(types))
 	for _, t := range types {
+		// Resync events are repair copies of state the domain events already
+		// archived (the stats check re-sends rows): archiving them would only
+		// store more copies of users' emails and names.
+		if t.Topic == topics.Resync {
+			continue
+		}
 		names = append(names, t.EventType)
 	}
 	return []delivery.Handler{delivery.NewHandler(Consumer, names, a.handle)}
@@ -81,8 +88,7 @@ func Handlers(store Store, opts ...Option) []delivery.Handler {
 
 // handle archives one event. The Postgres transaction is not used: MongoDB is
 // not part of it, and both writes are idempotent by event_id, so a crash
-// between them, or between them and the processed_events marker, is repaired
-// by the redelivery.
+// between them, is repaired by the redelivery.
 func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt eventing.DecodedEvent) (err error) {
 	defer func() {
 		if p := recover(); p != nil {

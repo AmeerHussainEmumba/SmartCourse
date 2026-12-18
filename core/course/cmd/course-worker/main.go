@@ -5,13 +5,13 @@
 //   - consumers: one Kafka consumer set for the instructor mirror, enrollment
 //     archival and the certificate issuer (libs/eventbus);
 //   - jobs: the Asynq scheduler and pool for the stale-publish and
-//     enrollment-count reconciliations and the processed_events, flow_results and
+//     enrollment-count reconciliations and the flow_results and
 //     idempotency-key pruning (libs/jobs, libs/asynqx);
 //   - temporal: the Temporal worker for the publish workflow
 //     (core/course/publishflow) and its activities, both on one task queue.
 //
 // Bootstrap is libs/runtime. It connects as the svc_course role (search_path
-// course,public), so every unqualified processed_events, flow_results and
+// course,public), so every unqualified flow_results and
 // idempotency_keys here is the course schema's own.
 package main
 

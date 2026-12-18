@@ -4,6 +4,8 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Audit: an instructor removing a student (`enrollment.student_withdrawn`, reason `removed`) is audited; `resync.*` events are not archived; the archive keeps 90 days and `audit_log` 120 days (TTL indexes). A replay of an event older than 90 days answers `409 replay_too_old`; a successful replay answers `202` (was `200`). New `GET /api/v1/admin/audit-log` (admin only; `actor`, `resource`, `from`, `to`, `cursor`, `limit`; newest first). A category delete has no event, so it is not audited. No `processed_events` anywhere: the archiver stays idempotent by event id.
+
 - `replay` refuses a record whose consumer is `job:<task type>` (an Asynq job that used its retries, parked by a worker): `422 replay_refused`, the record stays parked. Test: `TestReplay_UndecodableRecordIsRefused/a_failed_Asynq_job`.
 
 - `services/worker` no longer exists; every concern it ran now lives in the owning service's binaries (microservices split, ADR-0033). The failed-event list and replay that used to be the worker's admin HTTP surface on :8093 are `audit-api` (host port 8093); `api/openapi.yaml` lists them with their own server entry.

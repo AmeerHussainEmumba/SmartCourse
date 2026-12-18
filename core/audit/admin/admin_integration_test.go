@@ -119,7 +119,7 @@ func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 		aud = s
 	}
 	e.r, err = admin.Handler(admin.Deps{
-		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod), Auditor: aud,
+		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod), Auditor: aud, AuditLog: s,
 		Required: map[string]router.Checker{"redis": func(ctx context.Context) error { return sh.pg.RDB.Ping(ctx).Err() }},
 		Optional: map[string]router.Checker{"mongodb": s.Ping},
 	})
@@ -529,6 +529,53 @@ func TestAdmin(t *testing.T) {
 		wantStatus(t, e.do("POST", base+"/"+old.String()+"/replay", tok, nil), 422, "replay_refused")
 	})
 
+	run("audit log: admin only, filters, newest first, paged", func(t *testing.T, e *env) {
+		const path = "/api/v1/admin/audit-log"
+		wantStatus(t, e.do("GET", path, e.token("instructor"), nil), 403, "")
+		actor, course := uuid.New(), uuid.New()
+		day := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		for i, a := range []mongostore.AuditEntry{
+			{ActorID: actor.String(), Action: "course.course_published", ResourceType: "course", ResourceID: course.String(), At: day},
+			{ActorID: actor.String(), Action: "course.course_archived", ResourceType: "course", ResourceID: course.String(), At: day.Add(24 * time.Hour)},
+			{ActorID: "system", Action: "progress.certificate_issued", ResourceType: "certificate", ResourceID: uuid.NewString(), At: day.Add(48 * time.Hour)},
+		} {
+			if _, err := e.store.AppendAudit(context.Background(), a); err != nil {
+				t.Fatal(i, err)
+			}
+		}
+		type page struct {
+			Items []struct {
+				Action string `json:"action"`
+			} `json:"items"`
+			NextCursor string `json:"next_cursor"`
+		}
+		tok := e.admin()
+		get := func(q string) page {
+			rec := e.do("GET", path+q, tok, nil)
+			wantStatus(t, rec, 200, "")
+			return decode[page](t, rec)
+		}
+		if p := get("?actor=" + actor.String()); len(p.Items) != 2 || p.Items[0].Action != "course.course_archived" {
+			t.Errorf("by actor = %+v, want the archive then the publish", p)
+		}
+		if p := get("?actor=system"); len(p.Items) != 1 {
+			t.Errorf("system = %+v", p)
+		}
+		if p := get("?resource=" + course.String() + "&from=2026-12-11&to=2026-12-12"); len(p.Items) != 1 || p.Items[0].Action != "course.course_archived" {
+			t.Errorf("by resource and dates = %+v", p)
+		}
+		first := get("?actor=" + actor.String() + "&limit=1")
+		if len(first.Items) != 1 || first.NextCursor == "" {
+			t.Fatalf("first page = %+v", first)
+		}
+		if p := get("?actor=" + actor.String() + "&limit=1&cursor=" + first.NextCursor); len(p.Items) != 1 || p.Items[0].Action != "course.course_published" || p.NextCursor != "" {
+			t.Errorf("second page = %+v", p)
+		}
+		for _, q := range []string{"?actor=bob", "?resource=x", "?from=yesterday", "?from=2026-12-12&to=2026-12-11", "?limit=0", "?cursor=!!"} {
+			wantStatus(t, e.do("GET", path+q, tok, nil), 400, "validation_failed")
+		}
+	})
+
 	run("replay: an event older than 90 days is 409 and stays parked", func(t *testing.T, e *env) {
 		user := uuid.New()
 		payload, _ := json.Marshal(map[string]any{"user_id": user, "full_name": "Old"})
@@ -602,7 +649,7 @@ func TestAdmin(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				rec := e.do("POST", base+"/"+id.String()+"/replay", tok, nil)
-				if rec.Code != 200 {
+				if rec.Code != 202 {
 					t.Errorf("status %d: %s", rec.Code, rec.Body.String())
 					return
 				}
