@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- Additive: `StudentEnrolled.course_title`, `StudentWithdrawn.course_title/reason/withdrawn_at`, `CourseCompleted.course_id/course_title` (the mails need the title; schema redesign PR 5). Goldens updated.
+- Additive: `StudentEnrolled.course_title`, `StudentWithdrawn.course_title/reason/withdrawn_at`, `CourseCompleted.course_id/course_title` (the mails need the title; schema redesign PR 5). Goldens updated. **Breaking:** `TopicProgress` is removed and the `progress.*` events are on `TopicEnrollment` (keyed by the enrollment id, ordered with the enrollment's other events); `Topics()` and the envelope subjects drop `progress.events`.
 
 - Redesign (2026-12-18): `identity.user_registered` becomes `identity.user_activated` (`UserActivated`); `identity.user_profile_updated` is removed; both identity events are full-state (user id, email, full name, role, status).
 
