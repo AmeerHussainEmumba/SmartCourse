@@ -39,6 +39,8 @@ CREATE TABLE enrollment_mirror (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_enrollment_mirror_course ON enrollment_mirror (course_id, enrolled_at);
+CREATE INDEX idx_enrollment_mirror_kept ON enrollment_mirror (course_id) WHERE status <> 'withdrawn';
+CREATE INDEX idx_enrollment_mirror_student ON enrollment_mirror (student_id) WHERE status <> 'withdrawn';
 
 -- workflow_failures: one row per failed workflow, with its step and reason.
 CREATE TABLE workflow_failures (
@@ -50,3 +52,4 @@ CREATE TABLE workflow_failures (
     failed_at   TIMESTAMPTZ NOT NULL
 );
 CREATE INDEX idx_workflow_failures_workflow ON workflow_failures (workflow, failed_at);
+CREATE INDEX idx_workflow_failures_failed_at ON workflow_failures (failed_at DESC);

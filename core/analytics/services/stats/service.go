@@ -62,7 +62,7 @@ func (s *Service) WithFailedEvents(f FailedEvents) *Service {
 
 // cached returns key's cached answer, or computes it once (per process) and
 // caches it.
-func cached[T any](ctx context.Context, s *Service, key string, compute func() (T, error)) (T, error) {
+func cached[T any](ctx context.Context, s *Service, key string, compute func(context.Context) (T, error)) (T, error) {
 	var out T
 	if s.cache != nil {
 		if b, err := s.cache.Get(ctx, key).Bytes(); err == nil && json.Unmarshal(b, &out) == nil {
@@ -71,27 +71,39 @@ func cached[T any](ctx context.Context, s *Service, key string, compute func() (
 			slog.WarnContext(ctx, "analytics cache unavailable", slog.Any("error", err))
 		}
 	}
-	v, err, _ := s.group.Do(key, func() (any, error) {
-		got, err := compute()
+	// The refill runs on its own context (one caller leaving does not fail
+	// the others), and each caller waits only as long as its own request.
+	ch := s.group.DoChan(key, func() (any, error) {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), computeTimeout)
+		defer cancel()
+		got, err := compute(cctx)
 		if err != nil {
 			return nil, err
 		}
 		if s.cache != nil {
 			if b, err := json.Marshal(got); err == nil {
-				_ = s.cache.Set(context.WithoutCancel(ctx), key, b, TTL).Err()
+				_ = s.cache.Set(cctx, key, b, TTL).Err()
 			}
 		}
 		return got, nil
 	})
-	if err != nil {
-		return out, apperrors.ErrUnavailable.Wrap(err)
+	select {
+	case <-ctx.Done():
+		return out, apperrors.ErrUnavailable.Wrap(ctx.Err())
+	case r := <-ch:
+		if r.Err != nil {
+			return out, apperrors.ErrUnavailable.Wrap(r.Err)
+		}
+		return r.Val.(T), nil
 	}
-	return v.(T), nil
 }
+
+// computeTimeout bounds one refill.
+const computeTimeout = 10 * time.Second
 
 // Platform is GET /analytics/platform.
 func (s *Service) Platform(ctx context.Context) (domain.Platform, error) {
-	return cached(ctx, s, "analytics:platform", func() (domain.Platform, error) { return s.repo.Platform(ctx) })
+	return cached(ctx, s, "analytics:platform", s.repo.Platform)
 }
 
 // Popular is GET /analytics/popular-courses.
@@ -102,7 +114,12 @@ func (s *Service) Popular(ctx context.Context, limit int) ([]domain.PopularCours
 	if limit > MaxPopular {
 		limit = MaxPopular
 	}
-	return cached(ctx, s, fmt.Sprintf("analytics:popular:%d", limit), func() ([]domain.PopularCourse, error) { return s.repo.Popular(ctx, limit) })
+	// One top list is cached and sliced, whatever limit is asked.
+	top, err := cached(ctx, s, "analytics:popular", func(c context.Context) ([]domain.PopularCourse, error) { return s.repo.Popular(c, MaxPopular) })
+	if len(top) > limit {
+		top = top[:limit]
+	}
+	return top, err
 }
 
 // MayRead reports whether the caller may read a course's figures: an admin,
@@ -123,7 +140,7 @@ func (s *Service) MayRead(ctx context.Context, who auth.Identity, courseID uuid.
 
 // Course is GET /analytics/courses/{id}.
 func (s *Service) Course(ctx context.Context, courseID uuid.UUID) (domain.CourseStats, error) {
-	return cached(ctx, s, "analytics:course:"+courseID.String(), func() (domain.CourseStats, error) { return s.repo.Course(ctx, courseID) })
+	return cached(ctx, s, "analytics:course:"+courseID.String(), func(c context.Context) (domain.CourseStats, error) { return s.repo.Course(c, courseID) })
 }
 
 // Daily is GET /analytics/courses/{id}/daily-enrollments over [from, to).
@@ -132,7 +149,7 @@ func (s *Service) Daily(ctx context.Context, courseID uuid.UUID, from, to time.T
 		return nil, apperrors.New(http.StatusBadRequest, "validation_failed", "from must be before to, at most 366 days apart")
 	}
 	key := fmt.Sprintf("analytics:daily:%s:%d:%d", courseID, from.Unix(), to.Unix())
-	return cached(ctx, s, key, func() ([]domain.DailyCount, error) { return s.repo.Daily(ctx, courseID, from, to) })
+	return cached(ctx, s, key, func(c context.Context) ([]domain.DailyCount, error) { return s.repo.Daily(c, courseID, from, to) })
 }
 
 // Issues is GET /analytics/issues: failed workflows with their step and
@@ -146,8 +163,8 @@ type Issues struct {
 // Issues reads the failures between from and to; the dead-letter part is nil
 // when no store is configured (a store that cannot answer is a 503).
 func (s *Service) Issues(ctx context.Context, from, to time.Time) (Issues, error) {
-	if !to.After(from) {
-		return Issues{}, apperrors.New(http.StatusBadRequest, "validation_failed", "from must be before to")
+	if !to.After(from) || to.Sub(from) > MaxDailyRange {
+		return Issues{}, apperrors.New(http.StatusBadRequest, "validation_failed", "from must be before to, at most 366 days apart")
 	}
 	list, counts, err := s.repo.Failures(ctx, from, to, failuresShown)
 	if err != nil {
