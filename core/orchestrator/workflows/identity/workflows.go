@@ -181,11 +181,13 @@ type CourseStepsChange struct {
 
 // CourseStepsWorkflowID names the course side of a user's role changes: one
 // per user, so a later change reaches the running one.
-func CourseStepsWorkflowID(userID uuid.UUID) string { return "role-change-courses-" + userID.String() }
+func CourseStepsWorkflowID(userID uuid.UUID) string {
+	return identityflow.CourseStepsWorkflowID(userID)
+}
 
 // CourseStepsWorkflowName is the course side of a role change that suspends,
 // deletes, demotes or (re)promotes a user.
-const CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
+const CourseStepsWorkflowName = identityflow.CourseStepsWorkflowName
 
 // CourseTaskQueue is the queue the system archives start on (the course
 // workers'); the worker sets it at start-up from its configuration.
@@ -221,14 +223,17 @@ const secondPassAfter = 2 * time.Minute
 //     the demotion; two passes, enrollments untouched;
 //   - promoted (an active instructor again): unarchives the courses a demotion
 //     archived, once (a course the demotion's archive still holds after
-//     archiving it is tried again every minute, without limit);
+//     archiving it is tried again every minute, up to an hour);
 //   - reactivated (as a non-instructor): one step that records the change.
 //
 // Every course step first records the change's seq as the user's newest on
 // the course side and stops when a newer one is recorded, so a course side
 // started late for an older change does nothing.
 //
-// Every step is retried without limit. Before every step, and before it ends,
+// Every step is retried without limit. A course another run holds is tried
+// again every minute for an hour (holdAttempts); after that the course side
+// parks itself (park.go: a failed_events record and an audit_log entry for an
+// admin to replay) and ends without failing. Before every step, and before it ends,
 // it reads the role changes signalled to it (CourseStepsSignal) and keeps the
 // newest by seq; a newer change starts the passes again for it (reason and
 // archive names from it). So suspend, reactivate, suspend never leaves the
@@ -248,6 +253,14 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 		err := st.passes(ctx, actx)
 		if errors.Is(err, errNewerChange) {
 			continue
+		}
+		if errors.Is(err, errParked) {
+			// Parked for an admin's replay; a newer change signalled meanwhile
+			// still runs.
+			if st.newer() {
+				continue
+			}
+			return nil
 		}
 		if err != nil {
 			return err
@@ -369,12 +382,14 @@ func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
 // claimArchives claims the user's live courses and starts their system
 // archives (marked archived by the demotion when the change is one); a course
 // another run holds (the instructor's own archive or delete, which may yet be
-// refused) is claimed again a minute later, up to an hour, so no live course
-// of a suspended or demoted instructor stays.
+// refused) is claimed again a minute later, up to an hour; a course still
+// held then parks the course side for an admin's replay (park), so no live
+// course of a suspended or demoted instructor stays unnoticed.
 func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 	in := st.in
 	demoted := in.Kind == kindDemoted
-	for attempt := 0; attempt < claimAttempts; attempt++ {
+	held := 0
+	for attempt := 0; attempt < holdAttempts; attempt++ {
 		if err := st.check(); err != nil {
 			return err
 		}
@@ -396,27 +411,25 @@ func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 		if claimed.Waiting == 0 {
 			return nil
 		}
+		held = claimed.Waiting
 		if err := workflow.Sleep(ctx, time.Minute); err != nil {
 			return err
 		}
 	}
-	return temporal.NewApplicationError("live courses of a suspended, deleted or demoted user are still held by another run after an hour", "CourseStepsIncomplete")
+	return park(ctx, actx, st, held)
 }
 
 // unarchivePass unarchives the courses a demotion archived (their
 // course_unarchived events published here, in order). A course the
 // demotion's archive (after archiving it) or a delete still holds is tried
-// again a minute later, without limit (continuing as new when Temporal
-// suggests it): giving up would leave a promoted instructor's course archived
-// for good. A step that finds the user not an active instructor, or a newer
-// change recorded, stops the pass; a newer change signalled in between stops
-// it with errNewerChange.
+// again a minute later, up to an hour; a course still held then parks the
+// course side for an admin's replay (park). A step that finds the user not an
+// active instructor, or a newer change recorded, stops the pass; a newer
+// change signalled in between stops it with errNewerChange.
 func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
-	for attempt := 0; ; attempt++ {
+	held := 0
+	for attempt := 0; attempt < holdAttempts; attempt++ {
 		if attempt > 0 {
-			if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
-				return workflow.NewContinueAsNewError(ctx, CourseStepsWorkflow, *st.in)
-			}
 			if err := workflow.Sleep(ctx, time.Minute); err != nil {
 				return err
 			}
@@ -441,7 +454,9 @@ func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
 		if res.Stopped || res.Waiting == 0 {
 			return nil
 		}
+		held = res.Waiting
 	}
+	return park(ctx, actx, st, held)
 }
 
 // recordChange records a reactivation (as a non-instructor) as the user's
@@ -451,9 +466,6 @@ func recordChange(ctx, actx workflow.Context, st *courseSteps) error {
 	return workflow.ExecuteActivity(actx, courseflow.ActivityRecordRoleChange,
 		courseflow.RoleChangeSeqInput{UserID: st.in.UserID, Seq: st.in.Seq}).Get(ctx, nil)
 }
-
-// claimAttempts bounds the re-claims of held courses (one a minute).
-const claimAttempts = 60
 
 // startArchives starts a system archive of each claimed course on the course
 // queue, detached. The input is read from the run's id (a demotion's archive

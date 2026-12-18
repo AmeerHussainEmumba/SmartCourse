@@ -750,7 +750,9 @@ services:
 
   # audit-api: failed-event list, get and replay (admin JWT only). No Postgres.
   # Needs Redis (token freshness), the JWT key, the Kafka brokers (replay
-  # produces to retry.<consumer>) and MongoDB. It does not talk to the registry.
+  # produces to retry.<consumer>), MongoDB and Temporal with the payload key (a
+  # replay of a parked course side starts the workflow again). It does not talk
+  # to the registry.
   audit-api:
     build:
       context: .
@@ -759,7 +761,7 @@ services:
     restart: *restart-dev
     deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-temporal]
       KAFKA_BROKERS: kafka:9092
     ports:
       - "127.0.0.1:8093:8080"
