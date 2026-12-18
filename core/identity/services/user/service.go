@@ -133,7 +133,10 @@ type RoleStep struct {
 // (sequence doc, flow 3). In one transaction it:
 //  0. re-reads the acting admin's authorization entry before any lock: an admin
 //     suspended, demoted or signed out everywhere since the request is refused
-//     (409 not_authorized). With no actor (the first-admin bootstrap) the only
+//     (409 not_authorized). An admin changing themselves is checked on their
+//     locked user row instead (after step 1): this step deletes that very
+//     entry, so a retry after an attempt that deleted it without committing
+//     would otherwise refuse the admin. With no actor (the first-admin bootstrap) the only
 //     change allowed is making the target an active admin while there is no
 //     active admin, checked under the admin-set lock;
 //  1. locks the set of active admins (so two admins cannot demote each other to
@@ -157,7 +160,8 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		return RoleStep{}, apperrors.ErrValidation.Wrap(errors.New("status must be active, suspended or deleted"))
 	}
 	return step.Run(ctx, s.users.DB(), f, func(tx *gorm.DB) (RoleStep, error) {
-		if in.ActorID != uuid.Nil {
+		self := in.ActorID != uuid.Nil && in.ActorID == in.TargetUserID
+		if in.ActorID != uuid.Nil && !self {
 			if err := s.adminMayAct(ctx, in.ActorID); err != nil {
 				return RoleStep{}, err
 			}
@@ -172,6 +176,13 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		}
 		if err != nil {
 			return RoleStep{}, err
+		}
+		if self && (u.Role != domain.RoleAdmin || u.Status != domain.StatusActive) {
+			// An admin changing themselves: their entry is the one this step
+			// deletes, so an attempt retried after deleting it but not
+			// committing would find none. The locked row, the source the entry
+			// is rebuilt from, decides instead.
+			return RoleStep{}, domain.ErrNotAuthorized
 		}
 		if u.Status == domain.StatusPending {
 			return RoleStep{}, domain.ErrNotPending
@@ -276,6 +287,16 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 			}
 			if hasLink {
 				return ErrEmailInUse
+			}
+			// Another admin became active meanwhile: the promotion would be
+			// refused after the activation committed, so refuse here, as a
+			// fresh bootstrap does.
+			n, err := repo.CountActiveAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrAdminExists
 			}
 			id = u.ID
 			return nil
