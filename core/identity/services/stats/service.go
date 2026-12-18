@@ -45,8 +45,7 @@ type resendResult struct {
 
 // Resend describes a full-state resync event for each user of a page, each
 // with an event_seq taken while the page is share-locked, so it overwrites
-// every copy unless the copy has seen something newer. A deleted user is sent
-// with no email or name.
+// every copy unless the copy has seen something newer.
 func (s *Service) Resend(ctx context.Context, f step.Flow, in statsflow.ResendInput) (statsflow.Resent, []eventflow.EventInput, error) {
 	limit := in.Limit
 	if limit <= 0 || limit > statsflow.Page {
@@ -59,11 +58,11 @@ func (s *Service) Resend(ctx context.Context, f step.Flow, in statsflow.ResendIn
 		}
 		var out resendResult
 		for _, u := range page {
-			state := domain.StateOf(u)
-			if u.Status == domain.StatusDeleted {
-				state.Email, state.FullName = "", ""
-			}
-			ev, err := f.EventAbout(ctx, tx, EventUserState, "user", u.ID, u.ID, state, nil)
+			// The same state the user's own events carry (a deleted user's
+			// too): each copy applies its own rule to it, as for those events
+			// (recipients blank a deleted user; user_directory keeps the name
+			// for certificates).
+			ev, err := f.EventAbout(ctx, tx, EventUserState, "user", u.ID, u.ID, domain.StateOf(u), nil)
 			if err != nil {
 				return resendResult{}, err
 			}

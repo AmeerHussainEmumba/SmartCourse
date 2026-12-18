@@ -134,9 +134,10 @@ type Enrollment struct {
 	CompletedAt *time.Time
 }
 
-// LockEnrollments share-locks and reads the course's enrollments with id in
-// (after, upto] (upto nil: no upper bound), in id order, in one statement.
-func (r *Repository) LockEnrollments(ctx context.Context, courseID uuid.UUID, after, upto *uuid.UUID) ([]Enrollment, error) {
+// LockEnrollments share-locks and reads at most limit of the course's
+// enrollments with id in (after, upto] (upto nil: no upper bound), in id
+// order, in one statement.
+func (r *Repository) LockEnrollments(ctx context.Context, courseID uuid.UUID, after, upto *uuid.UUID, limit int) ([]Enrollment, error) {
 	q := `SELECT id, student_id, enrolled_at, completed_at, withdrawn_at FROM enrollments WHERE course_id = ?`
 	args := []any{courseID}
 	if after != nil {
@@ -147,7 +148,8 @@ func (r *Repository) LockEnrollments(ctx context.Context, courseID uuid.UUID, af
 		q += ` AND id <= ?`
 		args = append(args, *upto)
 	}
-	q += ` ORDER BY id FOR SHARE`
+	q += ` ORDER BY id LIMIT ? FOR SHARE`
+	args = append(args, limit)
 	rows, err := r.q(ctx).Raw(q, args...).Rows()
 	if err != nil {
 		return nil, err

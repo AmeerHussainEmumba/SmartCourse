@@ -129,6 +129,11 @@ type RepairInput struct {
 type Repaired struct {
 	Resent  int         `json:"resent"`
 	Missing []uuid.UUID `json:"missing"` // analytics rows the owner does not have
+	// Through, when set, is the last owner row this step covered: the owner
+	// had a full page (Page rows) before the end of the asked range, so the
+	// next page starts after Through (analytics' rows are read again from
+	// there) instead of after analytics' page. Missing covers ids up to it.
+	Through *uuid.UUID `json:"through,omitempty"`
 }
 
 // DeleteInput deletes analytics' rows of a course the owner does not have.

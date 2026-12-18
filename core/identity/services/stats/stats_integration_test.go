@@ -4,7 +4,6 @@ package stats_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -52,7 +51,7 @@ func TestUserCountsAndResend(t *testing.T) {
 	for _, ev := range append(evs, evs2...) {
 		require.NoError(t, eventstest.Check(ev.EventType, ev.Payload))
 		if ev.AggregateID == gone {
-			require.False(t, strings.Contains(string(ev.Payload), "@example.com"), "a deleted user is sent without an email")
+			require.Contains(t, string(ev.Payload), `"status":"deleted"`, "a deleted user is sent with its state, as its own events are")
 		}
 	}
 }
