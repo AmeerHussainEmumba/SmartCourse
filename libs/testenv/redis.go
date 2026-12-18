@@ -78,4 +78,3 @@ func connectRedis(t *testing.T, ctx context.Context, c *tcredis.RedisContainer) 
 	}
 	return rdb
 }
-
