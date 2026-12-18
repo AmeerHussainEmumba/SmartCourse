@@ -218,10 +218,11 @@ services:
       retries: 10
 
   # Three Redis instances, each with its own job (system design, "Redis"), a
-  # password and maxmemory. auth holds the login entries and rate limits: AOF and
+  # password and maxmemory. auth holds the authorization entries: AOF and
   # noeviction, with a standby that confirms every delete (WAIT 1), so a role
-  # change is never undone by a failover. queues holds the Asynq queues (AOF,
-  # noeviction): a full queue refuses new jobs rather than dropping old ones.
+  # change is never undone by a failover. queues holds the Asynq queues and the
+  # rate limits, login's included (AOF, noeviction): a full queue refuses new
+  # jobs rather than dropping old ones.
   # cache holds only what Postgres can rebuild (allkeys-LRU).
   redis-auth:
     image: redis:7-alpine

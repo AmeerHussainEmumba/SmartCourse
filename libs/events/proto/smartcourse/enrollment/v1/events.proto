@@ -1,5 +1,8 @@
-// Payloads of enrollment.events (RFC §6.5), keyed by course_id. Fields mirror
-// what core/course/enrollment writes to the outbox.
+// Payloads of enrollment.events (RFC §6.5), keyed by enrollment_id (the
+// event's aggregate id). Fields mirror what the enroll and withdraw workflow
+// steps of core/course/services/enrollment describe. (gen/ still carries the
+// old header comment until the next ./generate.sh; the wire format is
+// unchanged.)
 syntax = "proto3";
 
 package smartcourse.enrollment.v1;

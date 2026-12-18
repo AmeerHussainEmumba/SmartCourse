@@ -19,7 +19,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It serves the HTTP API: it signs and verifies JWTs and hashes passwords (Argon); it neither produces nor consumes Kafka and has no object store. It starts the identity workflows (registration, role change, profile update) on Temporal, whose optional settings default.
+// the variables of any other group. It serves the HTTP API: it signs and verifies JWTs and hashes passwords (Argon); it neither produces nor consumes Kafka and has no object store. It starts the identity workflows (activation, role change) on Temporal, whose optional settings default.
 var requirements = config.Requirements{Postgres: true, Redis: true, JWTSigner: true, Argon: true, TemporalCodec: true, InternalAPIServer: true, InternalAPIAddr: ":8190"}
 
 // loadConfig is the runtime's configuration loader for this binary.
