@@ -387,3 +387,17 @@ func TestReplay_OlderThanRetentionIsTooOld(t *testing.T) {
 		t.Fatal("a too-old record was marked")
 	}
 }
+
+// A record whose event time is missing (1970) is judged by when it first
+// failed, not refused forever.
+func TestReplay_MissingEventTimeUsesFirstFailure(t *testing.T) {
+	s, p := &fakeStore{}, &fakeProducer{}
+	id := uuid.New()
+	rec := validRecord(id)
+	rec.OccurredAt, rec.FirstFailedAt = time.Unix(0, 0).UTC(), time.Now().UTC()
+	s.add(rec)
+	res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+	if err != nil || !res.Replayed() {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}

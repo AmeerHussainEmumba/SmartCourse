@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -194,5 +195,41 @@ func TestHandlers_LeaveResyncOut(t *testing.T) {
 		if got, want := h.Handles(ty.EventType), ty.Topic != topics.Resync; got != want {
 			t.Errorf("%s: handled %v, want %v", ty.EventType, got, want)
 		}
+	}
+}
+
+// The audit record keeps ids, role, status and reason but no email or name:
+// it outlives a deleted account.
+func TestAuditEntry_DropsPersonalFields(t *testing.T) {
+	store := &fakeStore{}
+	evt := eventOf("identity.user_role_changed", "user_id", uuid.New())
+	evt.Payload, _ = json.Marshal(map[string]any{"user_id": uuid.NewString(), "email": "a@example.com", "full_name": "Ada",
+		"role": "instructor", "previous_role": "student", "status": "active"})
+	deliver(t, context.Background(), store, evt)
+	if len(store.audits) != 1 {
+		t.Fatal("not audited")
+	}
+	b, _ := json.Marshal(store.audits[0].After)
+	for _, bad := range []string{"a@example.com", "Ada"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("after keeps %q: %s", bad, b)
+		}
+	}
+	for _, good := range []string{`"role":"instructor"`, `"previous_role":"student"`, `"user_id"`} {
+		if !strings.Contains(string(b), good) {
+			t.Errorf("after lacks %s: %s", good, b)
+		}
+	}
+}
+
+// An event with no usable time is archived and audited as of now, not 1970
+// (which the TTL indexes would expire at once).
+func TestArchive_MissingTimeAgesFromNow(t *testing.T) {
+	store := &fakeStore{}
+	evt := eventOf("course.course_published", "course_id", uuid.New())
+	evt.OccurredAt = time.Unix(0, 0).UTC()
+	deliver(t, context.Background(), store, evt)
+	if store.events[0].OccurredAt.Year() < 2020 || store.audits[0].At.Year() < 2020 {
+		t.Fatalf("archived at %v, audited at %v", store.events[0].OccurredAt, store.audits[0].At)
 	}
 }

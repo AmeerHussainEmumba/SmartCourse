@@ -83,8 +83,8 @@ const (
 	// could not be marked replayed. It stays parked; replaying again is safe
 	// (the consumer's own keys absorb the duplicate).
 	StatusProducedNotMarked = "produced_not_marked"
-	// StatusTooOld: the event is older than mongostore.EventRetention (90
-	// days), past the consumers' tombstones, so it is not replayed. It stays
+	// StatusTooOld: the event is older than mongostore.ReplayLimit (89 days),
+	// near the consumers' tombstone age, so it is not replayed. It stays
 	// parked.
 	StatusTooOld = "too_old"
 )
@@ -267,11 +267,11 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 	}
 
 	born := rec.OccurredAt
-	if born.IsZero() {
+	if born.Year() < 2020 { // missing (a nil timestamp decodes to 1970)
 		born = rec.FirstFailedAt
 	}
-	if r.now().Sub(born) > mongostore.EventRetention {
-		o.Status, o.Error = StatusTooOld, "the event is older than 90 days, past what the consumers keep to judge it, so it is not replayed"
+	if r.now().Sub(born) > mongostore.ReplayLimit {
+		o.Status, o.Error = StatusTooOld, "the event is older than 89 days, near what the consumers keep to judge it, so it is not replayed"
 		return o, nil
 	}
 	if mongostore.IsJobConsumer(rec.Consumer) {
