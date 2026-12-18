@@ -93,7 +93,9 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 		})
 		f := workflow.ExecuteChildWorkflow(cctx, courseflow.RecheckWorkflowName, courseflow.RecheckInput{CourseID: in.CourseID})
 		if err := f.GetChildWorkflowExecution().Get(pctx, nil); err != nil {
-			return res, err
+			// The course is live; the publish succeeded. A student the recheck
+			// would have completed is completed by their next lesson click.
+			workflow.GetLogger(ctx).Error("recheck not started after a publish that removed lessons", "error", err)
 		}
 	}
 	return res, nil

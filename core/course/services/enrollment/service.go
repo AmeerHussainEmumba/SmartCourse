@@ -146,6 +146,7 @@ func (s *Service) Progress(ctx context.Context, studentID, id uuid.UUID) (Progre
 		return ProgressView{}, unavailable(err)
 	}
 	v := ProgressView{Done: p.Done, Total: p.Total}
+	// A completed enrollment stays completed whatever a later publish adds.
 	if v.Done == nil {
 		v.Done = []uuid.UUID{}
 	}
@@ -174,7 +175,7 @@ func (s *Service) Withdraw(ctx context.Context, studentID, id uuid.UUID) (Withdr
 		return Withdrawn{}, domain.ErrEnrollmentInactive
 	}
 	var out Withdrawn
-	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID),
+	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID, uuid.Must(uuid.NewV7())),
 		courseflow.WithdrawInput{EnrollmentID: e.ID, Reason: courseflow.ReasonSelf}, &out)
 	return out, err
 }
@@ -198,7 +199,7 @@ func (s *Service) Remove(ctx context.Context, instructorID, courseID, studentID 
 		return Withdrawn{}, unavailable(err)
 	}
 	var out Withdrawn
-	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID),
+	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID, uuid.Must(uuid.NewV7())),
 		courseflow.WithdrawInput{EnrollmentID: e.ID, Reason: courseflow.ReasonRemoved}, &out)
 	return out, err
 }
@@ -370,16 +371,40 @@ type withdrawnResult struct {
 // removal), then ends the active enrollment and describes student_withdrawn.
 func (s *Service) StepWithdraw(ctx context.Context, f step.Flow, in courseflow.WithdrawInput) (Withdrawn, *eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (withdrawnResult, error) {
-		if actor, ok := eventflow.ActorFrom(ctx); ok {
+		repo := s.repo.WithTx(tx)
+		actor, ok := eventflow.ActorFrom(ctx)
+		if !ok {
+			return withdrawnResult{}, errNotAuthorized
+		}
+		pre, err := repo.Get(ctx, in.EnrollmentID)
+		if errors.Is(err, enrollmentrepo.ErrNotFound) {
+			return withdrawnResult{}, domain.ErrEnrollmentNotFound
+		}
+		if err != nil {
+			return withdrawnResult{}, err
+		}
+		// The student withdraws themself; a removal is by the course's
+		// instructor, who must still be an active instructor and own it.
+		if in.Reason == courseflow.ReasonRemoved {
+			c, err := repo.Course(ctx, pre.CourseID)
+			if err != nil {
+				return withdrawnResult{}, err
+			}
+			if c.InstructorID != actor {
+				return withdrawnResult{}, errNotAuthorized
+			}
+			if err := s.actorMayAct(ctx, actor, "instructor"); err != nil {
+				return withdrawnResult{}, err
+			}
+		} else {
+			if pre.StudentID != actor {
+				return withdrawnResult{}, errNotAuthorized
+			}
 			if err := s.actorMayAct(ctx, actor, ""); err != nil {
 				return withdrawnResult{}, err
 			}
 		}
-		repo := s.repo.WithTx(tx)
 		e, err := repo.Lock(ctx, in.EnrollmentID)
-		if errors.Is(err, enrollmentrepo.ErrNotFound) {
-			return withdrawnResult{}, domain.ErrEnrollmentNotFound
-		}
 		if err != nil {
 			return withdrawnResult{}, err
 		}
@@ -422,17 +447,17 @@ type completedResult struct {
 // course_completed and certificate_issued in that order.
 func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.CompleteInput) (courseflow.Completed, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (completedResult, error) {
-		if actor, ok := eventflow.ActorFrom(ctx); ok {
-			if err := s.actorMayAct(ctx, actor, ""); err != nil {
-				return completedResult{}, err
-			}
-		}
 		repo := s.repo.WithTx(tx)
 		e, err := repo.Get(ctx, in.EnrollmentID)
 		if errors.Is(err, enrollmentrepo.ErrNotFound) {
 			return completedResult{}, domain.ErrEnrollmentNotFound
 		}
 		if err != nil {
+			return completedResult{}, err
+		}
+		if actor, ok := eventflow.ActorFrom(ctx); !ok || actor != e.StudentID {
+			return completedResult{}, errNotAuthorized
+		} else if err := s.actorMayAct(ctx, actor, ""); err != nil {
 			return completedResult{}, err
 		}
 		if err := repo.TakeCourseLock(ctx, e.CourseID); err != nil {
@@ -460,6 +485,10 @@ func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.C
 	return res.Result, res.Events, err
 }
 
+// ErrNameNotKnown is a completion whose student is not in user_directory yet;
+// the step is retried until the directory catches up.
+var ErrNameNotKnown = errors.New("enrollment: the student's name is not in the user directory yet")
+
 // completeIfDone completes e and issues its certificate when no live lesson
 // is left (the course must have lessons). Call it with the course's advisory
 // lock and e's row lock held.
@@ -472,7 +501,7 @@ func (s *Service) completeIfDone(ctx context.Context, tx *gorm.DB, repo *enrollm
 	if err != nil {
 		return courseflow.Completed{}, nil, err
 	}
-	if c.LiveTitle == nil {
+	if c.LiveTitle == nil || c.LessonCount == 0 {
 		return courseflow.Completed{}, nil, nil
 	}
 	completedAt, err := repo.Complete(ctx, e.ID)
@@ -482,6 +511,11 @@ func (s *Service) completeIfDone(ctx context.Context, tx *gorm.DB, repo *enrollm
 	name, err := repo.StudentName(ctx, e.StudentID)
 	if err != nil {
 		return courseflow.Completed{}, nil, err
+	}
+	if name == "" {
+		// The directory has not caught up with identity yet: retry (the
+		// certificate is a permanent copy and must carry the name).
+		return courseflow.Completed{}, nil, ErrNameNotKnown
 	}
 	cert := domain.Certificate{
 		ID: uuid.Must(uuid.NewV7()), VerificationCode: NewVerificationCode(), EnrollmentID: e.ID,
@@ -537,6 +571,9 @@ func (s *Service) StepRecheck(ctx context.Context, f step.Flow, in courseflow.Re
 				continue
 			}
 			c, evs, err := s.completeIfDone(ctx, tx, repo, f, e)
+			if errors.Is(err, ErrNameNotKnown) {
+				continue // completed when they next complete a lesson
+			}
 			if err != nil {
 				return recheckResult{}, err
 			}
