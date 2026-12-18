@@ -520,7 +520,7 @@ check_B_2_2() {
 # probe_enrollment: one fresh student enrols in the published course; counters
 # are read before and after, so B-3.2, B-4.2, B-4.4, TS-KAFKA, TS-MONGO and
 # TS-ASYNQ all judge the same event. Sets PROBE_* and PROBE_ERR.
-PROBE_DONE=0; PROBE_ERR=""; PROBE_EMAIL=""; PROBE_COURSE=""
+PROBE_DONE=0; PROBE_ERR=""; PROBE_EMAIL=""; PROBE_ENROLL=""
 PROBE_OFF_BEFORE=0; PROBE_OFF_AFTER=0; PROBE_MONGO_BEFORE=0; PROBE_MONGO_AFTER=0
 PROBE_ASQ_BEFORE=0; PROBE_ASQ_AFTER=0; PROBE_MAIL=0
 kafka_end_offsets() { # topic -> sum of end offsets over partitions
@@ -541,7 +541,8 @@ probe_enrollment() {
   tok=$LOGIN_TOKEN
   req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
   [ "$HTTP_CODE" = 202 ] || { PROBE_ERR="probe enrollment: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
-  PROBE_COURSE=$COURSE_ID
+  PROBE_ENROLL=$(jqr .id)
+  [ -n "$PROBE_ENROLL" ] && [ "$PROBE_ENROLL" != null ] || { PROBE_ERR="probe enrollment: 202 without an id: $HTTP_BODY"; return 1; }
   local deadline=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$deadline" ]; do
     PROBE_OFF_AFTER=$(kafka_end_offsets enrollment.events); PROBE_MONGO_AFTER=$(mongo_events)
@@ -573,8 +574,10 @@ check_B_4_4() {
   [ -z "$missing" ] || { fail "topics missing:$missing"; return; }
   [ "$PROBE_OFF_AFTER" -gt "$PROBE_OFF_BEFORE" ] || { fail "enrollment.events end offsets did not grow ($PROBE_OFF_BEFORE)"; return; }
   local keys; keys=$(dc exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic enrollment.events --from-beginning --timeout-ms 15000 --property print.key=true --property key.separator='|' 2>/dev/null | LC_ALL=C cut -d'|' -f1)
-  if grep -qax "$PROBE_COURSE" <<<"$keys"; then pass "three event topics exist; enrollment.events end offsets $PROBE_OFF_BEFORE -> $PROBE_OFF_AFTER; a record is keyed by the course id"
-  else fail "no record on enrollment.events is keyed by course id $PROBE_COURSE"; fi
+  # Records are keyed by the aggregate id; for student_enrolled that is the
+  # enrollment id the 202 answered with.
+  if grep -qax "$PROBE_ENROLL" <<<"$keys"; then pass "three event topics exist; enrollment.events end offsets $PROBE_OFF_BEFORE -> $PROBE_OFF_AFTER; a record is keyed by the probe's enrollment id"
+  else fail "no record on enrollment.events is keyed by the probe's enrollment id $PROBE_ENROLL"; fi
 }
 check_TS_KAFKA() {
   probe_or_stop || return

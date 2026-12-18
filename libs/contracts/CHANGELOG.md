@@ -4,7 +4,7 @@
 
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs.
 
-- **Breaking:** `courseflow` rewritten: enroll (id from student, course and key), withdraw (reason self or removed), complete course, recheck (batches of 500; `Rechecked.Waiting` and `RecheckInput.Pass`/`Waiting` drive the retry passes, `RecheckRetryDelay`, `RecheckRunTimeout`); `internal.go` and the archive and certificate flows are gone.
+- **Breaking:** `courseflow` rewritten: enroll (id from student, course and key), withdraw (reason self or removed), complete course, recheck (batches of 500; `Rechecked.Waiting` and `RecheckInput.Pass`/`Waiting` drive the retry passes, `RecheckRetryDelay`, `RecheckRunTimeout`, and since the PR 5 review fix `RecheckMaxPasses` = 48); `internal.go` and the archive and certificate flows are gone.
 
 - **Breaking:** `publishflow` rewritten for the redesigned publish flow: new step names and paths, `Input`/`ReleaseInput` (ids only), `WorkflowID(draft, request)`, `ReleaseWorkflowID`, `Timeout`/`ReleaseAfter`, `Promoted`/`Released`. `internal.go` and the old DTOs (`PublishOutline`, `VersionRequest`, `MarkFailedRequest`, ...) are gone.
 
