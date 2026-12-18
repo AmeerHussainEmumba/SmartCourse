@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Breaking, schema redesign PR 9a:** `JobsConfig.AnalyticsReconcileInterval`, `RepairDerivedInterval` and `EnrollmentCountInterval` are removed and `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `JOBS_REPAIR_DERIVED_INTERVAL` and `JOBS_ENROLLMENT_COUNT_INTERVAL` are no longer read or validated: no job uses them since the redesign (the twice-daily stats check replaced the reconcilers and the derived-data repair).
+
 - Removed `PROCESSED_EVENTS_RETENTION` and `JobsConfig.ProcessedEventsRetention` with the `processed_events` table.
 
 - `InternalAPITargets` adds `analytics` and `notification`.
