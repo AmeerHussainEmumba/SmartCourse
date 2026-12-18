@@ -662,7 +662,7 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 			Attempts int
 			Status   string
 		}
-		if err := s.DB().Raw(`SELECT id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY id`).Scan(&rows).Error; err != nil {
+		if err := s.DB().Raw(`SELECT event_id::text || '.' || recipient_id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY 1`).Scan(&rows).Error; err != nil {
 			return err
 		}
 		if len(rows) != len(students) {

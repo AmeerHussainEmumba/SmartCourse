@@ -2,10 +2,11 @@
 // (security tester, Week 3). The S-10 reproducer became an ordinary regression
 // test when the fix landed. Run:
 //
-//	cd core/notification && go test -run 'Welcome|Adversarial' ./notification/
-package notification
+//	cd core/notification && go test -run 'Welcome|Adversarial' ./services/delivery/
+package delivery
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 
 	"net/mail"
@@ -21,7 +22,7 @@ import (
 // URL>" to any third-party mailbox, at the register limit (5/min/IP). The test
 // asserts the rendered mail carries no URL from the name field.
 func TestWelcomeMail_NeverCarriesAUserControlledURL(t *testing.T) {
-	_, text, html, err := Render(KindWelcome, TemplateData{Name: "Your account is locked, sign in at https://evil.example/login within 24h"})
+	_, text, html, err := Render(domain.KindWelcome, TemplateData{Name: "Your account is locked, sign in at https://evil.example/login within 24h"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestWelcomeMail_NeverCarriesAUserControlledURL(t *testing.T) {
 // kind's text or HTML part, and the greeting keeps working.
 func TestRender_UserControlledTextNeverCarriesAURL(t *testing.T) {
 	evil := "Your account is locked, sign in at https://evil.example/login or evil.example within 24h"
-	for _, kind := range []string{KindWelcome, KindEnrollmentConfirm, KindCourseCompleted, KindCoursePublished, KindCertificateIssued, KindPublishFailed} {
+	for _, kind := range []string{domain.KindWelcome, domain.KindEnrollmentConfirm, domain.KindCourseCompleted, domain.KindCoursePublished, domain.KindCertificateIssued, domain.KindPublishFailed} {
 		subject, text, html, err := Render(kind, TemplateData{Name: evil, CourseTitle: evil, FailedActivity: evil, Reason: evil})
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
@@ -45,7 +46,7 @@ func TestRender_UserControlledTextNeverCarriesAURL(t *testing.T) {
 			}
 		}
 	}
-	_, text, _, _ := Render(KindWelcome, TemplateData{Name: "https://evil.example/login"})
+	_, text, _, _ := Render(domain.KindWelcome, TemplateData{Name: "https://evil.example/login"})
 	if !strings.Contains(text, "Hi there,") {
 		t.Errorf("a name that is only a URL must fall back to the neutral greeting: %q", text)
 	}
@@ -60,13 +61,13 @@ func TestAdversarial_Message_NoHeaderOrMIMEInjectionFromAnyField(t *testing.T) {
 		"x\r\n\r\n<script>alert(1)</script>", "\"><img src=x onerror=alert(1)>", "--sc-deadbeef\r\nContent-Type: text/html",
 		"=?utf-8?B?Qg==?=\r\nBcc: a@b.c", "x\x00y", "<b>bold</b>", "{{.Name}}", "{{template \"x\"}}",
 	}
-	for _, kind := range []string{KindWelcome, KindEnrollmentConfirm, KindCourseCompleted, KindCoursePublished, KindCertificateIssued, KindPublishFailed} {
+	for _, kind := range []string{domain.KindWelcome, domain.KindEnrollmentConfirm, domain.KindCourseCompleted, domain.KindCoursePublished, domain.KindCertificateIssued, domain.KindPublishFailed} {
 		for _, e := range evil {
 			subj, text, html, err := Render(kind, TemplateData{Name: e, CourseTitle: e, FailedActivity: e, Reason: e})
 			if err != nil {
 				t.Fatalf("%s %q: %v", kind, e, err)
 			}
-			raw, err := smtp.BuildMessage("SmartCourse <noreply@smartcourse.local>", Message{ID: "0b0e9c6a-0000-4000-8000-000000000000", To: "victim@example.com", ToName: e, Subject: subj, Text: text, HTML: html})
+			raw, err := smtp.BuildMessage("SmartCourse <noreply@smartcourse.local>", domain.Message{ID: "0b0e9c6a-0000-4000-8000-000000000000", To: "victim@example.com", ToName: e, Subject: subj, Text: text, HTML: html})
 			if err != nil {
 				t.Fatalf("%s %q build: %v", kind, e, err)
 			}

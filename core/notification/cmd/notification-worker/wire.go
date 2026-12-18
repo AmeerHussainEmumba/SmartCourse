@@ -3,14 +3,16 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
 	"time"
 
-	"gorm.io/gorm"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/consumers/dispatcher"
+	notificationjobs "github.com/AmeerHussainEmumba/SmartCourse/core/notification/jobs"
+	deliverysvc "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
@@ -65,7 +67,7 @@ func wire(p *runtime.Process) error {
 	if _, err := eventbus.Prepare(ctx, k.Brokers, k.SchemaRegistryURL); err != nil {
 		return fmt.Errorf("kafka: %w", err)
 	}
-	consumers, err := consume.NewConsumers(k, notification.Handlers(), db,
+	consumers, err := consume.NewConsumers(k, dispatcher.Handlers(), db,
 		consume.WithSink(sink), consume.WithLogger(logger),
 		consume.WithTracing(p.Obs.TracingEnabled()), consume.WithMetrics(p.Obs.Metrics))
 	if err != nil {
@@ -81,7 +83,14 @@ func wire(p *runtime.Process) error {
 	p.Ready("kafka", kafka.HealthCheck(k.Brokers), runtime.NonFatal()) // the broker is not on the delivery path
 
 	// Asynq: pools, housekeeping jobs and the delivery task.
-	js, err := buildJobs(db, cfg)
+	provider := newProvider(logger, cfg)
+	if c, ok := provider.(io.Closer); ok {
+		// One pooled SMTP client for every delivery; its idle connections
+		// are QUIT once the Asynq servers have stopped.
+		p.OnShutdown("smtp", func(context.Context) error { return c.Close() })
+	}
+	svc := deliverysvc.NewService(db, provider)
+	js, err := notificationjobs.Build(cfg, svc)
 	if err != nil {
 		return err
 	}
@@ -89,8 +98,7 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return err
 	}
-	provider := newProvider(logger, cfg)
-	registered, err := registerDelivery(logger, servers, db, provider)
+	registered, err := registerDelivery(logger, servers, svc, provider != nil)
 	if err != nil {
 		scheduler.Shutdown()
 		return err
@@ -120,27 +128,12 @@ func wire(p *runtime.Process) error {
 			if requeue <= 0 {
 				requeue = defaultRequeueAfter
 			}
-			notification.RunSweeper(ctx, db, notificationEnqueuer{c: client, bucket: requeue}, sweepInterval, notification.SweepOptions{RequeueAfter: requeue})
+			svc.RunSweeper(ctx, notificationEnqueuer{c: client, bucket: requeue}, sweepInterval, sweepBatch)
 			return nil
 		})
 		p.Ready("smtp", smtpCheck(cfg.SMTP), runtime.NonFatal())
 	}
 	return nil
-}
-
-// buildJobs assembles the housekeeping jobs: today the processed_events prune.
-// The notification service has no outbox, no idempotency keys and no
-// reconciliation to run.
-func buildJobs(db *gorm.DB, cfg *config.Config) ([]jobs.Job, error) {
-	spec, err := config.CronSpec(cfg.Jobs.PruneInterval) // the shared prune cadence (JOBS_PRUNE_INTERVAL, default 1h)
-	if err != nil {
-		return nil, fmt.Errorf("prune job interval: %w", err)
-	}
-	prune, err := jobs.PruneProcessedEvents(db, cfg.Jobs.ProcessedEventsRetention, spec)
-	if err != nil {
-		return nil, err
-	}
-	return []jobs.Job{prune}, nil
 }
 
 // buildAsynq builds the Asynq side: one server per queue with the pool sizes
