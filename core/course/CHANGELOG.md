@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 12: course-worker's "mongodb unavailable" log says the consumers and the jobs keep running (there is no relay); the course-api and course-worker metrics tests assert that `event_publish_total` is absent instead of the long-removed `outbox_backlog`.
+
 - course-api's rate limits use the queues-and-rate-limits Redis (was the cache).
 
 - PR 9b: the stats check steps on the internal API (`services/stats`: published course ids, figures, the row-by-row repair that re-sends full-state resync events under a share lock, the user directory count); the directory consumer applies `resync.user_state`.

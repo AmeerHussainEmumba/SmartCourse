@@ -93,7 +93,7 @@ func (m *mongoConn) run(ctx context.Context, logger *slog.Logger) error {
 			return nil
 		}
 		// err comes from mongostore and never contains the URI.
-		logger.Error("mongodb unavailable: dead-letter parking is degraded; the relay and the consumers keep running",
+		logger.Error("mongodb unavailable: dead-letter parking is degraded; the consumers and the jobs keep running",
 			slog.Any("error", err), slog.Duration("retry_in", backoff))
 		select {
 		case <-ctx.Done():

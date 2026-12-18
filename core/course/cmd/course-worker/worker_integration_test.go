@@ -156,8 +156,8 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	if strings.Contains(body, "workflow_started_total") {
 		t.Error("internal /metrics exports the workflow counters: course-worker runs no workflow worker any more (the orchestrator does, ADR-0039)")
 	}
-	if strings.Contains(body, "outbox_backlog") {
-		t.Error("internal /metrics still exports the outbox gauges")
+	if strings.Contains(body, "event_publish_total") {
+		t.Error("internal /metrics exports event_publish_total: only the orchestrator publishes events (ADR-0039)")
 	}
 
 	cancel()
