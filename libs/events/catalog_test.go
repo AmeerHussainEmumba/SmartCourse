@@ -10,6 +10,8 @@ func TestTypes_Catalogue(t *testing.T) {
 		"identity.user_role_changed":   TopicIdentity,
 		"course.course_published":      TopicCourse,
 		"course.course_archived":       TopicCourse,
+		"course.course_unarchived":     TopicCourse,
+		"course.course_deleted":        TopicCourse,
 		"course.publish_failed":        TopicCourse,
 		"enrollment.student_enrolled":  TopicEnrollment,
 		"enrollment.student_withdrawn": TopicEnrollment,

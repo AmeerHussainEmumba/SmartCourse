@@ -117,3 +117,45 @@ func (s *Client) Stat(ctx context.Context, key string) (AssetInfo, error) {
 	}
 	return AssetInfo{Size: aws.ToInt64(out.ContentLength), ContentType: aws.ToString(out.ContentType)}, nil
 }
+
+// List pages through ListObjectsV2 under prefix.
+func (s *Client) List(ctx context.Context, prefix string, fn func([]Object) (bool, error)) error {
+	p := s3.NewListObjectsV2Paginator(s.client, &s3.ListObjectsV2Input{Bucket: aws.String(s.bucket), Prefix: aws.String(prefix)})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return fmt.Errorf("list objects: %w", err)
+		}
+		objs := make([]Object, 0, len(page.Contents))
+		for _, o := range page.Contents {
+			objs = append(objs, Object{Key: aws.ToString(o.Key), LastModified: aws.ToTime(o.LastModified)})
+		}
+		more, err := fn(objs)
+		if err != nil || !more {
+			return err
+		}
+	}
+	return nil
+}
+
+// Delete removes up to 1000 keys in one DeleteObjects call.
+func (s *Client) Delete(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	if len(keys) > 1000 {
+		return errors.New("delete objects: at most 1000 keys a call")
+	}
+	ids := make([]types.ObjectIdentifier, 0, len(keys))
+	for _, k := range keys {
+		ids = append(ids, types.ObjectIdentifier{Key: aws.String(k)})
+	}
+	out, err := s.client.DeleteObjects(ctx, &s3.DeleteObjectsInput{Bucket: aws.String(s.bucket), Delete: &types.Delete{Objects: ids, Quiet: aws.Bool(true)}})
+	if err != nil {
+		return fmt.Errorf("delete objects: %w", err)
+	}
+	if len(out.Errors) > 0 {
+		return fmt.Errorf("delete objects: %d failed, first %s: %s", len(out.Errors), aws.ToString(out.Errors[0].Key), aws.ToString(out.Errors[0].Message))
+	}
+	return nil
+}

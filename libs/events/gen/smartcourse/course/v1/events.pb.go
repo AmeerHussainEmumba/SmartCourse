@@ -140,6 +140,96 @@ func (x *CourseArchived) GetCourseId() string {
 	return ""
 }
 
+// CourseUnarchived: the course is in the catalogue again.
+type CourseUnarchived struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CourseId      string                 `protobuf:"bytes,1,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CourseUnarchived) Reset() {
+	*x = CourseUnarchived{}
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CourseUnarchived) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CourseUnarchived) ProtoMessage() {}
+
+func (x *CourseUnarchived) ProtoReflect() protoreflect.Message {
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CourseUnarchived.ProtoReflect.Descriptor instead.
+func (*CourseUnarchived) Descriptor() ([]byte, []int) {
+	return file_smartcourse_course_v1_events_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CourseUnarchived) GetCourseId() string {
+	if x != nil {
+		return x.CourseId
+	}
+	return ""
+}
+
+// CourseDeleted: the course is gone; only its certificates remain.
+type CourseDeleted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CourseId      string                 `protobuf:"bytes,1,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CourseDeleted) Reset() {
+	*x = CourseDeleted{}
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CourseDeleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CourseDeleted) ProtoMessage() {}
+
+func (x *CourseDeleted) ProtoReflect() protoreflect.Message {
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CourseDeleted.ProtoReflect.Descriptor instead.
+func (*CourseDeleted) Descriptor() ([]byte, []int) {
+	return file_smartcourse_course_v1_events_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *CourseDeleted) GetCourseId() string {
+	if x != nil {
+		return x.CourseId
+	}
+	return ""
+}
+
 // course.publish_failed: written when a version ends in publish_failed, by the
 // workflow's failure step or by the stale-publish reconciler. Added in Week 3
 // (RFC §6.5 CoursePublishFailed).
@@ -165,7 +255,7 @@ type CoursePublishFailed struct {
 
 func (x *CoursePublishFailed) Reset() {
 	*x = CoursePublishFailed{}
-	mi := &file_smartcourse_course_v1_events_proto_msgTypes[2]
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -177,7 +267,7 @@ func (x *CoursePublishFailed) String() string {
 func (*CoursePublishFailed) ProtoMessage() {}
 
 func (x *CoursePublishFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_smartcourse_course_v1_events_proto_msgTypes[2]
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -190,7 +280,7 @@ func (x *CoursePublishFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CoursePublishFailed.ProtoReflect.Descriptor instead.
 func (*CoursePublishFailed) Descriptor() ([]byte, []int) {
-	return file_smartcourse_course_v1_events_proto_rawDescGZIP(), []int{2}
+	return file_smartcourse_course_v1_events_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CoursePublishFailed) GetCourseId() string {
@@ -261,6 +351,10 @@ const file_smartcourse_course_v1_events_proto_rawDesc = "" +
 	"\x05title\x18\x03 \x01(\tR\x05title\x12#\n" +
 	"\rinstructor_id\x18\x04 \x01(\tR\finstructorId\"-\n" +
 	"\x0eCourseArchived\x12\x1b\n" +
+	"\tcourse_id\x18\x01 \x01(\tR\bcourseId\"/\n" +
+	"\x10CourseUnarchived\x12\x1b\n" +
+	"\tcourse_id\x18\x01 \x01(\tR\bcourseId\",\n" +
+	"\rCourseDeleted\x12\x1b\n" +
 	"\tcourse_id\x18\x01 \x01(\tR\bcourseId\"\xad\x02\n" +
 	"\x13CoursePublishFailed\x12\x1b\n" +
 	"\tcourse_id\x18\x01 \x01(\tR\bcourseId\x12\x1d\n" +
@@ -285,15 +379,17 @@ func file_smartcourse_course_v1_events_proto_rawDescGZIP() []byte {
 	return file_smartcourse_course_v1_events_proto_rawDescData
 }
 
-var file_smartcourse_course_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 3)
+var file_smartcourse_course_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_smartcourse_course_v1_events_proto_goTypes = []any{
 	(*CoursePublished)(nil),       // 0: smartcourse.course.v1.CoursePublished
 	(*CourseArchived)(nil),        // 1: smartcourse.course.v1.CourseArchived
-	(*CoursePublishFailed)(nil),   // 2: smartcourse.course.v1.CoursePublishFailed
-	(*timestamppb.Timestamp)(nil), // 3: google.protobuf.Timestamp
+	(*CourseUnarchived)(nil),      // 2: smartcourse.course.v1.CourseUnarchived
+	(*CourseDeleted)(nil),         // 3: smartcourse.course.v1.CourseDeleted
+	(*CoursePublishFailed)(nil),   // 4: smartcourse.course.v1.CoursePublishFailed
+	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
 }
 var file_smartcourse_course_v1_events_proto_depIdxs = []int32{
-	3, // 0: smartcourse.course.v1.CoursePublishFailed.failed_at:type_name -> google.protobuf.Timestamp
+	5, // 0: smartcourse.course.v1.CoursePublishFailed.failed_at:type_name -> google.protobuf.Timestamp
 	1, // [1:1] is the sub-list for method output_type
 	1, // [1:1] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
@@ -312,7 +408,7 @@ func file_smartcourse_course_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_smartcourse_course_v1_events_proto_rawDesc), len(file_smartcourse_course_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   3,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
