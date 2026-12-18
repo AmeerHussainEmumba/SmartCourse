@@ -451,8 +451,8 @@ type EventRow struct {
 	OccurredAt  time.Time
 }
 
-// eventTopics are the four event topics of the system.
-var eventTopics = []string{"identity.events", "course.events", "enrollment.events", "progress.events"}
+// eventTopics are the three event topics of the system.
+var eventTopics = []string{"identity.events", "course.events", "enrollment.events"}
 
 // EventRows lists every event published so far, oldest first by occurrence. It
 // reads the topics from the start with its own client, so it never disturbs the

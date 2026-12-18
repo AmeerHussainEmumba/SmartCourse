@@ -22,7 +22,7 @@ import (
 
 // fakeSMTP is a minimal in-process SMTP server with failure injection. It
 // speaks just enough of RFC 5321 for net/smtp: EHLO, STARTTLS, AUTH PLAIN,
-// MAIL, RCPT, DATA, QUIT.
+// MAIL, RCPT, DATA, RSET, QUIT.
 type fakeSMTP struct {
 	ln       net.Listener
 	tlsConf  *tls.Config
@@ -187,6 +187,9 @@ func (f *fakeSMTP) session(c net.Conn) {
 			f.messages = append(f.messages, cur)
 			f.mu.Unlock()
 			say("250 queued")
+		case verb == "RSET":
+			cur = fakeMessage{}
+			say("250 ok")
 		case verb == "QUIT":
 			say("221 bye")
 			return

@@ -14,8 +14,7 @@ func TestAll_IsTheRFCList(t *testing.T) {
 	want := map[string]string{ // RFC §6.5: topic -> key
 		"identity.events":   "user_id",
 		"course.events":     "course_id",
-		"enrollment.events": "course_id",
-		"progress.events":   "enrollment_id",
+		"enrollment.events": "enrollment_id",
 		"resync.events":     "aggregate_id",
 	}
 	all := All()

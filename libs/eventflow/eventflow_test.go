@@ -76,7 +76,7 @@ func run(t *testing.T, pub *fakePub, sink eventing.DeadLetterSink, wf any, arg a
 
 func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 	pub := &fakePub{}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	got := pub.calls[0]
@@ -90,7 +90,7 @@ func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 func TestPublish_TransientErrorsAreRetriedUntilTheBrokerAnswers(t *testing.T) {
 	boom := eventing.Transient(errors.New("broker down"))
 	pub := &fakePub{errs: []error{boom, boom, boom, boom, boom}}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 6, pub.n())
 	for _, c := range pub.calls {
@@ -102,7 +102,7 @@ func TestPublish_TransientErrorsAreRetriedUntilTheBrokerAnswers(t *testing.T) {
 func TestPublish_PermanentErrorIsParkedNotRetried(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode"), errors.New("cannot encode")}}
 	sink := &fakeSink{}
-	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	require.Len(t, sink.parked, 1)
@@ -115,7 +115,7 @@ func TestPublish_ParkFailureIsRetried(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode"), errors.New("cannot encode"), errors.New("cannot encode")}}
 	var calls atomic.Int32
 	sink := &flakySink{fail: 2, calls: &calls}
-	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, int32(3), calls.Load())
 }
@@ -136,7 +136,7 @@ func (s *flakySink) Park(context.Context, eventing.DeadLetter) error {
 // non-retryable failure, visible in the Temporal UI.
 func TestPublish_PermanentErrorWithNoSinkFailsWithoutRetry(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode")}}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.Error(t, err)
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, err, &appErr)
