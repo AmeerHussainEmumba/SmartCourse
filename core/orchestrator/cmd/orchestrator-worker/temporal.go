@@ -107,6 +107,7 @@ func registerIdentityFlows(r interface {
 	// The course steps of a role change run on this queue too.
 	r.RegisterActivityWithOptions(course.WithdrawStudent, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
 	r.RegisterActivityWithOptions(course.ClaimInstructorArchives, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
+	r.RegisterActivityWithOptions(course.UnarchiveDemoted, activity.RegisterOptions{Name: courseflow.ActivityUnarchiveDemoted})
 	for _, e := range []struct {
 		name string
 		fn   any

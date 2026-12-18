@@ -86,8 +86,14 @@ func (a *Course) WithdrawStudent(ctx context.Context, in courseflow.StudentBatch
 	return a.call(ctx, courseflow.PathWithdrawStudent, in)
 }
 
-// ClaimInstructorArchives claims a suspended or deleted instructor's live
-// courses for system archives.
+// ClaimInstructorArchives claims a suspended, deleted or demoted
+// instructor's live courses for system archives.
 func (a *Course) ClaimInstructorArchives(ctx context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathClaimInstructorArchives, in)
+}
+
+// UnarchiveDemoted unarchives the courses a demotion archived, for a user who
+// is an active instructor again.
+func (a *Course) UnarchiveDemoted(ctx context.Context, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathUnarchiveDemoted, in)
 }

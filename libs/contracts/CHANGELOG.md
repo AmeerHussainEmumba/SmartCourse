@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`.
+- `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`).
 
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs.
 
