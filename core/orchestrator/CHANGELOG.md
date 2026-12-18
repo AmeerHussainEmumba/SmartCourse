@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.
+
 - Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.
 
 - Phase O3 (ADR-0039): the identity flows (ActivateUser, ChangeRole, UpdateProfile, BootstrapAdmin workflows) run here, on a fourth worker on `TEMPORAL_IDENTITY_TASK_QUEUE`; `activities.Identity` are HTTP clients of `identity-api`'s internal API (`INTERNAL_API_IDENTITY_URL`, now required). The orchestrator is the only process that hosts a Temporal worker and publishes events. The event-parking tests (unit and the poison-event integration test) moved here from `identity-worker`.

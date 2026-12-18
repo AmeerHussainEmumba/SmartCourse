@@ -348,6 +348,21 @@ func TestBootstrap_TheSweeperLeavesAHalfDoneBootstrapToTheCLI(t *testing.T) {
 	require.ErrorIs(t, err, usersvc.ErrEmailInUse)
 }
 
+// A bootstrap that stopped halfway (pending, with the password) is not resumed
+// once another admin is active: the promotion would be refused after the
+// activation committed. Nothing changes and no event is described.
+func TestBootstrap_ResumeRefusedWhenAnAdminExists(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user(t, "root@example.com", domain.RoleAdmin, domain.StatusActive)
+	half := f.user(t, "half@example.com", domain.RoleStudent, domain.StatusPending)
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	_, _, err := f.kit.Users.Bootstrap(ctx, "half@example.com", hash, "Root")
+	require.ErrorIs(t, err, usersvc.ErrAdminExists)
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users WHERE id = ?`, half))
+	require.Empty(t, f.kit.Flows.Events())
+}
+
 func (f fixture) scalar(t *testing.T, q string, args ...any) string {
 	t.Helper()
 	var s string
