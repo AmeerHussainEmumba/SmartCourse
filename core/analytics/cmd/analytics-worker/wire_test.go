@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"log/slog"
 	"slices"
 	"testing"
