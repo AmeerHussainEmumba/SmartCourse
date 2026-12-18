@@ -56,7 +56,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Accepted by the project owner at the final review (2026-12-01); built (the analytics consumer creates the row) |
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) ; built in the redesign, 2026-12-18 (`GET /courses/{id}/students`) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
-| [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
+| [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); built in the schema redesign (course delete, PR 6) |
 | [DR-031](#dr-031--category-deletes-are-not-audited) | Category deletes are not audited | Interpretation | Resolved by the project owner (2026-12-18): option A, built (`course.category_deleted` is audited) |
 | [DR-032](#dr-032--analytics-copies-can-be-wrong-for-up-to-12-hours) | Analytics copies can be wrong for up to 12 hours | Interpretation | Accepted by the project owner (2026-12-17) |
 | [DR-033](#dr-033--user-copies-are-compared-by-totals-only) | User copies are compared by totals only | Interpretation | Accepted as designed (2026-12-18); logged |
@@ -143,6 +143,10 @@ This is not a rejection of GORM — it is used, as specified, for what it does w
 ### If this turns out to be wrong
 
 No reversal trigger anticipated; this is a code-organization boundary, not a bet on future information.
+
+### Update (2026-12-18): GORM runs transactions only
+
+The schema redesign went further than this entry says. Every query in `core/` is hand-written SQL through `tx.Raw` / `tx.Exec` inside GORM transactions (`db.Transaction`); no service uses GORM's model CRUD (`Create`, `First`, `Save`, `Updates`, `Delete`) or associations, single-entity writes included. GORM provides the connection pool, the transactions, context propagation and the query logger (`libs/db`). The reason is the redesign's locking rules: each lock is taken in its own statement in one fixed order (`SELECT ... FOR UPDATE`, then the writes), and seat and budget checks run before any write, which is easiest to read and review when the SQL is written out. The original text above is kept as written; the `libs/db` package comment now says the same as this update.
 
 ---
 
@@ -720,7 +724,7 @@ If UC-2 must be demonstrable end to end, the missing piece is one operation that
 
 ### Update (2026-12-01): the entry point is built
 
-The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/services/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
+The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/services/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL. *(Update 2026-12-18: E12 now creates its second draft through `POST /courses/{id}/draft` and retitles it with `PATCH /courses/{id}/draft`.)*
 
 
 ---

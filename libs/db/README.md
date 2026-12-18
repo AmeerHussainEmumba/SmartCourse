@@ -1,6 +1,6 @@
 # libs/db
 
-The PostgreSQL connection (RFC §5.1 — Postgres is the single system of record). GORM for single-entity CRUD and simple associations; modules needing non-trivial joins or window functions use `db.Raw`/`db.Exec` directly rather than GORM associations (RFC §5.9, `differences-from-requirements.md` DR-004).
+The PostgreSQL connection (RFC §5.1 — Postgres is the single system of record). GORM provides the pool, transactions (`db.Transaction`) and query logging; every query in `core/` is hand-written SQL through `tx.Raw`/`tx.Exec` inside those transactions, with no GORM model CRUD or associations (RFC §5.9, `differences-from-requirements.md` DR-004 and its 2026-12-18 update).
 
 **Used by** `libs/infra` (`Connect`) and `libs/testenv`; no service imports it directly. Every binary with a database reaches it through `libs/infra`, each connecting with its own per-service Postgres role (`POSTGRES_DSN`, `POSTGRES_SEARCH_PATH=<schema>,public`).
 

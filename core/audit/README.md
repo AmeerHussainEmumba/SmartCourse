@@ -7,7 +7,7 @@ The audit service (`docs/plans/microservices-split.md` §2, §4.1; ADR-0031). On
 | `audit-worker` | the `audit-archiver` consumer: archives every event except `resync.*`, writes `audit_log`, parks its own failures | no API; internal listener (`METRICS_HTTP_ADDR`, host 9116) |
 | `audit-api` | admin surface: failed events (list, inspect, **replay by republish**) and the audit log (list) | 8080 in the container, host 8093; internal listener host 9104 |
 
-It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The archive keeps 90 days (TTL index on `occurred_at`) and `audit_log` 120 days (on `at`); `failed_events` has no TTL. It has **no Postgres tables**; Redis is used by `audit-api` only for the token-version freshness check.
+It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The archive keeps 90 days (TTL index on `occurred_at`) and `audit_log` 120 days (on `at`); `failed_events` has no TTL. It has **no Postgres tables**; Redis (the auth Redis) is used by `audit-api` only to read the caller's authorization entry (role and status) on each request (ADR-0042).
 
 ## Why it is its own service
 
@@ -34,7 +34,7 @@ It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The 
 
 `POST /api/v1/admin/failed-events/{event_id}/replay`, for every parked record of the event (one per consumer that parked it):
 
-1. Load the record. Already `replayed`: a clean no-op, answered `202` with `replayed=false` and status `already_replayed`. Unknown event id: `404`. An event older than 90 days (by its `occurred_at`, else its first failure; `mongostore.EventRetention`) is not replayed: `409 replay_too_old`, nothing produced, the record stays parked, because the consumers' tombstones are older than that.
+1. Load the record. Already `replayed`: a clean no-op, answered `202` with `replayed=false` and status `already_replayed`. Unknown event id: `404`. An event older than 89 days (by its `occurred_at`, else its first failure; `mongostore.ReplayLimit`, a day under the 90-day `EventRetention`) is not replayed: `409 replay_too_old`, nothing produced, the record stays parked, because the replayed event must reach its consumer while the tombstones it is judged against (kept 90 days) still exist.
 2. Rebuild the event from what was stored when it was parked and **refuse** (`422 replay_refused`, nothing produced, record stays parked, audited) if it cannot be decoded or encoded for a retry: unknown or missing event type (this includes the archiver's stand-in for an undecodable Kafka record), no schema id or version, payload that does not match its schema, malformed ids, or a consumer that is not in `libs/kafka/topics.Consumers()` (nobody reads its retry topic, so producing and marking would lose the event silently). Finding B-01: a replay never applies garbage.
 3. Encode with `eventbus.EncodeForRetry` and produce with `Publisher.PublishRetry` to `retry.<consumer>`; it returns after the broker's ack. A produce failure leaves the record parked and answers `503` with no detail. A successful replay answers `202` (the retry record is queued, not yet applied).
 4. **Only then** `MarkReplayed` (one conditional update) and append an `audit_log` entry (`failed_event_replayed`: the admin's user id from the verified token, event id, consumer, outcome). An audit write failure does not undo the replay: it is logged at error level and counted (`admin.AuditFailures()`).

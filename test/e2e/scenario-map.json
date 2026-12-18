@@ -72,7 +72,7 @@
     },
     "TestE2E_DataIndependence_RolesAndEventTables": {
       "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
-      "note": "per-service roles and outboxes through the real stack"
+      "note": "per-service roles through the real stack; no outbox or processed_events table anywhere, flow and idempotency tables only in their owner's schema"
     },
     "TestE2E_Adversarial_Surface": {
       "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
@@ -120,11 +120,11 @@
     },
     "TestE2E_F11_EnrollmentStatusLifecycle": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "the 202 names an enrollment: pending while queued (404 for another student), active, or rejected with course_full"
+      "note": "the 202 is {status: pending} with no status URL (DR-037) and lists nothing while queued; the same key answers 201 once decided, read active (404 for another student or an unknown id); the last seat's loser gets 409 course_full again for the same key"
     },
     "TestE2E_F9_FailedPublishLeavesNothingBehind": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "a failed publish removes its search-index row and cache key and leaves the live version intact"
+      "note": "a failed publish removes the draft's outline cache key and leaves the live version's key, search result and outline intact; a never-published course stays out of search"
     },
     "TestE2E_F10_OnlyStudentsEnroll": {
       "services": ["identity", "course", "orchestrator"],

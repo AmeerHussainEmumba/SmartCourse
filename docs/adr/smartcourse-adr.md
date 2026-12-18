@@ -1570,6 +1570,8 @@ If the publish workflow needs to scale or deploy separately from the consumers a
 
 **Status:** Accepted (implemented 2026-12-10); duplicates absorbed by `processed_events` superseded in part by ADR-0041 · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
 
+> **Superseded in part (note added 2026-12-18; the text below is kept as written).** The schema redesign (ADR-0040 to ADR-0045) changed details this ADR names. The events `identity.user_registered`, `identity.user_profile_updated` and `progress.lesson_completed` no longer exist: identity publishes `user_activated` and `user_role_changed` with the user's full state, and a lesson completion is a direct transaction that publishes nothing (the live catalogue is `libs/events/catalog.go`, twelve domain events plus three `resync.*`). Consumers no longer keep `processed_events` (ADR-0041): each is idempotent by its own keys (a `last_event_seq` guard on mirrors, `ON CONFLICT DO NOTHING` on inserts), so the mirrors' `last_event_id` guard is now `last_event_seq`. Temporal no longer shares the application's Postgres server: in compose it runs on its own `temporal-db` container.
+
 ### Context
 
 Every service wrote its events to its own `outbox` table in the transaction that changed its state, and a relay in the service's worker published the rows to Kafka (ADR-0006, ADR-0027, ADR-0033). That solves the dual write between a database commit and a Kafka send. A supervisor review (2026-12) asked why events go through a table and a relay when a Temporal workflow can end with a step that publishes the event: Temporal's retries guarantee the step runs, and the project already runs Temporal. The project owner decided to move the write paths to Temporal.
@@ -1711,6 +1713,8 @@ If clients cannot live with polling, or the status lookup through Temporal prove
 ## ADR-0039 — Workflow activities call each service's internal API; one thin orchestrator worker
 
 **Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12; amended 2026-12-18 (per-service keys, request-bound tokens) · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (since 2026-12-12):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+
+> **Superseded in part (note added 2026-12-18; the text below is kept as written).** The identity internal routes `SetTokenVersion` and `UpdateProfile` named in the progress notes were removed by the schema redesign: token versions are replaced by authorization entries in the auth Redis (ADR-0042), and a profile update publishes no event. The identity internal API (`core/identity/handlers/internalapi`) now serves the activation and role-change steps and the stats check's two reads (users, resend); `identity-worker` keeps no token-version re-seeder. Mentions of `user_registered`, `user_profile_updated`, `lesson_completed`, `processed_events` and `last_event_id` below are superseded as in the note on ADR-0037.
 
 ### Context
 
