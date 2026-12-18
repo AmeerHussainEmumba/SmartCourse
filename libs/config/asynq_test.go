@@ -22,9 +22,7 @@ func TestLoad_AsynqAndJobs_Defaults(t *testing.T) {
 	if j.FlowResultsRetention != 7*24*time.Hour {
 		t.Errorf("FlowResultsRetention = %v, want 7 days", j.FlowResultsRetention)
 	}
-	if j.ReconcilePublishesInterval != time.Minute || j.AnalyticsReconcileInterval != time.Minute ||
-		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.PruneInterval != time.Hour ||
-		j.RepairDerivedInterval != 15*time.Minute {
+	if j.ReconcilePublishesInterval != time.Minute || j.IdempotencyPruneInterval != time.Hour || j.PruneInterval != time.Hour {
 		t.Errorf("interval defaults = %+v", j)
 	}
 	if j.PendingUsersInterval != time.Minute {
@@ -50,6 +48,19 @@ func TestLoad_AsynqAndJobs_Overrides(t *testing.T) {
 	}
 }
 
+// The analytics reconciler, the enrollment-count job and the derived-data
+// repair are gone since the schema redesign: their old variables are not read,
+// so a leftover value, even one that was invalid, does not stop a service.
+func TestLoad_RemovedJobIntervalsAreIgnored(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv("JOBS_ANALYTICS_RECONCILE_INTERVAL", "7m")
+	t.Setenv("JOBS_ENROLLMENT_COUNT_INTERVAL", "90m")
+	t.Setenv("JOBS_REPAIR_DERIVED_INTERVAL", "30s")
+	if _, err := Load(); err != nil {
+		t.Fatalf("a removed job interval was validated: %v", err)
+	}
+}
+
 func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 	cases := []struct{ key, val string }{
 		{"ASYNQ_CRITICAL_CONCURRENCY", "0"},
@@ -66,12 +77,8 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"FLOW_RESULTS_RETENTION", "30m"},
 		{"FLOW_RESULTS_RETENTION", "9000h"},
 		{"JOBS_RECONCILE_PUBLISHES_INTERVAL", "30s"},
-		{"JOBS_ANALYTICS_RECONCILE_INTERVAL", "7m"},
-		{"JOBS_ENROLLMENT_COUNT_INTERVAL", "90m"},
 		{"JOBS_IDEMPOTENCY_PRUNE_INTERVAL", "5h"},
 		{"JOBS_PRUNE_INTERVAL", "48h"},
-		{"JOBS_REPAIR_DERIVED_INTERVAL", "45m"},
-		{"JOBS_REPAIR_DERIVED_INTERVAL", "30s"},
 		{"JOBS_PENDING_USERS_INTERVAL", "7m"},
 		{"NOTIFICATION_REQUEUE_AFTER", "5s"},
 		{"NOTIFICATION_REQUEUE_AFTER", "2h"},
