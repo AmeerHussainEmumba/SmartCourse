@@ -248,9 +248,15 @@ paths:
       description: >-
         Runs the role-change workflow and answers 200 once the new role is
         committed and the user's auth entry is rewritten (the old role is
-        refused from the next request). Suspending or deleting an instructor
-        then archives their courses in the background. Rate limited per admin
-        (30 a minute). A pending user is 404.
+        refused from the next request). status accepts active, suspended and
+        deleted (schema redesign 5.13): deleted is the user delete (there is no
+        separate route); it frees the email for a new signup, while suspended
+        keeps it reserved, and a deleted user can be restored with active
+        unless a new account took the email (409 email_taken). Suspending or
+        deleting a student withdraws their active enrollments; suspending or
+        deleting an instructor archives their live courses; both run in the
+        background after the change commits. Rate limited per admin (30 a
+        minute). A pending user is 404 not_found, like an unknown id.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
         required: true
@@ -363,7 +369,7 @@ paths:
                 properties:
                   course: { $ref: '#/components/schemas/Course' }
                   draft: { $ref: '#/components/schemas/Version' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { description: "validation_failed, or idempotency_key_invalid (an Idempotency-Key that is empty, too long or not printable ASCII)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: category_not_found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
