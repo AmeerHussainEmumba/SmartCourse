@@ -23,7 +23,7 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 ## Testing
 
-`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), `JWT_SIGNING_KEY`'s length check, and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
+`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), the JWT key checks (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEYS`; in `auth_test.go`), and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
 
 ## Kafka
 

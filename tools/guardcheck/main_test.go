@@ -102,6 +102,11 @@ func TestCheckH(t *testing.T) {
 		{"container port only", "services:\n  a:\n    ports: [8190]\n", "FAIL"},
 		{"long syntax", "services:\n  a:\n    ports:\n      - target: 8191\n        published: 9000\n        host_ip: 127.0.0.1\n", "FAIL"},
 		{"port range covering it", "services:\n  a:\n    ports: [\"8189-8192:8189-8192\"]\n", "FAIL"},
+		{"analytics internal published", "services:\n  a:\n    ports: [\"127.0.0.1:8192:8192\"]\n", "FAIL"},
+		{"notification internal published", "services:\n  a:\n    ports: [\"8193:8193\"]\n", "FAIL"},
+		{"a moved listener (INTERNAL_API_ADDR) published", "services:\n  a:\n    environment:\n      INTERNAL_API_ADDR: \":8200\"\n    ports: [\"127.0.0.1:8200:8200\"]\n", "FAIL"},
+		{"another service publishes a moved listener's port", "services:\n  a:\n    environment: [\"INTERNAL_API_ADDR=0.0.0.0:8200\"]\n  b:\n    ports: [\"8200\"]\n", "FAIL"},
+		{"next to the listeners, not one of them", "services:\n  a:\n    ports: [\"8194:8194\"]\n", "ok"},
 	} {
 		if got := checkH(compose(t, tc.yml)); got.Level != tc.want {
 			t.Errorf("%s: %s, want %s: %s", tc.name, got.Level, tc.want, got.Msg)

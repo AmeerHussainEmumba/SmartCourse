@@ -65,7 +65,6 @@ func startWorker(t *testing.T, env *testenv.Env) string {
 	t.Setenv("MINIO_ENDPOINT", "unused:9000")
 	t.Setenv("MINIO_ACCESS_KEY_ID", "unused")
 	t.Setenv("MINIO_SECRET_ACCESS_KEY", "unused")
-	t.Setenv("JWT_SIGNING_KEY", "integration-test-signing-key-32-bytes!!")
 	t.Setenv("ARGON2_MEMORY_KIB", "8192")
 	t.Setenv("ARGON2_ITERATIONS", "1")
 	t.Setenv("ARGON2_PARALLELISM", "1")
