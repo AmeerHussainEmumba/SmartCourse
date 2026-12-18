@@ -606,8 +606,8 @@ check_TS_SR() {
     [ "$lvl" = BACKWARD ] || bad="$bad $s=$lvl"
   done
   [ -z "$bad" ] || { fail "not BACKWARD:$bad"; return; }
-  local missing=""; for s in identity.events course.events enrollment.events; do grep -qx "$s-value" <<<"$subj" || missing="$missing $s-value"; done
-  if [ -z "$missing" ]; then pass "$n subjects, all BACKWARD, including the three topic value subjects"; else fail "topic subjects missing:$missing"; fi
+  local missing=""; for s in identity.events course.events enrollment.events resync.events; do grep -qx "$s-value" <<<"$subj" || missing="$missing $s-value"; done
+  if [ -z "$missing" ]; then pass "$n subjects, all BACKWARD, including the four topic value subjects"; else fail "topic subjects missing:$missing"; fi
 }
 check_B_5() {
   enroll_student || { fixture_fail; return; }
