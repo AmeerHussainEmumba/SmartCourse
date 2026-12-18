@@ -10,9 +10,11 @@ import (
 	"errors"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	courseflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
@@ -80,6 +82,22 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 	if len(out.Result) > 0 {
 		if err := json.Unmarshal(out.Result, &res); err != nil {
 			return publishflow.Promoted{}, err
+		}
+	}
+	if res.RemovedLessons {
+		// Students who had done every lesson but the removed ones are now done:
+		// a detached recheck completes them in batches.
+		cctx := workflow.WithChildOptions(pctx, workflow.ChildWorkflowOptions{
+			WorkflowID:        courseflow.RecheckWorkflowID(workflow.GetInfo(ctx).WorkflowExecution.ID),
+			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+			// Per run: the recheck's retry passes are runs of their own.
+			WorkflowRunTimeout: courseflow.RecheckRunTimeout,
+		})
+		f := workflow.ExecuteChildWorkflow(cctx, courseflow.RecheckWorkflowName, courseflow.RecheckInput{CourseID: in.CourseID})
+		if err := f.GetChildWorkflowExecution().Get(pctx, nil); err != nil {
+			// The course is live; the publish succeeded. A student the recheck
+			// would have completed is completed by their next lesson click.
+			workflow.GetLogger(ctx).Error("recheck not started after a publish that removed lessons", "error", err)
 		}
 	}
 	return res, nil

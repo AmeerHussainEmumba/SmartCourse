@@ -13,6 +13,8 @@ message CourseCompleted {
   string enrollment_id = 1;
   string student_id = 2;
   google.protobuf.Timestamp completed_at = 3;
+  string course_id = 4;
+  string course_title = 5;
 }
 
 // progress.lesson_completed: written once per lesson completion (never on an

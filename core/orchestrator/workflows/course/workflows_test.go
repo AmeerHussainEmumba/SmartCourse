@@ -12,7 +12,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
@@ -36,11 +39,9 @@ type flowCase struct {
 }
 
 var cases = []flowCase{
-	{"enroll", course.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{StudentID: uuid.New(), CourseID: uuid.New()}},
-	{"withdraw", course.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
-	{"complete lesson", course.CompleteLessonWorkflow, courseflow.ActivityCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
-	{"archive", course.ArchiveCourseWorkflow, courseflow.ActivityArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
-	{"issue certificate", course.IssueCertificateWorkflow, courseflow.ActivityIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+	{"enroll", course.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
+	{"withdraw", course.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{EnrollmentID: uuid.New(), Reason: courseflow.ReasonSelf}},
+	{"complete course", course.CompleteCourseWorkflow, courseflow.ActivityCompleteCourse, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
 }
 
 // recorder is the publisher behind the real PublishEvent activity.
@@ -147,15 +148,166 @@ func TestWorkflows_AnInfrastructureErrorIsRetriedUntilTheActivityAnswers(t *test
 }
 
 func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
-	// An enroll run is named for the enrollment id the API generated for the
-	// request: one id, one run. A later request (even for the same student and
-	// course, such as a re-enrollment after a withdrawal) has a new enrollment id
-	// and so a new run.
-	a, b := uuid.New(), uuid.New()
-	require.Equal(t, "enroll-"+a.String(), courseflow.EnrollWorkflowID(a))
-	require.Equal(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(a), "the same enrollment id is the same run")
-	require.NotEqual(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(b))
+	// An enroll run is named by the student, the course and the client's
+	// Idempotency-Key: a retry joins the run, another key starts a new one.
+	s, c := uuid.New(), uuid.New()
+	require.Equal(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k"))
+	require.NotEqual(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k2"))
+}
 
-	ev := uuid.New()
-	require.Equal(t, courseflow.IssueCertificateWorkflowID(ev), courseflow.IssueCertificateWorkflowID(ev), "a redelivered course_completed event names the same workflow")
+// recheckEnv is a test environment for the recheck with do as its step.
+func recheckEnv(do func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error)) (*testsuite.TestWorkflowEnvironment, *recorder) {
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	e.RegisterActivityWithOptions(do, activity.RegisterOptions{Name: courseflow.ActivityRecheck})
+	return e, rec
+}
+
+// continuedWith returns the input the workflow continued as new with.
+func continuedWith(t *testing.T, err error) courseflow.RecheckInput {
+	t.Helper()
+	var can *workflow.ContinueAsNewError
+	require.ErrorAs(t, err, &can, "the pass must end in continue-as-new")
+	var next courseflow.RecheckInput
+	require.NoError(t, converter.GetDefaultDataConverter().FromPayloads(can.Input, &next))
+	return next
+}
+
+// A student skipped in pass 1 for a missing name makes the workflow continue as
+// new with pass 1 (from the start of the course); that run waits the first
+// back-off, pages again, completes them and ends.
+func TestRecheck_ASkippedStudentIsCompletedByTheNextPass(t *testing.T) {
+	courseID, mid := uuid.New(), uuid.New()
+
+	// Pass 0: two batches; the second has a student waiting for their name.
+	var seen []courseflow.RecheckInput
+	e, rec := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		seen = append(seen, in)
+		if in.After == nil {
+			return eventflow.NewOutcome(courseflow.Rechecked{Next: &mid}, nil)
+		}
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 1}, nil)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID})
+	next := continuedWith(t, e.GetWorkflowError())
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: 1}, next, "the next pass starts from the beginning")
+	require.Len(t, seen, 2)
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, After: &mid}, seen[1], "the step gets only the cursor")
+	require.Empty(t, rec.seen)
+
+	// Pass 1: the name has arrived.
+	completed, issued := event("progress.course_completed"), event("progress.certificate_issued")
+	var waited time.Duration
+	e, rec = recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		o, err := eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &completed)
+		o.Events = []eventflow.EventInput{issued}
+		return o, err
+	})
+	e.SetOnTimerScheduledListener(func(_ string, d time.Duration) { waited += d })
+	e.ExecuteWorkflow(course.RecheckWorkflow, next)
+	require.NoError(t, e.GetWorkflowError(), "nobody waits: the recheck ends")
+	require.Equal(t, courseflow.RecheckRetryFirst, waited)
+	require.Len(t, rec.seen, 2)
+	require.Equal(t, "progress.course_completed", rec.seen[0].EventType)
+	require.Equal(t, "progress.certificate_issued", rec.seen[1].EventType)
+}
+
+// Waiting students are summed over the batches of a pass, carried across a
+// suggested continue-as-new, and a pass that still has some starts another.
+func TestRecheck_StillWaitingRunsAnotherPass(t *testing.T) {
+	courseID, mid := uuid.New(), uuid.New()
+	e, _ := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 2}, nil)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, After: &mid, Pass: 3, Waiting: 1})
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: 4}, continuedWith(t, e.GetWorkflowError()))
+}
+
+// Each batch's events go to one detached publish child, in the step's order,
+// so the recheck does not wait on Kafka: with every publish failing, the run
+// still ends and the child goes on retrying.
+func TestRecheck_HandsEachBatchsEventsToOneDetachedPublish(t *testing.T) {
+	courseID := uuid.New()
+	completed, issued := event("progress.course_completed"), event("progress.certificate_issued")
+	e, rec := recheckEnv(func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		o, err := eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &completed)
+		o.Events = []eventflow.EventInput{issued}
+		return o, err
+	})
+	var children []string
+	e.SetOnChildWorkflowStartedListener(func(wi *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		children = append(children, wi.WorkflowType.Name+"/"+wi.WorkflowExecution.ID)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID})
+	require.NoError(t, e.GetWorkflowError())
+	require.Equal(t, []string{eventflow.PublishEventWorkflowName + "/event-" + completed.EventID.String()}, children,
+		"one publish child per batch, named after its first event")
+	require.Equal(t, []string{"progress.course_completed", "progress.certificate_issued"},
+		[]string{rec.seen[0].EventType, rec.seen[1].EventType}, "in the order the step returned them")
+}
+
+func TestRecheck_DoesNotWaitForKafka(t *testing.T) {
+	ev := event("progress.course_completed")
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: failing{}})
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &ev)
+	}, activity.RegisterOptions{Name: courseflow.ActivityRecheck})
+	e.SetTestTimeout(10 * time.Second)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: uuid.New()})
+	require.True(t, e.IsWorkflowCompleted())
+	require.NoError(t, e.GetWorkflowError(), "the run ends while the detached publish retries")
+}
+
+// failing is a publisher whose broker is down.
+type failing struct{}
+
+func (failing) Publish(context.Context, eventing.DecodedEvent) error {
+	return errors.New("kafka: broker not available")
+}
+
+// The last allowed pass that still has students waiting fails the run instead
+// of starting another; the pass before it still continues.
+func TestRecheck_GivesUpAfterTheLastPass(t *testing.T) {
+	courseID := uuid.New()
+	step := func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 3}, nil)
+	}
+	e, _ := recheckEnv(step)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 2})
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 1}, continuedWith(t, e.GetWorkflowError()))
+
+	e, _ = recheckEnv(step)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 1})
+	err := e.GetWorkflowError()
+	var can *workflow.ContinueAsNewError
+	require.False(t, errors.As(err, &can), "no pass after the last")
+	var ae *temporal.ApplicationError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, course.RecheckGaveUpType, ae.Type())
+	require.Contains(t, ae.Error(), courseID.String())
+	require.Contains(t, ae.Error(), "3 students waiting")
+}
+
+func TestRecheckMaxPasses_SpanAStatsCheck(t *testing.T) {
+	var total time.Duration
+	for p := 1; p < courseflow.RecheckMaxPasses; p++ {
+		total += courseflow.RecheckRetryDelay(p)
+	}
+	require.Greater(t, total, 24*time.Hour+time.Hour, "the passes must outlast one daily 07:00 directory repair")
+}
+
+func TestRecheckRetryDelay_DoublesUpToAnHour(t *testing.T) {
+	require.Equal(t, 30*time.Second, courseflow.RecheckRetryDelay(1))
+	require.Equal(t, time.Minute, courseflow.RecheckRetryDelay(2))
+	require.Equal(t, 4*time.Minute, courseflow.RecheckRetryDelay(4))
+	require.Equal(t, 32*time.Minute, courseflow.RecheckRetryDelay(7))
+	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(8))
+	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(1000))
+	require.Less(t, courseflow.RecheckRunTimeout, 7*24*time.Hour, "a run must end inside the flow_results prune")
 }

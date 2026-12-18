@@ -42,12 +42,12 @@ func (r *recorder) RegisterActivityWithOptions(a any, o activity.RegisterOptions
 // an extra one would take tasks of a workflow this worker does not host.
 func TestRegisterPublishFlow_WorkflowsAndEveryStepOnTheFlowWorker(t *testing.T) {
 	rec := &recorder{}
-	registerPublishFlow(rec, activities.NewPublish(nil))
-	wantWorkflows := []string{publishflow.WorkflowName, publishflow.ReleaseWorkflowName, eventflow.PublishEventWorkflowName}
+	registerPublishFlow(rec, activities.NewPublish(nil), activities.NewCourse(nil))
+	wantWorkflows := []string{publishflow.WorkflowName, publishflow.ReleaseWorkflowName, eventflow.PublishEventWorkflowName, courseflow.RecheckWorkflowName}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
-	wantActivities := publishflow.ActivityNames()
+	wantActivities := append([]string{courseflow.ActivityRecheck}, publishflow.ActivityNames()...)
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
 		t.Fatalf("activities = %v, want the contract's %v", rec.activities, wantActivities)
 	}
@@ -63,16 +63,15 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 	rec := &recorder{}
 	registerCourseFlows(rec, activities.NewCourse(nil))
 	wantWorkflows := []string{
-		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteLessonWorkflowName,
-		courseflow.ArchiveCourseWorkflowName, courseflow.IssueCertificateWorkflowName,
-		eventflow.PublishEventWorkflowName,
+		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteCourseWorkflowName,
+		courseflow.RecheckWorkflowName, eventflow.PublishEventWorkflowName,
 	}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
 	wantActivities := []string{
-		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteLesson,
-		courseflow.ActivityArchiveCourse, courseflow.ActivityIssueCertificate,
+		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteCourse,
+		courseflow.ActivityRecheck,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
 		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)

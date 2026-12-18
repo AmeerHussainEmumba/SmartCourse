@@ -147,6 +147,12 @@ func (s *Service) UpdateSettings(ctx context.Context, caller Caller, id uuid.UUI
 	}
 	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo.WithTx(tx)
+		// The course's advisory lock exclusively first (the lock order): an
+		// enroll holds it shared while it reads the limit and the open flag, so
+		// a change here waits for in-flight enrolls and they for it.
+		if err := repo.TakeCourseAdvisoryLock(ctx, id, true); err != nil {
+			return err
+		}
 		if _, err := s.owned(ctx, repo, caller, id, true); err != nil {
 			return err
 		}
@@ -361,4 +367,25 @@ func unavailableIf(err error) error {
 		return nil
 	}
 	return unavailable(err)
+}
+
+// SetEnrollmentOpen is PUT /courses/{id}/enrollment: the owner opens or
+// closes enrollment (a closed course shows as full). Direct: only the course
+// schema changes.
+func (s *Service) SetEnrollmentOpen(ctx context.Context, caller Caller, id uuid.UUID, open bool) (domain.Course, error) {
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := s.repo.WithTx(tx)
+		if err := repo.TakeCourseAdvisoryLock(ctx, id, true); err != nil {
+			return err
+		}
+		if _, err := s.owned(ctx, repo, caller, id, true); err != nil {
+			return err
+		}
+		return repo.SetEnrollmentOpen(ctx, id, open)
+	})
+	if err != nil {
+		return domain.Course{}, mapErr(err)
+	}
+	c, err := s.repo.Course(ctx, id)
+	return c, unavailableIf(err)
 }
