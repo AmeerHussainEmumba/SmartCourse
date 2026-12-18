@@ -104,13 +104,14 @@ groups:
 
       # A user the API saved as pending is activated by a workflow a moment later;
       # identity-worker's identity:restart-activations job starts it again when the
-      # API could not. A user
+      # API could not, and sets identity_pending_users_stale to the users it found
+      # who clicked their link but are still pending past the 2-minute restart
+      # grace (at most one batch; a failed read keeps the last value). A user
       # still pending past the grace period on every tick for 10m means activation
       # is not starting or not finishing (Temporal, the orchestrator or identity-api down, or a
       # workflow failing): those users cannot log in. PLACEHOLDER 10m: no budget
-      # has been agreed. KNOWN GAP: nothing sets identity_pending_users_stale since
-      # the schema redesign (the gauge is registered in libs/telemetry only), so
-      # this alert cannot fire until a job exports it again.
+      # has been agreed. With several identity-worker replicas the job runs on one
+      # per tick, so a replica that stopped getting it keeps its last reading.
       - alert: IdentityPendingUsersStale
         expr: max by (service) (identity_pending_users_stale) > 0
         for: 10m

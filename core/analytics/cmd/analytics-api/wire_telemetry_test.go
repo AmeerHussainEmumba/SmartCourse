@@ -153,8 +153,8 @@ func TestAnalyticsAPI_RunsUnderRuntime_MetricsOnInternalListenerOnly(t *testing.
 			t.Errorf("analytics-api /metrics lacks %q", want)
 		}
 	}
-	if strings.Contains(body, "# HELP outbox_backlog") {
-		t.Error("analytics-api exposes outbox_backlog although it has no outbox")
+	if strings.Contains(body, "event_publish_total") {
+		t.Error("analytics-api exports event_publish_total: only the orchestrator publishes events (ADR-0039)")
 	}
 	if strings.Contains(body, courseID) {
 		t.Error("a raw course id appears in the metrics")

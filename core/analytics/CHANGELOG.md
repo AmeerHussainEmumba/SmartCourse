@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 12: the analytics-api and analytics-worker metrics tests assert that `event_publish_total` is absent (only the orchestrator publishes) instead of the long-removed `outbox_backlog`.
+
 - PR 9b: an internal listener on analytics-api (`INTERNAL_API_ADDR`, default :8192, `INTERNAL_API_SIGNING_KEY`) with the stats check steps (course figures and rows, deletes of rows the owner lacks, user counts); the consumer applies `resync.user_state`, `resync.course_state` and `resync.enrollment_state`.
 
 - **Breaking, schema redesign PR 9a:** fresh schema (user, course and enrollment mirrors by `last_event_seq`, `workflow_failures`; no aggregates, no `processed_events`); figures counted on read with a 10 s cache; code in role folders; the per-minute reconciler is gone (the twice-daily check comes as an orchestrator workflow); course figures are the owner's or an admin's (students no longer); issues answer without MongoDB (dead-letter part null). Date ranges: `to` defaults to today and `from` to the 30 days before `to`.

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 12: identity-worker's "mongodb unavailable" log says the jobs and the link mails keep running (there is no relay).
+
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 
 - Rate limits move to the queues-and-rate-limits Redis, with the in-process fallback while it is down.
