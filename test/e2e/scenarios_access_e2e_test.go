@@ -220,7 +220,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			t.Errorf("a refused replay changed the attempt count to %v, want %d", docs[0]["attempts"], budget)
 		}
 		if n, err := s.ProcessedCount("analytics-aggregator", poisonID); err != nil || n != 0 {
-			t.Errorf("a refused replay left %d processed_events rows (err %v), want 0", n, err)
+			t.Errorf("a refused replay left an applied marker (%d, err %v), want 0", n, err)
 		}
 	})
 
@@ -446,7 +446,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 	})
 
 	// The one admin replay: fix the cause, then replay once (200), then a no-op.
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_id)
+	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
 		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course.ID, ghostStudent).Error; err != nil {
 		t.Fatalf("fix the cause of the poison event: %v", err)
 	}

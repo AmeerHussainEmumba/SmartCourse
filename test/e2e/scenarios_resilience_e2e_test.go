@@ -153,7 +153,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	// applies it.
 	before := s.CourseStatsFor(t, inst, course)
 	retryTopic := harness.RetryTopic("analytics-aggregator")
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_id)
+	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
 		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course.ID, ghostStudent).Error; err != nil {
 		t.Fatalf("fix the cause: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	})
 	s.WaitSettled(t, time.Minute) // the retry topic is part of the group: lag 0 means it was handled
 	if n, err := s.ProcessedCount("analytics-aggregator", poisonID); err != nil || n != 1 {
-		t.Errorf("processed_events for the replayed event: %d (err %v), want 1", n, err)
+		t.Errorf("applied marker for the replayed event: %d (err %v), want 1", n, err)
 	}
 	if docs, err := s.Mongo.FailedEvents(poisonID); err != nil || len(docs) != 1 || docs[0]["status"] != "replayed" {
 		t.Errorf("failed_events after replay: %v (err %v), want one document with status replayed", docs, err)
@@ -196,7 +196,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 		t.Errorf("after the second replay %s holds %d records of the event (err %v), want still 1: a no-op replay must produce nothing", retryTopic, countEvent(recs, poisonID), err)
 	}
 	if n, err := s.ProcessedCount("analytics-aggregator", poisonID); err != nil || n != 1 {
-		t.Errorf("processed_events after the second replay: %d (err %v), want 1", n, err)
+		t.Errorf("applied marker after the second replay: %d (err %v), want 1", n, err)
 	}
 
 	t.Run("dead_letter_total", func(t *testing.T) {
@@ -475,23 +475,28 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 //   - The enrollment event is eventually consumed by every consumer: the
 //     analytics counters moved by exactly 1, one Mailpit mail, one archive
 //     document: no lost effect.
-//   - processed_events has exactly one row per (consumer, event id): no
-//     double effect.
-//   - The uncommitted transaction left nothing behind (the effect and its
-//     processed_events row are atomic, RFC 6.6).
+//   - Each consumer's marker shows the event applied once (ProcessedCount: the
+//     enrollment_mirror row at the event's event_seq, the one deliveries row,
+//     the one archive document): no double effect.
+//   - The killed transaction left nothing behind (no enrollment_mirror row).
 //   - Repeat with the kill after the commit and before the offset commit: the
-//     redelivery is a no-op.
+//     redelivery is a no-op (the row's last_event_seq guard).
 //
 // The spec proposed a test-only fault hook in the worker (an environment
 // variable that blocks the handler). The worker has none, and a hook would be
 // test code in the product, so the harness stops the handler without touching
-// the product: the test holds a Postgres row lock (SELECT ... FOR UPDATE on
-// the course's analytics.course_stats row) that the analytics handler needs
-// after it has written its first row, so its transaction is open, with an
-// uncommitted write, when the test kills the worker. For the second case the
-// test stops Kafka while the handler is blocked, releases the lock so the
-// transaction commits, waits for the committed processed_events row, then
-// kills the worker: the offset commit cannot have reached the stopped broker.
+// the product: the test holds the course's analytics advisory lock
+// (pg_advisory_xact_lock(hashtextextended('analytics-course:'||course_id, 0)),
+// the lock every enrollment write of the course takes inside the handler's
+// transaction, mirror.LockCourse), so the handler's transaction is open and
+// blocked when the test kills the worker. Analytics stores no totals any more,
+// and the lock is the transaction's first statement, so unlike the old
+// course_stats row lock there is no uncommitted write at the kill; the case
+// still proves the open transaction dies without an effect and the event is
+// redelivered. For the second case the test stops Kafka while the handler is
+// blocked, releases the lock so the transaction commits, waits for the
+// committed enrollment_mirror row, then kills the worker: the offset commit
+// cannot have reached the stopped broker.
 // After Kafka is back, the group's lag is above 0 (the offset was not
 // committed) before the new worker starts, and the redelivery changes nothing.
 //
@@ -507,15 +512,19 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	const lockRow = `SELECT 1 FROM analytics.course_stats WHERE course_id = ? FOR UPDATE`
-	// Lag 0 does not mean the aggregator has written the row yet; the lock needs it.
-	harness.Eventually(t, time.Minute, "analytics.course_stats row for the course", func() error {
-		if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_stats WHERE course_id = ?`, course.ID); n != 1 {
-			return harness.Errf("course_stats rows: %d, want 1", n)
+	// The course's analytics advisory lock, the one mirror.LockCourse takes
+	// (transaction-scoped here too, so Release's rollback frees it). The
+	// SELECT 1 wrapper gives HoldRowLock a row to scan (the lock returns void).
+	const lockRow = `SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended('analytics-course:' || ?::text, 0))) l`
+	// Lag 0 does not mean the aggregator has written the course yet.
+	harness.Eventually(t, time.Minute, "analytics.course_mirror row for the course", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE course_id = ? AND status = 'live'`, course.ID); n != 1 {
+			return harness.Errf("live course_mirror rows: %d, want 1", n)
 		}
 		return nil
 	})
-	const blockedFragment = "course_stats WHERE course_id"
+	// The handler's lock statement as pg_stat_activity shows it.
+	const blockedFragment = "pg_advisory_xact_lock(hashtextextended('analytics-course:'"
 	consumers := []string{"analytics-aggregator", "notification-dispatcher", "audit-archiver"}
 
 	// effectsOnce asserts the one-effect state for an enrollment event.
@@ -523,7 +532,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 		return func() error {
 			for _, c := range consumers {
 				if n, err := s.ProcessedCount(c, eventID); err != nil || n != 1 {
-					return harness.Errf("processed_events for %s: %d (err %v), want 1", c, n, err)
+					return harness.Errf("applied marker for %s: %d (err %v), want 1", c, n, err)
 				}
 			}
 			if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != wantEnrollments {
@@ -560,7 +569,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 		t.Errorf("the killed transaction left %d analytics.enrollment_mirror rows behind, want 0", n)
 	}
 	if n, err := s.ProcessedCount("analytics-aggregator", event1); err != nil || n != 0 {
-		t.Errorf("the killed transaction left %d processed_events rows (err %v), want 0", n, err)
+		t.Errorf("the killed transaction left an applied marker (%d, err %v), want 0", n, err)
 	}
 	s.Start(t, harness.AnalyticsWorker)
 	harness.Eventually(t, 4*time.Minute, "every consumer to apply the event once after the restart", effectsOnce(st1, event1, 1))
@@ -574,8 +583,9 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	s.StopKafka(t) // the offset commit can no longer succeed
 	lock.Release() // the handler's transaction commits
 	harness.Eventually(t, time.Minute, "the handler's transaction to commit with Kafka down", func() error {
-		if n, err := s.ProcessedCount("analytics-aggregator", event2); err != nil || n != 1 {
-			return harness.Errf("processed_events: %d (err %v), want 1", n, err)
+		// SQL, not ProcessedCount: that reads the event from Kafka, which is down.
+		if n, err := s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE enrollment_id = ?`, enr2); err != nil || n != 1 {
+			return harness.Errf("enrollment_mirror rows for the enrollment: %d (err %v), want 1", n, err)
 		}
 		return nil
 	})

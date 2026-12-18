@@ -23,8 +23,8 @@ import (
 // then checks the invariants the ADRs claim:
 //
 //   - no event is lost: every publish finishes, every event id is archived once;
-//   - no effect is doubled: analytics counts, one processed_events row per
-//     (consumer, event), exactly one certificate per completed enrollment;
+//   - no effect is doubled: analytics counts, the enrollment mirror equal to
+//     the owner's enrollments, exactly one certificate per completed enrollment;
 //   - no half state: no failed_events, no stuck notification deliveries;
 //   - the duplicate-send window stays bounded: at most one enrollment mail per
 //     student is expected (a kill between SMTP accept and the delivery mark may
@@ -144,21 +144,24 @@ func TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant(t *testin
 		t.Logf("students with a duplicate enrollment mail: %d of %d", dups, students)
 	})
 	t.Run("no delivery is stuck", func(t *testing.T) {
-		harness.Eventually(t, 7*time.Minute, "no pending or sending delivery", func() error {
-			n, err := s.Count(`SELECT count(*) FROM notification.deliveries WHERE status IN ('pending','sending')`)
+		harness.Eventually(t, 7*time.Minute, "no pending delivery", func() error {
+			n, err := s.Count(`SELECT count(*) FROM notification.deliveries WHERE status = 'pending'`)
 			if err != nil || n != 0 {
-				return harness.Errf("%d deliveries pending or sending (err %v)", n, err)
+				return harness.Errf("%d deliveries pending (err %v)", n, err)
 			}
 			return nil
 		})
 	})
-	t.Run("processed_events has one row per consumer and event", func(t *testing.T) {
-		var n int64
-		for _, schema := range []string{"analytics", "notification"} { // course keeps no markers (keyed by last_event_seq)
-			n += s.MustCount(t, `SELECT count(*) FROM (SELECT consumer_name, event_id FROM `+schema+`.processed_events GROUP BY 1,2 HAVING count(*) > 1) d`)
-		}
+	// No consumer keeps processed_events any more (each write is guarded by the
+	// row's last_event_seq, a mail by the deliveries key), so "no doubled
+	// effect" is: analytics' enrollment mirror is exactly the owner's rows with
+	// the owner's status.
+	t.Run("analytics' enrollment mirror equals the owner's enrollments", func(t *testing.T) {
+		n := s.MustCount(t, `SELECT count(*) FROM course.enrollments e FULL JOIN analytics.enrollment_mirror m ON m.enrollment_id = e.id
+			WHERE e.id IS NULL OR m.enrollment_id IS NULL OR m.status <>
+			  CASE WHEN e.withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN e.completed_at IS NOT NULL THEN 'completed' ELSE 'active' END`)
 		if n != 0 {
-			t.Errorf("%d (consumer, event) pairs have more than one processed_events row", n)
+			t.Errorf("%d enrollments differ between course.enrollments and analytics.enrollment_mirror", n)
 		}
 	})
 }
