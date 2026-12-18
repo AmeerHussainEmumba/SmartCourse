@@ -1952,8 +1952,8 @@ One Redis held token versions, queues, rate limits and the cache. Their durabili
 ### Decision
 
 - **auth** (`REDIS_AUTH_ADDR`): authorization entries (ADR-0042). AOF, `noeviction`, a replicating standby, deletes confirmed with `WAIT 1`.
-- **queues** (`REDIS_QUEUES_ADDR`): Asynq queues and the rate limits. AOF, `noeviction`: a full queue refuses new jobs rather than dropping old ones. identity-api's limiter falls back to an in-process limit if this Redis fails.
-- **cache** (`REDIS_CACHE_ADDR`): only what Postgres can rebuild (course outlines, analytics figures) and the certificate-verification limit. `allkeys-lru`, no persistence.
+- **queues** (`REDIS_QUEUES_ADDR`): Asynq queues and the rate limits (certificate verification included). AOF, `noeviction`: a full queue refuses new jobs rather than dropping old ones. identity-api's limiter falls back to an in-process limit if this Redis fails.
+- **cache** (`REDIS_CACHE_ADDR`): only what Postgres can rebuild (course outlines, analytics figures). `allkeys-lru`, no persistence.
 - Each has its own password and `maxmemory` (256 MB in compose).
 
 ### Consequences
