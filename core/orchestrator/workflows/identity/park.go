@@ -96,8 +96,9 @@ func (p *Parker) Park(ctx context.Context, in ParkCourseStepsInput) error {
 		"reason":               in.Reason,
 	}
 	if _, err := p.Store.AppendAuditOnce(ctx, mongostore.AuditEntry{
-		// One entry per parked run, whatever the activity's retries.
-		EventID:      ActionCourseStepsParked + "/" + info.WorkflowExecution.ID + "/" + info.WorkflowExecution.RunID,
+		// One entry per park, whatever the activity's retries: a run that
+		// parks one change, then a newer signalled change, writes two.
+		EventID:      ActionCourseStepsParked + "/" + info.WorkflowExecution.ID + "/" + info.WorkflowExecution.RunID + "/" + key,
 		ActorID:      "system",
 		ActorRole:    "system",
 		Action:       ActionCourseStepsParked,
