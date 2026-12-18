@@ -1,63 +1,91 @@
+// Package course holds the course flows the orchestrator runs (sequence doc,
+// flows 11, 12 and 14): enroll, withdraw (or an instructor's removal), the
+// completion of a course with its certificate (one step each), and the
+// recheck of active enrollments after a publish that removed lessons. Their
+// names, ids and inputs are in libs/contracts/courseflow.
 package course
 
 import (
 	"encoding/json"
+	"time"
 
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	courseflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
-// Registry is the part of a Temporal worker Register needs.
+// Registry is what Register needs of a worker.
 type Registry interface {
 	RegisterWorkflowWithOptions(w any, options workflow.RegisterOptions)
 }
 
-// Register registers every workflow of this package under its contract name.
+// Register registers the course workflows by their contract names.
 func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(EnrollWorkflow, workflow.RegisterOptions{Name: courseflow.EnrollWorkflowName})
 	r.RegisterWorkflowWithOptions(WithdrawWorkflow, workflow.RegisterOptions{Name: courseflow.WithdrawWorkflowName})
-	r.RegisterWorkflowWithOptions(CompleteLessonWorkflow, workflow.RegisterOptions{Name: courseflow.CompleteLessonWorkflowName})
-	r.RegisterWorkflowWithOptions(ArchiveCourseWorkflow, workflow.RegisterOptions{Name: courseflow.ArchiveCourseWorkflowName})
-	r.RegisterWorkflowWithOptions(IssueCertificateWorkflow, workflow.RegisterOptions{Name: courseflow.IssueCertificateWorkflowName})
+	r.RegisterWorkflowWithOptions(CompleteCourseWorkflow, workflow.RegisterOptions{Name: courseflow.CompleteCourseWorkflowName})
+	RegisterRecheck(r)
 }
 
-// EnrollWorkflow enrolls a student: the Enroll activity takes the seat in one
-// transaction (the course row lock, the seat and prerequisite checks, the
-// enrollment, its progress rows and the counter) and returns the enrollment and
-// student_enrolled; the event is then handed to a detached publish. A rejection
-// ("course full", "already enrolled", "not published") ends the workflow without
-// retry, before anything is committed.
+// RegisterRecheck registers the recheck alone: the publish workflow starts it
+// as a child on its own queue, so the publish-flow worker registers it too.
+func RegisterRecheck(r Registry) {
+	r.RegisterWorkflowWithOptions(RecheckWorkflow, workflow.RegisterOptions{Name: courseflow.RecheckWorkflowName})
+}
+
+// EnrollWorkflow is the enroll step and the hand-off of student_enrolled.
 func EnrollWorkflow(ctx workflow.Context, in courseflow.EnrollInput) (json.RawMessage, error) {
 	return eventflow.Change(ctx, courseflow.ActivityEnroll, in)
 }
 
-// WithdrawWorkflow withdraws an enrollment: one transaction frees the seat and
-// returns student_withdrawn, which is handed to a detached publish. An enrollment
-// that is already withdrawn or completed is a no-op with no event.
+// WithdrawWorkflow is the withdraw step and the hand-off of student_withdrawn.
 func WithdrawWorkflow(ctx workflow.Context, in courseflow.WithdrawInput) (json.RawMessage, error) {
 	return eventflow.Change(ctx, courseflow.ActivityWithdraw, in)
 }
 
-// CompleteLessonWorkflow marks a lesson complete: one transaction returns
-// lesson_completed and, when it was the last lesson, course_completed too; both
-// are handed to detached publishes.
-func CompleteLessonWorkflow(ctx workflow.Context, in courseflow.CompleteLessonInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, courseflow.ActivityCompleteLesson, in)
+// CompleteCourseWorkflow is the completion step and the hand-off of
+// course_completed and certificate_issued, in that order.
+func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (json.RawMessage, error) {
+	return eventflow.Change(ctx, courseflow.ActivityCompleteCourse, in)
 }
 
-// ArchiveCourseWorkflow archives a course (after the step has checked that the
-// instructor owns it) and publishes course_archived, which the enrollment
-// archival consumer reacts to.
-func ArchiveCourseWorkflow(ctx workflow.Context, in courseflow.ArchiveInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, courseflow.ActivityArchiveCourse, in)
-}
-
-// IssueCertificateWorkflow issues the certificate of a completed enrollment and
-// publishes certificate_issued. Nobody waits on it (the course_completed
-// consumer starts it and moves on), so the event is published inside the
-// workflow.
-func IssueCertificateWorkflow(ctx workflow.Context, in courseflow.IssueCertificateInput) (json.RawMessage, error) {
-	return eventflow.ChangeAsync(ctx, courseflow.ActivityIssueCertificate, in)
+// RecheckWorkflow pages through the course's active enrollments, one Recheck
+// step per batch of courseflow.RecheckBatch (each step's result is stored, so
+// a retried batch changes nothing twice), hands each batch's events off in
+// order, and continues as new when Temporal suggests it, carrying only the
+// cursor.
+func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
+	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Minute,
+		RetryPolicy: &temporal.RetryPolicy{
+			InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute,
+			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
+		},
+	})
+	for {
+		var out eventflow.Outcome
+		if err := workflow.ExecuteActivity(actx, courseflow.ActivityRecheck, in).Get(ctx, &out); err != nil {
+			return err
+		}
+		for _, ev := range out.All() {
+			if err := eventflow.HandOff(ctx, ev); err != nil {
+				return err
+			}
+		}
+		var res courseflow.Rechecked
+		if len(out.Result) > 0 {
+			if err := json.Unmarshal(out.Result, &res); err != nil {
+				return err
+			}
+		}
+		if res.Next == nil {
+			return nil
+		}
+		in.After = res.Next
+		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+			return workflow.NewContinueAsNewError(ctx, RecheckWorkflow, in)
+		}
+	}
 }

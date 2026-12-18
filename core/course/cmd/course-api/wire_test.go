@@ -28,7 +28,7 @@ func bootEngine(t *testing.T) (*gin.Engine, *testenv.Env) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	cfg := &config.Config{JWT: authtest.JWT()}
-	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil, nil)
+	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil, nil, nil)
 	return r, env
 }
 
@@ -66,5 +66,46 @@ func TestRegisterRoutes_PublicCatalogueAndGuardedAuthoring(t *testing.T) {
 	}
 	if w := call(r, "POST", "/api/v1/admin/categories", student, `{"name":"Law2"}`); w.Code != http.StatusForbidden {
 		t.Errorf("student creates a category = %d, want 403", w.Code)
+	}
+}
+
+// The enrollment and certificate routes are mounted with their guards; the
+// public verification needs no token.
+func TestRegisterRoutes_EnrollmentAndCertificateRoutes(t *testing.T) {
+	r, env := bootEngine(t)
+	student := authtest.Token(t, env.RDB, uuid.New(), "student")
+	instructor := authtest.Token(t, env.RDB, uuid.New(), "instructor")
+	body := `{"course_id":"` + uuid.NewString() + `"}`
+	if w := call(r, "POST", "/api/v1/enrollments", instructor, body); w.Code != http.StatusForbidden {
+		t.Errorf("enroll as an instructor = %d, want 403", w.Code)
+	}
+	if w := call(r, "POST", "/api/v1/enrollments", student, body); w.Code != http.StatusBadRequest {
+		t.Errorf("enroll without an Idempotency-Key = %d %s, want 400", w.Code, w.Body.String())
+	}
+	req := httptest.NewRequest("POST", "/api/v1/enrollments", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+student)
+	req.Header.Set("Idempotency-Key", uuid.NewString())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Errorf("enroll without a runner = %d %s, want 503", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/api/v1/enrollments", "/api/v1/certificates"} {
+		if w := call(r, "GET", path, student, ""); w.Code != http.StatusOK {
+			t.Errorf("GET %s = %d, want 200", path, w.Code)
+		}
+	}
+	if w := call(r, "GET", "/api/v1/enrollments/"+uuid.NewString(), student, ""); w.Code != http.StatusNotFound {
+		t.Errorf("unknown enrollment = %d, want 404", w.Code)
+	}
+	if w := call(r, "GET", "/api/v1/certificates/verify/NOPE", "", ""); w.Code != http.StatusNotFound {
+		t.Errorf("verify an unknown code = %d, want 404", w.Code)
+	}
+	if w := call(r, "DELETE", "/api/v1/courses/"+uuid.NewString()+"/students/"+uuid.NewString(), student, ""); w.Code != http.StatusForbidden {
+		t.Errorf("remove as a student = %d, want 403", w.Code)
+	}
+	if w := call(r, "DELETE", "/api/v1/courses/"+uuid.NewString()+"/students/"+uuid.NewString(), instructor, ""); w.Code != http.StatusNotFound {
+		t.Errorf("remove from someone else's course = %d, want 404", w.Code)
 	}
 }

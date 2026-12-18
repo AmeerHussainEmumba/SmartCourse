@@ -201,12 +201,13 @@ type Progress struct {
 // ProgressOf reads the enrollment's progress.
 func (r *Repository) ProgressOf(ctx context.Context, enrollmentID, courseID uuid.UUID) (Progress, error) {
 	var p Progress
-	if err := r.q(ctx).Raw(`SELECT p.lesson_key FROM lesson_progress p
+	var err error
+	if p.Done, err = scanIDs(r.q(ctx).Raw(`SELECT p.lesson_key FROM lesson_progress p
 		JOIN lessons l ON l.lesson_key = p.lesson_key JOIN course_versions v ON v.id = l.version_id AND v.course_id = ? AND v.slot = 'live'
-		WHERE p.enrollment_id = ? ORDER BY p.completed_at, p.lesson_key`, courseID, enrollmentID).Scan(&p.Done).Error; err != nil {
+		WHERE p.enrollment_id = ? ORDER BY p.completed_at, p.lesson_key`, courseID, enrollmentID)); err != nil {
 		return Progress{}, err
 	}
-	err := r.q(ctx).Raw(`SELECT count(*) FROM lessons l JOIN course_versions v ON v.id = l.version_id WHERE v.course_id = ? AND v.slot = 'live'`, courseID).Scan(&p.Total).Error
+	err = r.q(ctx).Raw(`SELECT count(*) FROM lessons l JOIN course_versions v ON v.id = l.version_id WHERE v.course_id = ? AND v.slot = 'live'`, courseID).Scan(&p.Total).Error
 	return p, err
 }
 
@@ -240,9 +241,26 @@ func (r *Repository) ActiveAfter(ctx context.Context, courseID uuid.UUID, after 
 	}
 	q += ` ORDER BY id LIMIT ?`
 	args = append(args, limit)
+	return scanIDs(r.q(ctx).Raw(q, args...))
+}
+
+// scanIDs reads one UUID column (database/sql, so uuid.UUID's Scanner runs;
+// gorm's Scan into []uuid.UUID would treat each as a byte array).
+func scanIDs(q *gorm.DB) ([]uuid.UUID, error) {
+	rows, err := q.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
 	var ids []uuid.UUID
-	err := r.q(ctx).Raw(q, args...).Scan(&ids).Error
-	return ids, err
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // Row is one enrollment of a student's list, with progress counts.

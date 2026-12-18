@@ -23,7 +23,7 @@ require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27 // indirect
@@ -188,6 +188,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra => ../../libs/infra
 	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi => ../../libs/internalapi
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../../libs/logging
+	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit => ../../libs/ratelimit
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal => ../../libs/temporal
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../../libs/testenv
@@ -202,9 +203,12 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit v0.0.0-00010101000000-000000000000
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime v0.0.0
 	github.com/prometheus/client_golang v1.24.1
 )
+
+require github.com/go-redis/redis_rate/v10 v10.0.1 // indirect
 
 replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx => ../../libs/asynqx
