@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -242,16 +244,148 @@ func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	require.Equal(t, "bootstrap-admin-"+u.String(), identityflow.BootstrapWorkflowID(u))
 }
 
-// Reactivating a suspended user cancels the course side of the suspension.
-func TestChangeRole_ReactivationCancelsTheCourseSteps(t *testing.T) {
+// Reactivating a suspended user tells the course side of the suspension to
+// stop, with the change's seq.
+func TestChangeRole_ReactivationSignalsTheCourseSteps(t *testing.T) {
 	s := newStubs(t)
 	target := uuid.New()
 	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
-		return eventflow.NewOutcome(identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "suspended", Role: "student", Status: "active"},
-			event("identity.user_role_changed", in.TargetUserID))
+		ev := event("identity.user_role_changed", in.TargetUserID)
+		ev.Seq = 9
+		return eventflow.NewOutcome(identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "suspended", Role: "student", Status: "active"}, ev)
 	})
-	s.env.OnRequestCancelExternalWorkflow(mock.Anything, identity.CourseStepsWorkflowID(target), "").Return(nil).Once()
+	s.env.OnSignalExternalWorkflow(mock.Anything, identity.CourseStepsWorkflowID(target), "", identity.CourseStepsSignal,
+		mock.MatchedBy(func(c identity.CourseStepsChange) bool {
+			return c.Status == "active" && c.Seq == 9 && c.RoleChangeWorkflow != ""
+		})).
+		Return(nil).Once()
 	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
 	s.env.AssertExpectations(t)
+}
+
+// courseCalls records the course steps' calls.
+type courseCalls struct {
+	mu       sync.Mutex
+	reasons  []string // withdraw steps, by reason
+	claimsBy []string // claim steps, by role change workflow
+}
+
+func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
+	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
+		c.mu.Lock()
+		c.reasons = append(c.reasons, in.Reason)
+		c.mu.Unlock()
+		return eventflow.NewOutcome(courseflow.Batch{}, nil)
+	}, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
+	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
+		c.mu.Lock()
+		c.claimsBy = append(c.claimsBy, in.RoleChangeWorkflow)
+		c.mu.Unlock()
+		return eventflow.NewOutcome(courseflow.ClaimedArchives{}, nil)
+	}, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
+}
+
+// runCourseSteps runs the course side of a suspension (seq 5, rc-5), with
+// signals delivered while it waits for its second pass.
+func runCourseSteps(t *testing.T, signals ...identity.CourseStepsChange) *courseCalls {
+	t.Helper()
+	s := newStubs(t)
+	calls := &courseCalls{}
+	calls.register(s.env)
+	s.env.RegisterDelayedCallback(func() {
+		for _, c := range signals {
+			s.env.SignalWorkflow(identity.CourseStepsSignal, c)
+		}
+	}, time.Minute)
+	s.env.ExecuteWorkflow(identity.CourseStepsWorkflow, identity.CourseStepsInput{UserID: uuid.New(), Status: "suspended", RoleChangeWorkflow: "rc-5", Seq: 5})
+	require.NoError(t, s.env.GetWorkflowError())
+	return calls
+}
+
+func TestCourseSteps_TwoPassesWithoutSignals(t *testing.T) {
+	c := runCourseSteps(t)
+	require.Equal(t, []string{courseflow.ReasonSuspended, courseflow.ReasonSuspended}, c.reasons)
+	require.Equal(t, []string{"rc-5", "rc-5"}, c.claimsBy)
+}
+
+// A newer reactivation ends the course side before its next step.
+func TestCourseSteps_ANewerReactivationStopsThem(t *testing.T) {
+	c := runCourseSteps(t, identity.CourseStepsChange{Status: "active", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, []string{courseflow.ReasonSuspended}, c.reasons, "no second pass")
+}
+
+// Suspend, reactivate, suspend: the run of the first suspension serves the
+// last one, two full passes named after it, whichever order the signals came.
+func TestCourseSteps_SuspendReactivateSuspendRunsForTheLastChange(t *testing.T) {
+	for name, order := range map[string][]identity.CourseStepsChange{
+		"in order": {{Status: "active", Seq: 6, RoleChangeWorkflow: "rc-6"}, {Status: "suspended", Seq: 7, RoleChangeWorkflow: "rc-7"}},
+		"reversed": {{Status: "suspended", Seq: 7, RoleChangeWorkflow: "rc-7"}, {Status: "active", Seq: 6, RoleChangeWorkflow: "rc-6"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := runCourseSteps(t, order...)
+			require.Equal(t, []string{"rc-5", "rc-7", "rc-7"}, c.claimsBy)
+			require.Len(t, c.reasons, 3)
+		})
+	}
+}
+
+// An older change (a signal that lost the race to a newer one) changes nothing.
+func TestCourseSteps_AnOlderChangeIsIgnored(t *testing.T) {
+	c := runCourseSteps(t, identity.CourseStepsChange{Status: "active", Seq: 4, RoleChangeWorkflow: "rc-4"})
+	require.Equal(t, []string{"rc-5", "rc-5"}, c.claimsBy)
+}
+
+// Suspend, then delete: what is left is withdrawn as user_deleted.
+func TestCourseSteps_ADeletionAfterASuspensionWithdrawsAsUserDeleted(t *testing.T) {
+	c := runCourseSteps(t, identity.CourseStepsChange{Status: "deleted", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, []string{courseflow.ReasonSuspended, courseflow.ReasonUserDeleted, courseflow.ReasonUserDeleted}, c.reasons)
+	require.Equal(t, []string{"rc-5", "rc-6", "rc-6"}, c.claimsBy)
+}
+
+// The whole sequence through ChangeRoleWorkflow: suspend, reactivate and
+// suspend again while the first suspension's course side still waits for its
+// second pass. The last suspension finds that run (already started), signals
+// it, and the run's last passes are the last suspension's.
+func TestChangeRole_SuspendReactivateSuspendLeavesACourseSideForTheLast(t *testing.T) {
+	s := newStubs(t)
+	calls := &courseCalls{}
+	calls.register(s.env)
+	target := uuid.New()
+	var seq int64
+	statuses := map[string]string{"suspended": "active", "active": "suspended"} // previous status
+	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		seq++
+		ev := event("identity.user_role_changed", in.TargetUserID)
+		ev.EventID = uuid.New()
+		ev.Seq = seq
+		return eventflow.NewOutcome(identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: statuses[in.Status], Role: "student", Status: in.Status}, ev)
+	})
+	var started []string
+	s.env.SetOnChildWorkflowStartedListener(func(wi *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		started = append(started, wi.WorkflowType.Name)
+	})
+	scenario := func(ctx workflow.Context) error {
+		for i, status := range []string{"suspended", "active", "suspended"} {
+			cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: fmt.Sprintf("role-change-%d", i)})
+			if err := workflow.ExecuteChildWorkflow(cctx, identity.ChangeRoleWorkflow,
+				identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: status}).Get(ctx, nil); err != nil {
+				return err
+			}
+		}
+		// Let the detached course side finish.
+		return workflow.Sleep(ctx, time.Hour)
+	}
+	s.env.RegisterWorkflowWithOptions(scenario, workflow.RegisterOptions{Name: "scenario"})
+	s.env.ExecuteWorkflow("scenario")
+	require.NoError(t, s.env.GetWorkflowError())
+	steps := 0
+	for _, n := range started {
+		if n == identity.CourseStepsWorkflowName {
+			steps++
+		}
+	}
+	require.Equal(t, 1, steps, "the second suspension joins the running course side")
+	require.Equal(t, []string{"role-change-0", "role-change-2", "role-change-2"}, calls.claimsBy,
+		"the last suspension gets two full passes")
 }
