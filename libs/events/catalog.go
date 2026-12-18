@@ -15,12 +15,14 @@ import (
 	protos "github.com/AmeerHussainEmumba/SmartCourse/libs/events/proto"
 )
 
-// Topics (RFC §6.5): one per aggregate, not per event type.
+// Topics (RFC §6.5, as revised by the schema redesign): one per aggregate,
+// not per event type. The progress.* events (course completion, certificate)
+// are about an enrollment and go to enrollment.events, keyed by the
+// enrollment id, so they are ordered with the enrollment's other events.
 const (
 	TopicIdentity   = "identity.events"
 	TopicCourse     = "course.events"
 	TopicEnrollment = "enrollment.events"
-	TopicProgress   = "progress.events"
 	// TopicResync carries the stats check's repair events.
 	TopicResync = "resync.events"
 )
@@ -61,8 +63,8 @@ func Types() []Type {
 		{"course.publish_failed", TopicCourse, func() proto.Message { return new(coursev1.CoursePublishFailed) }},
 		{"enrollment.student_enrolled", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentEnrolled) }},
 		{"enrollment.student_withdrawn", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentWithdrawn) }},
-		{"progress.course_completed", TopicProgress, func() proto.Message { return new(progressv1.CourseCompleted) }},
-		{"progress.certificate_issued", TopicProgress, func() proto.Message { return new(progressv1.CertificateIssued) }},
+		{"progress.course_completed", TopicEnrollment, func() proto.Message { return new(progressv1.CourseCompleted) }},
+		{"progress.certificate_issued", TopicEnrollment, func() proto.Message { return new(progressv1.CertificateIssued) }},
 		{"resync.user_state", TopicResync, func() proto.Message { return new(resyncv1.UserState) }},
 		{"resync.course_state", TopicResync, func() proto.Message { return new(resyncv1.CourseState) }},
 		{"resync.enrollment_state", TopicResync, func() proto.Message { return new(resyncv1.EnrollmentState) }},
@@ -81,7 +83,7 @@ func Lookup(eventType string) (Type, bool) {
 
 // Topics lists the topics in a stable order.
 func Topics() []string {
-	return []string{TopicIdentity, TopicCourse, TopicEnrollment, TopicProgress, TopicResync}
+	return []string{TopicIdentity, TopicCourse, TopicEnrollment, TopicResync}
 }
 
 // EnvelopeSubject is the registry subject for the envelope on topic (Kafka's
