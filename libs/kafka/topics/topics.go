@@ -60,9 +60,8 @@ func Consumers() []string {
 	}
 }
 
-// Defaults match docker-compose's kafka-init (KAFKA_TOPIC_PARTITIONS and
-// KAFKA_TOPIC_REPLICATION_FACTOR): three partitions, one replica, which is a
-// single-broker development setting. RFC §20 (D5) defers the partition count
+// Defaults match the topics kafka-init creates from scripts/kafka-topics.conf:
+// three partitions, one replica, which is a single-broker development setting. RFC §20 (D5) defers the partition count
 // to consumer lag under representative load, so 3 is a placeholder, not a
 // tuned value.
 const (
