@@ -110,11 +110,11 @@ func (s *Service) startLifecycle(ctx context.Context, caller Caller, id uuid.UUI
 	}
 	name, in, _ := courseflow.InputFromWorkflowID(id, out.WorkflowID)
 	if err := s.pub.Lifecycle.Start(ctx, name, out.WorkflowID, in); err != nil {
-		if !out.AlreadyRunning {
-			if rerr := s.repo.EndLifecycle(context.WithoutCancel(ctx), id, out.WorkflowID); rerr != nil {
-				slog.WarnContext(ctx, "lifecycle start failed and the claim was not dropped; the restart job will start it", slog.String("workflow_id", out.WorkflowID), slog.Any("error", rerr))
-			}
-		}
+		// The claim stays: the start may have reached Temporal and its first
+		// step may already have archived the course, so dropping the claim
+		// could strand a half-archived course. A second click, or course-worker's
+		// restart job, starts the run by its id (joining it if it is there).
+		slog.WarnContext(ctx, "lifecycle start failed; the claim stays for a retry or the restart job", slog.String("workflow_id", out.WorkflowID), slog.Any("error", err))
 		return LifecycleStarted{}, apperrors.ErrUnavailable.Wrap(err)
 	}
 	return out, nil
@@ -169,8 +169,13 @@ func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.Li
 		if err != nil {
 			return archivedResult{}, err
 		}
+		// A run started again (the restart job) after its first run archived
+		// the course has decided already: no second check, and course_archived
+		// is described again with the same event id (the id is the workflow's,
+		// so consumers see one event).
+		resumed := owner.Archived() && owner.LifecycleWorkflowID != nil && *owner.LifecycleWorkflowID == f.WorkflowID
 		var refusal string
-		if !in.BySystem {
+		if !in.BySystem && !resumed {
 			if err := s.instructorMayPublish(ctx, owner.InstructorID); errors.Is(err, errNotAuthorized) {
 				refusal = "the instructor may no longer change this course"
 			} else if err != nil {
@@ -187,7 +192,7 @@ func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.Li
 		if c.LifecycleWorkflowID == nil || *c.LifecycleWorkflowID != f.WorkflowID {
 			return archivedResult{}, errLifecycleLost
 		}
-		if refusal == "" && in.Delete {
+		if refusal == "" && in.Delete && !resumed {
 			used, err := repo.IsPrerequisite(ctx, in.CourseID)
 			if err != nil {
 				return archivedResult{}, err
@@ -199,11 +204,10 @@ func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.Li
 		if refusal != "" {
 			return archivedResult{Result: Archived{Refused: true, Reason: refusal}}, repo.EndLifecycle(ctx, in.CourseID, f.WorkflowID)
 		}
-		if c.Archived() {
-			return archivedResult{}, nil // a delete of an archived course: nothing to announce
-		}
-		if err := repo.SetArchived(ctx, in.CourseID, true); err != nil {
-			return archivedResult{}, err
+		if !c.Archived() {
+			if err := repo.SetArchived(ctx, in.CourseID, true); err != nil {
+				return archivedResult{}, err
+			}
 		}
 		ev, err := f.Event(ctx, tx, EventCourseArchived, AggregateCourse, in.CourseID, map[string]any{"course_id": in.CourseID}, nil)
 		if err != nil {

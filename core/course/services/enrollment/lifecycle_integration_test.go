@@ -5,6 +5,7 @@ package enrollment_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -298,4 +299,47 @@ func TestStaleLifecyclesAndUnusedFiles(t *testing.T) {
 	require.Equal(t, 1, n)
 	require.Contains(t, l.files, used)
 	require.Contains(t, l.files, "courses/"+c.ID.String()+"/assets/fresh.mp4")
+}
+
+// Review fixes (PR 6): a restarted run of an archive that already committed
+// does not re-decide (the instructor was suspended since) and describes the
+// same course_archived event; a failed start keeps the claim.
+func TestArchiveRestartAndStartFailure(t *testing.T) {
+	l := setupLifecycle(t)
+	ctx := context.Background()
+	c, _ := liveCourse(t, l.env, "Go")
+	var owner uuid.UUID
+	require.NoError(t, l.DB.Raw(`SELECT instructor_id::text FROM courses WHERE id = ?`, c.ID).Row().Scan(&owner))
+	authtest.Token(t, l.RDB, owner, "instructor")
+	_, err := l.course.Archive(ctx, coursesvc.Caller{UserID: owner}, c.ID)
+	require.NoError(t, err)
+	call := l.last()
+	in := call.in.(courseflow.LifecycleInput)
+	_, ev1, err := l.course.StepArchive(ctx, step.Flow{Key: call.id + "/run1", WorkflowID: call.id, Step: courseflow.ActivityArchiveCourse}, in)
+	require.NoError(t, err)
+	authtest.TokenWithStatus(t, l.RDB, owner, "instructor", "suspended")
+	res, ev2, err := l.course.StepArchive(ctx, step.Flow{Key: call.id + "/run2", WorkflowID: call.id, Step: courseflow.ActivityArchiveCourse}, in)
+	require.NoError(t, err)
+	require.False(t, res.Refused, "a restarted run does not decide again")
+	require.Equal(t, ev1.EventID, ev2.EventID)
+
+	// A start that fails keeps the claim.
+	other, _ := liveCourse(t, l.env, "Other")
+	var o2 uuid.UUID
+	require.NoError(t, l.DB.Raw(`SELECT instructor_id::text FROM courses WHERE id = ?`, other.ID).Row().Scan(&o2))
+	failing := coursesvc.NewService(l.DB).WithPublishing(coursesvc.Publishing{Lifecycle: failingRunner{}})
+	_, err = failing.Archive(ctx, coursesvc.Caller{UserID: o2}, other.ID)
+	require.Error(t, err)
+	var claim *string
+	require.NoError(t, l.DB.Raw(`SELECT lifecycle_workflow_id FROM courses WHERE id = ?`, other.ID).Row().Scan(&claim))
+	require.NotNil(t, claim, "the claim stays for the restart job")
+}
+
+type failingRunner struct{}
+
+func (failingRunner) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
+	return fmt.Errorf("temporal down")
+}
+func (failingRunner) Run(context.Context, string, string, any) (json.RawMessage, error) {
+	return nil, fmt.Errorf("temporal down")
 }

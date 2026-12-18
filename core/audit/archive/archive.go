@@ -163,9 +163,9 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 // CoursePublishFailed, CourseArchived and CertificateIssued) and the audit_log
 // description in §5.4 ("role changes, publish and archive, enrollment
 // overrides, certificate issuance, and administrative deletion"): role change,
-// publish, publish failure, archive, certificate issuance. Every other
-// catalogue type is "archive" only in the table. "Enrollment overrides" and
-// "administrative deletion" have no event type in the catalogue; when one is
+// publish, publish failure, archive, unarchive, course deletion, certificate
+// issuance. Every other catalogue type is "archive" only in the table.
+// "Enrollment overrides" have no event type in the catalogue; when one is
 // added it must be listed here. Admin replays of failed events are audited by
 // the admin API, not through events.
 var auditSpec = map[string]struct {
@@ -175,6 +175,8 @@ var auditSpec = map[string]struct {
 	"identity.user_role_changed":  {"user", "user_id"},
 	"course.course_published":     {"course", "course_id"},
 	"course.course_archived":      {"course", "course_id"},
+	"course.course_unarchived":    {"course", "course_id"},
+	"course.course_deleted":       {"course", "course_id"},
 	"course.publish_failed":       {"course", "course_id"},
 	"progress.certificate_issued": {"certificate", "certificate_id"},
 }

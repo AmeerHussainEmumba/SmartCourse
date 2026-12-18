@@ -368,6 +368,9 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 		// inside step.Run: a retry after a commit gets the stored result and
 		// is not re-checked.
 		owner, err := repo.Course(ctx, in.CourseID)
+		if errors.Is(err, courserepo.ErrNotFound) {
+			return promoteResult{}, errPublishSuperseded // the course was deleted
+		}
 		if err != nil {
 			return promoteResult{}, err
 		}

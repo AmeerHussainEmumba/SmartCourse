@@ -56,6 +56,7 @@ func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) err
 	course := courseflow.CourseInput{CourseID: in.CourseID}
 	batch := courseflow.BatchInput{CourseID: in.CourseID, Reason: reason}
 
+	dctx, _ := workflow.NewDisconnectedContext(ctx)
 	if in.Phase == phaseArchive {
 		out, err := run(ctx, courseflow.ActivityArchiveCourse, lifecycleOpts(10), in)
 		if err != nil {
@@ -72,12 +73,13 @@ func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) err
 		if res.Refused {
 			return nil // the step cleared the claim
 		}
-		if err := publishAll(ctx, out); err != nil {
+		// From here the course is archived: everything runs on the
+		// disconnected context, events included.
+		if err := publishAll(dctx, out); err != nil {
 			return err
 		}
 		in.Phase = phaseWithdraw
 	}
-	dctx, _ := workflow.NewDisconnectedContext(ctx)
 	for in.Phase == phaseWithdraw || in.Phase == phaseDeleteEnrollments {
 		activity := courseflow.ActivityWithdrawBatch
 		if in.Phase == phaseDeleteEnrollments {
