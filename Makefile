@@ -255,11 +255,19 @@ test-e2e:
 # each binary writes its counters to E2E_COVERDIR when it exits on SIGTERM, and
 # scripts/e2e-coverage-report.sh merges them into a per-module and per-package
 # report (summary.txt, <module>.func.txt, <module>.html) under
-# $(E2E_COVERDIR)/report. The directory is emptied first, so the report is of
-# this run only. docs/guides/testing.md "E2E coverage".
+# $(E2E_COVERDIR)/report. Only its counters/ and report/ subdirectories are
+# removed first (never the directory itself or anything else in it), so the
+# report is of this run only. E2E_COVERDIR must be an absolute path.
+# docs/guides/testing.md "E2E coverage".
 E2E_COVERDIR ?= $(CURDIR)/test/e2e/.cover
 test-e2e-cover:
-	rm -rf '$(E2E_COVERDIR)' && mkdir -p '$(E2E_COVERDIR)/counters'
+	@case '$(E2E_COVERDIR)' in \
+	  /?*) ;; \
+	  *) echo "test-e2e-cover: E2E_COVERDIR must be an absolute path other than / (got '$(E2E_COVERDIR)')" >&2; exit 1 ;; \
+	esac
+	for d in counters report; do \
+	  if [ -e '$(E2E_COVERDIR)'/$$d ]; then rm -r '$(E2E_COVERDIR)'/$$d || exit 1; fi; \
+	done; mkdir -p '$(E2E_COVERDIR)/counters'
 	cd test/e2e && E2E_COVER=1 E2E_COVERDIR='$(E2E_COVERDIR)/counters' GOWORK=off go test -tags=e2e -count=1 -timeout 90m -v -run '$(E2E_RUN)' ./... ; \
 	  status=$$?; cd '$(CURDIR)' && scripts/e2e-coverage-report.sh '$(E2E_COVERDIR)/counters' '$(E2E_COVERDIR)/report'; exit $$status
 
