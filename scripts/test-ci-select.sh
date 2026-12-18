@@ -26,7 +26,7 @@ all_modules=$(awk '/^\t/ && $1 != ")" {sub(/^\.\//, "", $1); print $1}' go.work 
 n_tests=$(jq '[.tests | keys[] | select(startswith("TestE2E_"))] | length' test/e2e/scenario-map.json)
 
 echo "== single service"
-j=$(sel core/notification/notification/sender.go)
+j=$(sel core/notification/services/delivery/service.go)
 check "notification change selects only core/notification" '[.modules[].dir] == ["core/notification"]' "$j"
 check "  and runs lint, govulncheck and integration for it" '.modules[0] | .lint and .govulncheck and .integration' "$j"
 check "  and builds only its image" '.images == ["notification-worker"]' "$j"
@@ -37,15 +37,15 @@ check "publish workflow change (a course file): E12 runs" '.e2e.run | contains("
 check "  and only course is selected" '[.modules[].dir] == ["core/course"]' "$j"
 j=$(sel core/audit/archive/a.go core/audit/store/b.go)
 check "two files of one service select one module" '(.modules | length) == 1 and .modules[0].dir == "core/audit"' "$j"
-j=$(sel core/identity/identity/h.go core/audit/archive/a.go)
+j=$(sel core/identity/services/user/service.go core/audit/archive/archive.go)
 check "two services select exactly those two" '[.modules[].dir] == ["core/audit","core/identity"]' "$j"
 j=$(sel core/audit/cmd/audit-worker/Dockerfile)
 check "a service Dockerfile counts as that service" '[.modules[].dir] == ["core/audit"] and .images == ["audit-api","audit-worker"] and .full == false' "$j"
-j=$(sel migrations/course/000010_x.up.sql)
+j=$(sel migrations/course/000001_course.up.sql)
 check "a service's migration counts as that service and runs the migrations job" '[.modules[].dir] == ["core/course"] and .migrations == true and .full == false' "$j"
 
 echo "== libs change"
-j=$(sel libs/eventing/relay.go)
+j=$(sel libs/eventing/transport.go)
 check "libs/eventing is selected" '[.modules[].dir] | index("libs/eventing") != null' "$j"
 want=$(grep -l 'SmartCourse/libs/eventing v' */*/go.mod test/e2e/go.mod 2>/dev/null | sed 's#/go.mod$##' | sort)
 got=$(jq -r '.modules[] | select(.reason == "dependent") | .dir' <<<"$j" | sort)
@@ -68,7 +68,7 @@ j=$(sel)
 check "no changed files behaves like docs only" '.modules == [] and .e2e.run == "none"' "$j"
 
 echo "== shared files select everything"
-for f in go.work Makefile scripts/check-link-graph.sh .github/workflows/ci.yml docker-compose.yml migrations/platform/000001_x.up.sql migrations/cutover/000001_x.up.sql .golangci.yml some/unknown/file.txt; do
+for f in go.work Makefile scripts/check-link-graph.sh .github/workflows/ci.yml docker-compose.yml migrations/platform/000001_extensions.up.sql .golangci.yml some/unknown/file.txt; do
   j=$(sel "$f")
   check "$f -> full run" '.full == true and (.modules | length) == '"$all_modules"' and .e2e.run == "all" and .migrations == true' "$j"
 done

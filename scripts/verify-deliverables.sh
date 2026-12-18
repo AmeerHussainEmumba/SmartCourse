@@ -686,11 +686,13 @@ check_TS_OTEL() {
   pass "instrumentation present for HTTP, DB, Redis, Kafka, Asynq, Temporal under libs/; the end-to-end trace is E02"
 }
 check_AD_3() {
-  need_docker || return
-  local before after; before=$(asynq_processed analytics:low)
-  sleep 70
-  after=$(asynq_processed analytics:low)
-  if [ "$after" -gt "$before" ]; then pass "analytics:low processed $before -> $after in 70 s: the 60 s reconcile task runs on its schedule"; else fail "analytics:low processed stayed at $before over 70 s"; fi
+  # The per-minute analytics reconcile job this row proved is gone: ADR-0043
+  # replaced it with the twice-daily stats check, a Temporal schedule
+  # (stats-check) that orchestrator-worker creates; analytics-worker's only
+  # Asynq job is now the hourly tombstone prune. Covered by
+  # core/orchestrator/cmd/orchestrator-worker/schedule_test.go and
+  # core/orchestrator/workflows/stats/workflow_test.go, not by a live check.
+  skip "superseded by ADR-0043 (no analytics reconcile job; the stats check is a Temporal schedule): no live check"
 }
 check_P1_3() {
   # A fresh student, so no other check's enrollment state is disturbed.
