@@ -266,3 +266,34 @@ func TestDoChangeRole_ReactivatingADeletedUserWhoseEmailIsTaken(t *testing.T) {
 	_, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: gone, Role: "student", Status: "active"})
 	require.ErrorIs(t, err, domain.ErrEmailTaken)
 }
+
+// The identity-admin CLI died after saving the first admin and before starting
+// the bootstrap: the sweeper never activates that user (it has no verification
+// link), and running the CLI again resumes the bootstrap. A clicked signup
+// (pending, with a password and its link) is someone else's account.
+func TestBootstrap_TheSweeperLeavesAHalfDoneBootstrapToTheCLI(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	id := uuid.Must(uuid.NewV7())
+	require.NoError(t, userrepo.New(f.db).InsertVerified(ctx, id, "root@example.com", hash, "Root"))
+	require.NoError(t, f.db.Exec(`UPDATE users SET created_at = now() - interval '1 hour'`).Error)
+	n, err := f.kit.Users.RestartStuckActivations(ctx, 10)
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Empty(t, f.kit.Flows.Events())
+
+	again, created, err := f.kit.Users.Bootstrap(ctx, "root@example.com", hash, "Root")
+	require.NoError(t, err)
+	require.False(t, created)
+	require.Equal(t, id, again)
+	u, err := f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleAdmin, u.Role)
+	require.Equal(t, domain.StatusActive, u.Status)
+
+	clicked := f.user(t, "clicked@example.com", domain.RoleStudent, domain.StatusPending)
+	require.NoError(t, f.db.Exec(`INSERT INTO email_verification_tokens (user_id, token_hash) VALUES (?, 'y')`, clicked).Error)
+	_, _, err = f.kit.Users.Bootstrap(ctx, "clicked@example.com", hash, "Root")
+	require.ErrorIs(t, err, usersvc.ErrEmailInUse)
+}

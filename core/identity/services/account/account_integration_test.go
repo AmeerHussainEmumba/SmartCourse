@@ -161,7 +161,12 @@ func TestRestartStuckActivations(t *testing.T) {
 	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'E'`, hash).Error)
 	n, err := f.kit.Users.RestartStuckActivations(ctx, 10)
 	require.NoError(t, err)
+	require.Zero(t, n, "inside the grace the click's own request still owns the start")
+	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '3 minutes'`).Error)
+	n, err = f.kit.Users.RestartStuckActivations(ctx, 10)
+	require.NoError(t, err)
 	require.Equal(t, 1, n)
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
 }
 
 // Every identity flow locks the user row before a link row. A click on the

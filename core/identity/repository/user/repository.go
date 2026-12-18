@@ -227,10 +227,28 @@ func (r *Repository) DeleteExpiredSignups(ctx context.Context, cutoff time.Time,
 // a password) but are still pending: their activation workflow never started or
 // stopped. The sweeper starts it again; the workflow id names the user, so a run
 // still going is joined, not repeated.
-func (r *Repository) StuckActivations(ctx context.Context, limit int) ([]uuid.UUID, error) {
+//
+// Only users who still hold a verification link are listed, and only once that
+// link is older than cutoff:
+//   - the link is deleted by the activation step itself, so every clicked but
+//     unactivated signup still has one, while the first admin saved by the
+//     identity-admin CLI never has one. The sweeper therefore never activates a
+//     bootstrap user as a student; rerunning the CLI resumes its bootstrap.
+//   - the grace leaves a click whose own request is still starting the
+//     workflow to that request.
+func (r *Repository) StuckActivations(ctx context.Context, cutoff time.Time, limit int) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
-	err := r.db.WithContext(ctx).Raw(`SELECT id FROM users WHERE status = 'pending' AND password_hash IS NOT NULL ORDER BY id LIMIT ?`, limit).Scan(&ids).Error
+	err := r.db.WithContext(ctx).Raw(`SELECT u.id FROM users u JOIN email_verification_tokens t ON t.user_id = u.id
+		WHERE u.status = 'pending' AND u.password_hash IS NOT NULL AND t.created_at < ?
+		ORDER BY u.id LIMIT ?`, cutoff, limit).Scan(&ids).Error
 	return ids, err
+}
+
+// HasLink reports whether the user holds a link of that kind.
+func (r *Repository) HasLink(ctx context.Context, t LinkTable, userID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM `+string(t)+` WHERE user_id = ?`, userID).Scan(&n).Error
+	return n > 0, err
 }
 
 // Link is a one-time link row (verification or reset).
