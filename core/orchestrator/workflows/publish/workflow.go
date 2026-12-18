@@ -138,12 +138,7 @@ func fail(ctx workflow.Context, in publishflow.Input, step string, cause error) 
 }
 
 func handOff(ctx workflow.Context, out eventflow.Outcome) error {
-	for _, ev := range out.All() {
-		if err := eventflow.HandOff(ctx, ev); err != nil {
-			return err
-		}
-	}
-	return nil
+	return eventflow.HandOffOutcomes(ctx, out)
 }
 
 // maxReason bounds a recorded reason.
