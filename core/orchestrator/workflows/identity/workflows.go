@@ -131,18 +131,40 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 	if !in.Instructor {
 		return nil
 	}
-	var out eventflow.Outcome
-	if err := workflow.ExecuteActivity(actx, courseflow.ActivityClaimInstructorArchives,
-		courseflow.ClaimArchivesInput{InstructorID: in.UserID, RoleChangeWorkflow: in.RoleChangeWorkflow}).Get(ctx, &out); err != nil {
-		return err
-	}
-	var claimed courseflow.ClaimedArchives
-	if len(out.Result) > 0 {
-		if err := json.Unmarshal(out.Result, &claimed); err != nil {
+	// Claim the live courses; a course another run holds (the instructor's own
+	// archive or delete, which may yet be refused) is claimed again a minute
+	// later, up to an hour, so no live course of a suspended instructor stays.
+	for attempt := 0; attempt < claimAttempts; attempt++ {
+		var out eventflow.Outcome
+		if err := workflow.ExecuteActivity(actx, courseflow.ActivityClaimInstructorArchives,
+			courseflow.ClaimArchivesInput{InstructorID: in.UserID, RoleChangeWorkflow: in.RoleChangeWorkflow}).Get(ctx, &out); err != nil {
+			return err
+		}
+		var claimed courseflow.ClaimedArchives
+		if len(out.Result) > 0 {
+			if err := json.Unmarshal(out.Result, &claimed); err != nil {
+				return err
+			}
+		}
+		startArchives(ctx, claimed.Courses)
+		if claimed.Waiting == 0 {
+			return nil
+		}
+		if err := workflow.Sleep(ctx, time.Minute); err != nil {
 			return err
 		}
 	}
-	for _, c := range claimed.Courses {
+	workflow.GetLogger(ctx).Error("live courses of a suspended or deleted instructor are still held by another run", "instructor", in.UserID.String())
+	return nil
+}
+
+// claimAttempts bounds the re-claims of held courses (one a minute).
+const claimAttempts = 60
+
+// startArchives starts a system archive of each claimed course on the course
+// queue, detached.
+func startArchives(ctx workflow.Context, courses []courseflow.ClaimedArchive) {
+	for _, c := range courses {
 		cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 			WorkflowID: c.WorkflowID, TaskQueue: CourseTaskQueue, ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 		})
@@ -152,7 +174,6 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 			workflow.GetLogger(ctx).Error("system archive not started", "course_id", c.CourseID.String(), "error", err)
 		}
 	}
-	return nil
 }
 
 // BootstrapAdminWorkflow activates the first admin (identity.user_activated) and

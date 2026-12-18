@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`.
+
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs.
 
 - **Breaking:** `courseflow` rewritten: enroll (id from student, course and key), withdraw (reason self or removed), complete course, recheck (batches of 500); `internal.go` and the archive and certificate flows are gone.

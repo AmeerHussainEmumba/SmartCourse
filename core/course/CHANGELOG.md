@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Schema redesign PR 7:** the course steps of a role change: `StepWithdrawStudentBatch` (a suspended or deleted user's enrollments, seats freed) and `StepClaimInstructorArchives` (system archive claims of a suspended or deleted instructor's live courses).
+
 - **Schema redesign PR 6, lifecycle:** archive, unarchive and delete (`POST /courses/{id}/archive`, `POST /courses/{id}/unarchive`, `DELETE /courses/{id}`) with the lifecycle claim, the deciding archive step, withdraw and delete batches, the course and file deletion; course-worker restarts stopped runs and deletes unused files (it now needs the MinIO settings); `objectstore.Store` gains `List` and `Delete`.
 
 - **Schema redesign PR 5, enrollment:** enroll (deciding step re-checks the student; seats, open, prerequisites by certificate, unique live enrollment), withdraw and the instructor's removal, lesson completion (direct, the last lesson through the completion workflow with the certificate), progress, certificates (list, own, public verification with a per-IP limit in the cache Redis), `PUT /courses/{id}/enrollment`, and the recheck after a publish that removed lessons. `libs/ratelimit` is a dependency again.

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `ChangeRoleWorkflow` starts the detached `RoleChangeCourseStepsWorkflow` for a user suspended or deleted (withdrawals, then system archives of an instructor's live courses on the course queue); the identity worker registers the two course steps (schema redesign PR 7).
+
 - `ArchiveCourseWorkflow`, `DeleteCourseWorkflow` (phases, batches, continue-as-new, events published in the workflow) and `UnarchiveCourseWorkflow` on the course queue (schema redesign PR 6).
 
 - **Breaking (schema redesign PR 5):** the course flows are enroll, withdraw, complete course (two events) and the recheck after a publish (batches, continue-as-new, a child of the publish workflow, registered on both workers); complete lesson, archive and issue certificate are gone (lessons are direct, certificates come with completion, archive returns in PR 6).

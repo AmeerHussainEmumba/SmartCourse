@@ -16,6 +16,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -342,4 +343,59 @@ func (failingRunner) Start(context.Context, string, string, any, ...eventflow.St
 }
 func (failingRunner) Run(context.Context, string, string, any) (json.RawMessage, error) {
 	return nil, fmt.Errorf("temporal down")
+}
+
+// The role change's course steps (PR 7): a suspended student's enrollments are
+// withdrawn (seats freed, reason suspended); a suspended instructor's live
+// courses are claimed for system archives, a course held by another run is
+// counted as waiting, and a second attempt skips what it claimed.
+func TestRoleChangeCourseSteps(t *testing.T) {
+	l := setupLifecycle(t)
+	ctx := context.Background()
+	ann := l.student(t, "Ann")
+	a, _ := liveCourse(t, l.env, "A")
+	b, _ := liveCourse(t, l.env, "B")
+	require.NoError(t, l.DB.Exec(`UPDATE courses SET enrollment_limit = 1 WHERE id = ?`, a.ID).Error)
+	_, err := l.svc.Enroll(ctx, ann, a.ID, "k")
+	require.NoError(t, err)
+	_, err = l.svc.Enroll(ctx, ann, b.ID, "k")
+	require.NoError(t, err)
+
+	f := step.Flow{Key: "rc/1", WorkflowID: "role-change-x", Step: courseflow.ActivityWithdrawStudent}
+	res, evs, err := l.svc.StepWithdrawStudentBatch(ctx, f, courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended})
+	require.NoError(t, err)
+	require.Equal(t, 2, res.Done)
+	require.False(t, res.More)
+	require.Len(t, evs, 2)
+	for _, ev := range evs {
+		require.NoError(t, eventstest.Check(ev.EventType, ev.Payload))
+		require.Contains(t, string(ev.Payload), `"reason":"suspended"`)
+	}
+	_, err = l.svc.Enroll(ctx, l.student(t, "Bob"), a.ID, "k")
+	require.NoError(t, err, "the seat was freed")
+
+	inst := uuid.New()
+	mine1, _ := coursetest.Course(t, l.DB, inst, "Mine 1")
+	mine2, _ := coursetest.Course(t, l.DB, inst, "Mine 2")
+	held, _ := coursetest.Course(t, l.DB, inst, "Held")
+	coursetest.Course(t, l.DB, inst, "Draft only")
+	for _, id := range []uuid.UUID{mine1.ID, mine2.ID, held.ID} {
+		coursetest.GoLive(t, l.DB, id)
+	}
+	require.NoError(t, l.DB.Exec(`UPDATE courses SET lifecycle_workflow_id = ? WHERE id = ?`, courseflow.ArchiveWorkflowID(held.ID, uuid.New()), held.ID).Error)
+	in := courseflow.ClaimArchivesInput{InstructorID: inst, RoleChangeWorkflow: "role-change-y"}
+	claimed, err := l.course.StepClaimInstructorArchives(ctx, step.Flow{Key: "c/1", WorkflowID: "role-change-courses-y", Step: "claim"}, in)
+	require.NoError(t, err)
+	require.Len(t, claimed.Courses, 2)
+	require.Equal(t, 1, claimed.Waiting)
+	for _, c := range claimed.Courses {
+		name, li, ok := courseflow.InputFromWorkflowID(c.CourseID, c.WorkflowID)
+		require.True(t, ok)
+		require.Equal(t, courseflow.ArchiveWorkflowName, name)
+		require.True(t, li.BySystem)
+	}
+	again, err := l.course.StepClaimInstructorArchives(ctx, step.Flow{Key: "c/2", WorkflowID: "role-change-courses-y", Step: "claim"}, in)
+	require.NoError(t, err)
+	require.Empty(t, again.Courses, "already claimed by this role change")
+	require.Equal(t, 1, again.Waiting)
 }

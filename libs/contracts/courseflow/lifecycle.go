@@ -141,9 +141,13 @@ type ClaimedArchive struct {
 	WorkflowID string    `json:"workflow_id"`
 }
 
-// ClaimedArchives is the claim step's result.
+// ClaimedArchives is the claim step's result. Waiting counts live courses held
+// by another run (the instructor's own archive or delete, which may yet be
+// refused now that the instructor is suspended): the workflow claims again
+// later until none is left.
 type ClaimedArchives struct {
 	Courses []ClaimedArchive `json:"courses"`
+	Waiting int              `json:"waiting"`
 }
 
 // SystemArchiveRequest is the request id of the system archives a role change
