@@ -143,8 +143,8 @@
       "note": "an enrollment queued behind the archive's deciding step is refused; the enrolled student is withdrawn once"
     },
     "TestE2E_R04_ArchiveUnarchiveArchive": {
-      "services": ["identity", "course", "analytics", "orchestrator"],
-      "note": "archive, unarchive, archive with the analytics read after each step"
+      "services": ["identity", "course", "analytics", "audit", "orchestrator"],
+      "note": "archive, unarchive, archive with the analytics read after each step; analytics and audit-log refusals"
     },
     "TestE2E_R05_FlowsStoppedHalfway": {
       "services": ["identity", "course", "analytics", "orchestrator"],
@@ -165,6 +165,10 @@
     "TestE2E_S02_IdentitySurfaceAndHousekeeping": {
       "services": ["identity", "course", "analytics", "notification", "orchestrator"],
       "note": "identity account routes, admin users and role changes, suspensions, and every worker's prune jobs"
+    },
+    "TestE2E_S03_StateRefusals": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "session cap, service-side validation, a failed Validate step, edits and lifecycle requests refused while a publish or delete runs"
     }
   }
 }

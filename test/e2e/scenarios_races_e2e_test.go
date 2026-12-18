@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -315,12 +316,16 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
 	a, b, c := s.NewStudentNamed(t, "A"), s.NewStudentNamed(t, "B"), s.NewStudentNamed(t, "C")
+	d := s.NewStudentNamed(t, "D")
 
 	x := s.PublishedCourse(t, inst, 3)
 	enrA, enrB := s.Enroll(t, a, x), s.Enroll(t, b, x)
 	s.CompleteLesson(t, a, enrA, x.LessonKeys[0])
 	s.CompleteLesson(t, b, enrB, x.LessonKeys[0])
 	s.CompleteLesson(t, b, enrB, x.LessonKeys[1])
+	enrD := s.Enroll(t, d, x)
+	s.CompleteLesson(t, d, enrD, x.LessonKeys[0])
+	s.CompleteLesson(t, d, enrD, x.LessonKeys[1])
 	newDraft(t, s, inst, x, "Shorter")
 	var draftL3 uuid.UUID
 	if err := s.DB().Raw(`SELECT l.id FROM course.lessons l JOIN course.course_versions v ON v.id = l.version_id
@@ -366,6 +371,18 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 	}
 
 	t.Run("publish removes the lesson being completed", func(t *testing.T) {
+		// Every directory row is in place (the consumers caught up); then D's
+		// is removed, standing in for a directory that has not caught up with
+		// identity yet (completeIfDone's ErrNameNotKnown).
+		s.WaitSettled(t, time.Minute)
+		for _, u := range []*harness.User{a, b, d} {
+			if n := s.MustCount(t, `SELECT count(*) FROM course.user_directory WHERE user_id = ?`, u.ID); n != 1 {
+				t.Errorf("%s has no user_directory row after the consumers caught up", u.Name)
+			}
+		}
+		if res := s.DB().Exec(`DELETE FROM course.user_directory WHERE user_id = ?`, d.ID); res.Error != nil {
+			t.Fatal(res.Error)
+		}
 		r := completeDuringPromote(x, a, enrA, x.LessonKeys[2])
 		if r.HTTP != http.StatusNotFound {
 			t.Errorf("completing the removed lesson during the publish: %+v, want 404 (decided against the new version)", r)
@@ -374,6 +391,18 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 			t.Errorf("the removed lesson is recorded as completed (%v, err %v)", done, err)
 		}
 		s.WaitEnrollment(t, b, enrB, "completed") // the recheck after the removal
+		// D's name is not known: the recheck must leave D active (to be
+		// completed, with a certificate, by D's next lesson click), never
+		// completed without a certificate and without course_completed.
+		// (B and D are in the recheck's one batch, so B completed means the
+		// batch has run for D too.)
+		if st, err := s.EnrollmentStatus(d, enrD); err != nil || st.Status != "active" {
+			t.Errorf("D (no directory name) after the recheck: %+v (err %v), want active", st, err)
+		}
+		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments e WHERE e.course_id = ? AND e.completed_at IS NOT NULL
+			AND NOT EXISTS (SELECT 1 FROM course.certificates c WHERE c.enrollment_id = e.id)`, x.ID); n != 0 {
+			t.Errorf("%d enrollments completed without a certificate", n)
+		}
 		s.CompleteLesson(t, a, enrA, x.LessonKeys[1])
 		s.WaitEnrollment(t, a, enrA, "completed")
 		s.WaitEventsSent(t, time.Minute)
@@ -383,6 +412,10 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 			}
 			if n := s.MustCount(t, `SELECT count(*) FROM course.certificates WHERE student_id = ? AND course_id = ?`, u.ID, x.ID); n != 1 {
 				t.Errorf("%s: %d certificates, want 1", u.Name, n)
+				var completed, name string
+				_ = s.DB().Raw(`SELECT coalesce(completed_at::text, 'null') FROM course.enrollments WHERE student_id = ? AND course_id = ?`, u.ID, x.ID).Row().Scan(&completed)
+				_ = s.DB().Raw(`SELECT coalesce((SELECT full_name FROM course.user_directory WHERE user_id = ?), 'missing')`, u.ID).Row().Scan(&name)
+				t.Logf("%s: enrollment completed_at %s, user_directory name %q", u.Name, completed, name)
 			}
 		}
 	})
@@ -565,6 +598,28 @@ func TestE2E_R04_ArchiveUnarchiveArchive(t *testing.T) {
 	waitClaimCleared()
 	check("archive 2", base-1, 0, 2, false)
 
+	// The analytics and audit read surface around the archived course: date
+	// ranges, limits, malformed ids, a reader who may not see the course.
+	ap := api{t}
+	AN := s.AnalyticsURL + "/api/v1/analytics"
+	today := time.Now().UTC().Format("2006-01-02")
+	ap.call("daily in a date range", "GET", AN+"/courses/"+course.ID.String()+"/daily-enrollments?from=2026-01-01&to="+today, admin.Token, nil, 200, "")
+	ap.call("daily with a bad date", "GET", AN+"/courses/"+course.ID.String()+"/daily-enrollments?from=yesterday", admin.Token, nil, 400, "")
+	ap.call("daily with a bad end date", "GET", AN+"/courses/"+course.ID.String()+"/daily-enrollments?to=2026-13-01", admin.Token, nil, 400, "")
+	ap.call("popular with a limit", "GET", AN+"/popular-courses?limit=5", admin.Token, nil, 200, "")
+	ap.call("popular with limit 0", "GET", AN+"/popular-courses?limit=0", admin.Token, nil, 400, "")
+	ap.call("popular with a word for a limit", "GET", AN+"/popular-courses?limit=many", admin.Token, nil, 400, "")
+	ap.call("course stats with a malformed id", "GET", AN+"/courses/x", admin.Token, nil, 400, "")
+	ap.call("course stats of an unknown course for an admin", "GET", AN+"/courses/"+uuid.NewString(), admin.Token, nil, 200, "")
+	ap.call("course stats of an unknown course for an instructor", "GET", AN+"/courses/"+uuid.NewString(), inst.Token, nil, 404, "")
+	ap.call("course stats for a student", "GET", AN+"/courses/"+course.ID.String(), a.Token, nil, 404, "")
+	ap.call("course stats for the owner", "GET", AN+"/courses/"+course.ID.String(), inst.Token, nil, 200, "")
+	ap.call("issues for an instructor", "GET", AN+"/issues", inst.Token, nil, 403, "")
+	AL := s.AuditURL + "/api/v1/admin/audit-log"
+	ap.call("audit log from a date", "GET", AL+"?from=2026-01-01", admin.Token, nil, 200, "")
+	ap.call("audit log from a time", "GET", AL+"?from="+url.QueryEscape(time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)), admin.Token, nil, 200, "")
+	ap.call("audit log with a bad date", "GET", AL+"?from=last-week", admin.Token, nil, 400, "")
+
 	s.WaitEventsSent(t, time.Minute)
 	if n := len(eventsOf(t, s, "course.course_archived", "course_id", course.ID.String())); n != 2 {
 		t.Errorf("%d course_archived events, want 2", n)
@@ -639,6 +694,14 @@ func TestE2E_R05_FlowsStoppedHalfway(t *testing.T) {
 		if err != nil || live.Lessons != 2 || !strings.HasSuffix(live.Title, "Halfway") {
 			t.Errorf("live version %v (err %v), want the new title and 2 lessons", live, err)
 		}
+		// publish-status turns live at Promote's commit; the workflow hands the
+		// event off just after, so wait for it, then check nothing more comes.
+		harness.Eventually(t, time.Minute, "the new version's course_published", func() error {
+			if n := len(eventsOf(t, s, "course.course_published", "course_id", c.ID.String())); n < 2 {
+				return harness.Errf("%d course_published events", n)
+			}
+			return nil
+		})
 		s.WaitEventsSent(t, time.Minute)
 		if n := len(eventsOf(t, s, "course.course_published", "course_id", c.ID.String())); n != 2 {
 			t.Errorf("%d course_published events, want 2 (version 1 and this one)", n)
@@ -778,8 +841,12 @@ func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 	if r, err := enrollRaw(s, victim, course, enrollKey()); err != nil || r.Status != http.StatusUnauthorized {
 		t.Errorf("suspended user enrolls after the failover: %+v (err %v), want 401", r, err)
 	}
-	if c, _, body := refreshRaw(s, victim.RefreshToken); c != http.StatusUnauthorized {
-		t.Errorf("suspended user's refresh after the failover: %d %s, want 401", c, body)
+	// The refresh finds the user suspended and ends the session, which deletes
+	// its entries and waits for a standby; the promoted standby has none yet,
+	// so the delete is unconfirmed and the answer is 503 (nothing issued, the
+	// session kept until a standby confirms). Either answer refuses the user.
+	if c, tk, body := refreshRaw(s, victim.RefreshToken); (c != http.StatusUnauthorized && c != http.StatusServiceUnavailable) || tk.Access != "" {
+		t.Errorf("suspended user's refresh after the failover: %d %s, want 401 or 503 and no token", c, body)
 	}
 	if c, _ := loginRaw(s, victim.Email); c != http.StatusUnauthorized {
 		t.Errorf("suspended user's login after the failover: %d, want 401", c)
