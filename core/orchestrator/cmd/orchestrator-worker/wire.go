@@ -15,6 +15,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
+
+	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 )
 
 // wire registers the worker's components and readiness checks.
@@ -25,10 +27,14 @@ func wire(p *runtime.Process) error {
 	// when it is configured (ADR-0031). Without a store the publish step logs the
 	// event and fails it without retry (the documented gap), rather than retrying a
 	// poison event forever.
+	// The course side of a role change parks itself in the same store when a
+	// course stays held for an hour (identitywf.Parker).
 	var sink eventing.DeadLetterSink
+	parker := &identitywf.Parker{}
 	if cfg.Mongo.Configured() {
 		mc := &mongoConn{cfg: cfg.Mongo}
 		sink = newParkSink(mc, p.Obs.Metrics)
+		parker.Store = mc
 		p.Go("mongo", func(ctx context.Context) error { return mc.run(ctx, p.Logger) })
 	} else {
 		p.Logger.Warn("MONGO_URI is not set: dead-letter parking is disabled; an event that cannot be published is logged and fails its workflow step")
@@ -77,7 +83,7 @@ func wire(p *runtime.Process) error {
 	p.Ready("temporal", ts.check, runtime.NonFatal())
 	ev := &eventflow.Activities{Pub: pub, Sink: sink, Metrics: p.Obs.Metrics, Logger: p.Logger}
 	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), activities.NewCourse(courseClient), activities.NewIdentity(identityClient), ev)
+		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), activities.NewCourse(courseClient), activities.NewIdentity(identityClient), parker, ev)
 	}, runtime.Critical())
 	return nil
 }
