@@ -266,6 +266,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
 		"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue,
 	)
+	cmd.Env = append(cmd.Env, coverEnv()...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("identity-admin: %v\n%s", err, out)
 	}

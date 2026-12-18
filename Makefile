@@ -32,7 +32,7 @@ MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
@@ -249,6 +249,19 @@ test-integration:
 E2E_RUN ?= TestE2E_
 test-e2e:
 	cd test/e2e && GOWORK=off go test -tags=e2e -count=1 -timeout 40m -v -run '$(E2E_RUN)' ./...
+
+# The same scenarios with the service binaries built for coverage
+# (go build -cover -coverpkg=<the module's packages>, test/e2e/harness/cover.go):
+# each binary writes its counters to E2E_COVERDIR when it exits on SIGTERM, and
+# scripts/e2e-coverage-report.sh merges them into a per-module and per-package
+# report (summary.txt, <module>.func.txt, <module>.html) under
+# $(E2E_COVERDIR)/report. The directory is emptied first, so the report is of
+# this run only. docs/guides/testing.md "E2E coverage".
+E2E_COVERDIR ?= $(CURDIR)/test/e2e/.cover
+test-e2e-cover:
+	rm -rf '$(E2E_COVERDIR)' && mkdir -p '$(E2E_COVERDIR)/counters'
+	cd test/e2e && E2E_COVER=1 E2E_COVERDIR='$(E2E_COVERDIR)/counters' GOWORK=off go test -tags=e2e -count=1 -timeout 90m -v -run '$(E2E_RUN)' ./... ; \
+	  status=$$?; cd '$(CURDIR)' && scripts/e2e-coverage-report.sh '$(E2E_COVERDIR)/counters' '$(E2E_COVERDIR)/report'; exit $$status
 
 # The adversarial scenarios (certificate mirror stall, MongoDB outage, two
 # replicas killed in turn) are slow and outage-shaped, so CI runs them on pushes
