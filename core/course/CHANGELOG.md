@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- course-api's rate limits use the queues-and-rate-limits Redis (was the cache).
+
 - PR 9b: the stats check steps on the internal API (`services/stats`: published course ids, figures, the row-by-row repair that re-sends full-state resync events under a share lock, the user directory count); the directory consumer applies `resync.user_state`.
 
 - **Schema redesign PR 7:** the course steps of a role change: `StepWithdrawStudentBatch` (a suspended or deleted user's enrollments, seats freed) and `StepClaimInstructorArchives` (system archive claims of a suspended or deleted instructor's live courses).
