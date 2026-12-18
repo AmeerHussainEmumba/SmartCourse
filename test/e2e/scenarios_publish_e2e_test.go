@@ -397,8 +397,19 @@ func newDraft(t *testing.T, s *harness.Stack, inst *harness.User, c *harness.Cou
 			} `json:"lessons"`
 		} `json:"modules"`
 	}
-	if err := json.Unmarshal(raw, &v); err != nil || len(v.Modules) == 0 {
-		t.Fatalf("draft %s: no module (err %v)", raw, err)
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("draft %s: %v", raw, err)
+	}
+	// The 201 lists no modules (the response is not loaded with the copy);
+	// the owner's view (GET /courses/{id}) has the copied content.
+	var view struct {
+		Draft *json.RawMessage `json:"draft"`
+	}
+	if err := json.Unmarshal(mustGet(t, s.CourseURL+"/api/v1/courses/"+c.ID.String(), inst.Token), &view); err != nil || view.Draft == nil {
+		t.Fatalf("the owner's view has no draft (err %v)", err)
+	}
+	if err := json.Unmarshal(*view.Draft, &v); err != nil || len(v.Modules) == 0 {
+		t.Fatalf("draft %s: no module (err %v)", *view.Draft, err)
 	}
 	d := draftOf{Version: uuid.MustParse(v.ID), Module: uuid.MustParse(v.Modules[0].ID)}
 	for _, l := range v.Modules[0].Lessons {
