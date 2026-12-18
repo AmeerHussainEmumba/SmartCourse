@@ -20,6 +20,7 @@ import (
 	linkmail "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
 	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
+	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/stats"
 	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
@@ -108,7 +109,9 @@ func newInternalServer(p *runtime.Process, svc *usersvc.Service) (*http.Server, 
 	}
 	// The steps run the service's own database steps: no runner (a step never starts
 	// a workflow), the same repository the public routes use.
-	identityia.Register(r.Group("/", iaserver.RequireToken(v)), svc)
+	steps := r.Group("/", iaserver.RequireToken(v))
+	identityia.Register(steps, svc)
+	identityia.RegisterStats(steps, statssvc.NewService(infra.Of(p.Deps).DB))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout

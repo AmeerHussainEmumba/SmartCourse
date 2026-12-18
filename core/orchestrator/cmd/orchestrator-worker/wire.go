@@ -69,6 +69,15 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return err
 	}
+	analyticsClient, err := client("analytics")
+	if err != nil {
+		return err
+	}
+	notificationClient, err := client("notification")
+	if err != nil {
+		return err
+	}
+	stats := activities.NewStats(analyticsClient, courseClient, identityClient, notificationClient)
 
 	// Temporal. The Kafka publish activity runs on a queue of its own.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled(), Metrics: p.Obs.Metrics})
@@ -77,7 +86,7 @@ func wire(p *runtime.Process) error {
 	p.Ready("temporal", ts.check, runtime.NonFatal())
 	ev := &eventflow.Activities{Pub: pub, Sink: sink, Metrics: p.Obs.Metrics, Logger: p.Logger}
 	p.Go("temporal", func(ctx context.Context) error {
-		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), activities.NewCourse(courseClient), activities.NewIdentity(identityClient), ev)
+		return runTemporal(ctx, p.Logger, cfg, ts, activities.NewPublish(courseClient), activities.NewCourse(courseClient), activities.NewIdentity(identityClient), stats, ev)
 	}, runtime.Critical())
 	return nil
 }

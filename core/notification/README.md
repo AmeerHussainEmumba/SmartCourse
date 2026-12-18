@@ -33,6 +33,10 @@ Mails: welcome (user activated), enrollment confirmation, withdrawal (reason `se
 
 Exactly-once delivery to an external system is impossible and is not claimed. A second mail can be sent when the provider accepted it but marking the row sent failed (the row stays claimed until the lease, 5 minutes, expires), or when an SMTP connection drops after the final `.` of DATA before the reply. The `Message-ID` is the delivery key, so a duplicate is recognisable.
 
+## Internal API
+
+notification-worker serves the 07:00 stats check's recipients count on an internal listener (`INTERNAL_API_ADDR`, default :8193, behind the service token). Repairs arrive as `resync.user_state`, which updates recipients and never sends mail.
+
 ## Layout
 
 ```

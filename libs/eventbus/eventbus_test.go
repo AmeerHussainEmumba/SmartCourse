@@ -74,7 +74,7 @@ func rowFor(t *testing.T, eventType string, payload map[string]any, agg uuid.UUI
 
 func TestTopicFor_RoutesByEventTypePrefix(t *testing.T) {
 	cases := map[string]string{
-		"identity.user_registered":     topics.Identity,
+		"identity.user_activated":     topics.Identity,
 		"course.course_published":      topics.Course,
 		"enrollment.student_enrolled":  topics.Enrollment, // aggregate_type is "course", the topic follows the prefix
 		"progress.course_completed":    topics.Progress,
