@@ -175,14 +175,14 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 // CoursePublishFailed, CourseArchived and CertificateIssued) and the audit_log
 // description in §5.4 ("role changes, publish and archive, enrollment
 // overrides, certificate issuance, and administrative deletion"): role change,
-// publish, publish failure, archive, unarchive, course deletion, certificate
-// issuance. Every other catalogue type is "archive" only in the table.
+// publish, publish failure, archive, unarchive, course deletion, an admin's
+// category delete (DR-031), certificate issuance. Every other catalogue type
+// is "archive" only in the table.
 // An instructor removing a student is enrollment.student_withdrawn with reason
 // "removed" (the student's own withdrawal and the withdrawals an archive,
 // delete, suspension or account deletion cause are not audited: the cause is).
 // Admin replays of failed events are audited by the admin API, not through
-// events. A category delete is a plain transaction with no event (flow 9), so
-// it has no record here.
+// events.
 var auditSpec = map[string]struct {
 	resourceType string
 	idKey        string // payload field naming the resource; the aggregate id otherwise
