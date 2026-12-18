@@ -21,6 +21,9 @@ type fakeStarter struct {
 	log    *[]string
 	err    error
 	starts []startCall
+	// oneRun answers ErrWorkflowRunning to a second start of the same id,
+	// as Temporal does while the first run is open.
+	oneRun bool
 }
 
 type startCall struct {
@@ -36,6 +39,11 @@ func (f *fakeStarter) StartWorkflow(_ context.Context, id, typ, queue string, in
 	}
 	if f.err != nil {
 		return f.err
+	}
+	for _, c := range f.starts {
+		if c.id == id && f.oneRun {
+			return replay.ErrWorkflowRunning
+		}
 	}
 	f.starts = append(f.starts, startCall{id, typ, queue, input})
 	return nil
@@ -147,10 +155,26 @@ func TestReplay_WorkflowRecordsThatCannotStartAreRefused(t *testing.T) {
 	}
 }
 
+// A run already open under the id (the parked run still closing, or a newer
+// change's) starts nothing and marks nothing: already_running, still parked.
+func TestReplay_AnOpenRunLeavesTheRecordParked(t *testing.T) {
+	s, st := &fakeStore{}, &fakeStarter{err: replay.ErrWorkflowRunning}
+	rec := parkedCourseSide(uuid.New())
+	s.add(rec)
+	res, err := newReplayer(s, &fakeProducer{}, replay.WithWorkflows(st, replay.CourseStepsReplay())).Replay(context.Background(), rec.EventID)
+	if err != nil || !res.Running() || res.Replayed() {
+		t.Fatalf("err = %v, outcomes = %+v, want already_running", err, res)
+	}
+	if s.status(rec.EventID, rec.Consumer) != mongostore.StatusParked || s.markCalls.Load() != 0 {
+		t.Error("a record whose workflow is still running was marked")
+	}
+}
+
 // Concurrent replays of one parked course side share the user's course-side
-// id, so Temporal runs it once; exactly one call marks it.
+// id, so Temporal runs it once; exactly one call marks it, the others answer
+// already_running.
 func TestReplay_ConcurrentWorkflowReplaysMarkOnce(t *testing.T) {
-	s, st := &fakeStore{}, &fakeStarter{}
+	s, st := &fakeStore{}, &fakeStarter{oneRun: true}
 	rec := parkedCourseSide(uuid.New())
 	s.add(rec)
 	r := newReplayer(s, &fakeProducer{}, replay.WithWorkflows(st, replay.CourseStepsReplay()))
@@ -179,9 +203,7 @@ func TestReplay_ConcurrentWorkflowReplaysMarkOnce(t *testing.T) {
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	for _, c := range st.starts {
-		if c.id != st.starts[0].id {
-			t.Errorf("replays started different ids: %q and %q", c.id, st.starts[0].id)
-		}
+	if len(st.starts) != 1 {
+		t.Errorf("%d runs started, want 1", len(st.starts))
 	}
 }

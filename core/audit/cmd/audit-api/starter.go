@@ -7,6 +7,8 @@ import (
 
 	"go.temporal.io/api/serviceerror"
 	temporalclient "go.temporal.io/sdk/client"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
 )
 
 // workflowStarter starts a parked workflow again for a replay
@@ -17,13 +19,18 @@ type workflowStarter struct {
 }
 
 // StartWorkflow starts workflowType under id on taskQueue with the stored
-// input. A workflow already running under id is a success: the client returns
-// its run (the SDK's default), and an AlreadyStarted error is read the same way.
+// input. It never joins an open run: the client is asked to fail when one is
+// already open under id (the parked run may still be closing), and that is
+// replay.ErrWorkflowRunning.
 func (s workflowStarter) StartWorkflow(ctx context.Context, id, workflowType, taskQueue string, input json.RawMessage) error {
-	_, err := s.c.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{ID: id, TaskQueue: taskQueue}, workflowType, input)
+	_, err := s.c.ExecuteWorkflow(ctx, startOptions(id, taskQueue), workflowType, input)
 	var started *serviceerror.WorkflowExecutionAlreadyStarted
 	if errors.As(err, &started) {
-		return nil
+		return replay.ErrWorkflowRunning
 	}
 	return err
+}
+
+func startOptions(id, taskQueue string) temporalclient.StartWorkflowOptions {
+	return temporalclient.StartWorkflowOptions{ID: id, TaskQueue: taskQueue, WorkflowExecutionErrorWhenAlreadyStarted: true}
 }

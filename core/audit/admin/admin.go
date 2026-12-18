@@ -467,6 +467,13 @@ func (h *handler) replay(c *gin.Context) {
 		httpx.Fail(c, &e)
 		return
 	}
+	if res.Running() {
+		e := *apperrors.New(http.StatusConflict, "replay_workflow_running",
+			"A run of the parked workflow is still open, so nothing was started. The record stays parked: replay it again once that run has closed.")
+		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
+		httpx.Fail(c, &e)
+		return
+	}
 	if res.Refused() {
 		e := *apperrors.New(http.StatusUnprocessableEntity, "replay_refused",
 			"The parked record cannot be decoded or encoded for a retry, so it was not replayed. It stays parked.")
