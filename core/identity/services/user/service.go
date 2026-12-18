@@ -226,8 +226,19 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 			id = u.ID
 			return nil // the admin exists: confirm
 		case err == nil && u.Status == domain.StatusPending && u.PasswordHash != nil:
+			// Pending with a password and no verification link is a user this CLI
+			// saved (a clicked signup keeps its link until activated, and the
+			// sweeper restarts only those): a bootstrap that stopped halfway,
+			// resume it. A clicked signup is someone else's account.
+			hasLink, err := repo.HasLink(ctx, userrepo.VerificationLinks, u.ID)
+			if err != nil {
+				return err
+			}
+			if hasLink {
+				return ErrEmailInUse
+			}
 			id = u.ID
-			return nil // a bootstrap that stopped halfway: resume it
+			return nil
 		case err == nil:
 			return ErrEmailInUse
 		case !errors.Is(err, userrepo.ErrNotFound):
@@ -268,10 +279,13 @@ func (s *Service) CleanupExpiredSignups(ctx context.Context, limit int) (int64, 
 }
 
 // RestartStuckActivations starts activation again for users who clicked the
-// link but are still pending (identity-worker's job). The workflow id names the
-// user, so a run still going is joined.
+// link but are still pending, once the link is older than
+// domain.ActivationRestartGrace (identity-worker's job). The workflow id names
+// the user, so a run still going is joined. A first admin saved by the
+// identity-admin CLI has no link and is never picked up: only the CLI's
+// bootstrap activates it (and makes it an admin).
 func (s *Service) RestartStuckActivations(ctx context.Context, limit int) (int, error) {
-	ids, err := s.users.StuckActivations(ctx, limit)
+	ids, err := s.users.StuckActivations(ctx, s.now().Add(-domain.ActivationRestartGrace), limit)
 	if err != nil {
 		return 0, err
 	}
