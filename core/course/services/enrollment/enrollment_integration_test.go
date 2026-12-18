@@ -333,6 +333,41 @@ func TestRecheckCompletesStudentsWhoseLastMissingLessonWasRemoved(t *testing.T) 
 	require.Equal(t, evs[0].EventID, evs2[0].EventID)
 }
 
+// A recheck that finds a finished student missing from the directory fails
+// the batch without completing them; the retry completes them once the name
+// arrives (they have no lesson left whose completion would do it).
+func TestRecheckWaitsForTheStudentsName(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	c, first := liveCourse(t, e, "Go")
+	var secondID uuid.UUID
+	require.NoError(t, e.DB.Raw(`INSERT INTO lessons (id, module_id, version_id, lesson_key, position, title, content_type)
+		VALUES (gen_random_uuid(), ?, ?, gen_random_uuid(), 1, 'Two', 'text') RETURNING id::text`, first.ModuleID, first.VersionID).Row().Scan(&secondID))
+	ghost := uuid.New()
+	authtest.Token(t, e.RDB, ghost, "student")
+	g, err := e.svc.Enroll(ctx, ghost, c.ID, "k")
+	require.NoError(t, err)
+	_, err = e.svc.CompleteLesson(as(ghost), ghost, g.EnrollmentID, first.LessonKey)
+	require.NoError(t, err)
+	require.NoError(t, e.DB.Exec(`DELETE FROM lessons WHERE id = ?`, secondID).Error)
+
+	f := step.Flow{Key: "recheck-n/1", WorkflowID: "recheck-n", Step: courseflow.ActivityRecheck}
+	_, _, err = e.svc.StepRecheck(ctx, f, courseflow.RecheckInput{CourseID: c.ID})
+	require.ErrorIs(t, err, enrollmentsvc.ErrNameNotKnown)
+	got, err := e.svc.Get(ctx, ghost, g.EnrollmentID)
+	require.NoError(t, err)
+	require.Equal(t, domain.EnrollmentActive, got.Status(), "not completed without a certificate")
+
+	coursetest.Name(t, e.DB, ghost, "Ghost")
+	res, evs, err := e.svc.StepRecheck(ctx, f, courseflow.RecheckInput{CourseID: c.ID})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Completed)
+	require.Len(t, evs, 2)
+	var certs int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ? AND student_name = 'Ghost'`, g.EnrollmentID).Scan(&certs).Error)
+	require.EqualValues(t, 1, certs)
+}
+
 // Closing enrollment is the owner's direct change.
 func TestSetEnrollmentOpen(t *testing.T) {
 	e := setup(t)
