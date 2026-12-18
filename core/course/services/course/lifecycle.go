@@ -364,6 +364,11 @@ func (s *Service) CleanUnusedFiles(ctx context.Context, minAge time.Duration) (i
 // instructor check.
 func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, in courseflow.ClaimArchivesInput) (courseflow.ClaimedArchives, error) {
 	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.ClaimedArchives, error) {
+		if active, err := s.userActive(ctx, in.InstructorID); err != nil {
+			return courseflow.ClaimedArchives{}, err
+		} else if active {
+			return courseflow.ClaimedArchives{Stopped: true}, nil
+		}
 		repo := s.repo.WithTx(tx)
 		ids, err := repo.LiveCoursesOf(ctx, in.InstructorID)
 		if err != nil {
@@ -372,9 +377,20 @@ func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, 
 		request := courseflow.SystemArchiveRequest(in.RoleChangeWorkflow)
 		out := courseflow.ClaimedArchives{Courses: []courseflow.ClaimedArchive{}}
 		for _, id := range ids {
+			if err := repo.TakeCourseAdvisoryLock(ctx, id, false); err != nil {
+				return courseflow.ClaimedArchives{}, err
+			}
 			c, err := repo.LockCourse(ctx, id)
+			if errors.Is(err, courserepo.ErrNotFound) {
+				continue
+			}
 			if err != nil {
 				return courseflow.ClaimedArchives{}, err
+			}
+			// Read again under the lock: archived, unpublished or handed on
+			// since the list is not ours to archive.
+			if c.Archived() || c.FirstPublishedAt == nil || c.InstructorID != in.InstructorID {
+				continue
 			}
 			wf := courseflow.SystemArchiveWorkflowID(id, request)
 			if c.LifecycleWorkflowID != nil && *c.LifecycleWorkflowID == wf {
@@ -392,4 +408,18 @@ func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, 
 		}
 		return out, nil
 	})
+}
+
+// userActive reports whether the user's authorization entry says active (a
+// reactivated user who has made a request since). A missing entry is not
+// active.
+func (s *Service) userActive(ctx context.Context, userID uuid.UUID) (bool, error) {
+	if s.pub.Entries == nil {
+		return false, nil
+	}
+	u, found, err := s.pub.Entries.ReadUser(ctx, userID)
+	if err != nil {
+		return false, err
+	}
+	return found && u.Status == "active", nil
 }

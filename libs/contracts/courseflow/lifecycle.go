@@ -96,10 +96,12 @@ type BatchInput struct {
 	Reason   string    `json:"reason"`
 }
 
-// Batch is a batch step's result: More says another batch has work.
+// Batch is a batch step's result: More says another batch has work; Stopped
+// that the step found nothing to do because the user is active again.
 type Batch struct {
-	Done int  `json:"done"`
-	More bool `json:"more"`
+	Done    int  `json:"done"`
+	More    bool `json:"more"`
+	Stopped bool `json:"stopped,omitempty"`
 }
 
 // CourseInput names a course (the delete, files, end and unarchive steps).
@@ -128,7 +130,7 @@ type StudentBatchInput struct {
 	Reason    string    `json:"reason" binding:"required"`
 }
 
-// ClaimArchivesInput claims the instructor's live courses for system archives
+// ClaimArchivesInput claims the user's live courses for system archives
 // named by the role change's workflow (so a retried claim names the same runs).
 type ClaimArchivesInput struct {
 	InstructorID       uuid.UUID `json:"instructor_id" binding:"required"`
@@ -148,6 +150,8 @@ type ClaimedArchive struct {
 type ClaimedArchives struct {
 	Courses []ClaimedArchive `json:"courses"`
 	Waiting int              `json:"waiting"`
+	// Stopped: the user is active again (reactivated); nothing was claimed.
+	Stopped bool `json:"stopped"`
 }
 
 // SystemArchiveRequest is the request id of the system archives a role change

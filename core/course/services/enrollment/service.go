@@ -715,6 +715,17 @@ func (s *Service) StepDeleteEnrollments(ctx context.Context, f step.Flow, in cou
 // shared in id order, then the enrollment rows in id order.
 func (s *Service) StepWithdrawStudentBatch(ctx context.Context, f step.Flow, in courseflow.StudentBatchInput) (courseflow.Batch, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (batchResult, error) {
+		// A user active again (reactivated, and has made a request since) is
+		// left alone: a late retry must not withdraw their new enrollments.
+		if s.entries != nil {
+			u, found, err := s.entries.ReadUser(ctx, in.StudentID)
+			if err != nil {
+				return batchResult{}, err
+			}
+			if found && u.Status == "active" {
+				return batchResult{Result: courseflow.Batch{Stopped: true}}, nil
+			}
+		}
 		repo := s.repo.WithTx(tx)
 		list, err := repo.ActiveOfStudent(ctx, in.StudentID, courseflow.LifecycleBatch)
 		if err != nil {
