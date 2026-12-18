@@ -98,9 +98,13 @@ func HandOff(ctx workflow.Context, in EventInput) error {
 // has started it. The child outlives the calling workflow (parent close policy
 // abandon), so the caller can finish, and a request that is waiting on it can
 // answer, while the publish is still retrying. The child's id is "event-" + the
-// first event's id (deterministic, as event ids are), so a replayed or retried
-// parent joins the same publish instead of starting a second one. No events,
-// no child.
+// first event's id (deterministic, as event ids are). A replay of the parent
+// joins the child it started. A new run of the same parent id (a restart with
+// RetryFailedRuns, a sweeper) starting it while the first child is still
+// retrying gets "already started", which is success here: that child publishes
+// the same events. If the first child has already finished, the new run starts
+// another publish of the same event ids, which the keyed consumers absorb. No
+// events, no child.
 func HandOffAll(ctx workflow.Context, evs []EventInput) error {
 	if len(evs) == 0 {
 		return nil
@@ -110,7 +114,10 @@ func HandOffAll(ctx workflow.Context, evs []EventInput) error {
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
 	f := workflow.ExecuteChildWorkflow(cctx, PublishEventWorkflowName, Events(evs))
-	return f.GetChildWorkflowExecution().Get(ctx, nil)
+	if err := f.GetChildWorkflowExecution().Get(ctx, nil); err != nil && !temporal.IsWorkflowExecutionAlreadyStartedError(err) {
+		return err
+	}
+	return nil
 }
 
 // HandOffOutcomes hands every event of outs, outcome by outcome and each
