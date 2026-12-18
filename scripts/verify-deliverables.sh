@@ -262,23 +262,25 @@ check_EG_W1_4() {
 }
 
 check_B_1_3() {
-  local email="verify-reg-$RUN_ID@example.test" body first
-  body=$(jq -nc --arg e "$email" --arg p "$USER_PASSWORD" '{email:$e,password:$p,full_name:"Verify Script"}')
-  req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"
-  if [ "$HTTP_CODE" = 429 ]; then sleep 62; req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"; fi
-  [ "$HTTP_CODE" = 202 ] || { fail "register new email: want 202, got $HTTP_CODE $HTTP_BODY"; return; }
+  local email="verify-reg-$RUN_ID@example.test" first tok
+  signup "$email"
+  [ "$HTTP_CODE" = 202 ] || { fail "signup with a new email: want 202, got $HTTP_CODE $HTTP_BODY"; return; }
   first=$HTTP_BODY
-  req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"
-  if [ "$HTTP_CODE" = 429 ]; then sleep 62; req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"; fi
-  [ "$HTTP_CODE" = 202 ] || { fail "register same email again: want 202 (no account enumeration), got $HTTP_CODE"; return; }
-  [ "$HTTP_BODY" = "$first" ] || { fail "register response differs between a new and a used email (enumeration): '$first' vs '$HTTP_BODY'"; return; }
+  signup "$email"
+  [ "$HTTP_CODE" = 202 ] || { fail "signup with the same email again: want 202 (no account enumeration), got $HTTP_CODE"; return; }
+  [ "$HTTP_BODY" = "$first" ] || { fail "signup response differs between a new and a repeated email (enumeration): '$first' vs '$HTTP_BODY'"; return; }
+  # The password is set from the emailed link: the newest link activates.
+  tok=$(mail_token "$email") || { fail "no verification mail to $email in Mailpit within 60 s"; return; }
+  req POST "$IDENTITY_URL/api/v1/auth/verify-email/confirm" "" \
+    "$(jq -nc --arg t "$tok" --arg p "$USER_PASSWORD" '{token:$t,password:$p,full_name:"Verify Script"}')"
+  case "$HTTP_CODE" in 200|202) ;; *) fail "confirm the link: want 200 or 202, got $HTTP_CODE $HTTP_BODY"; return ;; esac
   wait_active "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   login_user "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   req GET "$IDENTITY_URL/api/v1/me" "$LOGIN_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] && [ "$(jqr .role)" = student ] || { fail "GET /me: want 200 role student, got $HTTP_CODE $HTTP_BODY"; return; }
   if ensure_instructor; then
     req GET "$IDENTITY_URL/api/v1/me" "$INSTR_TOKEN" ''
-    [ "$(jqr .role)" = instructor ] && pass "register 202 uniform, login 200, /me student, admin promotion gives instructor" \
+    [ "$(jqr .role)" = instructor ] && pass "signup 202 uniform, link confirm, login 200, /me student, admin promotion gives instructor" \
       || fail "after promotion and re-login /me role is '$(jqr .role)', want instructor"
   else
     fixture_fail
@@ -383,18 +385,22 @@ check_B_5a() {
   [ -z "$missing" ] || { fail "platform response lacks:$missing"; return; }
   req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID" "$INSTR_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] || { fail "course stats as instructor: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
-  req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID" "$OUTSIDER_TOKEN" ''
-  [ "$HTTP_CODE" = 404 ] || { fail "course stats as a student not enrolled: want 404, got $HTTP_CODE"; return; }
-  req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID" "$STUDENT_TOKEN" ''
-  [ "$HTTP_CODE" = 200 ] || { fail "course stats as the enrolled student: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
-  req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID/daily-enrollments" "$OUTSIDER_TOKEN" ''
-  [ "$HTTP_CODE" = 404 ] || { fail "daily-enrollments as a non-enrolled student: want 404, got $HTTP_CODE"; return; }
-  req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID/daily-enrollments" "$STUDENT_TOKEN" ''
+  # Course stats are for the owner and admins only (the design's public API):
+  # any student, enrolled or not, reads 404.
+  local who tok
+  for who in outsider:$OUTSIDER_TOKEN enrolled:$STUDENT_TOKEN; do
+    tok=${who#*:}
+    req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID" "$tok" ''
+    [ "$HTTP_CODE" = 404 ] || { fail "course stats as a student (${who%%:*}): want 404, got $HTTP_CODE"; return; }
+    req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID/daily-enrollments" "$tok" ''
+    [ "$HTTP_CODE" = 404 ] || { fail "daily-enrollments as a student (${who%%:*}): want 404, got $HTTP_CODE"; return; }
+  done
+  req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID/daily-enrollments" "$INSTR_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] && jq -e '.items | type == "array"' <<<"$HTTP_BODY" >/dev/null 2>&1 \
-    || { fail "daily-enrollments as the enrolled student: want 200 with items[], got $HTTP_CODE $HTTP_BODY"; return; }
+    || { fail "daily-enrollments as the owner: want 200 with items[], got $HTTP_CODE $HTTP_BODY"; return; }
   req GET "$ANALYTICS_URL/api/v1/analytics/courses/not-a-uuid" "$INSTR_TOKEN" ''
   [ "$HTTP_CODE" = 400 ] || { fail "non-UUID course id: want 400, got $HTTP_CODE"; return; }
-  pass "platform 401/200 with 4 fields; course stats 200 (instructor, enrolled student) / 404 (outsider); daily-enrollments same; bad id 400"
+  pass "platform 401/200 with 4 fields; course stats and daily-enrollments 200 for the owner, 404 for any student (enrolled or not); bad id 400"
 }
 
 check_X_6_HEADERS() {
@@ -644,7 +650,7 @@ check_B_5() {
   req GET "$ANALYTICS_URL/api/v1/analytics/platform" "$STUDENT_TOKEN" ''
   for f in total_students total_instructors total_courses_published avg_courses_per_student; do jq -e --arg f "$f" 'has($f)' <<<"$HTTP_BODY" >/dev/null 2>&1 || missing="$missing $f"; done
   req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID" "$INSTR_TOKEN" ''
-  for f in completion_rate avg_completion_s total_enrollments; do jq -e --arg f "$f" 'has($f)' <<<"$HTTP_BODY" >/dev/null 2>&1 || missing="$missing $f"; done
+  for f in enrollments active completed completion_rate avg_seconds_to_complete; do jq -e --arg f "$f" 'has($f)' <<<"$HTTP_BODY" >/dev/null 2>&1 || missing="$missing $f"; done
   req GET "$ANALYTICS_URL/api/v1/analytics/courses/$COURSE_ID/daily-enrollments" "$INSTR_TOKEN" ''
   jq -e '.items | type == "array"' <<<"$HTTP_BODY" >/dev/null 2>&1 || missing="$missing daily-enrollments"
   req GET "$ANALYTICS_URL/api/v1/analytics/popular-courses" "$STUDENT_TOKEN" ''
@@ -801,7 +807,7 @@ ROWS=(
   "X-6-HEADERS|security-headers-on-every-api|check_X_6_HEADERS"
   "X-6-BODYCAP|request-body-capped-413|check_X_6_BODYCAP"
   "X-6-ERRSHAPE|bad-input-gives-error-shape-no-5xx|check_X_6_ERRSHAPE"
-  "B-1.3|register-202-uniform-login-roles|check_B_1_3"
+  "B-1.3|signup-202-uniform-link-login-roles|check_B_1_3"
   "B-1.1|course-module-lesson-crud|check_B_1_1"
   "SR-F37|publish-202-second-click-joins|check_SR_F37"
   "B-2.6|publish-reaches-live|check_B_2_6"

@@ -639,7 +639,7 @@ func (s *seeder) summary() {
 	_, _ = fmt.Fprintf(w, "  courses:     %d created, %d already existed (published %d, archived %d, draft %d this run)\n",
 		s.coursesCreated, s.coursesExisting, s.publishedCount, s.archivedCount, s.draftCount)
 	_, _ = fmt.Fprintf(w, "  modules/lessons created: %d / %d\n", s.modulesCreated, s.lessonsCreated)
-	_, _ = fmt.Fprintf(w, "  enrollments created: %d; lesson completions sent: %d\n", s.enrollmentsDone, s.lessonsMarked)
+	_, _ = fmt.Fprintf(w, "  enrollments in place: %d (new, or found again by their key); lesson completions sent: %d\n", s.enrollmentsDone, s.lessonsMarked)
 	if len(s.pubSkipped) > 0 {
 		why := errPublishUnavailable.Error()
 		if s.cfg.SkipPublish {
