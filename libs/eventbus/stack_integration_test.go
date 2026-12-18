@@ -141,7 +141,7 @@ func (s *stack) startRunner(cfg runnerCfg, handlers ...delivery.Handler) (*consu
 	return r, stop
 }
 
-const effectType = "identity.user_profile_updated"
+const effectType = "identity.user_role_changed"
 
 // event builds the event for aggregate agg of eventType, with a fresh id and the
 // next ordering number.
