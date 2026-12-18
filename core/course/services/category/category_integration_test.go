@@ -8,11 +8,13 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	categoryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/category"
 	categorysvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/category"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
@@ -201,4 +203,53 @@ func TestCategoryDelete_SlowOrNoWorkflowIs503(t *testing.T) {
 	status, _ = code(t, categorysvc.NewService(e.DB).Delete(ctx, e.admin, cat.ID))
 	require.Equal(t, http.StatusServiceUnavailable, status)
 	require.True(t, categoryExists(t, e, cat.ID))
+}
+
+// MoveCourses locks the category's course rows in id order, in their own
+// statement, before it updates them: while another transaction holds the
+// highest-id course, the move waits there already holding every lower id
+// (an UPDATE alone would lock in heap order). The lowest-id row is rewritten
+// last so heap order and id order differ.
+func TestCategoryDelete_MoveCoursesLocksInIDOrder(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cat, err := e.svc.Create(ctx, "Ordered")
+	require.NoError(t, err)
+	var ids []uuid.UUID
+	for _, title := range []string{"One", "Two", "Three"} {
+		c, _ := coursetest.Course(t, e.DB, uuid.New(), title)
+		ids = append(ids, c.ID)
+	}
+	require.NoError(t, e.DB.Exec(`UPDATE courses SET category_id = ? WHERE id IN ?`, cat.ID, ids).Error)
+	var sorted []uuid.UUID
+	require.NoError(t, e.DB.Raw(`SELECT id FROM courses WHERE category_id = ? ORDER BY id`, cat.ID).Scan(&sorted).Error)
+	require.Len(t, sorted, 3)
+	lowest, highest := sorted[0], sorted[2]
+	require.NoError(t, e.DB.Exec(`UPDATE courses SET updated_at = now() WHERE id = ?`, lowest).Error)
+
+	holder := e.DB.Begin()
+	require.NoError(t, holder.Exec(`SELECT 1 FROM courses WHERE id = ? FOR UPDATE`, highest).Error)
+
+	mover := e.DB.Begin()
+	done := make(chan error, 1)
+	go func() { done <- categoryrepo.New(mover).MoveCourses(ctx, cat.ID) }()
+
+	// Wait until the move is blocked on the held row.
+	require.Eventually(t, func() bool {
+		var n int
+		_ = e.DB.Raw(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM courses WHERE category_id%'`).Scan(&n).Error
+		return n == 1
+	}, 30*time.Second, 20*time.Millisecond, "the move should wait on the held course in its locking statement")
+
+	probe := e.DB.Begin()
+	err = probe.Exec(`SELECT 1 FROM courses WHERE id = ? FOR UPDATE NOWAIT`, lowest).Error
+	require.Error(t, err, "the lowest id is already locked by the move")
+	probe.Rollback()
+
+	require.NoError(t, holder.Commit().Error)
+	require.NoError(t, <-done)
+	require.NoError(t, mover.Commit().Error)
+	var moved int
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM courses WHERE id IN ? AND category_id = ?`, ids, coursetest.Misc).Scan(&moved).Error)
+	require.Equal(t, 3, moved)
 }
