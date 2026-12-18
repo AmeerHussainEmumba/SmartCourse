@@ -87,7 +87,7 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 // queue must be served by a worker that registers all its workflow types.
 func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testing.T) {
 	rec := &recorder{}
-	registerIdentityFlows(rec, activities.NewIdentity(nil), activities.NewCourse(nil))
+	registerIdentityFlows(rec, activities.NewIdentity(nil), activities.NewCourse(nil), &identitywf.Parker{})
 	wantWorkflows := []string{
 		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName,
 		identityflow.BootstrapAdminWorkflowName, identitywf.CourseStepsWorkflowName, eventflow.PublishEventWorkflowName,
@@ -97,7 +97,7 @@ func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testi
 	}
 	wantActivities := []string{
 		courseflow.ActivityWithdrawStudent, courseflow.ActivityClaimInstructorArchives, courseflow.ActivityUnarchiveDemoted,
-		courseflow.ActivityRecordRoleChange,
+		courseflow.ActivityRecordRoleChange, identitywf.ActivityParkCourseSteps,
 		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
