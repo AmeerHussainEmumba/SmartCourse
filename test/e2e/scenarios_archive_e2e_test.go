@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	enumspb "go.temporal.io/api/enums/v1"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
@@ -689,6 +690,7 @@ func archiveCompleteWith(s *harness.Stack, eventIDs func() []string, extra ...st
 //  2. The admin demotes the instructor to student
 //     (PATCH /admin/users/{id}/role, status active).
 //  3. The admin promotes the user back to instructor.
+//  4. The admin replays a parked course side of the old demotion.
 //
 // Assertions:
 //   - After the demotion: Live is archived with archive_cause demoted and its
@@ -700,6 +702,11 @@ func archiveCompleteWith(s *harness.Stack, eventIDs func() []string, extra ...st
 //     200, back in GET /courses, one course_unarchived); the student stays
 //     withdrawn (enrollment status withdrawn, still one withdrawal); Own stays
 //     archived (outline 404, no course_unarchived, still one course_archived).
+//   - Step 4: a parked course side of the old demotion (a failed_events
+//     record as the orchestrator writes it after an hour of held courses) is
+//     replayed by the admin: 202 replayed naming role-change-courses-<user>,
+//     the rerun completes in Temporal, the record is replayed and audited
+//     with the workflow id, and Live stays live (the older change stops).
 func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	admin := s.Login(t, s.AdminEmail())
@@ -823,5 +830,47 @@ func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
 	}
 	if n := len(eventsOf(t, s, "course.course_archived", "course_id", own.ID.String())); n != 1 {
 		t.Errorf("%d course_archived events for the course the instructor archived, want 1", n)
+	}
+
+	// Step 4 (owner decision 2026-12-19): a course side parked after an hour
+	// of held courses is rerun by an admin's replay. The record is the one
+	// the orchestrator would write for the old demotion (seq 1, older than the
+	// promotion): audit-api starts role-change-courses-<user> again with that
+	// input through the real Temporal and payload codec, and the rerun stops
+	// at its first step, so the newer promotion is not undone.
+	parked := s.ParkCourseSide(t, inst.ID, map[string]any{
+		"UserID": inst.ID.String(), "Kind": "demoted", "Status": "active", "Role": "student",
+		"RoleChangeWorkflow": "e2e-parked-demotion", "Seq": int64(1), "Pass": 0,
+	})
+	wantRun := harness.CourseStepsWorkflowID(inst.ID)
+	var replay *harness.ReplayResult
+	harness.Eventually(t, time.Minute, "the replay of the parked course side", func() error {
+		code, res, raw := s.ReplayFailedEvent(t, parked)
+		if code == http.StatusConflict { // the promotion's run is still closing
+			return harness.Errf("HTTP 409 %s", raw)
+		}
+		if code != http.StatusAccepted {
+			t.Fatalf("replay of a parked course side: HTTP %d %s", code, raw)
+		}
+		replay = res
+		return nil
+	})
+	if !replay.Replayed || len(replay.Outcomes) != 1 || replay.Outcomes[0].Status != "replayed" || replay.Outcomes[0].WorkflowID != wantRun {
+		t.Fatalf("replay = %+v, want one replayed outcome naming %s", replay, wantRun)
+	}
+	if st := s.WaitWorkflowClosed(t, wantRun, 2*time.Minute); st != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
+		t.Errorf("the rerun course side closed %s, want Completed", st)
+	}
+	if docs, err := s.Mongo.FailedEvents(parked); err != nil || len(docs) != 1 || docs[0]["status"] != "replayed" {
+		t.Errorf("parked record after the replay: %v (err %v), want replayed", docs, err)
+	}
+	if n, err := s.Mongo.Count("audit_log", bson.M{"action": "failed_event_replayed", "resource_id": parked, "after.workflow_id": wantRun}); err != nil || n != 1 {
+		t.Errorf("audit entries of the replay naming the run: %d (err %v), want 1", n, err)
+	}
+	if archived, cause, _ := state(live); archived || cause != "" {
+		t.Errorf("live course after replaying the old demotion: archived %v cause %q, want still live (the older change stops)", archived, cause)
+	}
+	if n := len(eventsOf(t, s, "course.course_archived", "course_id", live.ID.String())); n != 1 {
+		t.Errorf("%d course_archived events for the live course after the replay, want still 1", n)
 	}
 }

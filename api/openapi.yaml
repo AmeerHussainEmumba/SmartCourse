@@ -1293,12 +1293,19 @@ paths:
     servers: [*srv-audit]
     post:
       tags: [audit]
-      summary: (admin) Replay an event to each failed consumer's retry topic
+      summary: (admin) Replay an event to each failed consumer's retry topic, or start a parked workflow again
       description: >-
         Every attempt is written to the audit log. Events older than 89 days
         are not replayed (409 replay_too_old); a record that cannot be decoded
         or encoded is 422 replay_refused. Both stay parked; details carry the
-        per-consumer outcomes.
+        per-consumer outcomes. A parked workflow record (consumer
+        workflow:RoleChangeCourseStepsWorkflow, written when the course side
+        of a role change waited an hour for held courses) is not republished:
+        audit-api starts the course side again (role-change-courses-USERID)
+        with the stored input, then marks it (outcome workflow_id). While a
+        run is still open under that id nothing is started and the record
+        stays parked (409 replay_workflow_running); Temporal unreachable is
+        503 (start_failed).
       parameters: [{ $ref: '#/components/parameters/EventID' }]
       responses:
         '202':
@@ -1316,14 +1323,15 @@ paths:
                       type: object
                       properties:
                         consumer: { type: string }
-                        status: { type: string, enum: [replayed, already_replayed, refused, produce_failed, produced_not_marked, too_old] }
+                        status: { type: string, enum: [replayed, already_replayed, refused, produce_failed, produced_not_marked, too_old, start_failed, started_not_marked, already_running] }
                         retry_topic: { type: string }
+                        workflow_id: { type: string, description: The workflow a parked workflow's replay started (or found open) }
                         error: { type: string }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: replay_too_old, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "replay_too_old, or replay_workflow_running (a run of the parked workflow is still open; nothing started, the record stays parked)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '422': { description: replay_refused, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
   /admin/audit-log:
@@ -1334,7 +1342,9 @@ paths:
       description: >-
         Records for role changes, publishes, publish failures, archives,
         unarchives, deletes, a student removed by an instructor, category
-        deletes, certificates issued and failed-event replays.
+        deletes, certificates issued, failed-event replays and a role change's
+        course side parked after an hour of held courses (course_steps_parked,
+        actor system, resource the user).
         `after` holds only ids, times, role, status, reason and titles (no
         email or name).
       parameters:
