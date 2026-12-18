@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -21,14 +22,16 @@ import (
 //
 // The workers run their prune jobs every minute (JOBS_PRUNE_INTERVAL and
 // JOBS_IDEMPOTENCY_PRUNE_INTERVAL=1m). Rows the jobs must remove are aged in
-// the database at the start (the test owns the clock no other way): a session
-// idle for 8 days, a reset link 2 hours old, a signup whose link is 2 days
+// the database at the start (the test owns the clock no other way): the
+// sessions of a user the test never touches again, idle for 8 days (so only
+// the prune job can remove them), a reset link 2 hours old, a signup whose link is 2 days
 // old, a notification delivery 31 days old, a deleted course's analytics
 // tombstone 91 days old, Idempotency-Key answers 25 hours old and workflow
 // step results 8 days old.
 //
 // Assertions:
-//   - Signup: a malformed email 400; an active address 202 with no mail; a
+//   - Signup: a malformed email 400; an active address 202 with no mail
+//     (checked once the link-mail queue is empty); a
 //     resend for a pending address mails a new link (202), for an unknown one
 //     202 and nothing; the expired link 410 link_expired; an unknown token 400
 //     link_invalid; a short password 400; a used link 400.
@@ -39,12 +42,15 @@ import (
 //   - Sessions: logout 204, the token is 401 afterwards (logout again 401); a
 //     forged refresh token 401; a refresh token used twice ends the session
 //     (the rotated one is 401 too); the expired session's refresh 401.
-//   - Login budget: the sixth wrong password from one address within a minute
-//     is 429.
+//   - Login budget: the first five wrong passwords from one address are 401,
+//     the sixth within a minute is 429.
 //   - Admin users: paged by cursor, filtered by q; q longer than 200 and a bad
 //     cursor 400; a student 403. Role changes: an unknown role 400, a
-//     malformed id 400, an unknown user 404, a pending user 404, the last
-//     admin's demotion 409 last_admin, a no-op 200.
+//     malformed id 400, an unknown user 404, a fresh pending signup 404
+//     not_found exactly like an unknown id (it is not a user anyone else
+//     knows yet) and stays pending with its role unchanged, the last admin's demotion
+//     409 last_admin, a no-op 200. The changes that run the workflow accept a
+//     503 (the request stopped waiting) and repeat until 200.
 //   - Suspending a student withdraws their enrollment; suspending an
 //     instructor archives their live course (the role change's course step);
 //     a deleted user whose email was taken by a new signup cannot be restored
@@ -79,6 +85,13 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`UPDATE identity.sessions SET rotated_at = now() - interval '8 days' WHERE id = ?`, oldSession)
+	// The prune check uses the sessions of a user the test never touches
+	// again: the student's own sessions also end by the refresh below, the
+	// password reset and the suspension, so only the job can remove these.
+	idle := s.NewStudentNamed(t, "Idle")
+	if exec(`UPDATE identity.sessions SET rotated_at = now() - interval '8 days' WHERE user_id = ?`, idle.ID) == 0 {
+		t.Fatal("no session of the idle user to age")
+	}
 	if exec(`UPDATE notification.deliveries SET created_at = now() - interval '31 days' WHERE recipient_id = ?`, stu.ID) == 0 {
 		t.Fatal("no delivery to age")
 	}
@@ -133,6 +146,9 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	})
 	s.Login(t, second)
 	a.call("used link", "POST", I+"/auth/verify-email/confirm", "", map[string]string{"token": link, "password": harness.Password, "full_name": "Again"}, 400, "link_invalid")
+	// A mail still queued would arrive after the count: wait for the link-mail
+	// queue to drain before asserting the active address got nothing more.
+	waitLinkMailQueueEmpty(t, s)
 	if msgs, err := s.Mailpit.MessagesToWithSubject(stu.Email, "Confirm"); err != nil || len(msgs) != 1 {
 		t.Errorf("an active address got %d signup mails (err %v), want only its own first one", len(msgs), err)
 	}
@@ -165,6 +181,9 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 		r, err := harness.DoFull("POST", I+"/auth/login", "", map[string]string{"email": inst.Email, "password": "wrong-password-1"}, map[string]string{"X-Forwarded-For": ip})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if i < 5 && r.Status != http.StatusUnauthorized {
+			t.Errorf("wrong password %d from one address: %d %s, want 401", i+1, r.Status, r.Body)
 		}
 		last = r.Status
 	}
@@ -229,23 +248,36 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	a.call("unknown role", "PATCH", R(stu.ID.String()), adminToken, map[string]string{"role": "wizard", "status": "active"}, 400, "")
 	a.call("malformed user id", "PATCH", R("x"), adminToken, map[string]string{"role": "student", "status": "active"}, 400, "")
 	a.call("unknown user", "PATCH", R(uuid.NewString()), adminToken, map[string]string{"role": "student", "status": "active"}, 404, "")
+	// A pending signup is not a user anyone else knows yet: the role change
+	// answers exactly as for an unknown id (404 not_found, the API does not
+	// tell the two apart), and the row stays pending. A fresh signup, not the
+	// aged one the prune job may already have removed.
+	fresh := "pending-fresh-" + uuid.NewString()[:8] + "@e2e.example.test"
+	a.call("fresh signup", "POST", I+"/auth/register", "", map[string]string{"email": fresh}, 202, "")
 	var pendingID string
-	if err := s.DB().Raw(`SELECT id::text FROM identity.users WHERE email = ?`, pending).Row().Scan(&pendingID); err == nil {
-		a.call("pending user", "PATCH", R(pendingID), adminToken, map[string]string{"role": "instructor", "status": "active"}, 404, "")
+	if err := s.DB().Raw(`SELECT id::text FROM identity.users WHERE email = ? AND status = 'pending'`, fresh).Row().Scan(&pendingID); err != nil {
+		t.Fatalf("the fresh pending signup's row: %v", err)
+	}
+	a.call("pending user", "PATCH", R(pendingID), adminToken, map[string]string{"role": "instructor", "status": "active"}, 404, "not_found")
+	if n := s.MustCount(t, `SELECT count(*) FROM identity.users WHERE id = ? AND status = 'pending'`, pendingID); n != 1 {
+		t.Errorf("the pending user after the refused role change: %d pending rows, want 1 (unchanged)", n)
+	}
+	if n := s.MustCount(t, `SELECT count(*) FROM identity.user_roles ur JOIN identity.roles r ON r.id = ur.role_id WHERE ur.user_id = ? AND r.name = 'instructor'`, pendingID); n != 0 {
+		t.Errorf("the pending user became an instructor through the refused change")
 	}
 	adminUser := s.Login(t, s.AdminEmail())
 	a.call("last admin demoted", "PATCH", R(adminUser.ID.String()), adminToken, map[string]string{"role": "student", "status": "active"}, 409, "last_admin")
 	a.call("no-op change", "PATCH", R(stu.ID.String()), adminToken, map[string]string{"role": "student", "status": "active"}, 200, "")
 
 	// ---- suspensions and deletion ----
-	a.call("suspend the student", "PATCH", R(stu.ID.String()), adminToken, map[string]string{"role": "student", "status": "suspended"}, 200, "")
+	changeRole(t, s, adminToken, stu.ID, "student", "suspended")
 	harness.Eventually(t, 2*time.Minute, "the suspended student's enrollment withdrawn", func() error {
 		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND withdrawn_at IS NOT NULL`, enr); n != 1 {
 			return harness.Errf("still active")
 		}
 		return nil
 	})
-	a.call("suspend the instructor", "PATCH", R(inst.ID.String()), adminToken, map[string]string{"role": "instructor", "status": "suspended"}, 200, "")
+	changeRole(t, s, adminToken, inst.ID, "instructor", "suspended")
 	harness.Eventually(t, 2*time.Minute, "the suspended instructor's course archived", func() error {
 		if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND archived_at IS NOT NULL AND lifecycle_workflow_id IS NULL`, course.ID); n != 1 {
 			return harness.Errf("not archived yet")
@@ -253,7 +285,7 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 		return nil
 	})
 	gone := s.NewStudentNamed(t, "Deleted")
-	a.call("delete a user", "PATCH", R(gone.ID.String()), adminToken, map[string]string{"role": "student", "status": "deleted"}, 200, "")
+	changeRole(t, s, adminToken, gone.ID, "student", "deleted")
 	// The address is free again: a new signup takes it (its link is the
 	// second Confirm mail to the address).
 	a.call("signup with a deleted user's email", "POST", I+"/auth/register", "", map[string]string{"email": gone.Email}, 202, "")
@@ -283,7 +315,7 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 			q    string
 			args []any
 		}{
-			{"idle session", `SELECT count(*) FROM identity.sessions WHERE id = ?`, []any{oldSession}},
+			{"idle session", `SELECT count(*) FROM identity.sessions WHERE user_id = ?`, []any{idle.ID}},
 			{"expired signup", `SELECT count(*) FROM identity.users WHERE email = ?`, []any{pending}},
 			{"expired reset link", `SELECT count(*) FROM identity.password_reset_tokens WHERE user_id = ?`, []any{inst.ID}},
 			{"old delivery", `SELECT count(*) FROM notification.deliveries WHERE recipient_id = ? AND created_at < now() - interval '30 days'`, []any{stu.ID}},
@@ -309,4 +341,50 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	if n := s.MustCount(t, `SELECT count(*) FROM identity.users WHERE email = ?`, second); n != 1 {
 		t.Errorf("an active signup was removed by the cleanup")
 	}
+}
+
+// changeRole sends PATCH /admin/users/{id}/role until it answers 200. A 503
+// means the request stopped waiting (about 5 s) while the workflow goes on;
+// the repeat is then a no-op 200 once the change has committed (as R01
+// tolerates). Any other answer fails the test.
+func changeRole(t *testing.T, s *harness.Stack, adminToken string, user uuid.UUID, role, status string) {
+	t.Helper()
+	harness.Eventually(t, 2*time.Minute, "role change of "+user.String()+" to "+role+"/"+status, func() error {
+		code, raw, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+user.String()+"/role", adminToken,
+			map[string]string{"role": role, "status": status})
+		switch {
+		case err != nil:
+			return err
+		case code == http.StatusServiceUnavailable:
+			return harness.Errf("HTTP 503 (still waiting for the change)")
+		case code != http.StatusOK:
+			t.Fatalf("role change of %s to %s/%s: HTTP %d %s, want 200 (or 503 then 200)", user, role, status, code, raw)
+		}
+		return nil
+	})
+}
+
+// waitLinkMailQueueEmpty waits until identity's link-mail queue (Asynq queue
+// identity:critical in the queues Redis) holds no pending, active, scheduled
+// or retrying task: every queued signup or reset mail has been sent or given
+// up.
+func waitLinkMailQueueEmpty(t *testing.T, s *harness.Stack) {
+	t.Helper()
+	ctx := context.Background()
+	const q = "asynq:{identity:critical}:"
+	harness.Eventually(t, time.Minute, "the link-mail queue to drain", func() error {
+		lists := []string{"pending", "active"}
+		sets := []string{"scheduled", "retry"}
+		for _, k := range lists {
+			if n, err := s.Env.RDB.LLen(ctx, q+k).Result(); err != nil || n != 0 {
+				return harness.Errf("%s: %d (err %v)", k, n, err)
+			}
+		}
+		for _, k := range sets {
+			if n, err := s.Env.RDB.ZCard(ctx, q+k).Result(); err != nil || n != 0 {
+				return harness.Errf("%s: %d (err %v)", k, n, err)
+			}
+		}
+		return nil
+	})
 }

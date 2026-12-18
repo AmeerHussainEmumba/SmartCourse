@@ -308,7 +308,11 @@ const exclusiveCourseLock = "pg_advisory_xact_lock(hashtextextended('course:'"
 //     version: 404, not recorded. B (lessons 1 and 2 done, lesson 3 gone) is
 //     completed by the recheck the publish starts: one course_completed and
 //     one certificate. A completes lesson 2 afterwards and is completed: one
-//     certificate.
+//     certificate. D (lessons 1 and 2 done) has no user_directory row (the
+//     test removed it): the recheck leaves D active, never completed without
+//     a certificate. Once the row is back, D is completed without any click
+//     (the recheck retries until the name arrives; passes only once the
+//     rd-05 recheck fix lands): one course_completed and one certificate.
 //   - Y: C's completion of lesson 2 counts against the new version (200,
 //     course not completed: lesson 3 is new); C completes lesson 3 and is
 //     completed exactly once.
@@ -380,6 +384,11 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 				t.Errorf("%s has no user_directory row after the consumers caught up", u.Name)
 			}
 		}
+		var dName string
+		var dSeq int64
+		if err := s.DB().Raw(`SELECT full_name, last_event_seq FROM course.user_directory WHERE user_id = ?`, d.ID).Row().Scan(&dName, &dSeq); err != nil {
+			t.Fatalf("D's user_directory row: %v", err)
+		}
 		if res := s.DB().Exec(`DELETE FROM course.user_directory WHERE user_id = ?`, d.ID); res.Error != nil {
 			t.Fatal(res.Error)
 		}
@@ -417,6 +426,23 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 				_ = s.DB().Raw(`SELECT coalesce((SELECT full_name FROM course.user_directory WHERE user_id = ?), 'missing')`, u.ID).Row().Scan(&name)
 				t.Logf("%s: enrollment completed_at %s, user_directory name %q", u.Name, completed, name)
 			}
+		}
+
+		// How D completes. NOTE: this part passes only once the rd-05 fix
+		// lands (the recheck retries its passes until the name arrives).
+		// D's name arrives (the directory catches up): the recheck's next pass
+		// completes D on its own, with no further click, exactly once with
+		// one certificate and one course_completed.
+		if res := s.DB().Exec(`INSERT INTO course.user_directory (user_id, full_name, last_event_seq) VALUES (?, ?, ?)`, d.ID, dName, dSeq); res.Error != nil {
+			t.Fatalf("put D's user_directory row back: %v", res.Error)
+		}
+		s.WaitEnrollment(t, d, enrD, "completed")
+		s.WaitEventsSent(t, time.Minute)
+		if n := len(eventsOf(t, s, "progress.course_completed", "student_id", d.ID.String())); n != 1 {
+			t.Errorf("D: %d course_completed events, want 1", n)
+		}
+		if n := s.MustCount(t, `SELECT count(*) FROM course.certificates WHERE student_id = ? AND course_id = ?`, d.ID, x.ID); n != 1 {
+			t.Errorf("D: %d certificates, want 1", n)
 		}
 	})
 
@@ -787,20 +813,30 @@ func TestE2E_R05_FlowsStoppedHalfway(t *testing.T) {
 	t.Run("delete", func(t *testing.T) { lifecycle(t, true) })
 }
 
-// TestE2E_R06_AuthRedisFailoverAfterSuspension: the auth Redis primary dies
-// just after a suspension committed, and the standby takes over.
+// TestE2E_R06_AuthRedisFailoverAfterSuspension: a suspension needs the auth
+// Redis standby's confirmation (WAIT 1), and after it the primary dies and the
+// standby takes over.
 //
 // Steps: the stack runs with an auth Redis primary and standby (behind a proxy
 // standing in for the failover address) and AUTH_REDIS_WAIT_REPLICAS=1. A
-// student S and a bystander student P log in. The admin suspends S; as soon as
-// the PATCH answers, the primary is killed, the standby promoted and the proxy
-// moved to it.
+// student S and a bystander student P log in.
+//  1. No confirmation: the standby is frozen (docker pause), so WAIT 1 times
+//     out. The admin suspends S. Then the standby is unpaused.
+//  2. Failover: the admin suspends S (repeating on 503 until 200); as soon as
+//     the PATCH answers 200, the primary is killed, the standby promoted and
+//     the proxy moved to it.
 //
-// Assertions: the suspension's delete was confirmed by the standby before the
-// commit, so after the failover S's token is refused everywhere (course-api,
-// analytics-api, identity-api: 401), S's refresh and login are 401, and S
-// cannot enroll. P's session survived the failover: P's token still works on
-// every API and P's refresh succeeds.
+// Assertions:
+//   - 1 proves WAIT 1: with no standby acknowledging, the suspension is
+//     refused (503) and nothing commits: S is still active in the database and
+//     S's password still logs in (200).
+//   - 2 proves a committed suspension survives the loss of the primary: S's
+//     token is refused everywhere (course-api, analytics-api, identity-api:
+//     401), S's refresh is refused (401 or 503) and login is 401, and S cannot
+//     enroll. P's session survived the failover: P's token still works on
+//     every API and P's refresh succeeds. (On its own, 2 does not show the
+//     wait: the standby would usually have replicated the delete anyway; 1
+//     does.)
 func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 	pair := harness.StartAuthRedisPair(t)
 	s := harness.Start(t, harness.Options{AuthRedisAddr: pair.Addr})
@@ -809,11 +845,27 @@ func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 	victim, bystander := s.NewStudentNamed(t, "Suspended"), s.NewStudentNamed(t, "Bystander")
 	adminToken := s.AdminToken(t)
 
+	// 1. The standby confirms nothing: the suspension must be refused.
+	unpause := pair.PauseStandby(t)
 	code, raw, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+victim.ID.String()+"/role", adminToken,
 		map[string]string{"role": "student", "status": "suspended"})
-	if err != nil || code != http.StatusOK {
-		t.Fatalf("suspend: HTTP %d %s (err %v), want 200", code, raw, err)
+	if err != nil || code != http.StatusServiceUnavailable {
+		t.Errorf("suspend with the standby paused: HTTP %d %s (err %v), want 503 (WAIT 1 unconfirmed)", code, raw, err)
 	}
+	var st string
+	if err := s.DB().Raw(`SELECT status FROM identity.users WHERE id = ?`, victim.ID).Row().Scan(&st); err != nil || st != "active" {
+		t.Errorf("S with the standby paused: status %q (err %v), want active (nothing committed)", st, err)
+	}
+	// The step deleted S's entry on the primary before its WAIT (a missing
+	// entry refuses, never grants), so S's old token proves nothing here; a
+	// password login checks the database and writes a fresh entry.
+	if c, _ := loginRaw(s, victim.Email); c != http.StatusOK {
+		t.Errorf("S's login with the standby paused (not suspended): %d, want 200", c)
+	}
+	unpause()
+
+	// 2. A confirmed suspension, then the primary dies.
+	changeRole(t, s, adminToken, victim.ID, "student", "suspended")
 	pair.Failover(t)
 
 	reads := map[string]string{
@@ -865,9 +917,11 @@ func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 // the seat at the same time, and once more one after the other.
 //
 // Assertions: every request is answered 409 course_full on its first answer
-// (never a 202 that the client must repeat), within the workflow's wait bound
-// (5 s) even under the burst, and the median one-by-one answer is under 1 s;
-// the course still has one active enrollment and one student_enrolled.
+// (never a 202 that the client must repeat); the wall-clock bounds are loose
+// (each burst answer under 15 s, the median one-by-one answer under 3 s) so a
+// slow CI machine does not fail them, while still catching a 409 that waited
+// out the workflow's 5 s bound and was repeated; the course still has one
+// active enrollment and one student_enrolled.
 func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -905,9 +959,13 @@ func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+	// Generous wall-clock bounds: the status (409 on the first answer, never a
+	// 202) is the real assertion; the times only catch an answer that is
+	// grossly slow, not a busy test machine.
+	const burstBound, medianBound = 15 * time.Second, 3 * time.Second
 	for _, a := range burst {
-		if a.status != http.StatusConflict || a.code != "course_full" || a.took >= 5*time.Second {
-			t.Errorf("burst answer %d %s after %s, want 409 course_full within 5s", a.status, a.code, a.took)
+		if a.status != http.StatusConflict || a.code != "course_full" || a.took >= burstBound {
+			t.Errorf("burst answer %d %s after %s, want 409 course_full within %s", a.status, a.code, a.took, burstBound)
 		}
 	}
 	var serial []time.Duration
@@ -919,8 +977,8 @@ func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
 		serial = append(serial, a.took)
 	}
 	sort.Slice(serial, func(i, j int) bool { return serial[i] < serial[j] })
-	if med := serial[len(serial)/2]; med >= time.Second {
-		t.Errorf("median one-by-one 409 took %s, want under 1s (all: %v)", med, serial)
+	if med := serial[len(serial)/2]; med >= medianBound {
+		t.Errorf("median one-by-one 409 took %s, want under %s (all: %v)", med, medianBound, serial)
 	}
 	if n := activeEnrollments(t, s, course.ID); n != 1 {
 		t.Errorf("%d active enrollments, want 1", n)

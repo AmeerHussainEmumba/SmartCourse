@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -232,7 +233,9 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	// internal handler's server span is under the activity, and so are the
 	// step's database spans (course-api parents them on the propagated
 	// activity context). The insert is a raw statement (INSERT ... RETURNING),
-	// which the GORM tracing plugin names "RAW".
+	// which the GORM tracing hook (libs/db/tracing.go) names "RAW"; the span
+	// is told apart from the step's other raw statements by its statement
+	// text (db.query.text, the current name of db.statement).
 	internal, ok := find(func(sp harness.Span) bool {
 		return sp.Kind() == "server" && sp.Operation == "POST /internal/v1/enrollments/enroll" && descends(sp, enrollAct.SpanID)
 	})
@@ -242,9 +245,9 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 		bad = append(bad, "the internal enroll span is exported by "+internal.Service+", want course-api")
 	}
 	if _, ok := find(func(sp harness.Span) bool {
-		return (sp.Operation == "RAW" || strings.HasPrefix(sp.Operation, "INSERT")) && sp.Service == harness.CourseAPI && sp.ParentID == enrollAct.SpanID
+		return sp.Service == harness.CourseAPI && sp.ParentID == enrollAct.SpanID && insertsEnrollment(sp)
 	}); !ok {
-		bad = append(bad, "no course-api database write span under the Enroll activity")
+		bad = append(bad, "no course-api INSERT INTO enrollments span under the Enroll activity")
 	}
 
 	// The event is published by a detached child workflow: workflow -> child ->
@@ -339,3 +342,17 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	}
 	return bad
 }
+
+// insertsEnrollment reports whether sp is the database span of the statement
+// that inserts the enrollment row: its statement text (db.query.text, or the
+// older db.statement) starts with INSERT INTO enrollments, with or without
+// quotes or the course schema.
+func insertsEnrollment(sp harness.Span) bool {
+	stmt := sp.Tag("db.query.text")
+	if stmt == "" {
+		stmt = sp.Tag("db.statement")
+	}
+	return insertEnrollmentRE.MatchString(stmt)
+}
+
+var insertEnrollmentRE = regexp.MustCompile(`(?i)^\s*INSERT\s+INTO\s+("?course"?\.)?"?enrollments"?[\s(]`)
