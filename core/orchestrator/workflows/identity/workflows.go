@@ -45,12 +45,21 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 // BootstrapAdminWorkflow activates the first admin (identity.user_activated) and
 // makes them an admin with the usual role-change step
 // (identity.user_role_changed). The identity-admin CLI saved the user, pending
-// and with the password it was given. Both events reach the other services, in
-// that order.
+// and with the password it was given. Both events go to one detached publish,
+// in that order: a consumer never sees the role change of a user it has not
+// yet seen activated.
 func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
-	if _, err := eventflow.Change(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in)); err != nil {
+	activated, err := eventflow.RunStep(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
+	if err != nil {
 		return nil, err
 	}
-	return eventflow.Change(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	promoted, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	if err != nil {
+		return nil, err
+	}
+	if err := eventflow.HandOffOutcomes(ctx, activated, promoted); err != nil {
+		return nil, err
+	}
+	return promoted.Result, nil
 }
