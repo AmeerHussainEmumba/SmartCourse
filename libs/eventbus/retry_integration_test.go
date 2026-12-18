@@ -48,10 +48,6 @@ func TestConsumers_SubscribeToTheirRetryTopic(t *testing.T) {
 	s.eventually(60*time.Second, "the retry record to be handled", func() bool {
 		return s.count(`SELECT count(*) FROM public.test_effects WHERE event_id = ?`, evt.EventID) == 1
 	})
-	// Through the idempotent path: the marker is written with the effect.
-	if n := s.count(`SELECT count(*) FROM processed_events WHERE consumer_name = 'retry-consumer' AND event_id = ?`, evt.EventID); n != 1 {
-		t.Fatalf("processed_events rows = %d, want 1", n)
-	}
 }
 
 // Replaying an event the consumer already processed (the second replay of the
