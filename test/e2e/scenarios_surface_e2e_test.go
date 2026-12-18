@@ -96,7 +96,8 @@ func pageOf(raw []byte) (int, string) {
 //  6. Enrollment switch: closed (200), an enrollment is refused (409
 //     enrollment_closed), a missing field 400, reopened (200).
 //  7. The instructor's student list, paged by cursor (limit 1), a bad cursor
-//     400; the instructor removes a student (200), again (409).
+//     400, another instructor's 404; the instructor removes a student (200),
+//     again (404: no active enrollment to remove).
 //  8. Catalogue: list and search filtered by level and category and paged by
 //     cursor; a bad level, a bad category id and a bad cursor are 400.
 //  9. A student's enrollments paged by cursor; progress (200), another
@@ -324,19 +325,24 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 // progress, and the validation the binding cannot do.
 //
 // Steps and assertions:
-//  1. Session cap (SESSION_MAX_PER_USER=3): a fourth login ends the oldest
-//     session (its refresh is 401); the newest three still refresh.
+//  1. Session cap (SESSION_MAX_PER_USER=3): the student already has the
+//     session of its first login; four more logins make five, so the two
+//     oldest end (the refresh of the first login and of the first of the
+//     four is 401) and the newest three still refresh.
 //  2. Validation in the services: a blank course title, a blank draft title,
 //     a blank lesson title, lesson content over 64 KB (400 each); a module
 //     position past the end is clamped (201).
 //  3. A course with no lessons publishes and fails at the Validate step
 //     (publish-status failed, step and reason given).
-//  4. While a publish waits in Promote (the course's advisory lock held by the
-//     test): a draft edit is 409 publish_running, a second publish answers
-//     202 with the same run (already running), an archive waits its turn.
+//  4. While a publish waits in Promote (the test holds the course's advisory
+//     lock shared, so Promote's exclusive lock waits): a draft edit is 409
+//     publish_running, a lesson added to the draft is 409, a second publish
+//     answers 202 with the same run (already running); after the release the
+//     publish goes live.
 //  5. While a delete is in its withdraw batch (an enrollment row held): an
-//     archive is 409 lifecycle_running, a second delete answers 202 with the
-//     same run, an unarchive is 409; after the release the course is gone.
+//     archive is 409 lifecycle_running, a second delete answers 202, an
+//     unarchive is 409 lifecycle_running, a publish is 409; after the release
+//     the course is gone and a further delete is 404.
 func TestE2E_S03_StateRefusals(t *testing.T) {
 	s := harness.Start(t, harness.Options{BinaryEnv: map[string]map[string]string{
 		harness.IdentityAPI: {"SESSION_MAX_PER_USER": "3"},
@@ -355,8 +361,12 @@ func TestE2E_S03_StateRefusals(t *testing.T) {
 		}
 		sessions = append(sessions, tk)
 	}
+	// Five sessions with a cap of 3: the first login's and sessions[0] end.
 	if code, _, _ := refreshRaw(s, stu.RefreshToken); code != 401 {
 		t.Errorf("the oldest session (beyond the cap of 3) refreshed: %d, want 401", code)
+	}
+	if code, _, raw := refreshRaw(s, sessions[0].Refresh); code != 401 {
+		t.Errorf("the second-oldest session (beyond the cap of 3) refreshed: %d %s, want 401", code, raw)
 	}
 	for i, tk := range sessions[1:] {
 		if code, _, raw := refreshRaw(s, tk.Refresh); code != 200 {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"os/exec"
 	"sync"
 	"testing"
 	"time"
@@ -102,6 +103,28 @@ func (p *AuthRedisPair) Failover(t testing.TB) {
 		t.Fatalf("promote the auth redis standby: %v", err)
 	}
 	p.proxy.Switch(p.standbyAddr)
+}
+
+// PauseStandby freezes the standby (docker pause): it stays attached but
+// acknowledges nothing, so every WAIT 1 on the primary times out. The returned
+// function unpauses it (also run by t.Cleanup, so a failed test does not leave
+// it frozen); calling it twice is harmless.
+func (p *AuthRedisPair) PauseStandby(t testing.TB) (unpause func()) {
+	t.Helper()
+	id := p.standby.GetContainerID()
+	if out, err := exec.Command("docker", "pause", id).CombinedOutput(); err != nil {
+		t.Fatalf("docker pause the auth redis standby: %v: %s", err, out)
+	}
+	var once sync.Once
+	unpause = func() {
+		once.Do(func() {
+			if out, err := exec.Command("docker", "unpause", id).CombinedOutput(); err != nil {
+				t.Errorf("docker unpause the auth redis standby: %v: %s", err, out)
+			}
+		})
+	}
+	t.Cleanup(unpause)
+	return unpause
 }
 
 // tcpProxy forwards every accepted connection to the current target. Switch
