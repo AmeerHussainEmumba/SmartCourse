@@ -48,8 +48,8 @@ import (
 //
 // Assertions:
 //   - After step 2 (with analytics' 10 s cache keys dropped) the dashboards
-//     serve the corruption: the course's figures are 1 active, 1 completed,
-//     0 withdrawn, and it is gone from the platform's live courses and the
+//     serve the corruption: the course's figures are 2 active (C and the
+//     extra row), 1 completed (B), 0 withdrawn, and it is gone from the platform's live courses and the
 //     popular list (proves the test changed what the services serve).
 //   - The check completes, and the repair travelled as full-state resync
 //     events on resync.events: a resync.enrollment_state for A, B and C and a
@@ -75,7 +75,7 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	want := harness.CourseStats{TotalEnrollments: 3, ActiveEnrollments: 2}
 	const wantWithdrawn = 1
 	courseOK := func(cs harness.CourseStats) bool {
-		return cs.TotalEnrollments == want.TotalEnrollments && cs.ActiveEnrollments == want.ActiveEnrollments && cs.Completions == 0
+		return cs.TotalEnrollments == want.TotalEnrollments && cs.ActiveEnrollments == want.ActiveEnrollments && cs.Completions == 0 && cs.Withdrawn == wantWithdrawn
 	}
 	popularFor := func() int64 {
 		for _, it := range s.PopularCourses(t, a) {
@@ -87,7 +87,7 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	}
 	harness.Eventually(t, time.Minute, "analytics to show the owner's figures and every mail to be sent", func() error {
 		if cs := s.CourseStatsFor(t, inst, course); !courseOK(cs) {
-			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed", cs)
+			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed, 1 withdrawn", cs)
 		}
 		if n := s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id = ? AND status = 'withdrawn'`, course.ID); n != wantWithdrawn {
 			return harness.Errf("%d withdrawn mirror rows, want %d", n, wantWithdrawn)
@@ -129,8 +129,9 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	if err := s.Env.RDB.Del(ctx, "analytics:platform", "analytics:popular", "analytics:course:"+course.ID.String()).Err(); err != nil {
 		t.Fatal(err)
 	}
-	if cs := s.CourseStatsFor(t, inst, course); cs.ActiveEnrollments != 1 || cs.Completions != 1 || cs.TotalEnrollments != 2 {
-		t.Fatalf("course stats after the corruption: %+v, want 2 enrollments, 1 active, 1 completed (the test did not change what is served)", cs)
+	// The mirror now holds B completed, C active and the extra row active.
+	if cs := s.CourseStatsFor(t, inst, course); cs.ActiveEnrollments != 2 || cs.Completions != 1 || cs.TotalEnrollments != 3 || cs.Withdrawn != 0 {
+		t.Fatalf("course stats after the corruption: %+v, want 3 enrollments, 2 active, 1 completed (the test did not change what is served)", cs)
 	}
 	if p := s.PlatformStats(t, admin); p.TotalCoursesPublished != livePublished-1 {
 		t.Fatalf("platform after the corruption counts %d live courses, want %d (the course marked archived)", p.TotalCoursesPublished, livePublished-1)
@@ -180,7 +181,7 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	// The owner's figures are back.
 	harness.Eventually(t, time.Minute, "the dashboards to show the owner's figures again", func() error {
 		if cs := s.CourseStatsFor(t, inst, course); !courseOK(cs) {
-			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed", cs)
+			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed, 1 withdrawn", cs)
 		}
 		if p := s.PlatformStats(t, admin); p.TotalCoursesPublished != livePublished {
 			return harness.Errf("platform counts %d live courses, want %d", p.TotalCoursesPublished, livePublished)

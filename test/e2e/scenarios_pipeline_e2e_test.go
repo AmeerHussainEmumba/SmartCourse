@@ -218,13 +218,13 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			}
 			return nil
 		})
-		// A completed, B withdrew: the stats count active and completed
-		// enrollments, so B no longer counts (total 1, completion rate 1 of 1;
-		// the spec's "1 of 2" counted B's withdrawn enrollment).
+		// A completed, B withdrew: the figures count enrollments by status
+		// (total 2: 1 completed, 1 withdrawn) and the completion rate leaves
+		// the withdrawn one out (1 of 1).
 		harness.Eventually(t, time.Minute, "course stats", func() error {
 			cs := s.CourseStatsFor(t, inst, course)
-			if cs.TotalEnrollments != 1 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.CompletionRate != 1 {
-				return harness.Errf("course stats %+v, want total 1, active 0, completions 1, rate 1", cs)
+			if cs.TotalEnrollments != 2 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.Withdrawn != 1 || cs.CompletionRate != 1 {
+				return harness.Errf("course stats %+v, want total 2, active 0, completions 1, withdrawn 1, rate 1", cs)
 			}
 			if cs.AvgCompletionS == nil {
 				return harness.Errf("avg_completion_s is null after a completion")
