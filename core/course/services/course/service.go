@@ -207,7 +207,7 @@ func (s *Service) View(ctx context.Context, caller Caller, id uuid.UUID) (OwnerV
 
 // CreateDraft is POST /courses/{id}/draft: a new draft copied from the live
 // version, keeping module_key and lesson_key.
-func (s *Service) CreateDraft(ctx context.Context, caller Caller, id uuid.UUID) (domain.Version, error) {
+func (s *Service) CreateDraft(ctx context.Context, caller Caller, id uuid.UUID) (domain.Outline, error) {
 	draft := domain.Version{ID: uuid.Must(uuid.NewV7()), CourseID: id, Slot: domain.SlotDraft}
 	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo.WithTx(tx)
@@ -230,10 +230,14 @@ func (s *Service) CreateDraft(ctx context.Context, caller Caller, id uuid.UUID) 
 		return repo.CopyVersion(ctx, live.ID, draft.ID)
 	})
 	if err != nil {
-		return domain.Version{}, mapErr(err)
+		return domain.Outline{}, mapErr(err)
 	}
 	v, err := s.repo.Version(ctx, id, domain.SlotDraft)
-	return v, unavailableIf(err)
+	if err != nil {
+		return domain.Outline{}, unavailable(err)
+	}
+	o, err := s.repo.Outline(ctx, v)
+	return o, unavailableIf(err)
 }
 
 // DraftMeta is PATCH /courses/{id}/draft.
