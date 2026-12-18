@@ -63,8 +63,8 @@
       "note": "GET /admin/audit-log: role change, publish, removal audited; self-withdrawal not; filters, paging, 403"
     },
     "TestE2E_E16_DemotionArchivesPromotionUnarchives": {
-      "services": ["identity", "course", "orchestrator"],
-      "note": "DR-036: demoting an active instructor archives their live courses and withdraws students; promoting back unarchives only those"
+      "services": ["identity", "course", "orchestrator", "audit"],
+      "note": "DR-036: demoting an active instructor archives their live courses and withdraws students; promoting back unarchives only those; a parked course side is rerun by an admin's replay (2026-12-19)"
     },
     "TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly": {
       "services": ["identity", "course", "orchestrator"],

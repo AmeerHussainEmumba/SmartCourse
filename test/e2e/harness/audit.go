@@ -39,8 +39,10 @@ func (s *Stack) ListFailedEvents(t testing.TB, status string) []FailedEventRecor
 // ReplayOutcome is what a replay did for one parked record.
 type ReplayOutcome struct {
 	Consumer   string `json:"consumer"`
-	Status     string `json:"status"` // replayed, already_replayed, refused, produce_failed, produced_not_marked
+	Status     string `json:"status"` // replayed, already_replayed, refused, produce_failed, produced_not_marked, start_failed, started_not_marked, already_running
 	RetryTopic string `json:"retry_topic"`
+	// WorkflowID is the workflow a parked workflow's replay started.
+	WorkflowID string `json:"workflow_id"`
 	Error      string `json:"error"`
 }
 
