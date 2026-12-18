@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
@@ -64,8 +65,8 @@ func TestBuildConsumers_OneGroupOnSourceTopicsAndRetryTopic(t *testing.T) {
 // topicCarries: topics follow the event type's prefix (libs/eventbus routing),
 // so "enrollment.student_enrolled" travels on the enrollment topic.
 func topicCarries(topic, eventType string) bool {
-	prefix, _, _ := strings.Cut(eventType, ".")
-	return strings.Contains(topic, prefix)
+	want, err := eventbus.TopicFor(eventType)
+	return err == nil && topic == want
 }
 
 func TestBuildConsumers_NeedsBrokers(t *testing.T) {
