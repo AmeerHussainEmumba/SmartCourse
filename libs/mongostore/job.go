@@ -79,7 +79,9 @@ func IsWorkflowConsumer(consumer string) bool {
 }
 
 // WorkflowType returns the workflow type a workflow record's consumer names.
-func WorkflowType(consumer string) string { return strings.TrimPrefix(consumer, WorkflowConsumerPrefix) }
+func WorkflowType(consumer string) string {
+	return strings.TrimPrefix(consumer, WorkflowConsumerPrefix)
+}
 
 // WorkflowEventID derives a workflow record's event id from the workflow type
 // and a key that names the parked work (for the course side of a role change:
