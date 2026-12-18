@@ -31,6 +31,7 @@ import (
 type Service struct {
 	repo       *courserepo.Repository
 	categories *categoryrepo.Repository
+	pub        Publishing
 }
 
 // NewService returns the service on db.

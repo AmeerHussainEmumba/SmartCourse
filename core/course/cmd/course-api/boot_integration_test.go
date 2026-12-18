@@ -130,7 +130,7 @@ func TestNewRouter_HasNoMetricsRoute(t *testing.T) {
 		t.Fatal("test setup: metrics are not enabled, the check below would be vacuous")
 	}
 
-	r, err := newRouter(&runtime.Process{Config: cfg, Deps: deps, Obs: obs})
+	r, err := newRouter(&runtime.Process{Config: cfg, Deps: deps, Obs: obs}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

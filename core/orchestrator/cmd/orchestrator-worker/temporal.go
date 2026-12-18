@@ -43,16 +43,12 @@ func registerPublishFlow(r flowRegistry, a *activities.Publish) {
 		name string
 		fn   any
 	}{
-		{publishflow.ActivityValidateMetadata, a.ValidateMetadata},
+		{publishflow.ActivityStart, a.Start},
+		{publishflow.ActivityValidate, a.Validate},
 		{publishflow.ActivityVerifyAssets, a.VerifyAssets},
-		{publishflow.ActivityComputeMetadata, a.ComputeMetadata},
 		{publishflow.ActivityBuildOutline, a.BuildOutline},
-		{publishflow.ActivityIndexSearch, a.IndexSearch},
-		{publishflow.ActivityWarmCache, a.WarmCache},
-		{publishflow.ActivityPromoteAndPublish, a.PromoteAndPublish},
-		{publishflow.ActivityMarkPublishFailed, a.MarkPublishFailed},
-		{publishflow.ActivityCleanupFailedPublish, a.CleanupFailedPublish},
-		{publishflow.ActivityReleaseStalePublish, a.ReleaseStalePublish},
+		{publishflow.ActivityPromote, a.Promote},
+		{publishflow.ActivityRelease, a.Release},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}

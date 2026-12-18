@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `WithExecutionTimeout` (start option; `StartSettings.ExecutionTimeout`) and `Outcome.All()` (every event of an outcome, for workflows outside the package).
+
 - Redesign review fixes (2026-12-18): `EventInput.Subject` and `step.Flow.EventAbout` for batch steps; `EventID` length-prefixes its parts.
 
 - Redesign (2026-12-17): `EventID` is UUIDv5(workflow id, step, event type, subject); `step.Flow` carries `Step`; `EventInput.WithID(workflowID, step)` uses the aggregate as the subject.

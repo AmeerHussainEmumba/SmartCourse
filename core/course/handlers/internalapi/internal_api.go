@@ -1,15 +1,65 @@
 // Package internalapi is course's internal API: the steps the orchestrator
 // calls to run the course workflows (ADR-0039), on an internal listener that is
-// never published, behind the service token. Each POST runs one step in one
-// transaction under the identity of the calling activity, so a retried call
-// returns the first answer.
+// never published, behind the service token. Each step runs in one
+// transaction under the identity of the calling activity; the steps that
+// change data store their result (flow_results), so a retried call returns the
+// first answer.
 //
-// Redesign PR 3 rebuilt the course schema; the steps come back with their
-// workflows: publish (PR 4), enrollment (PR 5), archive, unarchive and delete
-// (PR 6).
+// The publish steps are here (sequence doc, flows 7 and 8); enrollment (PR 5)
+// and archive, unarchive and delete (PR 6) follow.
 package internalapi
 
-import "github.com/gin-gonic/gin"
+import (
+	"context"
+	"errors"
+
+	"github.com/gin-gonic/gin"
+
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
+)
 
 // Register mounts every internal route on r, which already has the token check.
-func Register(_ gin.IRoutes) {}
+func Register(r gin.IRoutes, svc *coursesvc.Service) {
+	plain := func(fn func(context.Context, step.Flow, publishflow.Input) error) gin.HandlerFunc {
+		return server.Handle(func(ctx context.Context, f step.Flow, in publishflow.Input) (eventflow.Outcome, error) {
+			if err := fn(ctx, f, in); err != nil {
+				return eventflow.Outcome{}, stepErr(err)
+			}
+			return eventflow.NewOutcome(struct{}{}, nil)
+		})
+	}
+	r.POST(publishflow.PathStart, plain(svc.StepStart))
+	r.POST(publishflow.PathValidate, plain(svc.StepValidate))
+	r.POST(publishflow.PathVerifyAssets, plain(svc.StepVerifyAssets))
+	r.POST(publishflow.PathBuildOutline, plain(svc.StepBuildOutline))
+	// Promote: the deciding step (re-checks the instructor, swaps the draft in
+	// under the course's exclusive advisory lock).
+	r.POST(publishflow.PathPromote, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.Input) (eventflow.Outcome, error) {
+		res, ev, err := svc.StepPromote(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, stepErr(err)
+		}
+		return eventflow.NewOutcome(res, ev)
+	}))
+	r.POST(publishflow.PathRelease, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.ReleaseInput) (eventflow.Outcome, error) {
+		res, ev, err := svc.StepRelease(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, ev)
+	}))
+}
+
+// stepErr turns a recordable step failure into the 422 the client maps to the
+// workflow's failure type; anything else passes through.
+func stepErr(err error) error {
+	var sf *coursesvc.StepFailure
+	if errors.As(err, &sf) {
+		return &server.StepFailed{Reason: sf.Reason, FailureType: publishflow.FailureType}
+	}
+	return err
+}

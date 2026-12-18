@@ -54,6 +54,12 @@ type StartOption func(*startOptions)
 type startOptions struct {
 	memo        map[string]any
 	retryFailed bool
+	timeout     time.Duration
+}
+
+// WithExecutionTimeout ends the run (timed out) after d, whatever it is doing.
+func WithExecutionTimeout(d time.Duration) StartOption {
+	return func(o *startOptions) { o.timeout = d }
 }
 
 // WithMemo stores memo with the run, readable later with Lookup (the status
@@ -167,8 +173,9 @@ var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "temporarily_
 // StartSettings is what a list of StartOptions asks for, for implementations of
 // Starter other than TemporalRunner (in-process runners, test fakes).
 type StartSettings struct {
-	Memo        map[string]any
-	RetryFailed bool
+	Memo             map[string]any
+	RetryFailed      bool
+	ExecutionTimeout time.Duration
 }
 
 // ResolveStartOptions applies opts and returns what they ask for.
@@ -177,7 +184,7 @@ func ResolveStartOptions(opts ...StartOption) StartSettings {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed}
+	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed, ExecutionTimeout: o.timeout}
 }
 
 // Start implements Starter.
@@ -203,6 +210,7 @@ func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID stri
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    reuse,
 		Memo:                     o.memo,
+		WorkflowExecutionTimeout: o.timeout,
 	}, workflowName, in)
 	if err != nil {
 		var already *serviceerror.WorkflowExecutionAlreadyStarted

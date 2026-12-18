@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `Entries.ReadUser`: the user entry alone, for a workflow's deciding step re-checking the user who started it (course Promote).
+
 - `Authenticator.Optional()`: public routes with a caller-dependent answer (the course outline). A missing token passes as a visitor; a present one must pass `Require`.
 
 - Redesign (2026-12-18): EdDSA access tokens carrying only user and session (`kid`, `aud`); signed refresh tokens (`NewRefreshToken`, `ParseRefreshToken`); authorization entries in the auth Redis with confirmed deletes (`Entries`, `WAIT`, `ErrNotConfirmed`); `Authenticator.Require` replaces `RequireAuth` and the token-version middlewares (`RequireFreshPrivilege*`, `TokenVersionRedisKey` are gone). `Identity` has `SessionID` instead of `TokenVersion`.

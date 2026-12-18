@@ -7,7 +7,11 @@
 // history, so changing one breaks workflows already running.
 package publishflow
 
-import "github.com/google/uuid"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // Workflow names.
 const (
@@ -17,6 +21,10 @@ const (
 	// (flow 8); course-worker starts it.
 	ReleaseWorkflowName = "ReleasePublishWorkflow"
 )
+
+// TaskQueue is the default queue of the publish workflows and their steps
+// (TEMPORAL_PUBLISH_FLOW_TASK_QUEUE); the orchestrator polls it.
+const TaskQueue = "publish-flows"
 
 // Activity names, one per step on course's internal API.
 const (
@@ -58,13 +66,20 @@ func WorkflowID(draftID, requestID uuid.UUID) string {
 // a stale lock twice starts one release.
 func ReleaseWorkflowID(publishWorkflowID string) string { return "release-" + publishWorkflowID }
 
+// Timeout bounds a publish run (its workflow execution timeout). course-worker
+// releases a draft still locked ReleaseAfter after its publish started: by
+// then its run is certainly closed.
+const (
+	Timeout      = 15 * time.Minute
+	ReleaseAfter = Timeout + 2*time.Minute
+)
+
 // Input is the publish workflow's input and every step's: ids only, never the
-// content. WorkflowID is the run that owns the draft's lock; a step from any
-// other run is refused.
+// content. The step checks that the calling run (the workflow id in its
+// identity headers) still owns the draft's lock.
 type Input struct {
-	CourseID   uuid.UUID `json:"course_id" binding:"required"`
-	VersionID  uuid.UUID `json:"version_id" binding:"required"`
-	WorkflowID string    `json:"workflow_id" binding:"required"`
+	CourseID  uuid.UUID `json:"course_id" binding:"required"`
+	VersionID uuid.UUID `json:"version_id" binding:"required"`
 }
 
 // ReleaseInput unlocks the draft of WorkflowID's run and records the failed

@@ -45,7 +45,7 @@ func TestBuildConsumers_TheUserDirectoryReadsIdentityAndItsRetryTopic(t *testing
 func jobsConfig() *config.Config {
 	return &config.Config{
 		Jobs: config.JobsConfig{
-			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 168 * time.Hour,
+			ReconcilePublishesInterval: time.Minute, IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 168 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 3, MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 10 * time.Second, ShutdownTimeout: time.Second,
@@ -57,7 +57,7 @@ func jobsConfig() *config.Config {
 // The course worker's housekeeping jobs are scheduled; a bad interval is a
 // start-up error.
 func TestBuildJobs_SchedulesTheHousekeeping(t *testing.T) {
-	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig())
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,21 +66,21 @@ func TestBuildJobs_SchedulesTheHousekeeping(t *testing.T) {
 		names = append(names, j.Name)
 	}
 	slices.Sort(names)
-	want := []string{jobs.TypeFlowResultsPrune, jobs.TypeIdempotencyPrune}
+	want := []string{jobs.TypeFlowResultsPrune, jobs.TypeIdempotencyPrune, coursejobs.TypeReleaseStalePublishes}
 	slices.Sort(want)
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("jobs = %v, want %v", names, want)
 	}
 	bad := jobsConfig()
 	bad.Jobs.PruneInterval = 7 * time.Minute
-	if _, err := coursejobs.Build(&gorm.DB{}, bad); err == nil {
+	if _, err := coursejobs.Build(&gorm.DB{}, bad, nil, nil); err == nil {
 		t.Error("a 7 minute interval has no common cron tick and must be refused")
 	}
 }
 
 // The jobs register on the scheduler and the low-queue pool without Redis.
 func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
-	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig())
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
