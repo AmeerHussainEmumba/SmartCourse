@@ -18,109 +18,64 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// Correctness scenarios E08 and E09 on the nine-binary harness. E08's jobs run
-// in analytics-worker (platform and course-stats reconcile, popular ranking),
-// which reads the JOBS_* variables WorkerEnv gives to every worker. The course
-// schema stores no enrollment counter any more (seats are counted from active
-// enrollments), so course-worker has no counter to repair.
+// Correctness scenarios E08 and E09 on the ten-binary harness. E08's repair is
+// the twice-daily stats check (StatsCheckWorkflow, run by orchestrator-worker
+// on the course queue); the harness starts it directly instead of waiting for
+// its 07:00/19:00 Asia/Karachi schedule. The course schema stores no
+// enrollment counter (seats are counted from active enrollments) and analytics
+// stores no totals (figures are counted from its mirrors on read), so the
+// drift a check can find is in analytics' mirror rows.
 
-// TestE2E_E08_CounterDrift is E8, matrix row E08 (Phase 5 job, Phase 6 metrics).
+// TestE2E_E08_CounterDrift is E8, matrix row E08 (flow 21, the stats check).
+//
+// SLOW: about 7 minutes. The check sleeps 5 minutes (statsflow.RecheckAfter, a
+// workflow timer) between its first check and the recheck whenever the first
+// finds a difference, and the harness's real Temporal server cannot skip time.
 //
 // Steps:
-//  1. Stack as E01 with the analytics reconcile job at its shortest interval,
-//     JOBS_ANALYTICS_RECONCILE_INTERVAL=1m (production: 1 m). The cron
-//     scheduler cannot go below one minute, so the spec's 5 s is not
-//     configurable; the test waits up to two minutes.
-//  2. Create real data: two students, one published course, one enrollment.
-//     Wait until the analytics platform snapshot has seen both students
-//     (GET /analytics/platform).
-//  3. Corrupt state by hand: analytics.platform_snapshot (total_students 9999,
-//     avg_courses_per_student 42), analytics.course_stats for the course
-//     (total_enrollments 500) and the Redis popular-courses ranking (999 for
-//     the course). Nothing is done through the API after this point, so no
-//     event can repair anything: only the scheduled jobs can.
-//  4. Wait up to two reconciliation intervals.
+//  1. Stack as E01. An instructor publishes a course; students A, B and C
+//     enroll; C withdraws (one withdrawal mail). Wait until analytics shows
+//     the owner's figures (2 active, 1 withdrawn, 3 enrollments) and every
+//     mail has gone; take the mail baselines (Mailpit and
+//     notification.deliveries).
+//  2. Corrupt analytics' mirrors by hand (as the database owner): delete A's
+//     enrollment_mirror row, flip B's to completed and C's to active, add an
+//     extra row (an enrollment the owner never had), and mark the course
+//     archived in course_mirror. Nothing goes through the API after this
+//     point, so no ordinary event can repair anything.
+//  3. Start StatsCheckWorkflow through the harness's Temporal client and wait
+//     for it to complete.
 //
 // Assertions:
-//   - Immediately after step 3 the APIs show the corrupted values (proves the
-//     test changed what the services serve).
-//   - Within two intervals GET /analytics/platform, the course stats and the
-//     popular-courses ranking are back to the values a direct SQL recompute
-//     from the mirrors gives, and not the corrupted ones; the course's seats
-//     taken (its active enrollments) are still 1.
-//   - The job ran as scheduled Asynq tasks: completed cron ticks of it are in
-//     the low queue's completed set in Redis. The analytics reconciler logs
-//     nothing when it repairs (observed; not asserted).
-//
-// A second enrollment is not made after the corruption: it would trigger the
-// event-side recompute and heal the aggregates for the wrong reason.
+//   - After step 2 (with analytics' 10 s cache keys dropped) the dashboards
+//     serve the corruption: the course's figures are 1 active, 1 completed,
+//     0 withdrawn, and it is gone from the platform's live courses and the
+//     popular list (proves the test changed what the services serve).
+//   - The check completes, and the repair travelled as full-state resync
+//     events on resync.events: a resync.enrollment_state for A, B and C and a
+//     resync.course_state for the course.
+//   - Afterwards the owner's dashboards are right again: the course's figures
+//     are 3 enrollments, 2 active, 0 completed, 1 withdrawn; the platform
+//     counts the course live again and the popular list shows 2 for it; the
+//     mirror holds exactly A, B (active) and C (withdrawn) and no extra row;
+//     course.enrollments still has 2 active rows.
+//   - No mail was sent for a repaired row: Mailpit's messages and
+//     notification.deliveries are unchanged (no second enrollment mail for A
+//     or B, no second withdrawal mail for C).
 func TestE2E_E08_CounterDrift(t *testing.T) {
-	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
-		"JOBS_ANALYTICS_RECONCILE_INTERVAL": "1m",
-	}})
+	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
-	a, b := s.NewStudentNamed(t, "Alice"), s.NewStudentNamed(t, "Bob")
+	a, b, c := s.NewStudentNamed(t, "Alice"), s.NewStudentNamed(t, "Bob"), s.NewStudentNamed(t, "Carol")
 	course := s.PublishedCourse(t, inst, 1)
-	s.Enroll(t, a, course)
+	enrA, enrB, enrC := s.Enroll(t, a, course), s.Enroll(t, b, course), s.Enroll(t, c, course)
+	s.Withdraw(t, c, enrC)
 	s.WaitSettled(t, time.Minute)
 	admin := s.Login(t, s.AdminEmail())
 
-	harness.Eventually(t, time.Minute, "analytics to have seen both students and the enrollment", func() error {
-		if p := s.PlatformStats(t, admin); p.TotalStudents < 2 {
-			return harness.Errf("platform %+v, want at least 2 students", p)
-		}
-		if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != 1 {
-			return harness.Errf("course stats %+v, want 1 enrollment", cs)
-		}
-		return nil
-	})
-	_ = b
-
-	// What a recompute from the source tables gives.
-	type truth struct {
-		students, instructors, published int64
-		avg                              float64
-		enrollments                      int64
-	}
-	recompute := func() truth {
-		var tr truth
-		tr.students = s.MustCount(t, `SELECT count(*) FROM analytics.user_mirror WHERE role = 'student'`)
-		tr.instructors = s.MustCount(t, `SELECT count(*) FROM analytics.user_mirror WHERE role = 'instructor'`)
-		tr.published = s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE published`)
-		tr.enrollments = s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id = ? AND status IN ('active','completed')`, course.ID)
-		all := s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE status IN ('active','completed')`)
-		if tr.students > 0 {
-			tr.avg = float64(all) / float64(tr.students)
-		}
-		return tr
-	}
-	want := recompute()
-	if want.students < 2 || want.enrollments != 1 {
-		t.Fatalf("source tables hold %+v before the corruption, want at least 2 students and 1 enrollment", want)
-	}
-	if n := activeEnrollments(t, s, course.ID); n != 1 {
-		t.Fatalf("%d active enrollments before the corruption, want 1", n)
-	}
-
-	// Step 3: corrupt by hand.
-	ctx := context.Background()
-	if err := s.DB().Exec(`UPDATE analytics.platform_snapshot SET total_students = 9999, avg_courses_per_student = 42`).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DB().Exec(`UPDATE analytics.course_stats SET total_enrollments = 500 WHERE course_id = ?`, course.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	const popularKey = "analytics:popular_courses"
-	if err := s.Env.RDB.ZAdd(ctx, popularKey, redisZ(999, course.ID.String())).Err(); err != nil {
-		t.Fatal(err)
-	}
-
-	// The services serve the corruption.
-	if p := s.PlatformStats(t, admin); p.TotalStudents != 9999 || p.AvgCoursesPerStudent != 42 {
-		t.Fatalf("GET /analytics/platform after the corruption: %+v, want total_students 9999 and avg 42 (the test did not change what is served, or a job already ran)", p)
-	}
-	if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != 500 {
-		t.Fatalf("course stats after the corruption: %+v, want 500 enrollments", cs)
+	want := harness.CourseStats{TotalEnrollments: 3, ActiveEnrollments: 2}
+	const wantWithdrawn = 1
+	courseOK := func(cs harness.CourseStats) bool {
+		return cs.TotalEnrollments == want.TotalEnrollments && cs.ActiveEnrollments == want.ActiveEnrollments && cs.Completions == 0
 	}
 	popularFor := func() int64 {
 		for _, it := range s.PopularCourses(t, a) {
@@ -130,38 +85,159 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 		}
 		return -1
 	}
-	if got := popularFor(); got != 999 {
-		t.Fatalf("popular-courses shows %d enrollments for the course after the corruption, want 999", got)
-	}
-	corrupted := time.Now()
-
-	// Step 4: the scheduled jobs repair it.
-	harness.Eventually(t, 2*time.Minute+30*time.Second, "the scheduled jobs to repair every corrupted value", func() error {
-		p := s.PlatformStats(t, admin)
-		if p.TotalStudents != want.students || p.TotalInstructors != want.instructors || p.TotalCoursesPublished != want.published || abs(p.AvgCoursesPerStudent-want.avg) > 0.001 {
-			return harness.Errf("platform %+v, want students %d instructors %d published %d avg %.3f", p, want.students, want.instructors, want.published, want.avg)
+	harness.Eventually(t, time.Minute, "analytics to show the owner's figures and every mail to be sent", func() error {
+		if cs := s.CourseStatsFor(t, inst, course); !courseOK(cs) {
+			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed", cs)
 		}
-		if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != want.enrollments || cs.ActiveEnrollments != 1 {
-			return harness.Errf("course stats %+v, want total %d active 1", cs, want.enrollments)
+		if n := s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id = ? AND status = 'withdrawn'`, course.ID); n != wantWithdrawn {
+			return harness.Errf("%d withdrawn mirror rows, want %d", n, wantWithdrawn)
 		}
-		if got := popularFor(); got != want.enrollments {
-			return harness.Errf("popular-courses shows %d for the course, want %d", got, want.enrollments)
+		if msgs, err := s.Mailpit.MessagesToWithSubject(c.Email, "has ended"); err != nil || len(msgs) != 1 {
+			return harness.Errf("withdrawal mails to C: %d (err %v), want 1", len(msgs), err)
+		}
+		if n := s.MustCount(t, `SELECT count(*) FROM notification.deliveries WHERE status <> 'sent'`); n != 0 {
+			return harness.Errf("%d deliveries not sent yet", n)
 		}
 		return nil
 	})
-	t.Logf("every corrupted value was repaired %s after the corruption", time.Since(corrupted).Round(time.Second))
-	if n := activeEnrollments(t, s, course.ID); n != 1 {
-		t.Errorf("%d active enrollments after the repair, want 1", n)
+	livePublished := s.PlatformStats(t, admin).TotalCoursesPublished
+	if got := popularFor(); got != 2 {
+		t.Fatalf("popular-courses shows %d for the course before the corruption, want 2", got)
 	}
+	mailsBefore := mailCount(t, s)
+	deliveriesBefore := s.MustCount(t, `SELECT count(*) FROM notification.deliveries`)
 
-	// The repairs came from scheduled Asynq tasks.
-	ticks := completedTicks(t, s)
-	for _, job := range []string{"maintenance:analytics-reconcile"} {
-		if ticks[job] == 0 {
-			t.Errorf("no completed scheduler tick of %s in the low queue (ticks seen: %v)", job, ticks)
+	// Step 2: corrupt analytics' mirrors by hand.
+	ghost := uuid.New()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`DELETE FROM analytics.enrollment_mirror WHERE enrollment_id = ?`, []any{enrA}},
+		{`UPDATE analytics.enrollment_mirror SET status = 'completed', completed_at = now() WHERE enrollment_id = ?`, []any{enrB}},
+		{`UPDATE analytics.enrollment_mirror SET status = 'active' WHERE enrollment_id = ?`, []any{enrC}},
+		{`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
+			VALUES (?, ?, ?, 'active', now(), 1)`, []any{ghost, course.ID, uuid.New()}},
+		{`UPDATE analytics.course_mirror SET status = 'archived' WHERE course_id = ?`, []any{course.ID}},
+	} {
+		if res := s.DB().Exec(q.sql, q.args...); res.Error != nil || res.RowsAffected != 1 {
+			t.Fatalf("corrupt (%s): %d rows (err %v), want 1", q.sql, res.RowsAffected, res.Error)
 		}
 	}
-	t.Logf("completed scheduler ticks retained in Redis: %v", ticks)
+	// Drop analytics' 10 s cache so the next reads count the corrupted mirrors.
+	ctx := context.Background()
+	if err := s.Env.RDB.Del(ctx, "analytics:platform", "analytics:popular", "analytics:course:"+course.ID.String()).Err(); err != nil {
+		t.Fatal(err)
+	}
+	if cs := s.CourseStatsFor(t, inst, course); cs.ActiveEnrollments != 1 || cs.Completions != 1 || cs.TotalEnrollments != 2 {
+		t.Fatalf("course stats after the corruption: %+v, want 2 enrollments, 1 active, 1 completed (the test did not change what is served)", cs)
+	}
+	if p := s.PlatformStats(t, admin); p.TotalCoursesPublished != livePublished-1 {
+		t.Fatalf("platform after the corruption counts %d live courses, want %d (the course marked archived)", p.TotalCoursesPublished, livePublished-1)
+	}
+	if got := popularFor(); got != -1 {
+		t.Fatalf("popular-courses still lists the archived course (%d)", got)
+	}
+
+	// Step 3: the stats check, now rather than at 07:00 or 19:00.
+	started := time.Now()
+	s.RunStatsCheck(t, 9*time.Minute)
+	t.Logf("StatsCheckWorkflow completed after %s", time.Since(started).Round(time.Second))
+
+	// The repair went out as full-state resync events.
+	harness.Eventually(t, time.Minute, "resync events for the course on resync.events", func() error {
+		recs, err := s.ReadTopic("resync.events")
+		if err != nil {
+			return err
+		}
+		resent := map[string]bool{}
+		courseState := 0
+		for _, r := range recs {
+			env, _, err := r.Envelope()
+			if err != nil {
+				return err
+			}
+			switch env.GetEventType() {
+			case "resync.enrollment_state":
+				resent[env.GetAggregateId()] = true
+			case "resync.course_state":
+				if env.GetAggregateId() == course.ID.String() {
+					courseState++
+				}
+			}
+		}
+		for name, id := range map[string]uuid.UUID{"A (deleted row)": enrA, "B (flipped to completed)": enrB, "C (flipped to active)": enrC} {
+			if !resent[id.String()] {
+				return harness.Errf("no resync.enrollment_state for %s %s (%d records on the topic)", name, id, len(recs))
+			}
+		}
+		if courseState == 0 {
+			return harness.Errf("no resync.course_state for the course")
+		}
+		return nil
+	})
+
+	// The owner's figures are back.
+	harness.Eventually(t, time.Minute, "the dashboards to show the owner's figures again", func() error {
+		if cs := s.CourseStatsFor(t, inst, course); !courseOK(cs) {
+			return harness.Errf("course stats %+v, want 3 enrollments, 2 active, 0 completed", cs)
+		}
+		if p := s.PlatformStats(t, admin); p.TotalCoursesPublished != livePublished {
+			return harness.Errf("platform counts %d live courses, want %d", p.TotalCoursesPublished, livePublished)
+		}
+		if got := popularFor(); got != 2 {
+			return harness.Errf("popular-courses shows %d for the course, want 2", got)
+		}
+		return nil
+	})
+	var rows []struct {
+		EnrollmentID uuid.UUID
+		Status       string
+	}
+	if err := s.DB().Raw(`SELECT enrollment_id, status FROM analytics.enrollment_mirror WHERE course_id = ? ORDER BY enrollment_id`, course.ID).Scan(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	got := map[uuid.UUID]string{}
+	for _, r := range rows {
+		got[r.EnrollmentID] = r.Status
+	}
+	wantRows := map[uuid.UUID]string{enrA: "active", enrB: "active", enrC: "withdrawn"}
+	if len(got) != len(wantRows) {
+		t.Errorf("analytics.enrollment_mirror for the course: %v, want exactly %v (the extra row %s deleted)", got, wantRows, ghost)
+	}
+	for id, st := range wantRows {
+		if got[id] != st {
+			t.Errorf("enrollment %s in the mirror: %q, want %q", id, got[id], st)
+		}
+	}
+	if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE course_id = ? AND status = 'live'`, course.ID); n != 1 {
+		t.Errorf("course_mirror: the course is not live again (%d live rows)", n)
+	}
+	if n := activeEnrollments(t, s, course.ID); n != 2 {
+		t.Errorf("%d active enrollments in course after the repair, want 2", n)
+	}
+
+	// No mail for a repaired row.
+	s.WaitSettled(t, time.Minute)
+	harness.Never(t, 5*time.Second, "no mail for the repaired rows", func() error {
+		if n := mailCount(t, s); n != mailsBefore {
+			return harness.Errf("Mailpit holds %d messages, %d before the repair", n, mailsBefore)
+		}
+		if n := s.MustCount(t, `SELECT count(*) FROM notification.deliveries`); n != deliveriesBefore {
+			return harness.Errf("notification.deliveries has %d rows, %d before the repair", n, deliveriesBefore)
+		}
+		return nil
+	})
+}
+
+// mailCount is the number of messages in Mailpit.
+func mailCount(t testing.TB, s *harness.Stack) int {
+	t.Helper()
+	msgs, err := s.Mailpit.Messages()
+	if err != nil {
+		t.Fatalf("mailpit: %v", err)
+	}
+	return len(msgs)
 }
 
 // TestE2E_E09_EnrollmentUnderLoad is E9, matrix row E09 (Phase 3).

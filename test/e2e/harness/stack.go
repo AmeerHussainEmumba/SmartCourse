@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/workflowservice/v1"
 	temporalclient "go.temporal.io/sdk/client"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -48,7 +50,7 @@ type Stack struct {
 	// Postgres and Redis come from libs/testenv. Env.DB is the OWNER
 	// connection (search path "public"): it can read every schema, which the
 	// service binaries cannot, so a scenario qualifies its tables
-	// (course.enrollments, analytics.course_stats, ...).
+	// (course.enrollments, analytics.enrollment_mirror, ...).
 	Env *testenv.Env
 	// Kafka is the scenario's broker (StopKafka and StartKafka drive it).
 	Kafka *testenv.KafkaEnv
@@ -83,13 +85,11 @@ type Stack struct {
 	// publish workflows and their steps; the Kafka publish activity).
 	publishFlowQueue string
 	publishQueue     string
-	// internalKey signs the service tokens of the internal API and internalAddr is
-	// course-api's internal listener (the orchestrator calls it).
-	internalKey  string
-	internalAddr string
-	// identityInternalAddr is identity-api's internal listener (the course one is
-	// internalAddr).
-	identityInternalAddr string
+	// internalAddrs and internalKeys are, per binary that serves the internal API
+	// (course-api, identity-api, analytics-api, notification-worker), its
+	// listener and its own signing key; the orchestrator gets every one of them.
+	internalAddrs map[string]string
+	internalKeys  map[string]string
 	// tc is the stack's own Temporal client, built on first use.
 	tcOnce      sync.Once
 	tc          temporalclient.Client
@@ -154,13 +154,18 @@ func Start(t *testing.T, opts Options) *Stack {
 	suffix := uuid.NewString()[:8]
 	s.courseQueue, s.identityQueue = "e2e-course-"+suffix, "e2e-identity-"+suffix
 	s.publishFlowQueue, s.publishQueue = "e2e-publish-flows-"+suffix, "e2e-publish-events-"+suffix
-	ik := make([]byte, 32)
-	if _, err := rand.Read(ik); err != nil {
-		t.Fatal(err)
+	s.internalAddrs, s.internalKeys = map[string]string{}, map[string]string{}
+	for _, name := range Binaries {
+		if !specs[name].internalServer {
+			continue
+		}
+		ik := make([]byte, 32)
+		if _, err := rand.Read(ik); err != nil {
+			t.Fatal(err)
+		}
+		s.internalKeys[name] = base64.StdEncoding.EncodeToString(ik)
+		s.internalAddrs[name] = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
 	}
-	s.internalKey = base64.StdEncoding.EncodeToString(ik)
-	s.internalAddr = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
-	s.identityInternalAddr = fmt.Sprintf("127.0.0.1:%d", mustPort(t))
 
 	for _, name := range Binaries {
 		s.metricPorts[name] = mustPort(t)
@@ -516,6 +521,46 @@ func (s *Stack) temporalClient(t testing.TB) temporalclient.Client {
 	return s.tc
 }
 
+// RunStatsCheck starts the twice-daily stats check now (StatsCheckWorkflow on
+// this stack's course queue, where orchestrator-worker runs it; the
+// "stats-check" schedule would only start it at 07:00 or 19:00 Asia/Karachi)
+// and waits up to timeout for it to finish. It fails the test unless the run
+// completed. The workflow takes no input and the harness reads no result (the
+// client has no payload codec), only the run's status.
+//
+// The run sleeps statsflow.RecheckAfter (5 minutes, a workflow timer that a
+// real Temporal server does not skip) between its two checks whenever the
+// first finds a difference, so a run that repairs takes over 5 minutes.
+func (s *Stack) RunStatsCheck(t testing.TB, timeout time.Duration) string {
+	t.Helper()
+	tc := s.temporalClient(t)
+	id := "e2e-stats-check-" + uuid.NewString()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	run, err := tc.ExecuteWorkflow(ctx, temporalclient.StartWorkflowOptions{ID: id, TaskQueue: s.courseQueue}, "StatsCheckWorkflow")
+	if err != nil {
+		t.Fatalf("start StatsCheckWorkflow: %v", err)
+	}
+	var status enumspb.WorkflowExecutionStatus
+	Eventually(t, timeout, "StatsCheckWorkflow "+id+" to finish", func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		d, err := tc.DescribeWorkflowExecution(ctx, id, run.GetRunID())
+		if err != nil {
+			return err
+		}
+		status = d.GetWorkflowExecutionInfo().GetStatus()
+		if status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
+			return Errf("still running")
+		}
+		return nil
+	})
+	if status != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
+		t.Fatalf("StatsCheckWorkflow %s ended %s, want completed", id, status)
+	}
+	return id
+}
+
 // WaitEventsSent waits until no publish workflow is running: every event the
 // services committed has been acknowledged by Kafka.
 func (s *Stack) WaitEventsSent(t testing.TB, timeout time.Duration) {
@@ -532,20 +577,75 @@ func (s *Stack) WaitEventsSent(t testing.TB, timeout time.Duration) {
 	})
 }
 
-// ProcessedCount counts the marker that proves a consumer applied an event
-// once: the row in its service's processed_events table (course, analytics or
-// notification). The audit archiver has no such table, it is idempotent by
-// event id in MongoDB, so for "audit-archiver" it is the number of archive
-// documents for the event.
+// ProcessedCount counts the marker that proves a consumer applied an event.
+// The redesign has no processed_events table anywhere: a consumer's write is
+// guarded by the row's last_event_seq, so the marker is the effect itself.
+//
+//   - audit-archiver: the archive documents for the event (idempotent by event
+//     id in MongoDB), so a double effect shows as 2.
+//   - analytics-aggregator: 1 when the mirror row the event is about carries
+//     last_event_seq at or past the event's (enrollment_mirror for enrollment
+//     and progress events, user_mirror for identity events, course_mirror for
+//     course events, workflow_failures for course.publish_failed), else 0.
+//   - notification-dispatcher: identity events, as above on recipients; any
+//     other event, the number of distinct events among its deliveries rows (the
+//     key (event_id, kind, recipient_id) makes a second row for the same mail
+//     impossible), so 1 once the event queued its mail.
+//
+// For the seq-guarded markers a redelivery cannot show as 2: it is a no-op by
+// construction, which the scenarios check through the figures and mails.
 func (s *Stack) ProcessedCount(consumer, eventID string) (int64, error) {
 	if consumer == "audit-archiver" {
 		return s.Mongo.ArchivedEvents(eventID)
 	}
-	schema, ok := processedSchema[consumer]
-	if !ok {
+	if consumer != "analytics-aggregator" && consumer != "notification-dispatcher" {
 		return 0, fmt.Errorf("unknown consumer %q", consumer)
 	}
-	return s.Count(`SELECT count(*) FROM `+testenv.Qualify(schema, "processed_events")+` WHERE consumer_name = ? AND event_id = ?`, consumer, eventID)
+	ev, err := s.eventByID(eventID)
+	if err != nil {
+		return 0, err
+	}
+	id := func(key string) string {
+		if v, ok := ev.Payload[key].(string); ok && v != "" {
+			return v
+		}
+		return ev.AggregateID
+	}
+	seqGuard := func(table, idCol, idVal string) (int64, error) {
+		return s.Count(`SELECT count(*) FROM `+table+` WHERE `+idCol+` = ? AND last_event_seq >= ?`, idVal, ev.Seq)
+	}
+	domain, _, _ := strings.Cut(ev.EventType, ".")
+	if consumer == "notification-dispatcher" {
+		if domain == "identity" {
+			return seqGuard("notification.recipients", "user_id", id("user_id"))
+		}
+		return s.Count(`SELECT count(DISTINCT event_id) FROM notification.deliveries WHERE event_id = ?`, eventID)
+	}
+	switch {
+	case ev.EventType == "course.publish_failed":
+		return s.Count(`SELECT count(*) FROM analytics.workflow_failures WHERE event_id = ?`, eventID)
+	case domain == "identity":
+		return seqGuard("analytics.user_mirror", "user_id", id("user_id"))
+	case domain == "course":
+		return seqGuard("analytics.course_mirror", "course_id", id("course_id"))
+	case domain == "enrollment" || ev.EventType == "progress.course_completed":
+		return seqGuard("analytics.enrollment_mirror", "enrollment_id", id("enrollment_id"))
+	}
+	return 0, fmt.Errorf("analytics-aggregator keeps no marker for %s events", ev.EventType)
+}
+
+// eventByID finds a published event by id on the event topics.
+func (s *Stack) eventByID(eventID string) (EventRow, error) {
+	rows, err := s.EventRows()
+	if err != nil {
+		return EventRow{}, err
+	}
+	for _, r := range rows {
+		if r.EventID == eventID {
+			return r, nil
+		}
+	}
+	return EventRow{}, fmt.Errorf("no published event %s", eventID)
 }
 
 // EventIDFor returns the event id of the (single) event of eventType whose

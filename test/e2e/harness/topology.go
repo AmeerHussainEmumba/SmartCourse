@@ -52,8 +52,9 @@ type spec struct {
 	// workflow and its activities from it).
 	temporal bool
 	// internalServer exposes the steps the orchestrator calls on INTERNAL_API_ADDR
-	// (course-api and identity-api, each on its own address), internalClient calls
-	// them (the orchestrator); both carry the signing key.
+	// (course-api, identity-api, analytics-api and notification-worker, each on
+	// its own address with its own signing key); internalClient calls them (the
+	// orchestrator, which holds every service's key).
 	internalServer bool
 	internalClient bool
 	// groups is how many Kafka consumer groups the process starts: its
@@ -70,11 +71,17 @@ var specs = map[string]spec{
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
 	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 1, pgConns: 30},
 	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
-	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},
+	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, internalServer: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
-	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, groups: 1, pgConns: 20},
+	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, internalServer: true, groups: 1, pgConns: 20},
 	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true},
 	AuditWorker:        {kafka: true, mongo: true, groups: 1},
+}
+
+// internalTargets are the services the orchestrator calls: the NAME of its
+// INTERNAL_API_<NAME>_* variables and the binary serving that internal API.
+var internalTargets = []struct{ name, binary string }{
+	{"COURSE", CourseAPI}, {"IDENTITY", IdentityAPI}, {"ANALYTICS", AnalyticsAPI}, {"NOTIFICATION", NotificationWorker},
 }
 
 // ConsumerGroups are the Kafka consumer groups of the system, one per
@@ -93,15 +100,6 @@ var ConsumerOwner = map[string]string{
 
 // RetryTopic is the topic a consumer reads replayed events from.
 func RetryTopic(consumer string) string { return "retry." + consumer }
-
-// processedSchema is the schema whose processed_events table guards a
-// consumer's effects. The audit archiver has none (idempotent by event id in
-// MongoDB), and neither has course's user directory (keyed by last_event_seq;
-// the redesign drops processed_events everywhere).
-var processedSchema = map[string]string{
-	"analytics-aggregator":    "analytics",
-	"notification-dispatcher": "notification",
-}
 
 // envFor builds the environment of one binary. httpPort is the API port (0 for
 // a binary with no API), metricsPort its internal listener.
@@ -166,16 +164,15 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 			"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue)
 	}
 	if sp.internalServer {
-		addr := s.internalAddr
-		if name == IdentityAPI {
-			addr = s.identityInternalAddr
-		}
-		env = append(env, "INTERNAL_API_ADDR="+addr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		env = append(env, "INTERNAL_API_ADDR="+s.internalAddrs[name], "INTERNAL_API_SIGNING_KEY="+s.internalKeys[name], "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.internalClient {
-		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_IDENTITY_URL=http://"+s.identityInternalAddr,
-			"INTERNAL_API_COURSE_SIGNING_KEY="+s.internalKey, "INTERNAL_API_COURSE_KEY_ID=e2e",
-			"INTERNAL_API_IDENTITY_SIGNING_KEY="+s.internalKey, "INTERNAL_API_IDENTITY_KEY_ID=e2e")
+		// INTERNAL_API_<NAME>_URL and that service's own key, per service called.
+		for _, tg := range internalTargets {
+			prefix := "INTERNAL_API_" + tg.name + "_"
+			env = append(env, prefix+"URL=http://"+s.internalAddrs[tg.binary],
+				prefix+"SIGNING_KEY="+s.internalKeys[tg.binary], prefix+"KEY_ID=e2e")
+		}
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

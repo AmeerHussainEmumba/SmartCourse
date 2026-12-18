@@ -165,7 +165,7 @@ func TestE2E_F2_TemporalDown(t *testing.T) {
 // publishes the event), start Kafka, start the orchestrator.
 //
 // Assertions: the event is published exactly once (one record on the topic), and
-// each consumer applied it once (processed_events, one mail, one analytics
+// each consumer applied it once (ProcessedCount, one mail, one analytics
 // enrollment).
 func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
