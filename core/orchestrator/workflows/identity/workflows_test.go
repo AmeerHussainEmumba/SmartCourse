@@ -276,7 +276,7 @@ func TestChangeRole_ReactivationSignalsTheCourseSteps(t *testing.T) {
 	})
 	s.env.OnSignalExternalWorkflow(mock.Anything, identity.CourseStepsWorkflowID(target), "", identity.CourseStepsSignal,
 		mock.MatchedBy(func(c identity.CourseStepsChange) bool {
-			return c.Status == "active" && c.Seq == 9 && c.RoleChangeWorkflow != ""
+			return c.Status == "active" && c.Role == "student" && c.Seq == 9 && c.RoleChangeWorkflow != ""
 		})).
 		Return(nil).Once()
 	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: "active"})
@@ -289,21 +289,41 @@ type courseCalls struct {
 	mu       sync.Mutex
 	reasons  []string // withdraw steps, by reason
 	claimsBy []string // claim steps, by role change workflow
+	ops      []string // every step: "withdraw", "claim" (a suspension's), "claim-demoted", "unarchive"
+	// waiting is what the unarchive steps report as held, one per call
+	// (0 once used up).
+	waiting []int
 }
 
 func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
 	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
 		c.mu.Lock()
 		c.reasons = append(c.reasons, in.Reason)
+		c.ops = append(c.ops, "withdraw")
 		c.mu.Unlock()
 		return eventflow.NewOutcome(courseflow.Batch{}, nil)
 	}, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
 	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
 		c.mu.Lock()
 		c.claimsBy = append(c.claimsBy, in.RoleChangeWorkflow)
+		op := "claim"
+		if in.Demoted {
+			op = "claim-demoted"
+		}
+		c.ops = append(c.ops, op)
 		c.mu.Unlock()
 		return eventflow.NewOutcome(courseflow.ClaimedArchives{}, nil)
 	}, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
+	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.ops = append(c.ops, "unarchive")
+		res := courseflow.UnarchivedDemoted{Done: 1}
+		if len(c.waiting) > 0 {
+			res.Waiting, c.waiting = c.waiting[0], c.waiting[1:]
+		}
+		return eventflow.NewOutcome(res, event("course.course_unarchived", in.InstructorID))
+	}, activity.RegisterOptions{Name: courseflow.ActivityUnarchiveDemoted})
 }
 
 // runCourseSteps runs the course side of a suspension (seq 5, rc-5), with
@@ -329,10 +349,20 @@ func TestCourseSteps_TwoPassesWithoutSignals(t *testing.T) {
 	require.Equal(t, []string{"rc-5", "rc-5"}, c.claimsBy)
 }
 
-// A newer reactivation ends the course side before its next step.
+// A newer reactivation stops the withdrawals before the next step. A user
+// reactivated as a student then gets a demotion's claims (a former
+// instructor's live courses; a student has none).
 func TestCourseSteps_ANewerReactivationStopsThem(t *testing.T) {
-	c := runCourseSteps(t, identity.CourseStepsChange{Status: "active", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	c := runCourseSteps(t, identity.CourseStepsChange{Status: "active", Role: "student", Seq: 6, RoleChangeWorkflow: "rc-6"})
 	require.Equal(t, []string{courseflow.ReasonSuspended}, c.reasons, "no second pass")
+	require.Equal(t, []string{"withdraw", "claim", "claim-demoted", "claim-demoted"}, c.ops)
+}
+
+// Reactivated as an instructor: the withdrawals stop and what a demotion
+// archived before is unarchived; nothing a suspension archived is.
+func TestCourseSteps_AReactivatedInstructorStopsAndUnarchives(t *testing.T) {
+	c := runCourseSteps(t, identity.CourseStepsChange{Status: "active", Role: "instructor", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, []string{"withdraw", "claim", "unarchive"}, c.ops)
 }
 
 // Suspend, reactivate, suspend: the run of the first suspension serves the
@@ -408,4 +438,137 @@ func TestChangeRole_SuspendReactivateSuspendLeavesACourseSideForTheLast(t *testi
 	require.Equal(t, 1, steps, "the second suspension joins the running course side")
 	require.Equal(t, []string{"role-change-0", "role-change-2", "role-change-2"}, calls.claimsBy,
 		"the last suspension gets two full passes")
+}
+
+// runCourseStepsFor runs a course side that starts with in, with signals
+// delivered a minute in (while it waits for a second pass or a retry).
+func runCourseStepsFor(t *testing.T, in identity.CourseStepsInput, calls *courseCalls, signals ...identity.CourseStepsChange) *stubs {
+	t.Helper()
+	s := newStubs(t)
+	calls.register(s.env)
+	s.env.RegisterDelayedCallback(func() {
+		for _, c := range signals {
+			s.env.SignalWorkflow(identity.CourseStepsSignal, c)
+		}
+	}, time.Minute)
+	s.env.ExecuteWorkflow(identity.CourseStepsWorkflow, in)
+	require.NoError(t, s.env.GetWorkflowError())
+	return s
+}
+
+// DR-036: a demotion claims the live courses for archives marked by the
+// demotion, in two passes, and withdraws none of the user's enrollments.
+func TestCourseSteps_ADemotionArchivesTheLiveCoursesOnly(t *testing.T) {
+	calls := &courseCalls{}
+	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}, calls)
+	require.Equal(t, []string{"claim-demoted", "claim-demoted"}, calls.ops)
+	require.Equal(t, []string{"rc-5", "rc-5"}, calls.claimsBy)
+}
+
+// DR-036: becoming an instructor again unarchives what a demotion archived,
+// once, and publishes the course_unarchived events.
+func TestCourseSteps_APromotionUnarchivesOnce(t *testing.T) {
+	calls := &courseCalls{}
+	s := runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "instructor", RoleChangeWorkflow: "rc-5", Seq: 5}, calls)
+	require.Equal(t, []string{"unarchive"}, calls.ops)
+	require.Equal(t, []string{"course.course_unarchived"}, s.pub.types())
+}
+
+// A course the demotion's archive still holds is unarchived on a later try.
+func TestCourseSteps_APromotionWaitsForTheDemotionsArchive(t *testing.T) {
+	calls := &courseCalls{waiting: []int{1, 1}}
+	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "instructor", RoleChangeWorkflow: "rc-5", Seq: 5}, calls)
+	require.Equal(t, []string{"unarchive", "unarchive", "unarchive"}, calls.ops)
+}
+
+// Demote, promote, demote in quick succession, whatever order the signals
+// arrive in: the run ends with the last demotion's two claim passes, so the
+// courses end archived.
+func TestCourseSteps_DemotePromoteDemoteEndsArchived(t *testing.T) {
+	for name, order := range map[string][]identity.CourseStepsChange{
+		"in order": {{Status: "active", Role: "instructor", Seq: 6, RoleChangeWorkflow: "rc-6"}, {Status: "active", Role: "student", Seq: 7, RoleChangeWorkflow: "rc-7"}},
+		"reversed": {{Status: "active", Role: "student", Seq: 7, RoleChangeWorkflow: "rc-7"}, {Status: "active", Role: "instructor", Seq: 6, RoleChangeWorkflow: "rc-6"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := &courseCalls{}
+			runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}, calls, order...)
+			require.Equal(t, []string{"claim-demoted", "claim-demoted", "claim-demoted"}, calls.ops)
+			require.Equal(t, []string{"rc-5", "rc-7", "rc-7"}, calls.claimsBy)
+		})
+	}
+}
+
+// Demote, then promote while the first pass's archives still hold a course:
+// the promotion's unarchive waits for them, then ends.
+func TestCourseSteps_DemoteThenPromoteUnarchivesAfterTheArchives(t *testing.T) {
+	calls := &courseCalls{waiting: []int{1}}
+	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}, calls,
+		identity.CourseStepsChange{Status: "active", Role: "instructor", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, []string{"claim-demoted", "unarchive", "unarchive"}, calls.ops)
+}
+
+// Promote, then demote while the unarchive waits: the demotion wins.
+func TestCourseSteps_ADemotionDuringAPromotionsRetryWins(t *testing.T) {
+	calls := &courseCalls{waiting: []int{1, 1, 1}}
+	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "instructor", RoleChangeWorkflow: "rc-5", Seq: 5}, calls,
+		identity.CourseStepsChange{Status: "active", Role: "admin", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, "unarchive", calls.ops[0])
+	require.Equal(t, []string{"claim-demoted", "claim-demoted"}, calls.ops[len(calls.ops)-2:])
+	require.Equal(t, []string{"rc-6", "rc-6"}, calls.claimsBy)
+}
+
+// Demoted, then suspended: the suspension's passes take over (withdraw, then
+// a suspension's claim, which leaves the demotion's archives as they are).
+func TestCourseSteps_ASuspensionAfterADemotionTakesOver(t *testing.T) {
+	calls := &courseCalls{}
+	runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Status: "active", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}, calls,
+		identity.CourseStepsChange{Status: "suspended", Role: "student", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	require.Equal(t, []string{"claim-demoted", "withdraw", "claim", "withdraw", "claim"}, calls.ops)
+}
+
+// Which role changes start a course side (through ChangeRoleWorkflow), and
+// what its first step is.
+func TestChangeRole_StartsTheCourseSideForADemotionOrAPromotion(t *testing.T) {
+	for name, tc := range map[string]struct {
+		res   identityflow.RoleChanged
+		first string // "" when no course side starts
+	}{
+		"instructor demoted to student":               {identityflow.RoleChanged{PreviousRole: "instructor", PreviousStatus: "active", Role: "student", Status: "active"}, "claim-demoted"},
+		"instructor made admin":                       {identityflow.RoleChanged{PreviousRole: "instructor", PreviousStatus: "active", Role: "admin", Status: "active"}, "claim-demoted"},
+		"student promoted to instructor":              {identityflow.RoleChanged{PreviousRole: "student", PreviousStatus: "active", Role: "instructor", Status: "active"}, "unarchive"},
+		"suspended instructor reactivated":            {identityflow.RoleChanged{PreviousRole: "instructor", PreviousStatus: "suspended", Role: "instructor", Status: "active"}, "unarchive"},
+		"suspended instructor reactivated as student": {identityflow.RoleChanged{PreviousRole: "instructor", PreviousStatus: "suspended", Role: "student", Status: "active"}, "claim-demoted"},
+		"student made admin":                          {identityflow.RoleChanged{PreviousRole: "student", PreviousStatus: "active", Role: "admin", Status: "active"}, ""},
+		"student promoted while suspended":            {identityflow.RoleChanged{PreviousRole: "student", PreviousStatus: "suspended", Role: "instructor", Status: "suspended"}, "withdraw"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStubs(t)
+			calls := &courseCalls{}
+			calls.register(s.env)
+			res := tc.res
+			res.Changed = true
+			s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+				ev := event("identity.user_role_changed", in.TargetUserID)
+				ev.Seq = 3
+				return eventflow.NewOutcome(res, ev)
+			})
+			scenario := func(ctx workflow.Context) error {
+				cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: "role-change-1"})
+				if err := workflow.ExecuteChildWorkflow(cctx, identity.ChangeRoleWorkflow,
+					identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: res.Role, Status: res.Status}).Get(ctx, nil); err != nil {
+					return err
+				}
+				return workflow.Sleep(ctx, time.Hour)
+			}
+			s.env.RegisterWorkflowWithOptions(scenario, workflow.RegisterOptions{Name: "scenario"})
+			s.env.ExecuteWorkflow("scenario")
+			require.NoError(t, s.env.GetWorkflowError())
+			if tc.first == "" {
+				require.Empty(t, calls.ops)
+				return
+			}
+			require.NotEmpty(t, calls.ops)
+			require.Equal(t, tc.first, calls.ops[0])
+		})
+	}
 }
