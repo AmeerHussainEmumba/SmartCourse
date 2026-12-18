@@ -297,8 +297,8 @@ services:
     profiles: *profiles-core
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: smartcourse
-      MINIO_ROOT_PASSWORD: smartcourse123
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
     ports:
       - "127.0.0.1:9002:9000" # S3 API
       - "127.0.0.1:9003:9001" # console
@@ -319,6 +319,8 @@ services:
         condition: service_healthy
     restart: "no"
     environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
       MINIO_ASSETS_ACCESS_KEY: ${MINIO_ASSETS_ACCESS_KEY:-svc-assets}
       MINIO_ASSETS_SECRET_KEY: ${MINIO_ASSETS_SECRET_KEY:-svc-assets-dev-secret}
     volumes:

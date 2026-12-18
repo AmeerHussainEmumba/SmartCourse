@@ -1,0 +1,50 @@
+# Nightly security scan: every image is built without the layer cache (so
+# `apk upgrade` takes the base's latest fixes) and scanned with Trivy, and
+# the Go modules are scanned too. A new CVE shows up here first, instead of
+# failing an unrelated pull request whose images happen to be selected.
+name: security-nightly
+
+on:
+  schedule:
+    - cron: "30 22 * * *" # 03:30 Asia/Karachi
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build every image without cache and scan it
+        run: |
+          set -euo pipefail
+          status=0
+          for df in $(find core libs tools -path '*/cmd/*/Dockerfile' | sort); do
+            name=$(basename "$(dirname "$df")")
+            docker build --pull --no-cache -q -f "$df" -t "nightly/$name" .
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$PWD/.trivyignore:/.trivyignore:ro" aquasec/trivy:0.58.1 image \
+              --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore \
+              --exit-code 1 "nightly/$name" || status=1
+          done
+          exit "$status"
+
+  modules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy scan of the Go modules
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore

@@ -10,7 +10,7 @@ func prodCfg() *Config {
 	c.Postgres.DSN = "postgres://svc_course:Str0ng-pw@pgbouncer:6432/smartcourse?sslmode=verify-full"
 	c.Redis.Auth = RedisEndpoint{Addr: "a:6379", Password: "a-strong-one"}
 	c.MinIO.Endpoint, c.MinIO.SecretAccessKey = "https://s3.example", "s3cr3t-long"
-	c.Mongo.URI = "mongodb://m:27017/?tls=true"
+	c.Mongo.URI = "mongodb://m:27017/?TLS=true"
 	c.SMTP.Host, c.SMTP.StartTLS = "smtp.example", true
 	return c
 }
@@ -26,9 +26,13 @@ func TestProduction_EachWeaknessIsRefused(t *testing.T) {
 		"sslmode":                 func(c *Config) { c.Postgres.DSN = strings.Replace(c.Postgres.DSN, "verify-full", "disable", 1) },
 		"POSTGRES_DSN must carry": func(c *Config) { c.Postgres.DSN = strings.Replace(c.Postgres.DSN, "Str0ng-pw", "svc_course_dev", 1) },
 		"REDIS_AUTH_PASSWORD":     func(c *Config) { c.Redis.Auth.Password = "redis_auth_dev" },
-		"MINIO_ENDPOINT":          func(c *Config) { c.MinIO.Endpoint = "http://s3.example" },
 		"MINIO_SECRET_ACCESS_KEY": func(c *Config) { c.MinIO.SecretAccessKey = "svc-assets-dev-secret" },
-		"MONGO_URI":               func(c *Config) { c.Mongo.URI = "mongodb://m:27017" },
+		"MONGO_URI must enable":   func(c *Config) { c.Mongo.URI = "mongodb+srv://m/?tls=false" },
+		"certificate checks":      func(c *Config) { c.Mongo.URI = "mongodb://m:27017/?TLS=true&tlsInsecure=true" },
+		"MONGO_URI must carry":    func(c *Config) { c.Mongo.URI = "mongodb://smartcourse:smartcourse@m:27017/?tls=true" },
+		"MINIO_PUBLIC_ENDPOINT":   func(c *Config) { c.MinIO.PublicEndpoint = "http://cdn.example" },
+		"MINIO_ENDPOINT must":     func(c *Config) { c.MinIO.Endpoint, c.MinIO.UseSSL = "http://s3.example", true },
+		"APP_ENV must":            func(c *Config) { c.Env = "prod" },
 		"SMTP_STARTTLS":           func(c *Config) { c.SMTP.StartTLS = false },
 	}
 	for want, breakIt := range cases {
@@ -46,5 +50,15 @@ func TestProduction_OnlyInProduction(t *testing.T) {
 	c.Env, c.Postgres.DSN = "development", "postgres://u:smartcourse@h/db?sslmode=disable"
 	if errs := productionErrs(c); errs != nil {
 		t.Fatalf("development must not be checked: %v", errs)
+	}
+}
+
+// staging is checked like production; an unknown APP_ENV is refused.
+func TestProduction_StagingIsChecked(t *testing.T) {
+	c := prodCfg()
+	c.Env = "staging"
+	c.Redis.Auth.Password = ""
+	if errs := productionErrs(c); len(errs) != 1 {
+		t.Fatalf("errs = %v", errs)
 	}
 }

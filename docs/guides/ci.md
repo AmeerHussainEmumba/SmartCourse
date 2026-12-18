@@ -79,3 +79,4 @@ The workflow cannot be run locally. Verify a change to it with throwaway PRs aga
   - gitleaks over the whole history, with `.gitleaks.toml`, which allows only the dev defaults in `docker-compose.yml` and `env.example`, test files and two local scripts;
   - Trivy over the Go modules.
 - An accepted finding goes in `.trivyignore`, with its reason, who accepted it and a review date.
+- `security-nightly` (03:30 Karachi, or run by hand) rebuilds every image without the layer cache and scans it, so a new CVE in the base image is found there first.

@@ -23,15 +23,21 @@ func isDevSecret(s string) bool {
 	return false
 }
 
-// productionErrs are the checks APP_ENV=production adds (schema redesign
-// 0.7, R1 3.11): every connection that carries data or credentials is
-// encrypted, and no password is empty or a development default. Only what
-// the binary configured is checked.
+// productionErrs are the checks every environment but development and test
+// adds (schema redesign 0.7, R1 3.11): Postgres, MinIO, MongoDB and SMTP
+// connections are encrypted, and no password is empty or a development
+// default. Redis, Kafka and Temporal have no TLS setting here: their
+// passwords are checked, their transport is the network's (a private
+// network, or TLS at a proxy). Only what the binary configured is checked.
 func productionErrs(cfg *Config) []string {
-	if cfg.Env != "production" {
-		return nil
-	}
 	var errs []string
+	switch cfg.Env {
+	case "development", "test":
+		return nil
+	case "production", "staging":
+	default:
+		return []string{"APP_ENV must be development, test, staging or production"}
+	}
 	if dsn := cfg.Postgres.DSN; dsn != "" {
 		u, err := url.Parse(dsn)
 		switch {
@@ -57,18 +63,63 @@ func productionErrs(cfg *Config) []string {
 		}
 	}
 	if cfg.MinIO.Endpoint != "" {
-		if !cfg.MinIO.UseSSL && !strings.HasPrefix(cfg.MinIO.Endpoint, "https://") {
-			errs = append(errs, "MINIO_ENDPOINT must use TLS (https or MINIO_USE_SSL=true) in production")
+		for key, ep := range map[string]string{"MINIO_ENDPOINT": cfg.MinIO.Endpoint, "MINIO_PUBLIC_ENDPOINT": cfg.MinIO.PublicEndpoint} {
+			if ep != "" && !tlsEndpoint(ep, cfg.MinIO.UseSSL) {
+				errs = append(errs, key+" must use TLS (https, or no scheme with MINIO_USE_SSL=true) in production")
+			}
 		}
 		if cfg.MinIO.SecretAccessKey == "" || isDevSecret(cfg.MinIO.SecretAccessKey) {
 			errs = append(errs, "MINIO_SECRET_ACCESS_KEY must be a non-default secret in production")
 		}
 	}
-	if m := cfg.Mongo.URI; m != "" && !strings.Contains(m, "tls=true") && !strings.Contains(m, "ssl=true") && !strings.HasPrefix(m, "mongodb+srv://") {
-		errs = append(errs, "MONGO_URI must enable TLS (tls=true or mongodb+srv) in production")
+	if m := cfg.Mongo.URI; m != "" {
+		errs = append(errs, mongoErrsProd(m)...)
 	}
 	if cfg.SMTP.Host != "" && !cfg.SMTP.StartTLS {
 		errs = append(errs, "SMTP_STARTTLS must be true in production")
+	}
+	return errs
+}
+
+// tlsEndpoint reports whether a MinIO endpoint resolves to TLS: an explicit
+// scheme wins (the client keeps it), otherwise MINIO_USE_SSL decides.
+func tlsEndpoint(ep string, useSSL bool) bool {
+	switch {
+	case strings.HasPrefix(strings.ToLower(ep), "https://"):
+		return true
+	case strings.HasPrefix(strings.ToLower(ep), "http://"):
+		return false
+	default:
+		return useSSL
+	}
+}
+
+// mongoErrsProd checks MONGO_URI: TLS on (tls/ssl=true, or mongodb+srv with
+// TLS not turned off), certificate checks not disabled, a non-default password.
+func mongoErrsProd(uri string) []string {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return []string{"MONGO_URI is not a URL"}
+	}
+	q := map[string]string{}
+	for k, v := range u.Query() {
+		if len(v) > 0 {
+			q[strings.ToLower(k)] = strings.ToLower(v[0])
+		}
+	}
+	var errs []string
+	tls := q["tls"]
+	if tls == "" {
+		tls = q["ssl"]
+	}
+	if tls != "true" && (u.Scheme != "mongodb+srv" || tls == "false") {
+		errs = append(errs, "MONGO_URI must enable TLS (tls=true or mongodb+srv) in production")
+	}
+	if q["tlsinsecure"] == "true" || q["tlsallowinvalidcertificates"] == "true" || q["tlsallowinvalidhostnames"] == "true" {
+		errs = append(errs, "MONGO_URI must not disable TLS certificate checks in production")
+	}
+	if p, ok := u.User.Password(); ok && (p == "" || isDevSecret(p)) {
+		errs = append(errs, "MONGO_URI must carry a non-default password in production")
 	}
 	return errs
 }
