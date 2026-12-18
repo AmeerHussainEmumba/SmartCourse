@@ -14,7 +14,7 @@ func Enrollment(e domain.Enrollment) apiv1.EnrollmentResponse {
 // EnrollmentRow maps a row of the student's list.
 func EnrollmentRow(r enrollmentsvc.Row) apiv1.EnrollmentResponse {
 	out := Enrollment(r.Enrollment)
-	out.CourseTitle = r.CourseTitle
+	out.CourseSlug, out.CourseTitle = r.CourseSlug, r.CourseTitle
 	done, total := r.Done, r.Total
 	if r.CompletedAt != nil {
 		done = total

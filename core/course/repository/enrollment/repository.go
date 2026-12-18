@@ -270,6 +270,7 @@ func scanIDs(q *gorm.DB) ([]uuid.UUID, error) {
 // Row is one enrollment of a student's list, with progress counts.
 type Row struct {
 	domain.Enrollment
+	CourseSlug  string
 	CourseTitle string
 	Done        int64
 	Total       int64
@@ -284,10 +285,11 @@ type Cursor struct {
 // ListForStudent lists the student's enrollments newest first, with the live
 // title and progress counts.
 func (r *Repository) ListForStudent(ctx context.Context, studentID uuid.UUID, after *Cursor, limit int) ([]Row, error) {
-	q := `SELECT e.id, e.student_id, e.course_id, e.enrolled_at, e.completed_at, e.withdrawn_at, coalesce(v.title, ''),
+	q := `SELECT e.id, e.student_id, e.course_id, e.enrolled_at, e.completed_at, e.withdrawn_at, c.slug, coalesce(v.title, ''),
 		  (SELECT count(*) FROM lesson_progress p JOIN lessons l ON l.lesson_key = p.lesson_key AND l.version_id = v.id WHERE p.enrollment_id = e.id),
 		  (SELECT count(*) FROM lessons l WHERE l.version_id = v.id)
-		FROM enrollments e LEFT JOIN course_versions v ON v.course_id = e.course_id AND v.slot = 'live'
+		FROM enrollments e JOIN courses c ON c.id = e.course_id
+		LEFT JOIN course_versions v ON v.course_id = e.course_id AND v.slot = 'live'
 		WHERE e.student_id = ?`
 	args := []any{studentID}
 	if after != nil {
@@ -304,7 +306,7 @@ func (r *Repository) ListForStudent(ctx context.Context, studentID uuid.UUID, af
 	var out []Row
 	for rows.Next() {
 		var x Row
-		if err := rows.Scan(&x.ID, &x.StudentID, &x.CourseID, &x.EnrolledAt, &x.CompletedAt, &x.WithdrawnAt, &x.CourseTitle, &x.Done, &x.Total); err != nil {
+		if err := rows.Scan(&x.ID, &x.StudentID, &x.CourseID, &x.EnrolledAt, &x.CompletedAt, &x.WithdrawnAt, &x.CourseSlug, &x.CourseTitle, &x.Done, &x.Total); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
