@@ -1,6 +1,6 @@
 # libs/runtime
 
-The process bootstrap every SmartCourse binary shares (`docs/plans/microservices-split.md` §6), so each `main.go` is a few identical lines. Import it with an alias when the file also imports the standard `runtime` package.
+The process bootstrap every SmartCourse binary shares (designed in `docs/plans/microservices-split.md` §6, now historical), so each `main.go` is a few identical lines. Import it with an alias when the file also imports the standard `runtime` package.
 
 ```go
 func main() {
@@ -8,17 +8,18 @@ func main() {
         // p.Config (*config.Config), p.Logger, p.Obs (*observe.Observability, also infra.Observability),
         // p.Deps (what WithDependencies connected; infra.Of(p.Deps) is the *infra.Dependencies)
         p.Go("consumers", func(ctx context.Context) error { return runConsumers(ctx) })
-        p.Go("temporal", runTemporal, runtime.Critical())
+        p.Go("jobs", runJobs)
         p.Ready("kafka", kafka.HealthCheck(p.Config.Kafka.Brokers), runtime.NonFatal())
-        p.OnShutdown("producer", func(context.Context) error { pub.Close(); return nil })
+        p.OnShutdown("jobs-client", func(context.Context) error { return client.Close() })
         return nil
-    }, runtime.WithDependencies(infra.Connect), runtime.WithWorkflows())
+    }, runtime.WithDependencies(infra.Connect))
+    // orchestrator-worker, the one binary hosting Temporal workers, passes runtime.WithWorkflows() instead.
 }
 ```
 
 **Used by** every long-running binary: `identity-api`, `identity-worker`, `course-api`, `course-worker`, `orchestrator-worker`, `analytics-api`, `analytics-worker`, `notification-worker`, `audit-api`, `audit-worker` (not the `identity-admin` CLI). Which options each passes: `WithDependencies(infra.Connect)` in every binary except the two audit binaries; `WithWorkflows()` in orchestrator-worker only (the one binary that hosts Temporal workers); `WithConfig(...)` in each binary that needs custom requirements.
 
-**Dependencies are opt-in.** A binary that has a database passes `runtime.WithDependencies(infra.Connect)`; a binary without one (the audit binaries) passes nothing and links no database driver: `libs/runtime` imports `libs/infra/observe` (telemetry) but never `libs/infra` (which pulls in `libs/db`, `libs/cache`, pgx, GORM and go-redis). `WithDependencies` is generic over anything implementing `runtime.Dependencies` (`Observe`, `ReadinessChecks`, `Close`), `*infra.Dependencies` being the one that exists. Inside the wiring function `p.Deps` is that value behind the interface; `infra.Of(p.Deps)` returns the `*infra.Dependencies` (nil without the option). `scripts/check-link-graph.sh` budgets each binary's package count; the audit binaries still link go-redis and gorm through `libs/eventbus` and `libs/relay`, so no binary currently links none.
+**Dependencies are opt-in.** A binary that has a database passes `runtime.WithDependencies(infra.Connect)`; a binary without one (the audit binaries) passes nothing and links no database driver: `libs/runtime` imports `libs/infra/observe` (telemetry) but never `libs/infra` (which pulls in `libs/db`, `libs/cache`, pgx, GORM and go-redis). `WithDependencies` is generic over anything implementing `runtime.Dependencies` (`Observe`, `ReadinessChecks`, `Close`), `*infra.Dependencies` being the one that exists. Inside the wiring function `p.Deps` is that value behind the interface; `infra.Of(p.Deps)` returns the `*infra.Dependencies` (nil without the option). `scripts/check-link-graph.sh` budgets each binary's package count; `audit-worker` still links gorm's core types (no driver) through `libs/eventbus/consume` and `libs/eventing/delivery`, and `audit-api` links go-redis for the auth entries; `orchestrator-worker` links neither.
 
 ## What Main does
 

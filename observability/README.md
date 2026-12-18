@@ -6,7 +6,7 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 
 | Path | What it is |
 |---|---|
-| `prometheus/prometheus.yml` | Job `redis`: the four `redis_exporter` sidecars (`redis-<role>-exporter:9121`, label `redis`: auth, auth-standby, queues, cache; no `binary` label). One scrape job per binary (nine) at `<service-name>:9100/metrics`, the internal listener (`METRICS_HTTP_ADDR`) of every container, plus Prometheus itself and rule loading. Each target carries the labels `service` (identity, course, analytics, notification, audit) and `binary` (identity-api, ...); the job name equals the binary. For host-run binaries use `host.docker.internal:<port>`. |
+| `prometheus/prometheus.yml` | Job `redis`: the four `redis_exporter` sidecars (`redis-<role>-exporter:9121`, label `redis`: auth, auth-standby, queues, cache; no `binary` label). One scrape job per long-running binary (ten) at `<service-name>:9100/metrics`, the internal listener (`METRICS_HTTP_ADDR`) of every container, plus Prometheus itself and rule loading. Each target carries the labels `service` (identity, course, analytics, notification, audit, orchestrator) and `binary` (identity-api, ...); the job name equals the binary. For host-run binaries use `host.docker.internal:<port>`. |
 | `prometheus/rules/smartcourse.yml` | Alert rules (16): dead-letter **rate** (not existence, RFC §6.9), event publishing retried for 10 minutes (`EventPublishRetrying`) and given up on (`EventPublishFailed`, ADR-0037), a Temporal activity that keeps retrying or hangs (`ActivityRetrying`, `activity_retries_total`), consumer lag, Asynq retry growth, workflow failures, users stuck pending, 5xx ratio, DB pool saturation, scrape target down, a dead-letter record held (`DeadLetterRecordHeld`, ADR-0031 amendment), and Redis: memory above 90% of `maxmemory` on the noeviction instances (`RedisMemoryNearLimit`), `RedisDown`, the auth standby not replicating (`RedisAuthStandbyDown`) and `RedisExporterDown`. They group by `service` / `binary`, never by a hard-coded job list. **Every threshold is a placeholder** and each rule says why. No Alertmanager is wired; see `/alerts` in Prometheus. |
 | `grafana/provisioning/datasources/` | Prometheus (uid `prometheus`, default) and Jaeger (uid `jaeger`). |
 | `grafana/provisioning/dashboards/` | File provider that loads every JSON in `grafana/dashboards/` into the "SmartCourse" folder. |
@@ -25,8 +25,9 @@ Provisioning as code for the compose `observability` profile (RFC §12.3, ADR-00
 | analytics-worker | analytics | `analytics-worker:9100` | 9113 |
 | notification-worker | notification | `notification-worker:9100` | 9114 |
 | audit-worker | audit | `audit-worker:9100` | 9116 |
+| orchestrator-worker | orchestrator | `orchestrator-worker:9100` | 9117 |
 
-All nine binaries and Temporal run under `core`. The `workflow_*` series and `event_publish_total` come from `orchestrator-worker` (host port 9117), the only process that runs workflows and publishes events; they appear once a flow has run. There is no `publishing` service label or port 9115 any more (ADR-0036).
+All ten binaries and Temporal run under `core`. The `workflow_*` series and `event_publish_total` come from `orchestrator-worker` (host port 9117), the only process that runs workflows and publishes events; they appear once a flow has run. There is no `publishing` service label or port 9115 any more (ADR-0036).
 
 ## Which series have data
 
@@ -38,8 +39,8 @@ Observed on 2026-11-25 against the live ten-process stack (before `publishing-wo
 | `db_connections_in_use`, `db_connections_max` | every binary with Postgres (not audit) | yes: 7 binaries |
 | `event_publish_total{event_type,outcome}` | the publish step in `orchestrator-worker` (outcomes `sent`, `retry`, `parked`, `failed`; replaces the outbox gauges, which no longer exist, ADR-0037) | not observed yet: added with the Temporal move |
 | `kafka_consumer_lag{group,topic}` | the workers that own a consumer group (group id = consumer name) | yes: 16 series across analytics, course and others |
-| `event_processed_total{consumer,outcome}` | the workers' consumers | yes: analytics-aggregator, audit-archiver, course-instructor-mirror, notification-dispatcher |
-| `asynq_queue_depth`, `asynq_retry_count` | the workers that run Asynq | yes: course and identity queues seen (queue labels critical, default, low) |
+| `event_processed_total{consumer,outcome}` | the workers' consumers (`analytics-aggregator`, `audit-archiver`, `course-user-directory`, `notification-dispatcher`) | yes on 2026-11-25, when course's consumer was still `course-instructor-mirror` |
+| `asynq_queue_depth`, `asynq_retry_count` | the workers that run Asynq (queue labels carry the service prefix, e.g. `notification:critical`) | yes: course and identity queues seen on 2026-11-25 |
 | `workflow_started/completed/failed_total` | the Temporal workers in `orchestrator-worker` | observed with `service="publishing"` on 2026-11-25, before the fold; now expected under `service="orchestrator"` (not re-observed) |
 | `dead_letter_held_records{consumer}`, `dead_letter_park_failures_total{consumer}` | the consumers, while the dead-letter sink (MongoDB) refuses a record | zero until the sink fails; alert `DeadLetterRecordHeld` |
 | `activity_retries_total{activity}` | the activity interceptor of the Temporal workers in `orchestrator-worker` (`libs/temporal`): every attempt after the first | not observed yet (added 2026-12-18); empty until an activity retries |
@@ -90,7 +91,7 @@ Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local
 | Redis Commander | http://localhost:8096 (read-only key browser) |
 | Mongo Express | http://localhost:8097 (read-only; the `smartcourse` database holds `failed_events` and the audit data) |
 
-Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
+Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events`, `resync.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
 
 ## Adding a dashboard
 
