@@ -40,11 +40,11 @@ Locking: lock in its own statement, then read; one order everywhere (advisory co
 
 ## Publishing (sequence doc, flows 7 and 8)
 
-`POST /courses/{id}/publish` locks the course and the draft, claims the draft for a run (`workflow_id` = `publish-<draft>-<request>`, `publish_started_at`), then starts `PublishCourseWorkflow` on the publish queue with a 15 minute execution timeout; if the start fails the claim is dropped and the caller gets 503. While a run holds the draft every edit answers 409. The orchestrator calls the steps in `handlers/internalapi`; each checks, under the draft lock, that the calling run still owns the draft:
+`POST /courses/{id}/publish` locks the course and the draft, claims the draft for a run (`workflow_id` = `publish-<draft>-<request>`, `publish_started_at`), then starts `PublishCourseWorkflow` on the publish queue with a 15 minute execution timeout; if the start fails the claim is dropped and the caller gets 503. A second click starts the stored run again, which joins it, or starts it if course-api died between the claim and the start. While a run holds the draft every edit answers 409. The orchestrator calls the steps in `handlers/internalapi`; each checks, under the draft lock, that the calling run still owns the draft:
 
 - **Validate:** a title, at least one lesson, at most 50 modules and 100 lessons per module; a failure is final.
 - **VerifyAssets:** every `asset_key` exists in MinIO under this course (a missing one is retried, then recorded).
-- **BuildOutline:** warms the outline cache under the draft version's key (`clients/outlinecache`), which the version keeps once live; the catalogue reads live outlines through it.
+- **BuildOutline:** warms the outline cache under the draft version's key (`clients/outlinecache`), which the version keeps once live; the catalogue reads live outlines through it. A draft keeps its id across failed runs, so Release drops the key and Promote rewrites it from the database after the commit (or deletes it if the write fails).
 - **Promote** (deciding): re-reads the instructor's authorization entry (refused if not an active instructor), then under the course's exclusive advisory lock deletes the live version, makes the draft live, sets `first_published_at` once and describes `course.course_published`; the old version's cache key is dropped. Progress carries over by `lesson_key`.
 - **Release:** only while the run still owns the draft: unlocks it, records `<step>: <reason>` in `publish_error` (shown by publish-status), describes `course.publish_failed`. The live version is never touched by a failure.
 

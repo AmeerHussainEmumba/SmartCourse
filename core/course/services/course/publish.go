@@ -134,6 +134,7 @@ func (s *Service) Publish(ctx context.Context, caller Caller, courseID uuid.UUID
 		}
 		if draft.Publishing() {
 			out = PublishStarted{WorkflowID: *draft.WorkflowID, AlreadyRunning: true}
+			in = publishflow.Input{CourseID: courseID, VersionID: draft.ID}
 			return nil
 		}
 		ch, err := s.changes(ctx, repo, courseID)
@@ -158,6 +159,11 @@ func (s *Service) Publish(ctx context.Context, caller Caller, courseID uuid.UUID
 		return PublishStarted{}, mapErr(err)
 	}
 	if out.AlreadyRunning {
+		// Start the stored run again: if it is there this joins it, and if
+		// course-api died between the claim and the start, this is the start.
+		if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in, eventflow.WithExecutionTimeout(publishflow.Timeout)); err != nil {
+			return PublishStarted{}, apperrors.ErrUnavailable.Wrap(err)
+		}
 		return out, nil
 	}
 	if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in, eventflow.WithExecutionTimeout(publishflow.Timeout)); err != nil {
@@ -302,7 +308,7 @@ func (s *Service) StepVerifyAssets(ctx context.Context, f step.Flow, in publishf
 	}
 	for _, k := range keys {
 		if ValidateAssetKey(k, in.CourseID) != nil {
-			return &StepFailure{Reason: "an asset belongs to another course"}
+			return invalid("an asset belongs to another course")
 		}
 		if _, err := s.pub.Store.Stat(ctx, k); err != nil {
 			if errors.Is(err, objectstore.ErrNotFound) {
@@ -355,14 +361,22 @@ type promoteResult struct {
 func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.Input) (publishflow.Promoted, *eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (promoteResult, error) {
 		repo := s.repo.WithTx(tx)
+		// The Redis read comes before any course lock, so a slow Redis never
+		// holds up the course's lesson completions and enrollments. It stays
+		// inside step.Run: a retry after a commit gets the stored result and
+		// is not re-checked.
+		owner, err := repo.Course(ctx, in.CourseID)
+		if err != nil {
+			return promoteResult{}, err
+		}
+		if err := s.instructorMayPublish(ctx, owner.InstructorID); err != nil {
+			return promoteResult{}, err
+		}
 		if err := repo.TakeCourseAdvisoryLock(ctx, in.CourseID, true); err != nil {
 			return promoteResult{}, err
 		}
 		c, err := repo.LockCourse(ctx, in.CourseID)
 		if err != nil {
-			return promoteResult{}, err
-		}
-		if err := s.instructorMayPublish(ctx, c.InstructorID); err != nil {
 			return promoteResult{}, err
 		}
 		if c.Archived() {
@@ -403,7 +417,35 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 			slog.WarnContext(ctx, "old outline not dropped from the cache (it expires)", slog.Any("error", err))
 		}
 	}
+	s.refreshLiveOutline(ctx, in.VersionID)
 	return res.Result, res.Event, nil
+}
+
+// refreshLiveOutline rewrites the new live version's cache key from the
+// database after Promote: the key was warmed by BuildOutline, but a draft keeps
+// its id across failed runs and edits, so an older run's value could be there.
+// If the write fails the key is deleted (the catalogue then reads Postgres); if
+// that fails too an error is logged, since a stale outline could be served
+// until the key expires.
+func (s *Service) refreshLiveOutline(ctx context.Context, versionID uuid.UUID) {
+	if s.pub.Cache == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	v, err := s.repo.VersionByID(ctx, versionID)
+	if err == nil {
+		var o domain.Outline
+		if o, err = s.repo.Outline(ctx, v); err == nil {
+			err = outlinecache.Put(ctx, s.pub.Cache, versionID, o.Modules)
+		}
+	}
+	if err == nil {
+		return
+	}
+	if derr := outlinecache.Drop(ctx, s.pub.Cache, versionID); derr != nil {
+		slog.ErrorContext(ctx, "live outline neither refreshed nor dropped: the cache may serve an older outline until it expires",
+			slog.String("version_id", versionID.String()), slog.Any("error", derr))
+	}
 }
 
 // instructorMayPublish re-reads the instructor's authorization entry: an
@@ -452,6 +494,10 @@ func (s *Service) StepRelease(ctx context.Context, f step.Flow, in publishflow.R
 		failure := truncate(in.Step+": "+in.Reason, 300)
 		ok, err := repo.ReleasePublish(ctx, in.VersionID, in.WorkflowID, &failure)
 		if err != nil || !ok {
+			return releaseResult{}, err
+		}
+		// The draft keeps its id; whatever this run warmed must not outlive it.
+		if err := outlinecache.Drop(ctx, s.pub.Cache, in.VersionID); err != nil {
 			return releaseResult{}, err
 		}
 		ev, err := f.Event(ctx, tx, EventPublishFailed, AggregateCourse, in.CourseID, map[string]any{

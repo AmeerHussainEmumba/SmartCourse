@@ -119,7 +119,7 @@ func TestPublishWorkflow_MissingAssetIsRetriedThenReleased(t *testing.T) {
 		}
 		require.NotEqual(t, publishflow.PathPromote, p)
 	}
-	require.Equal(t, 3, n, "VerifyAssets is tried three times")
+	require.Equal(t, 5, n, "VerifyAssets is tried five times")
 	last := f.calls[len(f.calls)-1]
 	require.Equal(t, publishflow.PathRelease, last.Path)
 	var rel publishflow.ReleaseInput
@@ -171,4 +171,29 @@ func TestReleasePublishWorkflow(t *testing.T) {
 
 func TestReason_NeverLeaksAnInternalError(t *testing.T) {
 	require.Equal(t, "an internal error", publishwf.Reason(errors.New("pq: password authentication failed")))
+}
+
+// Promote is retried without limit: two server errors, then it answers, and
+// its event is handed off.
+func TestPublishWorkflow_PromoteIsRetriedUntilItAnswers(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathPromote: 6}
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput())
+	require.NoError(t, env.GetWorkflowError())
+	require.Len(t, *published, 1)
+}
+
+// A rejection whose code is not meant for the instructor is recorded with a
+// fixed text.
+func TestPublishWorkflow_UnlistedRejectionTextIsNotShown(t *testing.T) {
+	f, env, _ := runPublish(t, map[string]answer{
+		publishflow.PathValidate: {400, `{"code":"validation_failed","message":"Key: 'Input.CourseID' Error:Field validation"}`},
+		publishflow.PathRelease:  {200, outcome(t, publishflow.Released{Released: true}, "course.publish_failed")},
+	}, publishwf.PublishCourseWorkflow, publishInput())
+	require.Error(t, env.GetWorkflowError())
+	var rel publishflow.ReleaseInput
+	require.NoError(t, json.Unmarshal(f.calls[len(f.calls)-1].Body, &rel))
+	require.Equal(t, "the publish was refused", rel.Reason)
 }

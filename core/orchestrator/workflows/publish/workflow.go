@@ -18,10 +18,14 @@ import (
 )
 
 func opts(attempts int32) workflow.ActivityOptions {
+	return optsFrom(attempts, time.Second)
+}
+
+func optsFrom(attempts int32, first time.Duration) workflow.ActivityOptions {
 	return workflow.ActivityOptions{
 		StartToCloseTimeout: 30 * time.Second,
 		RetryPolicy: &temporal.RetryPolicy{
-			InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: 30 * time.Second, MaximumAttempts: attempts,
+			InitialInterval: first, BackoffCoefficient: 2, MaximumInterval: 30 * time.Second, MaximumAttempts: attempts,
 			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
 		},
 	}
@@ -30,11 +34,13 @@ func opts(attempts int32) workflow.ActivityOptions {
 // Attempts per step. A rejection (a 4xx from the step: the draft is invalid,
 // the run no longer owns the draft, the instructor may not publish) is never
 // retried. VerifyAssets retries a missing asset a few times (an upload may
-// still be finishing); Promote and Release retry long, since they end the run.
+// still be finishing: 2, 4, 8 and 16 s apart); Promote and Release retry
+// without limit, since they end the run. Worst case before Promote is about
+// 4 minutes, well inside the 15 minute execution timeout.
 const (
 	attemptsStep    = 5
-	attemptsAssets  = 3
-	attemptsPromote = 10
+	attemptsAssets  = 5
+	attemptsPromote = 0 // unlimited
 	attemptsRelease = 0 // unlimited, within the run's execution timeout
 )
 
@@ -57,18 +63,24 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 	if step, err := pair(ctx, in); err != nil {
 		return publishflow.Promoted{}, fail(ctx, in, step, err)
 	}
-	out, err := exec(ctx, publishflow.ActivityPromote, attemptsPromote, in)
+	// The point of no return: Promote may commit, so it and the hand-off of its
+	// event run on a disconnected context (a cancel cannot cut them off), and
+	// Promote is retried without limit; a retry after a commit gets the stored
+	// result and event back (flow_results). Only a rejection (no commit: the
+	// run lost the draft, the instructor may not publish) is released.
+	pctx, _ := workflow.NewDisconnectedContext(ctx)
+	out, err := exec(pctx, publishflow.ActivityPromote, attemptsPromote, in)
 	if err != nil {
 		return publishflow.Promoted{}, fail(ctx, in, publishflow.ActivityPromote, err)
+	}
+	if err := handOff(pctx, out); err != nil {
+		return publishflow.Promoted{}, err
 	}
 	var res publishflow.Promoted
 	if len(out.Result) > 0 {
 		if err := json.Unmarshal(out.Result, &res); err != nil {
 			return publishflow.Promoted{}, err
 		}
-	}
-	if err := handOff(ctx, out); err != nil {
-		return res, err
 	}
 	return res, nil
 }
@@ -89,8 +101,9 @@ func pair(ctx workflow.Context, in publishflow.Input) (string, error) {
 	sel := workflow.NewSelector(ctx)
 	var failedStep string
 	var first error
+	firstWait := []time.Duration{2 * time.Second, time.Second}
 	for i, name := range names {
-		o := opts(attempts[i])
+		o := optsFrom(attempts[i], firstWait[i])
 		o.WaitForCancellation = true
 		f := workflow.ExecuteActivity(workflow.WithActivityOptions(pctx, o), name, in)
 		sel.AddFuture(f, func(f workflow.Future) {
@@ -136,14 +149,29 @@ func handOff(ctx workflow.Context, out eventflow.Outcome) error {
 // maxReason bounds a recorded reason.
 const maxReason = 200
 
-// Reason is the instructor-facing reason of a failure: the message the course
-// service gave for a rejection or a step failure, a fixed text otherwise (an
-// internal error's text never reaches the instructor).
+// shownCodes are the rejections whose message is written for the instructor.
+var shownCodes = map[string]bool{
+	"publish_invalid": true, "instructor_not_authorized": true, "course_archived": true, "publish_superseded": true,
+}
+
+// Reason is the instructor-facing reason of a failure: the message of a step
+// failure (fixed vocabulary from the course service) or of a rejection whose
+// code is in shownCodes; a fixed text otherwise, so no other text (a
+// validation detail, an internal error) reaches the instructor.
 func Reason(cause error) string {
 	var appErr *temporal.ApplicationError
-	if errors.As(cause, &appErr) && (appErr.Type() == eventflow.AppErrorType || appErr.Type() == publishflow.FailureType) {
-		if m := appErr.Message(); m != "" && len(m) <= maxReason {
+	if errors.As(cause, &appErr) {
+		shown := appErr.Type() == publishflow.FailureType
+		if appErr.Type() == eventflow.AppErrorType {
+			var status int
+			var code string
+			shown = appErr.Details(&status, &code) == nil && shownCodes[code]
+		}
+		if m := appErr.Message(); shown && m != "" && len(m) <= maxReason {
 			return m
+		}
+		if appErr.Type() == eventflow.AppErrorType {
+			return "the publish was refused"
 		}
 	}
 	var timeout *temporal.TimeoutError

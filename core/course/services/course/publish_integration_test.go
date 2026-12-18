@@ -329,3 +329,48 @@ func TestPublish_StartFailureAndStaleLocks(t *testing.T) {
 	_, err = e.svc.Publish(ctx, owner, c.ID, false)
 	require.ErrorIs(t, err, domain.ErrCourseArchived)
 }
+
+// Review fixes (PR 4): an outline left in the cache by an earlier run is
+// replaced at Promote; Release drops what its run warmed; a second click
+// starts the stored run again (it may never have started).
+func TestPublish_CacheAndRestartFixes(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Cache")
+
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	first := e.last()
+	in := first.In.(publishflow.Input)
+	require.NoError(t, e.svc.StepBuildOutline(ctx, flowOf(first.ID, publishflow.ActivityBuildOutline), in))
+	_, ok, _ := outlinecache.Get(ctx, e.RDB, in.VersionID)
+	require.True(t, ok)
+	_, _, err = e.svc.StepRelease(ctx, flowOf(first.ID, publishflow.ActivityRelease),
+		publishflow.ReleaseInput{CourseID: c.ID, VersionID: in.VersionID, WorkflowID: first.ID, Step: "x", Reason: "y"})
+	require.NoError(t, err)
+	_, ok, _ = outlinecache.Get(ctx, e.RDB, in.VersionID)
+	require.False(t, ok, "Release dropped the warmed outline")
+
+	// A stale value under the draft's key (an older run's) is replaced at Promote.
+	require.NoError(t, outlinecache.Put(ctx, e.RDB, in.VersionID, []domain.OutlineModule{{Module: domain.Module{Title: "STALE"}}}))
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	again, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	require.True(t, again.AlreadyRunning)
+	require.Equal(t, call.ID, e.last().ID, "the second click started the stored run again")
+	// Promote without BuildOutline's warm: the stale value must still go.
+	for _, name := range []string{publishflow.ActivityStart, publishflow.ActivityValidate} {
+		fn := map[string]func(context.Context, step.Flow, publishflow.Input) error{publishflow.ActivityStart: e.svc.StepStart, publishflow.ActivityValidate: e.svc.StepValidate}[name]
+		require.NoError(t, fn(ctx, flowOf(call.ID, name), in))
+	}
+	_, _, err = e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
+	require.NoError(t, err)
+	mods, ok, err := outlinecache.Get(ctx, e.RDB, in.VersionID)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, "Module 1", mods[0].Title)
+}
