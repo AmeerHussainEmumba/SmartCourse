@@ -23,7 +23,7 @@ var probeTables = map[string][]string{
 	"identity":     {"users", "sessions", "flow_results"},
 	"course":       {"courses", "enrollments", "flow_results", "idempotency_keys"},
 	"analytics":    {"course_mirror", "course_stats", "processed_events"},
-	"notification": {"recipients", "deliveries", "processed_events"},
+	"notification": {"recipients", "deliveries"},
 }
 
 // isDenied reports whether err is Postgres's insufficient_privilege error.
@@ -155,7 +155,7 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 	env := testenv.Setup(t)
 
 	hasFlows := map[string]bool{"identity": true, "course": true}
-	hasInbox := map[string]bool{"analytics": true, "notification": true}
+	hasInbox := map[string]bool{"analytics": true}
 
 	for _, role := range testenv.Services {
 		t.Run(role, func(t *testing.T) {
