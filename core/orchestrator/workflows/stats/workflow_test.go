@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
 	statswf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/stats"
@@ -28,6 +29,14 @@ type world struct {
 	calls     []string
 	userDiff  bool
 	published int
+	// throughOnce: the owner's first repair page stops early (Repaired.Through).
+	throughOnce bool
+	rowsAfter   []*uuid.UUID
+	// resendPages is how many full pages identity has (default 1).
+	resendPages int
+	resends     int
+	// failRepair makes the repair of these courses fail for good.
+	failRepair map[uuid.UUID]bool
 }
 
 func out(t *testing.T, v any) eventflow.Outcome {
@@ -93,13 +102,27 @@ func run(t *testing.T, w *world, start time.Time) (statswf.Result, *testsuite.Te
 		}
 		return out(t, statsflow.Counts{Courses: l}), nil
 	})
-	reg(statsflow.ActivityAnalyticsRows, func(context.Context, statsflow.RowsInput) (eventflow.Outcome, error) {
+	reg(statsflow.ActivityAnalyticsRows, func(_ context.Context, in statsflow.RowsInput) (eventflow.Outcome, error) {
 		w.note("analytics-rows")
+		w.mu.Lock()
+		w.rowsAfter = append(w.rowsAfter, in.After)
+		w.mu.Unlock()
 		return out(t, statsflow.Rows{Rows: []statsflow.Row{{EnrollmentID: uuid.New(), Status: "active"}}}), nil
 	})
 	reg(statsflow.ActivityCourseRepair, func(_ context.Context, in statsflow.RepairInput) (eventflow.Outcome, error) {
 		w.note("repair")
-		o := out(t, statsflow.Repaired{Resent: 1, Missing: []uuid.UUID{in.Rows[0].EnrollmentID}})
+		if w.failRepair[in.CourseID] {
+			return eventflow.Outcome{}, temporal.NewNonRetryableApplicationError("broken", eventflow.AppErrorType, nil)
+		}
+		rep := statsflow.Repaired{Resent: 1, Missing: []uuid.UUID{in.Rows[0].EnrollmentID}}
+		w.mu.Lock()
+		if w.throughOnce {
+			w.throughOnce = false
+			stop := uuid.MustParse("01937000-0000-7000-8000-0000000000ff")
+			rep.Through = &stop
+		}
+		w.mu.Unlock()
+		o := out(t, rep)
 		o.Events = []eventflow.EventInput{{EventID: uuid.New(), EventType: "resync.enrollment_state", Payload: json.RawMessage(`{}`)}}
 		return o, nil
 	})
@@ -122,7 +145,16 @@ func run(t *testing.T, w *world, start time.Time) (statswf.Result, *testsuite.Te
 	reg(statsflow.ActivityRecipients, func(context.Context) (eventflow.Outcome, error) { return out(t, statsflow.Total{Total: 2}), nil })
 	reg(statsflow.ActivityIdentityResend, func(context.Context, statsflow.ResendInput) (eventflow.Outcome, error) {
 		w.note("resend")
-		return out(t, statsflow.Resent{Resent: 2}), nil
+		w.mu.Lock()
+		w.resends++
+		n := w.resends
+		w.mu.Unlock()
+		page := statsflow.Resent{Resent: 2}
+		if n < max(w.resendPages, 1) {
+			next := uuid.New()
+			page.Next = &next
+		}
+		return out(t, page), nil
 	})
 	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { w.mu.Lock(); w.published++; w.mu.Unlock(); return nil },
 		activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
@@ -175,4 +207,50 @@ func TestStatsCheck_MorningRunChecksAndResendsUsers(t *testing.T) {
 	require.True(t, res.UsersChecked)
 	require.True(t, res.UsersRepaired)
 	require.Contains(t, w.calls, "resend")
+}
+
+// The owner stopped at a full page: the next page starts after its last row,
+// not after analytics' page, and analytics' rows are read again from there.
+func TestStatsCheck_RepairResumesWhereTheOwnerStopped(t *testing.T) {
+	c := course(3)
+	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: course(2)}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, throughOnce: true}
+	res, _ := run(t, w, evening)
+	require.Equal(t, 1, res.Repaired)
+	require.Len(t, w.rowsAfter, 2)
+	require.Nil(t, w.rowsAfter[0])
+	require.Equal(t, "01937000-0000-7000-8000-0000000000ff", w.rowsAfter[1].String())
+}
+
+// A resend longer than PagesPerRun pages continues as new and still covers
+// every page.
+func TestStatsCheck_ResendContinuesAsNew(t *testing.T) {
+	c := course(1)
+	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, userDiff: true, resendPages: statswf.PagesPerRun*2 + 1}
+	res, _ := run(t, w, morning)
+	require.True(t, res.UsersRepaired)
+	require.Equal(t, statswf.PagesPerRun*2+1, w.resends)
+}
+
+// One course's failed repair is counted and does not stop the others.
+func TestStatsCheck_AFailedRepairDoesNotStopTheRest(t *testing.T) {
+	a, b := course(3), course(5)
+	b.CourseID = uuid.MustParse("01937000-0000-7000-8000-000000000002")
+	stale := func(c statsflow.CourseCount) statsflow.CourseCount { c.Active--; return c }
+	w := &world{
+		analytics:  map[uuid.UUID]statsflow.CourseCount{a.CourseID: stale(a), b.CourseID: stale(b)},
+		owner:      map[uuid.UUID]statsflow.CourseCount{a.CourseID: a, b.CourseID: b},
+		failRepair: map[uuid.UUID]bool{a.CourseID: true},
+	}
+	res, _ := run(t, w, evening)
+	require.Equal(t, 1, res.Repaired)
+	require.Equal(t, 1, res.RepairsFailed)
+}
+
+// A course only the owner has is found on the owner's side.
+func TestStatsCheck_ACourseAnalyticsLacksIsFound(t *testing.T) {
+	c := course(2)
+	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}}
+	res, _ := run(t, w, evening)
+	require.Equal(t, 1, res.Differed)
+	require.Equal(t, 1, res.Repaired)
 }

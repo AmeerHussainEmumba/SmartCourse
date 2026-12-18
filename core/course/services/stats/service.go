@@ -69,7 +69,9 @@ type repairResult struct {
 // read FOR SHARE in a single statement, and describes a full-state resync
 // event (its event_seq taken under the lock) for every row analytics has
 // wrong or lacks, and for the course's status on the first page. Rows
-// analytics has that the owner does not are returned as Missing.
+// analytics has that the owner does not are returned as Missing. The owner
+// reads at most statsflow.Page rows, so a step's lock and its events stay one
+// page whatever analytics has (Repaired.Through).
 func (s *Service) Repair(ctx context.Context, f step.Flow, in statsflow.RepairInput) (statsflow.Repaired, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (repairResult, error) {
 		repo := s.repo.WithTx(tx)
@@ -98,9 +100,16 @@ func (s *Service) Repair(ctx context.Context, f step.Flow, in statsflow.RepairIn
 		}
 		owned := []statsrepo.Enrollment{}
 		if course.Status != "deleted" {
-			if owned, err = repo.LockEnrollments(ctx, in.CourseID, in.After, upto); err != nil {
+			if owned, err = repo.LockEnrollments(ctx, in.CourseID, in.After, upto, statsflow.Page); err != nil {
 				return repairResult{}, err
 			}
+		}
+		// A full page of owner rows may stop short of the asked range: the
+		// step covers only up to its last row, and the workflow resumes there.
+		var through *uuid.UUID
+		if len(owned) == statsflow.Page {
+			through = &owned[len(owned)-1].ID
+			out.Result.Through = through
 		}
 		theirs := map[uuid.UUID]string{}
 		for _, r := range in.Rows {
@@ -128,6 +137,9 @@ func (s *Service) Repair(ctx context.Context, f step.Flow, in statsflow.RepairIn
 		}
 		out.Result.Missing = []uuid.UUID{}
 		for _, r := range in.Rows {
+			if through != nil && r.EnrollmentID.String() > through.String() {
+				break // past what this step read of the owner's rows
+			}
 			if !mine[r.EnrollmentID] {
 				out.Result.Missing = append(out.Result.Missing, r.EnrollmentID)
 			}

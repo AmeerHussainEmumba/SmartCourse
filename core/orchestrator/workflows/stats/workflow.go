@@ -12,6 +12,7 @@ package stats
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +31,34 @@ type Registry interface {
 // Register registers the workflow by its contract name.
 func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(StatsCheckWorkflow, workflow.RegisterOptions{Name: statsflow.WorkflowName})
+	r.RegisterWorkflowWithOptions(ComparePageWorkflow, workflow.RegisterOptions{Name: ComparePageName})
+	r.RegisterWorkflowWithOptions(RepairCourseWorkflow, workflow.RegisterOptions{Name: RepairCourseName})
+	r.RegisterWorkflowWithOptions(ResendUsersWorkflow, workflow.RegisterOptions{Name: ResendUsersName})
+}
+
+// The run's children. Each page of the compare, each course's repair and the
+// user resend run in child workflows (the repair and the resend continuing as
+// new every PagesPerRun pages), so the run's own history holds only their small
+// results: one resync event costs three history events and a page's figures
+// some hundred kilobytes, and a single history would hit Temporal's limits
+// (51,200 events, 50 MB) near 17,000 events or a few tens of thousands of
+// courses.
+const (
+	ComparePageName  = "StatsComparePageWorkflow"
+	RepairCourseName = "StatsRepairCourseWorkflow"
+	ResendUsersName  = "StatsResendUsersWorkflow"
+	// PagesPerRun is how many pages of events a repair or resend publishes
+	// before it continues as new (5 x 1,000 events is about 15,000 history
+	// events).
+	PagesPerRun = 5
+)
+
+// child runs a child workflow with a deterministic id under the run's.
+func child(ctx workflow.Context, suffix, name string, in, out any) error {
+	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
+		WorkflowID: workflow.GetInfo(ctx).WorkflowExecution.ID + "/" + suffix,
+	})
+	return workflow.ExecuteChildWorkflow(cctx, name, in).Get(ctx, out)
 }
 
 func opts(ctx workflow.Context) workflow.Context {
@@ -73,6 +102,7 @@ type Result struct {
 	UsersChecked   bool `json:"users_checked"`
 	UsersRepaired  bool `json:"users_repaired"`
 	RepairsSkipped int  `json:"repairs_skipped"`
+	RepairsFailed  int  `json:"repairs_failed"`
 }
 
 // StatsCheckWorkflow is one run of the check.
@@ -104,12 +134,22 @@ func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
 	}
 	if len(still) > statsflow.MaxRepairs {
 		res.RepairsSkipped = len(still) - statsflow.MaxRepairs
-		workflow.GetLogger(ctx).Error("too many courses differ at both checks; repairing the first ones only", "differ", len(still), "repaired", statsflow.MaxRepairs)
-		still = still[:statsflow.MaxRepairs]
+		workflow.GetLogger(ctx).Error("too many courses differ at both checks; repairing a rotating share", "differ", len(still), "repaired", statsflow.MaxRepairs)
+		// Start at a different place each run (by the run's half-day), so
+		// courses that never converge cannot take every run's slots.
+		off := int(workflow.GetInfo(ctx).WorkflowStartTime.Unix()/(12*3600)) * statsflow.MaxRepairs % len(still)
+		rotated := make([]statsflow.CourseCount, 0, statsflow.MaxRepairs)
+		for i := 0; i < statsflow.MaxRepairs; i++ {
+			rotated = append(rotated, still[(off+i)%len(still)])
+		}
+		still = rotated
 	}
 	for _, c := range still {
-		if err := repairCourse(ctx, c); err != nil {
-			return res, err
+		if err := child(ctx, "repair-"+c.CourseID.String(), RepairCourseName, RepairArgs{Course: c}, nil); err != nil {
+			// One course's failure does not starve the others or the users.
+			workflow.GetLogger(ctx).Error("a course repair failed; the next run tries again", "course_id", c.CourseID, "error", err)
+			res.RepairsFailed++
+			continue
 		}
 		res.Repaired++
 	}
@@ -119,7 +159,7 @@ func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
 			return res, err
 		}
 		if again {
-			if err := resendUsers(ctx); err != nil {
+			if err := child(ctx, "resend-users", ResendUsersName, ResendArgs{}, nil); err != nil {
 				return res, err
 			}
 			res.UsersRepaired = true
@@ -139,47 +179,88 @@ func morningRun(ctx workflow.Context) bool {
 }
 
 // compareAll reads every course on both sides, analytics first, and returns
-// the courses whose figures or status differ.
+// the courses whose figures or status differ. Each page is compared in a
+// child workflow that returns only the differing courses.
 func compareAll(ctx workflow.Context) ([]statsflow.CourseCount, error) {
 	differ := map[uuid.UUID]statsflow.CourseCount{}
-	// Analytics' courses, then the owner's figures of the same ids.
-	var after *uuid.UUID
-	for {
+	for _, side := range []string{SideAnalytics, SideOwner} {
+		var after *uuid.UUID
+		for n := 0; ; n++ {
+			var page ComparedPage
+			if err := child(ctx, "compare-"+side+"-"+strconv.Itoa(n), ComparePageName, ComparePageArgs{Side: side, After: after}, &page); err != nil {
+				return nil, err
+			}
+			for _, c := range page.Differ {
+				differ[c.CourseID] = c
+			}
+			if page.Next == nil {
+				break
+			}
+			after = page.Next
+		}
+	}
+	return sorted(differ), nil
+}
+
+// The two sides compareAll pages through: analytics' courses (compared with
+// the owner's figures), then the owner's course ids (only those analytics
+// reports missing are compared; the rest were compared on analytics' side).
+const (
+	SideAnalytics = "analytics"
+	SideOwner     = "owner"
+)
+
+// ComparePageArgs is one page of the compare.
+type ComparePageArgs struct {
+	Side  string     `json:"side"`
+	After *uuid.UUID `json:"after,omitempty"`
+}
+
+// ComparedPage is a compared page: the differing courses and the next cursor.
+type ComparedPage struct {
+	Differ []statsflow.CourseCount `json:"differ"`
+	Next   *uuid.UUID              `json:"next,omitempty"`
+}
+
+// ComparePageWorkflow compares one page of courses, analytics read first.
+func ComparePageWorkflow(ctx workflow.Context, in ComparePageArgs) (ComparedPage, error) {
+	ctx = opts(ctx)
+	differ := map[uuid.UUID]statsflow.CourseCount{}
+	var out ComparedPage
+	switch in.Side {
+	case SideAnalytics:
 		var page statsflow.Counts
-		if err := run(ctx, statsflow.ActivityAnalyticsCoursePage, statsflow.PageInput{After: after, Limit: statsflow.Page}, &page); err != nil {
-			return nil, err
+		if err := run(ctx, statsflow.ActivityAnalyticsCoursePage, statsflow.PageInput{After: in.After, Limit: statsflow.Page}, &page); err != nil {
+			return out, err
 		}
 		if err := diffWithOwner(ctx, page.Courses, differ); err != nil {
-			return nil, err
+			return out, err
 		}
-		if page.Next == nil {
-			break
-		}
-		after = page.Next
-	}
-	// The owner's courses analytics may not have: ids first, then analytics'
-	// figures, then the owner's.
-	after = nil
-	for {
+		out.Next = page.Next
+	default:
 		var ids statsflow.IDs
-		if err := run(ctx, statsflow.ActivityCourseIDs, statsflow.PageInput{After: after, Limit: statsflow.Page}, &ids); err != nil {
-			return nil, err
+		if err := run(ctx, statsflow.ActivityCourseIDs, statsflow.PageInput{After: in.After, Limit: statsflow.Page}, &ids); err != nil {
+			return out, err
 		}
 		if len(ids.IDs) > 0 {
 			var theirs statsflow.Counts
 			if err := run(ctx, statsflow.ActivityAnalyticsCourseCounts, statsflow.IDsInput{IDs: ids.IDs}, &theirs); err != nil {
-				return nil, err
+				return out, err
 			}
-			if err := diffWithOwner(ctx, theirs.Courses, differ); err != nil {
-				return nil, err
+			missing := make([]statsflow.CourseCount, 0)
+			for _, c := range theirs.Courses {
+				if c.Status == "missing" {
+					missing = append(missing, c)
+				}
+			}
+			if err := diffWithOwner(ctx, missing, differ); err != nil {
+				return out, err
 			}
 		}
-		if ids.Next == nil {
-			break
-		}
-		after = ids.Next
+		out.Next = ids.Next
 	}
-	return sorted(differ), nil
+	out.Differ = sorted(differ)
+	return out, nil
 }
 
 func sorted(m map[uuid.UUID]statsflow.CourseCount) []statsflow.CourseCount {
@@ -241,30 +322,45 @@ func compareIDs(ctx workflow.Context, list []statsflow.CourseCount) ([]statsflow
 	return sorted(differ), nil
 }
 
-// repairCourse pages analytics' rows of the course and has the owner re-send
-// what differs; rows the owner does not have are deleted from analytics.
-func repairCourse(ctx workflow.Context, c statsflow.CourseCount) error {
-	var after *uuid.UUID
-	for {
+// RepairArgs is a course's repair, from After on.
+type RepairArgs struct {
+	Course statsflow.CourseCount `json:"course"`
+	After  *uuid.UUID            `json:"after,omitempty"`
+}
+
+// RepairCourseWorkflow pages analytics' rows of the course and has the owner
+// re-send what differs; rows the owner does not have are deleted from
+// analytics. It continues as new every PagesPerRun pages.
+func RepairCourseWorkflow(ctx workflow.Context, in RepairArgs) error {
+	ctx = opts(ctx)
+	after := in.After
+	for n := 0; ; n++ {
+		if n == PagesPerRun {
+			return workflow.NewContinueAsNewError(ctx, RepairCourseName, RepairArgs{Course: in.Course, After: after})
+		}
 		var rows statsflow.Rows
-		if err := run(ctx, statsflow.ActivityAnalyticsRows, statsflow.RowsInput{CourseID: c.CourseID, After: after, Limit: statsflow.Page}, &rows); err != nil {
+		if err := run(ctx, statsflow.ActivityAnalyticsRows, statsflow.RowsInput{CourseID: in.Course.CourseID, After: after, Limit: statsflow.Page}, &rows); err != nil {
 			return err
 		}
 		var rep statsflow.Repaired
 		if err := run(ctx, statsflow.ActivityCourseRepair, statsflow.RepairInput{
-			CourseID: c.CourseID, AnalyticsStatus: c.Status, After: after, Rows: rows.Rows, Last: rows.Next == nil,
+			CourseID: in.Course.CourseID, AnalyticsStatus: in.Course.Status, After: after, Rows: rows.Rows, Last: rows.Next == nil,
 		}, &rep); err != nil {
 			return err
 		}
 		if len(rep.Missing) > 0 {
-			if err := run(ctx, statsflow.ActivityAnalyticsDelete, statsflow.DeleteInput{CourseID: c.CourseID, IDs: rep.Missing}, nil); err != nil {
+			if err := run(ctx, statsflow.ActivityAnalyticsDelete, statsflow.DeleteInput{CourseID: in.Course.CourseID, IDs: rep.Missing}, nil); err != nil {
 				return err
 			}
 		}
-		if rows.Next == nil {
+		switch {
+		case rep.Through != nil: // the owner stopped at a full page
+			after = rep.Through
+		case rows.Next == nil:
 			return nil
+		default:
+			after = rows.Next
 		}
-		after = rows.Next
 	}
 }
 
@@ -298,10 +394,20 @@ func usersDiffer2(ctx workflow.Context) (bool, error) {
 	return false, nil
 }
 
-// resendUsers re-sends every user, a page at a time.
-func resendUsers(ctx workflow.Context) error {
-	var after *uuid.UUID
-	for {
+// ResendArgs is the user resend, from After on.
+type ResendArgs struct {
+	After *uuid.UUID `json:"after,omitempty"`
+}
+
+// ResendUsersWorkflow re-sends every user, a page at a time, continuing as
+// new every PagesPerRun pages.
+func ResendUsersWorkflow(ctx workflow.Context, in ResendArgs) error {
+	ctx = opts(ctx)
+	after := in.After
+	for n := 0; ; n++ {
+		if n == PagesPerRun {
+			return workflow.NewContinueAsNewError(ctx, ResendUsersName, ResendArgs{After: after})
+		}
 		var page statsflow.Resent
 		if err := run(ctx, statsflow.ActivityIdentityResend, statsflow.ResendInput{After: after, Limit: statsflow.Page}, &page); err != nil {
 			return err

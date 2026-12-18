@@ -204,9 +204,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 			continue
 		}
 		ts.set(tc)
-		if err := ensureSchedule(ctx, tc, cfg.Temporal.CourseTaskQueue); err != nil {
-			logger.Error("stats check schedule not created; the next start tries again", slog.Any("error", err))
-		}
+		go keepSchedule(ctx, tc, cfg.Temporal.CourseTaskQueue, logger)
 		logger.Info("temporal workers started",
 			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("course_flow_queue", cfg.Temporal.CourseTaskQueue),
 			slog.String("identity_flow_queue", cfg.Temporal.IdentityTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
@@ -248,24 +246,68 @@ func registerStats(r interface {
 	}
 }
 
-// ensureSchedule creates the stats check's schedule (07:00 and 19:00
+// StatsRunTimeout bounds one run of the stats check: with overlap SKIP, a run
+// stuck on a step (a publish retries without limit) would otherwise make every
+// later run skip.
+const StatsRunTimeout = 2 * time.Hour
+
+// keepSchedule makes sure the schedule exists, retrying with backoff (1 s
+// doubling to 5 minutes) until it does or ctx ends.
+func keepSchedule(ctx context.Context, tc temporalclient.Client, queue string, logger *slog.Logger) {
+	backoff := time.Second
+	for {
+		err := ensureSchedule(ctx, tc, queue)
+		if err == nil {
+			return
+		}
+		logger.Error("stats check schedule not created or updated; retrying", slog.Any("error", err), slog.Duration("retry_in", backoff))
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		backoff = min(backoff*2, 5*time.Minute)
+	}
+}
+
+// scheduleOptions is the stats check's schedule: 07:00 and 19:00
 // Asia/Karachi, a run still going makes the next skip, an hour to catch up a
-// missed run). An existing schedule is left as it is.
-func ensureSchedule(ctx context.Context, tc temporalclient.Client, queue string) error {
-	_, err := tc.ScheduleClient().Create(ctx, temporalclient.ScheduleOptions{
+// missed run, each run bounded by StatsRunTimeout.
+func scheduleOptions(queue string) temporalclient.ScheduleOptions {
+	return temporalclient.ScheduleOptions{
 		ID: statsflow.ScheduleID,
 		Spec: temporalclient.ScheduleSpec{
 			CronExpressions: []string{statsflow.ScheduleCron},
 			TimeZoneName:    statsflow.ScheduleZone,
 		},
 		Action: &temporalclient.ScheduleWorkflowAction{
-			ID: "stats-check", Workflow: statsflow.WorkflowName, TaskQueue: queue,
+			ID: "stats-check", Workflow: statsflow.WorkflowName, TaskQueue: queue, WorkflowRunTimeout: StatsRunTimeout,
 		},
 		Overlap:       enumspb.SCHEDULE_OVERLAP_POLICY_SKIP,
 		CatchupWindow: time.Hour,
-	})
-	if errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
-		return nil
 	}
-	return err
+}
+
+// ensureSchedule creates the schedule, or, when it exists, rewrites its spec,
+// action and policies to the current ones (a changed cron, zone, queue or
+// timeout takes effect on the next start).
+func ensureSchedule(ctx context.Context, tc temporalclient.Client, queue string) error {
+	o := scheduleOptions(queue)
+	_, err := tc.ScheduleClient().Create(ctx, o)
+	if !errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
+		return err
+	}
+	return tc.ScheduleClient().GetHandle(ctx, statsflow.ScheduleID).Update(ctx, temporalclient.ScheduleUpdateOptions{
+		DoUpdate: func(in temporalclient.ScheduleUpdateInput) (*temporalclient.ScheduleUpdate, error) {
+			sc := in.Description.Schedule
+			sc.Spec = &o.Spec
+			sc.Action = o.Action
+			if sc.Policy == nil {
+				sc.Policy = &temporalclient.SchedulePolicies{}
+			}
+			sc.Policy.Overlap = o.Overlap
+			sc.Policy.CatchupWindow = o.CatchupWindow
+			return &temporalclient.ScheduleUpdate{Schedule: &sc}, nil
+		},
+	})
 }

@@ -8,3 +8,7 @@
 4. At most 200 courses are repaired per run; more is logged as an incident.
 
 Known limit (the doc's): a course behind at the first check and caught up by the recheck is not repaired. Tests: `workflow_test.go` (nothing differs, lag not repaired, a difference at both checks repaired with its event published and extra rows deleted, the morning user check and resend).
+
+## Children and history size
+
+Each compare page (`StatsComparePageWorkflow`), each course repair (`StatsRepairCourseWorkflow`) and the user resend (`StatsResendUsersWorkflow`) run as child workflows with ids under the run's; the repair and the resend continue as new every 5 pages. The run's own history holds only their small results, so a large catalogue or user base stays within Temporal's history limits. A repair step reads at most 1,000 owner rows; when it stops short it returns `Through` and the next page starts there. A failed course repair is logged and counted (`repairs_failed`) and the next course goes on; when more than 200 courses differ, the share repaired rotates by run. The schedule bounds each run to 2 hours, and orchestrator-worker retries its creation and rewrites it to the current settings when it exists.
