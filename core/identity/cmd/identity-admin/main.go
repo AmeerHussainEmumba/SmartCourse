@@ -70,7 +70,7 @@ func main() {
 // returns the function that closes them.
 // requirements are the configuration groups the CLI needs: Postgres and Redis
 // (the service writes the user and the token-version key) and Argon (it hashes
-// the password). It signs no token, so JWT_SIGNING_KEY is not required, and it
+// the password). It signs no token, so JWT_PRIVATE_KEY is not required, and it
 // neither reads nor writes Kafka or the object store.
 var requirements = config.Requirements{Postgres: true, Redis: true, Argon: true, TemporalCodec: true}
 
