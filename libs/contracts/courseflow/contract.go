@@ -37,10 +37,10 @@ const (
 	PathRecheck        = "/internal/v1/enrollments/recheck"
 )
 
-// RecheckBatch is how many active enrollments one Recheck step handles: up to
-// two events each, so a batch's result stays well under Temporal's payload
-// limits.
-const RecheckBatch = 100
+// RecheckBatch is how many active enrollments one Recheck step handles (the
+// design's 500, todo N12): up to two events each, about 1 MB at most when every
+// student of a batch completes, under Temporal's 2 MB payload limit.
+const RecheckBatch = 500
 
 // EnrollInput is the enroll workflow's and step's input. The enrollment id is
 // made by course-api; a retry with the same Idempotency-Key joins the first
@@ -144,6 +144,14 @@ func RecheckRetryDelay(pass int) time.Duration {
 	}
 	return min(d, RecheckRetryMax)
 }
+
+// RecheckMaxPasses is how many passes the recheck runs at most (the first
+// included). Passes 1 to 7 wait 30 s to 32 min (about an hour together), every
+// later one an hour, so 48 passes span about 41 hours: always one 07:00 stats
+// check, whose user_directory repair restores a name that never arrived by
+// event. A student still waiting after that is a fault, and the recheck stops
+// with an error instead of scanning for ever.
+const RecheckMaxPasses = 48
 
 // RecheckRunTimeout bounds one run of the recheck (one pass, or part of one
 // when Temporal suggests continue-as-new). Every pass is a new run with a new
