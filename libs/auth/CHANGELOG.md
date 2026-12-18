@@ -8,7 +8,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 - `Authenticator.Optional()`: public routes with a caller-dependent answer (the course outline). A missing token passes as a visitor; a present one must pass `Require`.
 
-- Redesign (2026-12-18): EdDSA access tokens carrying only user and session (`kid`, `aud`); signed refresh tokens (`NewRefreshToken`, `ParseRefreshToken`); authorization entries in the auth Redis with confirmed deletes (`Entries`, `WAIT`, `ErrNotConfirmed`); `Authenticator.Require` replaces `RequireAuth` and the token-version middlewares (`RequireFreshPrivilege*`, `TokenVersionRedisKey` are gone). `Identity` has `SessionID` instead of `TokenVersion`.
+- Redesign (2026-12-18): EdDSA access tokens carrying only user and session (`kid`, `aud`); signed refresh tokens (`NewRefreshToken`, `ParseRefreshToken`); authorization entries in the auth Redis with confirmed deletes (`Entries`, `WAIT`, `ErrNotConfirmed`); `Authenticator.Require` replaces `RequireAuth` and the token-version middlewares (`RequireFreshPrivilege*`, `TokenVersionRedisKey` are gone). `Identity` has `SessionID` instead of `TokenVersion`. `Entries.ReadUser` reads the user entry alone, for a deciding step that re-checks the user who started a flow (identity's ChangeRole).
 
 - Doc (ADR-0037): README no longer says `libs/infra` installs an outbox actor resolver; the API runners pass the authenticated user to `libs/eventflow`. No code change.
 - README and one comment: the strict (fail-closed) middleware is used by audit-api and analytics-api (the admin routes left the shared worker). No code change.

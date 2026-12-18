@@ -144,7 +144,9 @@ func (s *Service) Resend(ctx context.Context, email string) error {
 // the same link while activation runs joins it (and answers 202 or 200) instead
 // of failing. A second click never changes the password already set.
 func (s *Service) Verify(ctx context.Context, token, password, fullName string) (Activation, error) {
-	if _, err := s.users.FindLink(ctx, userrepo.VerificationLinks, auth.HashOpaqueToken(token)); err != nil {
+	tokenHash := auth.HashOpaqueToken(token)
+	found, err := s.users.FindLink(ctx, userrepo.VerificationLinks, tokenHash)
+	if err != nil {
 		if errors.Is(err, userrepo.ErrNotFound) {
 			return 0, domain.ErrLinkInvalid
 		}
@@ -157,14 +159,18 @@ func (s *Service) Verify(ctx context.Context, token, password, fullName string) 
 	var userID uuid.UUID
 	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
-		link, err := repo.LinkByHash(ctx, userrepo.VerificationLinks, auth.HashOpaqueToken(token))
+		// The user row first, then the link: the order of every identity flow.
+		u, err := repo.ByID(ctx, found.UserID, userrepo.ForUpdate)
 		if errors.Is(err, userrepo.ErrNotFound) {
-			return domain.ErrLinkInvalid
+			return domain.ErrLinkInvalid // the signup was cleaned up meanwhile
 		}
 		if err != nil {
 			return err
 		}
-		u, err := repo.ByID(ctx, link.UserID, userrepo.ForUpdate)
+		link, err := repo.LockLink(ctx, userrepo.VerificationLinks, u.ID, tokenHash)
+		if errors.Is(err, userrepo.ErrNotFound) {
+			return domain.ErrLinkInvalid // replaced or used meanwhile
+		}
 		if err != nil {
 			return err
 		}
@@ -227,7 +233,9 @@ func (s *Service) RequestReset(ctx context.Context, email string) error {
 // session entries are deleted (and confirmed by the standby) before the
 // transaction commits; if Redis cannot confirm, nothing changes (503).
 func (s *Service) ConfirmReset(ctx context.Context, token, newPassword string) error {
-	if _, err := s.users.FindLink(ctx, userrepo.ResetLinks, auth.HashOpaqueToken(token)); err != nil {
+	tokenHash := auth.HashOpaqueToken(token)
+	found, err := s.users.FindLink(ctx, userrepo.ResetLinks, tokenHash)
+	if err != nil {
 		if errors.Is(err, userrepo.ErrNotFound) {
 			return domain.ErrLinkInvalid
 		}
@@ -239,14 +247,18 @@ func (s *Service) ConfirmReset(ctx context.Context, token, newPassword string) e
 	}
 	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
-		link, err := repo.LinkByHash(ctx, userrepo.ResetLinks, auth.HashOpaqueToken(token))
+		// The user row first, then the link: the order of every identity flow.
+		u, err := repo.ByID(ctx, found.UserID, userrepo.ForUpdate)
 		if errors.Is(err, userrepo.ErrNotFound) {
 			return domain.ErrLinkInvalid
 		}
 		if err != nil {
 			return err
 		}
-		u, err := repo.ByID(ctx, link.UserID, userrepo.ForUpdate)
+		link, err := repo.LockLink(ctx, userrepo.ResetLinks, u.ID, tokenHash)
+		if errors.Is(err, userrepo.ErrNotFound) {
+			return domain.ErrLinkInvalid
+		}
 		if err != nil {
 			return err
 		}

@@ -12,7 +12,7 @@ type Registry interface {
 }
 
 // Register puts the publish workflow and activity on r under their contract
-// names. Every worker that runs a flow ending in HandOff or Publish calls it.
+// names. Every worker that runs a flow ending in HandOff, HandOffAll or Publish calls it.
 func Register(r Registry, a *Activities) {
 	r.RegisterWorkflowWithOptions(PublishEventWorkflow, workflow.RegisterOptions{Name: PublishEventWorkflowName})
 	r.RegisterActivityWithOptions(a.PublishEvent, activity.RegisterOptions{Name: ActivityPublishEvent})

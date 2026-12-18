@@ -80,7 +80,7 @@ func (h *Handler) Course(c *gin.Context) {
 }
 
 // dateRange reads ?from=YYYY-MM-DD&to=YYYY-MM-DD (to inclusive) in
-// Asia/Karachi; the defaults are the last 30 days.
+// Asia/Karachi; to defaults to today and from to the 30 days before to.
 func dateRange(c *gin.Context) (time.Time, time.Time, bool) {
 	loc, err := time.LoadLocation("Asia/Karachi")
 	if err != nil {
@@ -88,7 +88,6 @@ func dateRange(c *gin.Context) (time.Time, time.Time, bool) {
 	}
 	today := time.Now().In(loc)
 	to := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, loc).AddDate(0, 0, 1)
-	from := to.AddDate(0, 0, -30)
 	parse := func(name string, into *time.Time, add int) bool {
 		raw := c.Query(name)
 		if raw == "" {
@@ -102,7 +101,11 @@ func dateRange(c *gin.Context) (time.Time, time.Time, bool) {
 		*into = d.AddDate(0, 0, add)
 		return true
 	}
-	if !parse("from", &from, 0) || !parse("to", &to, 1) {
+	if !parse("to", &to, 1) {
+		return time.Time{}, time.Time{}, false
+	}
+	from := to.AddDate(0, 0, -30) // the default: the 30 days up to `to`
+	if !parse("from", &from, 0) {
 		return time.Time{}, time.Time{}, false
 	}
 	return from, to, true
