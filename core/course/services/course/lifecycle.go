@@ -13,6 +13,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/rolechange"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -367,9 +368,17 @@ func (s *Service) CleanUnusedFiles(ctx context.Context, minAge time.Duration) (i
 // it; such a course is skipped) and lists the runs to start. Courses are
 // locked in id order. The role change was the deciding step, so the archives
 // skip the instructor check. A demotion's archives (in.Demoted) mark the
-// course archive_cause demoted.
+// course archive_cause demoted. A newer role change of the user recorded
+// already (in.Seq older) stops the step.
 func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, in courseflow.ClaimArchivesInput) (courseflow.ClaimedArchives, error) {
 	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.ClaimedArchives, error) {
+		cur, err := rolechange.Current(ctx, tx, in.InstructorID, in.Seq)
+		if err != nil {
+			return courseflow.ClaimedArchives{}, err
+		}
+		if !cur {
+			return courseflow.ClaimedArchives{Stopped: true}, nil
+		}
 		// A suspension's claim stops once the user is active again; a
 		// demotion's once they are an active instructor again.
 		u, found, err := s.userEntry(ctx, in.InstructorID)
@@ -429,16 +438,28 @@ func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, 
 // as the owner's unarchive does (students withdrawn by the archive stay
 // withdrawn). The role change was the deciding step, so the instructor's entry
 // is not required; an entry that says the user is not an active instructor
-// (demoted or suspended again since) stops the step. Each course is locked as
-// unarchive locks it (the advisory lock exclusively, then the row), in id
-// order; one an archive or delete holds (the demotion's own archive, still
-// withdrawing) is counted as waiting, as unarchive refuses it.
+// (demoted or suspended again since), or a newer role change recorded already
+// (in.Seq older), stops the step. Each course is locked as unarchive locks it
+// (the advisory lock exclusively, then the row), in id order. A course a
+// demotion's archive has claimed but not yet archived is let go (the claim is
+// cleared, so that archive's first step finds it lost and changes nothing);
+// one an archive or delete holds otherwise (the demotion's own archive, still
+// withdrawing) is counted as waiting, as unarchive refuses it. Each
+// course_unarchived is named by the course and the promotion
+// (in.RoleChangeWorkflow), so every demote and promote cycle has its own.
 func (s *Service) StepUnarchiveDemoted(ctx context.Context, f step.Flow, in courseflow.UnarchiveDemotedInput) (courseflow.UnarchivedDemoted, []eventflow.EventInput, error) {
 	type result struct {
 		Result courseflow.UnarchivedDemoted `json:"result"`
 		Events []eventflow.EventInput       `json:"events"`
 	}
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (result, error) {
+		cur, err := rolechange.Current(ctx, tx, in.InstructorID, in.Seq)
+		if err != nil {
+			return result{}, err
+		}
+		if !cur {
+			return result{Result: courseflow.UnarchivedDemoted{Stopped: true}}, nil
+		}
 		u, found, err := s.userEntry(ctx, in.InstructorID)
 		if err != nil {
 			return result{}, err
@@ -473,17 +494,29 @@ func (s *Service) StepUnarchiveDemoted(ctx context.Context, f step.Flow, in cour
 			if c.InstructorID != in.InstructorID || !demoted {
 				continue
 			}
-			// Held: by the demotion's archive (which may not have archived it
-			// yet) or by a delete. Unarchive refuses while a run holds the
-			// course; this step counts it, and the workflow tries again.
 			if c.LifecycleWorkflowID != nil {
+				// Claimed by a demotion's archive that has not archived it yet:
+				// the promotion is newer, so the claim goes and the course stays
+				// live (its students stay enrolled); the archive's first step
+				// finds the course lost and ends having changed nothing.
+				if _, run, _ := courseflow.InputFromWorkflowID(id, *c.LifecycleWorkflowID); run.Demoted && !c.Archived() {
+					if err := repo.EndLifecycle(ctx, id, *c.LifecycleWorkflowID); err != nil {
+						return result{}, err
+					}
+					out.Result.Released++
+					continue
+				}
+				// Held otherwise: by the demotion's archive, which archived it
+				// and is withdrawing, or by a delete. Unarchive refuses while a
+				// run holds the course; this step counts it, and the workflow
+				// tries again.
 				out.Result.Waiting++
 				continue
 			}
 			if err := repo.SetArchived(ctx, id, false, ""); err != nil {
 				return result{}, err
 			}
-			ev, err := f.Event(ctx, tx, EventCourseUnarchived, AggregateCourse, id, map[string]any{"course_id": id}, nil)
+			ev, err := f.EventAbout(ctx, tx, EventCourseUnarchived, AggregateCourse, id, unarchiveSubject(id, in.RoleChangeWorkflow), map[string]any{"course_id": id}, nil)
 			if err != nil {
 				return result{}, err
 			}
@@ -493,6 +526,26 @@ func (s *Service) StepUnarchiveDemoted(ctx context.Context, f step.Flow, in cour
 		return out, nil
 	})
 	return res.Result, res.Events, mapErr(err)
+}
+
+// unarchiveSubject names a demoted course's course_unarchived by the course and
+// the promotion: the course-side workflow id is the user's (one per user), so
+// without the promotion a second demote and promote cycle would describe the
+// first cycle's event id again, which consumers keyed by event id would drop.
+func unarchiveSubject(courseID uuid.UUID, roleChangeWorkflow string) uuid.UUID {
+	return uuid.NewSHA1(courseID, []byte("unarchive-demoted:"+roleChangeWorkflow))
+}
+
+// StepRecordRoleChange is the course step of a role change that asks no course
+// work of its own (a reactivation of a user who is not an instructor): it
+// records the change as the user's newest, so a late course side of an older
+// change (a suspension whose workflow stalled) stops instead of withdrawing the
+// active user's enrollments. Stopped: a newer change was recorded already.
+func (s *Service) StepRecordRoleChange(ctx context.Context, f step.Flow, in courseflow.RoleChangeSeqInput) (courseflow.RoleChangeRecorded, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.RoleChangeRecorded, error) {
+		cur, err := rolechange.Current(ctx, tx, in.UserID, in.Seq)
+		return courseflow.RoleChangeRecorded{Stopped: !cur}, err
+	})
 }
 
 // userEntry reads the user's authorization entry (found is false when there
