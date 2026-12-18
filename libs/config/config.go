@@ -75,9 +75,10 @@ type PostgresConfig struct {
 }
 
 // RedisConfig is the three Redis instances, each with its own job and settings
-// (system design, "Redis"): Auth holds the authorization entries and the login
-// rate limits (a standby, AOF, noeviction; deletes are confirmed with WAIT 1),
-// Queues holds the Asynq job queues (AOF, noeviction), Cache holds what can be
+// (system design, "Redis"): Auth holds the authorization entries (a standby,
+// AOF, noeviction; deletes are confirmed with WAIT 1), Queues holds the Asynq
+// job queues and the rate limits, login's included (AOF, noeviction; the APIs'
+// ratelimit.New(deps.Queues)), Cache holds what can be
 // rebuilt from Postgres (allkeys-LRU). They never share an instance, so a cache
 // that fills up cannot evict a login entry or a queued job.
 type RedisConfig struct {

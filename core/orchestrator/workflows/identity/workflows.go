@@ -29,11 +29,12 @@ func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(CourseStepsWorkflow, workflow.RegisterOptions{Name: CourseStepsWorkflowName})
 }
 
-// ActivateUserWorkflow completes a registration: the API has saved the user as
-// pending (with its email-verification token) and started this workflow with the
-// user id alone. ActivateUser moves the user to active and returns
-// identity.user_registered, which is handed to a detached publish. Nobody waits on
-// it: the sweeper starts it again for a user that stays pending.
+// ActivateUserWorkflow completes a registration: when the emailed link is
+// clicked, the API saves the password hash and name on the pending user in its
+// own transaction and starts this workflow with the user id alone (the password
+// never passes through Temporal). ActivateUser moves the user to active and
+// returns identity.user_activated, which is handed to a detached publish. If
+// the start fails, the pending-user sweeper starts it again.
 func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (json.RawMessage, error) {
 	return eventflow.Change(ctx, identityflow.ActivityActivateUser, in)
 }
@@ -42,9 +43,11 @@ func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (
 // the admins and the user, deletes the user's authorization entry (confirmed by
 // the standby), commits the new role and status and describes
 // identity.user_role_changed. No entry is written: the next request rebuilds it
-// under the lock (sequence doc, flow 3). Freeing a suspended or deleted
-// student's seats and archiving an instructor's live courses follow in a later
-// part of the redesign build.
+// under the lock (sequence doc, flow 3). When the change suspends or deletes
+// the user, the course side (withdraw the student's active enrollments, archive
+// the instructor's live courses) runs afterwards in the detached
+// CourseStepsWorkflow; reactivating the user cancels a course side still
+// running.
 func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (json.RawMessage, error) {
 	raw, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, in)
 	if err != nil {
