@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Schema redesign PR 6, lifecycle:** archive, unarchive and delete (`POST /courses/{id}/archive`, `POST /courses/{id}/unarchive`, `DELETE /courses/{id}`) with the lifecycle claim, the deciding archive step, withdraw and delete batches, the course and file deletion; course-worker restarts stopped runs and deletes unused files (it now needs the MinIO settings); `objectstore.Store` gains `List` and `Delete`.
+
 - **Schema redesign PR 5, enrollment:** enroll (deciding step re-checks the student; seats, open, prerequisites by certificate, unique live enrollment), withdraw and the instructor's removal, lesson completion (direct, the last lesson through the completion workflow with the certificate), progress, certificates (list, own, public verification with a per-IP limit in the cache Redis), `PUT /courses/{id}/enrollment`, and the recheck after a publish that removed lessons. `libs/ratelimit` is a dependency again.
 
 - **Schema redesign PR 4, publishing:** `GET /courses/{id}/draft/changes`, `POST /courses/{id}/publish` (confirm_removals, a second click joins the run, claim then start, 503 with the claim dropped when the start fails), `GET /courses/{id}/publish-status`; the publish steps on the internal API (Start, Validate, VerifyAssets, BuildOutline, Promote with the instructor re-check, Release); the outline cache per version (`clients/outlinecache`), read through by the catalogue; course-worker's stale-publish release job. `libs/contracts` is a dependency again.

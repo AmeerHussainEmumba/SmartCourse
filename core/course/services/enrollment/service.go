@@ -387,6 +387,9 @@ func (s *Service) StepWithdraw(ctx context.Context, f step.Flow, in courseflow.W
 		// instructor, who must still be an active instructor and own it.
 		if in.Reason == courseflow.ReasonRemoved {
 			c, err := repo.Course(ctx, pre.CourseID)
+			if errors.Is(err, enrollmentrepo.ErrNotFound) {
+				return withdrawnResult{}, domain.ErrEnrollmentNotFound
+			}
 			if err != nil {
 				return withdrawnResult{}, err
 			}
@@ -405,6 +408,9 @@ func (s *Service) StepWithdraw(ctx context.Context, f step.Flow, in courseflow.W
 			}
 		}
 		e, err := repo.Lock(ctx, in.EnrollmentID)
+		if errors.Is(err, enrollmentrepo.ErrNotFound) {
+			return withdrawnResult{}, domain.ErrEnrollmentNotFound
+		}
 		if err != nil {
 			return withdrawnResult{}, err
 		}
@@ -463,7 +469,9 @@ func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.C
 		if err := repo.TakeCourseLock(ctx, e.CourseID); err != nil {
 			return completedResult{}, err
 		}
-		if e, err = repo.Lock(ctx, in.EnrollmentID); err != nil {
+		if e, err = repo.Lock(ctx, in.EnrollmentID); errors.Is(err, enrollmentrepo.ErrNotFound) {
+			return completedResult{}, domain.ErrEnrollmentNotFound
+		} else if err != nil {
 			return completedResult{}, err
 		}
 		if e.Status() != domain.EnrollmentActive {
@@ -603,4 +611,97 @@ func NewVerificationCode() string {
 		b[i] = alphabet[int(b[i])%len(alphabet)]
 	}
 	return string(b)
+}
+
+// ---- the lifecycle's batches (sequence doc, flows 15 and 17) ----
+
+var errLifecycleLost = apperrors.New(409, "lifecycle_superseded", "This run no longer owns the course.")
+
+type batchResult struct {
+	Result courseflow.Batch       `json:"result"`
+	Events []eventflow.EventInput `json:"events"`
+}
+
+// ownsCourse checks, under the course's shared advisory lock, that the run
+// workflowID still holds the course's lifecycle (a vanished course is a
+// rejection, never an endless retry).
+func ownsCourse(ctx context.Context, repo *enrollmentrepo.Repository, courseID uuid.UUID, workflowID string) (enrollmentrepo.CourseFacts, error) {
+	if err := repo.TakeCourseLock(ctx, courseID); err != nil {
+		return enrollmentrepo.CourseFacts{}, err
+	}
+	c, err := repo.Course(ctx, courseID)
+	if errors.Is(err, enrollmentrepo.ErrNotFound) {
+		return enrollmentrepo.CourseFacts{}, errLifecycleLost
+	}
+	if err != nil {
+		return enrollmentrepo.CourseFacts{}, err
+	}
+	if c.LifecycleWorkflowID == nil || *c.LifecycleWorkflowID != workflowID {
+		return enrollmentrepo.CourseFacts{}, errLifecycleLost
+	}
+	return c, nil
+}
+
+// StepWithdrawBatch withdraws up to courseflow.LifecycleBatch active
+// enrollments of an archived or deleted course (locked in id order; one that
+// ended meanwhile is skipped), one student_withdrawn each with the reason and
+// the course title.
+func (s *Service) StepWithdrawBatch(ctx context.Context, f step.Flow, in courseflow.BatchInput) (courseflow.Batch, []eventflow.EventInput, error) {
+	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (batchResult, error) {
+		repo := s.repo.WithTx(tx)
+		c, err := ownsCourse(ctx, repo, in.CourseID, f.WorkflowID)
+		if err != nil {
+			return batchResult{}, err
+		}
+		title := ""
+		if c.LiveTitle != nil {
+			title = *c.LiveTitle
+		}
+		ids, err := repo.ActiveAfter(ctx, in.CourseID, nil, courseflow.LifecycleBatch)
+		if err != nil {
+			return batchResult{}, err
+		}
+		var out batchResult
+		for _, id := range ids {
+			e, err := repo.Lock(ctx, id)
+			if err != nil {
+				return batchResult{}, err
+			}
+			if e.Status() != domain.EnrollmentActive {
+				continue
+			}
+			at, err := repo.Withdraw(ctx, e.ID)
+			if err != nil {
+				return batchResult{}, err
+			}
+			ev, err := f.EventAbout(ctx, tx, EventStudentWithdrawn, AggregateEnrollment, e.ID, e.ID, map[string]any{
+				"enrollment_id": e.ID, "student_id": e.StudentID, "course_id": e.CourseID, "course_title": title,
+				"reason": in.Reason, "withdrawn_at": at.UTC().Format(time.RFC3339Nano),
+			}, nil)
+			if err != nil {
+				return batchResult{}, err
+			}
+			out.Result.Done++
+			out.Events = append(out.Events, ev)
+		}
+		out.Result.More = len(ids) == courseflow.LifecycleBatch
+		return out, nil
+	})
+	return res.Result, res.Events, err
+}
+
+// StepDeleteEnrollments deletes up to courseflow.LifecycleBatch enrollments of
+// a course being deleted, with their progress (certificates stay).
+func (s *Service) StepDeleteEnrollments(ctx context.Context, f step.Flow, in courseflow.BatchInput) (courseflow.Batch, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.Batch, error) {
+		repo := s.repo.WithTx(tx)
+		if _, err := ownsCourse(ctx, repo, in.CourseID, f.WorkflowID); err != nil {
+			return courseflow.Batch{}, err
+		}
+		n, err := repo.DeleteBatch(ctx, in.CourseID, courseflow.LifecycleBatch)
+		if err != nil {
+			return courseflow.Batch{}, err
+		}
+		return courseflow.Batch{Done: int(n), More: n == courseflow.LifecycleBatch}, nil
+	})
 }

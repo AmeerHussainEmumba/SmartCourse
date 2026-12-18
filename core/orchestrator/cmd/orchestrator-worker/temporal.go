@@ -84,6 +84,13 @@ func registerCourseFlows(r interface {
 		{courseflow.ActivityWithdraw, a.Withdraw},
 		{courseflow.ActivityCompleteCourse, a.CompleteCourse},
 		{courseflow.ActivityRecheck, a.Recheck},
+		{courseflow.ActivityArchiveCourse, a.ArchiveCourse},
+		{courseflow.ActivityWithdrawBatch, a.WithdrawBatch},
+		{courseflow.ActivityDeleteEnrollments, a.DeleteEnrollments},
+		{courseflow.ActivityDeleteCourse, a.DeleteCourse},
+		{courseflow.ActivityDeleteFiles, a.DeleteFiles},
+		{courseflow.ActivityEndLifecycle, a.EndLifecycle},
+		{courseflow.ActivityUnarchiveCourse, a.UnarchiveCourse},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}

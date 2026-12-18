@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `ArchiveCourseWorkflow`, `DeleteCourseWorkflow` (phases, batches, continue-as-new, events published in the workflow) and `UnarchiveCourseWorkflow` on the course queue (schema redesign PR 6).
+
 - **Breaking (schema redesign PR 5):** the course flows are enroll, withdraw, complete course (two events) and the recheck after a publish (batches, continue-as-new, a child of the publish workflow, registered on both workers); complete lesson, archive and issue certificate are gone (lessons are direct, certificates come with completion, archive returns in PR 6).
 
 - **Breaking (schema redesign PR 4):** the publish flow is rebuilt: steps Start, Validate, VerifyAssets beside BuildOutline, Promote (deciding, re-checks the instructor) and Release (step and reason recorded on the draft, `publish_failed` handed off); `ReleaseStalePublishWorkflow` becomes `ReleasePublishWorkflow`; the old metadata, index-search, warm-cache, mark-failed and cleanup steps and their replay tests are gone (no run of the old workflow survives the data wipe).

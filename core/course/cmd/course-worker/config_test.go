@@ -15,11 +15,12 @@ var ownEnv = map[string]string{
 	"POSTGRES_DSN":         "postgres://u:p@127.0.0.1:1/db",
 	"POSTGRES_SEARCH_PATH": "x,public",
 	"REDIS_AUTH_ADDR":      "127.0.0.1:1", "REDIS_QUEUES_ADDR": "127.0.0.1:1", "REDIS_CACHE_ADDR": "127.0.0.1:1",
-	"KAFKA_BROKERS": "127.0.0.1:1",
+	"KAFKA_BROKERS":  "127.0.0.1:1",
+	"MINIO_ENDPOINT": "127.0.0.1:1", "MINIO_ACCESS_KEY_ID": "k", "MINIO_SECRET_ACCESS_KEY": "s",
 }
 
 // allGroupVars are the variables of every group some binary requires.
-var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "JWT_PUBLIC_KEYS", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY"}
+var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "JWT_PUBLIC_KEYS", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY"}
 
 func setOnly(t *testing.T, env map[string]string, skip string) {
 	t.Helper()

@@ -227,3 +227,10 @@ type PublishStatusResponse struct {
 	FailedStep string     `json:"failed_step,omitempty"`
 	Reason     string     `json:"reason,omitempty"`
 }
+
+// LifecycleResponse is the answer of archive (202), delete (202) and unarchive (200).
+type LifecycleResponse struct {
+	Status         string `json:"status"`
+	WorkflowID     string `json:"workflow_id,omitempty"`
+	AlreadyRunning bool   `json:"already_running,omitempty"`
+}
