@@ -69,8 +69,10 @@ func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityRecheck, in).Get(ctx, &out); err != nil {
 			return err
 		}
+		// Nobody waits on the recheck, so its events are published here, in
+		// order, rather than handed to a detached child each.
 		for _, ev := range out.All() {
-			if err := eventflow.HandOff(ctx, ev); err != nil {
+			if err := eventflow.Publish(ctx, ev); err != nil {
 				return err
 			}
 		}

@@ -47,6 +47,7 @@ type CourseFacts struct {
 	Open         bool
 	Limit        *int
 	LiveTitle    *string // nil: never published
+	LessonCount  int64   // lessons in the live version
 }
 
 // LockCourseRow locks the course row (FOR UPDATE), in its own statement.
@@ -63,9 +64,10 @@ func (r *Repository) LockCourseRow(ctx context.Context, courseID uuid.UUID) erro
 func (r *Repository) Course(ctx context.Context, courseID uuid.UUID) (CourseFacts, error) {
 	var f CourseFacts
 	var archived *time.Time
-	err := r.q(ctx).Raw(`SELECT c.instructor_id, c.archived_at, c.enrollment_open, c.enrollment_limit, v.title
+	err := r.q(ctx).Raw(`SELECT c.instructor_id, c.archived_at, c.enrollment_open, c.enrollment_limit, v.title,
+		  (SELECT count(*) FROM lessons l WHERE l.version_id = v.id)
 		FROM courses c LEFT JOIN course_versions v ON v.course_id = c.id AND v.slot = 'live' WHERE c.id = ?`, courseID).
-		Row().Scan(&f.InstructorID, &archived, &f.Open, &f.Limit, &f.LiveTitle)
+		Row().Scan(&f.InstructorID, &archived, &f.Open, &f.Limit, &f.LiveTitle, &f.LessonCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CourseFacts{}, ErrNotFound
 	}

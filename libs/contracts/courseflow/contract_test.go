@@ -14,7 +14,7 @@ func TestWorkflowIDs(t *testing.T) {
 		t.Errorf("enroll ids: %q %q", a, b)
 	}
 	e, l := uuid.New(), uuid.New()
-	if WithdrawWorkflowID(e) != "withdraw-"+e.String() || CompleteWorkflowID(e, l) != "complete-"+e.String()+"-"+l.String() {
+	if !strings.HasPrefix(WithdrawWorkflowID(e, uuid.New()), "withdraw-"+e.String()+"-") || CompleteWorkflowID(e, l) != "complete-"+e.String()+"-"+l.String() {
 		t.Error("withdraw or complete id")
 	}
 	if RecheckWorkflowID("publish-x") != "recheck-publish-x" {

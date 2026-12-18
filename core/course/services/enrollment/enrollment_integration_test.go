@@ -201,10 +201,10 @@ func TestWithdrawRemoveAndReEnroll(t *testing.T) {
 	require.NoError(t, err)
 	_, err = e.svc.Withdraw(ctx, uuid.New(), got.EnrollmentID)
 	require.ErrorIs(t, err, domain.ErrEnrollmentNotFound, "someone else's enrollment")
-	w, err := e.svc.Withdraw(ctx, ann, got.EnrollmentID)
+	w, err := e.svc.Withdraw(as(ann), ann, got.EnrollmentID)
 	require.NoError(t, err)
 	require.Equal(t, got.EnrollmentID, w.EnrollmentID)
-	_, err = e.svc.Withdraw(ctx, ann, got.EnrollmentID)
+	_, err = e.svc.Withdraw(as(ann), ann, got.EnrollmentID)
 	require.ErrorIs(t, err, domain.ErrEnrollmentInactive)
 
 	// Enroll again, then the instructor removes the student.
@@ -214,9 +214,9 @@ func TestWithdrawRemoveAndReEnroll(t *testing.T) {
 	authtest.Token(t, e.RDB, instructor, "instructor")
 	_, err = e.svc.Remove(ctx, uuid.New(), c.ID, ann)
 	require.ErrorIs(t, err, domain.ErrCourseNotFound)
-	_, err = e.svc.Remove(ctx, instructor, c.ID, ann)
+	_, err = e.svc.Remove(as(instructor), instructor, c.ID, ann)
 	require.NoError(t, err)
-	_, err = e.svc.Remove(ctx, instructor, c.ID, ann)
+	_, err = e.svc.Remove(as(instructor), instructor, c.ID, ann)
 	require.ErrorIs(t, err, domain.ErrEnrollmentNotFound)
 	types := e.runner.types()
 	require.Equal(t, enrollmentsvc.EventStudentWithdrawn, types[len(types)-1])
@@ -239,18 +239,18 @@ func TestCompleteLessonsAndCertificate(t *testing.T) {
 	got, err := e.svc.Enroll(ctx, ann, c.ID, "k")
 	require.NoError(t, err)
 
-	_, err = e.svc.CompleteLesson(ctx, ann, got.EnrollmentID, uuid.New())
+	_, err = e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, uuid.New())
 	require.ErrorIs(t, err, domain.ErrLessonNotInCourse)
 	_, err = e.svc.CompleteLesson(ctx, uuid.New(), got.EnrollmentID, first.LessonKey)
 	require.ErrorIs(t, err, domain.ErrEnrollmentNotFound)
-	res, err := e.svc.CompleteLesson(ctx, ann, got.EnrollmentID, first.LessonKey)
+	res, err := e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, first.LessonKey)
 	require.NoError(t, err)
 	require.False(t, res.Completed)
 	p, err := e.svc.Progress(ctx, ann, got.EnrollmentID)
 	require.NoError(t, err)
 	require.Equal(t, 50, p.Percent)
 
-	res, err = e.svc.CompleteLesson(ctx, ann, got.EnrollmentID, second)
+	res, err = e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, second)
 	require.NoError(t, err)
 	require.True(t, res.Completed)
 	require.NotNil(t, res.CertificateID)
@@ -262,7 +262,7 @@ func TestCompleteLessonsAndCertificate(t *testing.T) {
 	p, err = e.svc.Progress(ctx, ann, got.EnrollmentID)
 	require.NoError(t, err)
 	require.Equal(t, 100, p.Percent)
-	_, err = e.svc.CompleteLesson(ctx, ann, got.EnrollmentID, first.LessonKey)
+	_, err = e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, first.LessonKey)
 	require.ErrorIs(t, err, domain.ErrEnrollmentInactive)
 	_, err = e.svc.Enroll(ctx, ann, c.ID, "again")
 	require.ErrorIs(t, err, domain.ErrAlreadyEnrolled, "a completed course cannot be taken again")
@@ -311,7 +311,7 @@ func TestRecheckCompletesStudentsWhoseLastMissingLessonWasRemoved(t *testing.T) 
 	require.NoError(t, err)
 	_, err = e.svc.Enroll(ctx, behind, c.ID, "k")
 	require.NoError(t, err)
-	_, err = e.svc.CompleteLesson(ctx, done, d.EnrollmentID, first.LessonKey)
+	_, err = e.svc.CompleteLesson(as(done), done, d.EnrollmentID, first.LessonKey)
 	require.NoError(t, err)
 
 	// The republish removes lesson Two (simulated: the live lesson goes).
@@ -345,4 +345,42 @@ func TestSetEnrollmentOpen(t *testing.T) {
 	require.False(t, got.EnrollmentOpen)
 	_, err = cs.SetEnrollmentOpen(ctx, coursesvc.Caller{UserID: uuid.New()}, c.ID, true)
 	require.ErrorIs(t, err, domain.ErrCourseNotFound)
+}
+
+// as is a request context of user, as course-api's runner builds it (the flow's
+// actor is the caller).
+func as(user uuid.UUID) context.Context { return eventflow.WithActor(context.Background(), user) }
+
+// Review fixes (PR 5): the withdraw step checks who acts (no actor, another
+// student, an instructor who does not own the course are refused), and a
+// completion waits for the student's name instead of issuing a nameless
+// certificate.
+func TestStepChecksActorAndName(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	ann := e.student(t, "Ann")
+	c, l := liveCourse(t, e, "Go")
+	got, err := e.svc.Enroll(ctx, ann, c.ID, "k")
+	require.NoError(t, err)
+	f := func(n string) step.Flow { return step.Flow{Key: n, WorkflowID: n, Step: "Withdraw"} }
+	in := courseflow.WithdrawInput{EnrollmentID: got.EnrollmentID, Reason: courseflow.ReasonSelf}
+	_, _, err = e.svc.StepWithdraw(ctx, f("a"), in)
+	require.Error(t, err, "no actor")
+	_, _, err = e.svc.StepWithdraw(as(e.student(t, "Bob")), f("b"), in)
+	require.Error(t, err, "another student")
+	other := uuid.New()
+	authtest.Token(t, e.RDB, other, "instructor")
+	_, _, err = e.svc.StepWithdraw(as(other), f("c"), courseflow.WithdrawInput{EnrollmentID: got.EnrollmentID, Reason: courseflow.ReasonRemoved})
+	require.Error(t, err, "an instructor who does not own the course")
+
+	// Nobody in the directory: the completion is retried, not issued nameless.
+	ghost := uuid.New()
+	authtest.Token(t, e.RDB, ghost, "student")
+	g, err := e.svc.Enroll(ctx, ghost, c.ID, "k")
+	require.NoError(t, err)
+	_, _, err = e.svc.StepComplete(as(ghost), step.Flow{Key: "d", WorkflowID: "d", Step: "Complete"}, courseflow.CompleteInput{EnrollmentID: g.EnrollmentID, LessonKey: l.LessonKey})
+	require.ErrorIs(t, err, enrollmentsvc.ErrNameNotKnown)
+	var certs int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ?`, g.EnrollmentID).Scan(&certs).Error)
+	require.Zero(t, certs)
 }
