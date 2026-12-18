@@ -17,7 +17,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM alpine:3.20
 # Run as an unprivileged user: a compromise of the tool should not be root in the container.
-RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
+# apk upgrade: take the base image's security fixes released since its tag (Trivy in CI).
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
 USER app
 COPY --from=build /out/register-schemas /usr/local/bin/register-schemas
 # SCHEMA_REGISTRY_URL is read by the tool (flag -registry overrides it).

@@ -155,6 +155,32 @@ func (s *temporalState) check(ctx context.Context) error {
 	return err
 }
 
+// workerStopTimeout is how long a worker's Stop waits for its running
+// activities to finish before it abandons them (Temporal retries an abandoned
+// attempt elsewhere). The four workers stop in parallel, so the whole drain
+// fits in libs/runtime's 25 s shutdown budget (and compose's 30 s
+// stop_grace_period); the SDK default of 0 abandons every activity at once.
+const workerStopTimeout = 20 * time.Second
+
+// workerOptions are every worker's options: its activity concurrency cap and
+// workerStopTimeout.
+func workerOptions(maxActivities int) temporalworker.Options {
+	return temporalworker.Options{MaxConcurrentActivityExecutionSize: maxActivities, WorkerStopTimeout: workerStopTimeout}
+}
+
+// stopper is what stopAll needs of a worker.
+type stopper interface{ Stop() }
+
+// stopAll stops the workers in parallel and returns when all have stopped, so
+// the drains overlap instead of adding up (4 x workerStopTimeout).
+func stopAll(ws ...stopper) {
+	var wg sync.WaitGroup
+	for _, w := range ws {
+		wg.Go(w.Stop)
+	}
+	wg.Wait()
+}
+
 // runTemporal runs the four Temporal workers until ctx is cancelled: the publish
 // flow on cfg.Temporal.PublishFlowTaskQueue, the course flows on
 // cfg.Temporal.CourseTaskQueue, the identity flows on cfg.Temporal.IdentityTaskQueue
@@ -171,15 +197,15 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		if err != nil {
 			return fmt.Errorf("build temporal client: %w", err)
 		}
-		flows := temporalworker.New(tc, cfg.Temporal.PublishFlowTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		flows := temporalworker.New(tc, cfg.Temporal.PublishFlowTaskQueue, workerOptions(cfg.Temporal.MaxConcurrentActivities))
 		registerPublishFlow(flows, acts, courseActs)
-		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, workerOptions(cfg.Temporal.MaxConcurrentActivities))
 		registerCourseFlows(courseFlows, courseActs)
 		registerStats(courseFlows, statsActs)
-		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
+		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, workerOptions(cfg.Temporal.MaxConcurrentActivities))
 		identitywf.CourseTaskQueue = cfg.Temporal.CourseTaskQueue
 		registerIdentityFlows(identityFlows, identityActs, courseActs, parker)
-		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
+		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, workerOptions(cfg.Temporal.PublishMaxConcurrentActivities))
 		registerPublisher(publisher, ev)
 
 		err = flows.Start()
@@ -187,12 +213,9 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 			if err = courseFlows.Start(); err != nil {
 				flows.Stop()
 			} else if err = identityFlows.Start(); err != nil {
-				courseFlows.Stop()
-				flows.Stop()
+				stopAll(courseFlows, flows)
 			} else if err = publisher.Start(); err != nil {
-				identityFlows.Stop()
-				courseFlows.Stop()
-				flows.Stop()
+				stopAll(identityFlows, courseFlows, flows)
 			}
 		}
 		if err != nil {
@@ -214,10 +237,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("course_flow_queue", cfg.Temporal.CourseTaskQueue),
 			slog.String("identity_flow_queue", cfg.Temporal.IdentityTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
 		<-ctx.Done()
-		publisher.Stop()
-		identityFlows.Stop()
-		courseFlows.Stop()
-		flows.Stop()
+		stopAll(publisher, identityFlows, courseFlows, flows)
 		ts.set(nil)
 		tc.Close()
 		return nil

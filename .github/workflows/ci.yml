@@ -301,8 +301,23 @@ jobs:
           context: .
           file: ${{ steps.df.outputs.file }}
           push: false
+          load: true
+          tags: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+      # The built image fails on any HIGH or CRITICAL vulnerability that has a
+      # fix (OS packages and the Go binary's modules). An accepted finding goes
+      # in .trivyignore with its reason and a review date.
+      - name: Trivy scan of ${{ matrix.image }}
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: table
 
   compose-config:
     needs: select
@@ -440,11 +455,38 @@ jobs:
           echo "::notice title=E2E::$msg"
           { echo "### E2E"; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
 
+  # Secrets and dependencies, on every run whatever was selected: gitleaks
+  # over the whole history (.gitleaks.toml allows only the documented dev
+  # defaults and test fixtures), and Trivy over the Go modules (go.sum).
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 \
+            git /repo --config /repo/.gitleaks.toml --redact --no-banner
+
+      - name: Trivy scan of the Go modules
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
   # The single check to require in branch protection: red when any job failed or
   # was cancelled; skipped jobs (nothing selected, E2E waived) count as fine.
   ci-ok:
     if: always() && needs.select.result != 'skipped'
-    needs: [select, guards, module, migrations, docker-images, compose-config, e2e-gate, e2e, e2e-adversarial, e2e-skipped]
+    needs: [select, guards, module, migrations, docker-images, compose-config, security, e2e-gate, e2e, e2e-adversarial, e2e-skipped]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed or was legitimately skipped

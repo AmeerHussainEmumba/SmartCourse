@@ -41,7 +41,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 
 FROM alpine:3.20
 # Run as an unprivileged user: a compromise of the service should not be root in the container.
-RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
+# apk upgrade: take the base image's security fixes released since its tag (Trivy in CI).
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
 USER app
 COPY --from=build /out/notification-worker /usr/local/bin/notification-worker
 EXPOSE 9100

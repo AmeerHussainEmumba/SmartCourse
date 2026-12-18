@@ -1,11 +1,13 @@
 package temporal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 
 	"go.opentelemetry.io/otel/propagation"
+	"go.temporal.io/sdk/activity"
 	temporalotel "go.temporal.io/sdk/contrib/opentelemetry"
 	"go.temporal.io/sdk/interceptor"
 	"go.temporal.io/sdk/temporal"
@@ -29,7 +31,8 @@ type Observability struct {
 	Tracing bool
 	// Metrics, when non-nil, counts workflow_started_total,
 	// workflow_completed_total and workflow_failed_total from the worker's
-	// workflow executions.
+	// workflow executions, and activity_retries_total from its activity
+	// attempts.
 	Metrics *telemetry.Metrics
 }
 
@@ -73,9 +76,9 @@ func interceptors() ([]interceptor.ClientInterceptor, error) {
 	return out, nil
 }
 
-// workflowMetrics counts workflow executions on the worker. It is a client
-// interceptor (so it can be passed in client.Options) that also implements
-// the worker side.
+// workflowMetrics counts workflow executions and activity retries on the
+// worker. It is a client interceptor (so it can be passed in client.Options)
+// that also implements the worker side.
 type workflowMetrics struct {
 	interceptor.InterceptorBase
 	m *telemetry.Metrics
@@ -83,6 +86,27 @@ type workflowMetrics struct {
 
 func (w *workflowMetrics) InterceptWorkflow(_ workflow.Context, next interceptor.WorkflowInboundInterceptor) interceptor.WorkflowInboundInterceptor {
 	return &workflowCounter{WorkflowInboundInterceptorBase: interceptor.WorkflowInboundInterceptorBase{Next: next}, m: w.m}
+}
+
+func (w *workflowMetrics) InterceptActivity(_ context.Context, next interceptor.ActivityInboundInterceptor) interceptor.ActivityInboundInterceptor {
+	return &activityCounter{ActivityInboundInterceptorBase: interceptor.ActivityInboundInterceptorBase{Next: next}, m: w.m}
+}
+
+// activityCounter counts every activity attempt after the first
+// (activity_retries_total, by activity type). Temporal schedules one after a
+// failed attempt and after one that hit its StartToCloseTimeout, so a step
+// that keeps failing or hangs shows as a steady rate (the ActivityRetrying
+// alert). Activity names are registered names, so the label is bounded.
+type activityCounter struct {
+	interceptor.ActivityInboundInterceptorBase
+	m *telemetry.Metrics
+}
+
+func (a *activityCounter) ExecuteActivity(ctx context.Context, in *interceptor.ExecuteActivityInput) (any, error) {
+	if info := activity.GetInfo(ctx); info.Attempt > 1 {
+		a.m.ActivityRetriesTotal.WithLabelValues(info.ActivityType.Name).Inc()
+	}
+	return a.Next.ExecuteActivity(ctx, in)
 }
 
 type workflowCounter struct {

@@ -32,6 +32,7 @@ x-profiles-observability: &profiles-observability [observability, full]
 # Each binary below takes only the groups env.example section 2 lists for it.
 # ---------------------------------------------------------------------------
 x-env-base: &env-base
+  GOMEMLIMIT: 450MiB # under the 512M container limit (x-limits-binary)
   APP_ENV: development
   LOG_LEVEL: info
   # Internal listener of every binary: /metrics, /health/live, /health/ready.
@@ -68,10 +69,12 @@ x-env-http: &env-http
   HTTP_PORT: "8080"
   CORS_ALLOWED_ORIGINS: http://localhost:8089
 
+# The services use a scoped account (scripts/minio/assets-policy.json: list,
+# get, put and delete in smartcourse-assets only), never the MinIO root user.
 x-env-minio: &env-minio
   MINIO_ENDPOINT: http://minio:9000
-  MINIO_ACCESS_KEY_ID: smartcourse
-  MINIO_SECRET_ACCESS_KEY: smartcourse123
+  MINIO_ACCESS_KEY_ID: ${MINIO_ASSETS_ACCESS_KEY:-svc-assets}
+  MINIO_SECRET_ACCESS_KEY: ${MINIO_ASSETS_SECRET_KEY:-svc-assets-dev-secret}
   MINIO_BUCKET_ASSETS: smartcourse-assets
 
 x-env-kafka: &env-kafka
@@ -146,6 +149,31 @@ x-healthcheck-internal: &healthcheck-internal
 
 x-restart-dev: &restart-dev on-failure:5
 
+# Container limits (schema redesign 0.7): a runaway binary is killed and
+# restarted instead of starving its neighbours. GOMEMLIMIT (x-env-base) makes
+# the Go garbage collector work before the hard limit is hit.
+x-limits-binary: &limits-binary
+  resources:
+    limits: { cpus: "1.0", memory: 512M }
+    reservations: { memory: 128M }
+
+# Small sidecars (the Redis exporters): far less than a binary needs.
+x-limits-sidecar: &limits-sidecar
+  resources:
+    limits: { cpus: "0.25", memory: 64M }
+    reservations: { memory: 16M }
+
+# One redis_exporter per Redis (oliver006/redis_exporter, MIT; pinned by tag and
+# digest), scraped by Prometheus on :9121 over the compose network and never
+# published. Each reads its instance's password from the same variable the
+# instance uses. Feeds the RedisMemoryNearLimit, RedisDown and
+# RedisAuthStandbyDown alerts (observability/prometheus/rules/smartcourse.yml).
+x-redis-exporter: &redis-exporter
+  image: oliver006/redis_exporter:v1.90.0@sha256:a129504e65b87c54f79bc92f1afc403475e8ff646a3d7512de469904ceddf986
+  profiles: *profiles-observability
+  restart: unless-stopped
+  deploy: *limits-sidecar
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -173,8 +201,35 @@ services:
       # tables themselves come from `make migrate-up` (never on container
       # start, RFC section 5.8).
       - ./scripts/db-roles.sh:/docker-entrypoint-initdb.d/10-db-roles.sh:ro
+    command: ["postgres", "-c", "max_connections=100"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U smartcourse -d smartcourse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # PgBouncer (transaction pooling) between the services and Postgres; every
+  # service DSN points here (scripts/pgbouncer/pgbouncer.ini says what that
+  # relies on). Migrations and operators use Postgres directly.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
+    profiles: *profiles-core
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/opt/pgbouncer/entrypoint.sh"]
+    environment:
+      POSTGRES_PASSWORD: smartcourse
+      SVC_IDENTITY_PASSWORD: ${SVC_IDENTITY_PASSWORD:-svc_identity_dev}
+      SVC_COURSE_PASSWORD: ${SVC_COURSE_PASSWORD:-svc_course_dev}
+      SVC_ANALYTICS_PASSWORD: ${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}
+      SVC_NOTIFICATION_PASSWORD: ${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}
+    volumes:
+      - ./scripts/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./scripts/pgbouncer/entrypoint.sh:/opt/pgbouncer/entrypoint.sh:ro
+    ports: ["127.0.0.1:6432:6432"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -259,8 +314,8 @@ services:
     profiles: *profiles-core
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: smartcourse
-      MINIO_ROOT_PASSWORD: smartcourse123
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
     ports:
       - "127.0.0.1:9002:9000" # S3 API
       - "127.0.0.1:9003:9001" # console
@@ -280,12 +335,17 @@ services:
       minio:
         condition: service_healthy
     restart: "no"
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 smartcourse smartcourse123 &&
-      mc mb -p local/smartcourse-assets &&
-      exit 0
-      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
+      MINIO_ASSETS_ACCESS_KEY: ${MINIO_ASSETS_ACCESS_KEY:-svc-assets}
+      MINIO_ASSETS_SECRET_KEY: ${MINIO_ASSETS_SECRET_KEY:-svc-assets-dev-secret}
+    volumes:
+      - ./scripts/minio/assets-policy.json:/opt/minio/assets-policy.json:ro
+      - ./scripts/minio/init.sh:/opt/minio/init.sh:ro
+    # A private bucket (no anonymous access) and a scoped account for the
+    # services; idempotent, so it runs on every start.
+    entrypoint: ["/bin/sh", "/opt/minio/init.sh"]
 
   # Mail sink: self-hosted SMTP with a web UI (Week 3 decision D6); the project
   # deliberately uses NO real mail provider. notification-worker sends to
@@ -453,9 +513,10 @@ services:
       dockerfile: core/identity/cmd/identity-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-jwt-signer, *env-http, *env-temporal, *env-internal-api-identity]
-      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       # The internal listener (the identity flows' steps, called by the
       # orchestrator): reachable on the compose network only, never published to
@@ -466,7 +527,7 @@ services:
       - "127.0.0.1:9101:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -485,6 +546,7 @@ services:
       dockerfile: core/identity/cmd/identity-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       # No Kafka and no Schema Registry: identity-worker hosts no workflow and
       # publishes no event (ADR-0039); it sends the verification and reset links,
@@ -494,14 +556,14 @@ services:
       SMTP_PORT: "1025"
       SMTP_FROM: no-reply@smartcourse.local
       APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
-      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
       JOBS_PENDING_USERS_INTERVAL: 1m # the sweeper that activates users the API saved as pending (ADR-0038)
     ports: ["127.0.0.1:9111:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -524,9 +586,10 @@ services:
       dockerfile: core/course/cmd/course-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api-course]
-      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       # The internal listener (the publish flow's steps, called by the
       # orchestrator): reachable on the compose network only, never published to
@@ -540,7 +603,7 @@ services:
       - "127.0.0.1:9102:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -563,9 +626,10 @@ services:
       dockerfile: core/course/cmd/course-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal, *env-minio]
-      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       FLOW_RESULTS_RETENTION: 168h
       JOBS_RECONCILE_PUBLISHES_INTERVAL: 1m
@@ -574,7 +638,7 @@ services:
     ports: ["127.0.0.1:9112:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -595,17 +659,18 @@ services:
       dockerfile: core/analytics/cmd/analytics-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-internal-api-analytics]
       INTERNAL_API_ADDR: ":8192"
-      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: analytics,public
     ports:
       - "127.0.0.1:8092:8080"
       - "127.0.0.1:9103:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -622,14 +687,15 @@ services:
       dockerfile: core/analytics/cmd/analytics-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-kafka, *env-mongo]
-      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: analytics,public
     ports: ["127.0.0.1:9113:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -651,10 +717,11 @@ services:
       dockerfile: core/notification/cmd/notification-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-internal-api-notification]
       INTERNAL_API_ADDR: ":8193"
-      POSTGRES_DSN: postgres://svc_notification:${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_notification:${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: notification,public
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
@@ -663,7 +730,7 @@ services:
     ports: ["127.0.0.1:9114:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
       redis-auth:
         condition: service_healthy
@@ -691,6 +758,7 @@ services:
       dockerfile: core/audit/cmd/audit-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-temporal]
       KAFKA_BROKERS: kafka:9092
@@ -720,6 +788,7 @@ services:
       dockerfile: core/audit/cmd/audit-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-mongo]
       KAFKA_BROKERS: kafka:9092
@@ -740,6 +809,10 @@ services:
       dockerfile: core/orchestrator/cmd/orchestrator-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
+    # Workers drain running activities for up to 20 s (WorkerStopTimeout) inside
+    # the 25 s runtime shutdown; Docker's default 10 s would kill them first.
+    stop_grace_period: 30s
     environment:
       <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api-client]
     ports: ["127.0.0.1:9117:9100"]
@@ -813,6 +886,42 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports: ["127.0.0.1:9090:9090"]
+
+  redis-auth-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth:
+        condition: service_healthy
+
+  redis-auth-standby-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth-standby:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth-standby:
+        condition: service_started
+
+  redis-queues-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-queues:6379
+      REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+    depends_on:
+      redis-queues:
+        condition: service_healthy
+
+  redis-cache-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-cache:6379
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
+    depends_on:
+      redis-cache:
+        condition: service_healthy
 
   grafana:
     image: grafana/grafana:13.3.1

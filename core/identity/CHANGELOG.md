@@ -6,6 +6,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 
+- Rate limits move to the queues-and-rate-limits Redis, with the in-process fallback while it is down.
+
 - PR 9b: the stats check steps on the internal API (`services/stats`: user counts by role and status, the paged full-state resend of users as `resync.user_state`, a deleted user without email or name).
 
 - Phase O3 (ADR-0039): the identity flows run in the orchestrator. New `internalapi/internal_api.go` (the one file of internal routes: ActivateUser, ChangeRole, UpdateProfile, SetTokenVersion) served by `identity-api` on `INTERNAL_API_ADDR` (default `:8190`, never published, signed token required); the `activities` package is deleted and its integration cases now run over HTTP through the real middleware and client. `identity-worker` hosts no Temporal worker and no Kafka producer any more: it drops `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, the event park sink and `runtime.WithWorkflows()`, and keeps the re-seeder, the `flow_results` prune and the pending-user sweeper (a Temporal client only). `identity-api` requires `INTERNAL_API_SIGNING_KEY`.

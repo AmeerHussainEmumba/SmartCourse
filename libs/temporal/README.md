@@ -19,7 +19,7 @@ Its own package, apart from `libs/infra`, so that binaries that never touch Temp
 
 ## Observability
 
-`Observe(Observability{Tracing, Metrics})` before `Connect` adds interceptors to every client built afterwards (workers built on a client inherit them): the OpenTelemetry tracing interceptor and a counter for `workflow_started/completed/failed_total`. The counter counts a run when it first executes live on this process; replays after a restart or cache eviction are not counted, and a cancelled run counts as failed. Not verified against a real Temporal server; the tests use the SDK's test environment.
+`Observe(Observability{Tracing, Metrics})` before `Connect` adds interceptors to every client built afterwards (workers built on a client inherit them): the OpenTelemetry tracing interceptor a counter for `workflow_started/completed/failed_total`, and `activity_retries_total{activity}` for every activity attempt after the first (the `ActivityRetrying` alert). The counter counts a run when it first executes live on this process; replays after a restart or cache eviction are not counted, and a cancelled run counts as failed. Not verified against a real Temporal server; the tests use the SDK's test environment.
 
 ## Context propagation
 

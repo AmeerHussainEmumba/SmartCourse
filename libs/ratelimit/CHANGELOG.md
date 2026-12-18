@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Each Redis call is bounded by `Timeout` (150 ms). A failed call is counted (`ratelimit_redis_unavailable_total`) and logged; `WithLocalFallback` limits in process while Redis is down (identity's login, signup and reset limits) instead of failing open.
+
 - `Middleware` now sets `Retry-After` (whole seconds, at least 1) on the 429 it returns, taken from the limiter's own retry time. Calls made through `Allow` directly (per-account limits) are unchanged. Test: `TestAdversarial_Verify_RateLimitNotBypassedBySpoofedHeaders` asserts it.
 
 - README: states which service binaries use the module (microservices split). No code change.

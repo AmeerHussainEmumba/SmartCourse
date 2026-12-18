@@ -8,6 +8,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 - **Breaking, schema redesign PR 9a:** `JobsConfig.AnalyticsReconcileInterval`, `RepairDerivedInterval` and `EnrollmentCountInterval` are removed and `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `JOBS_REPAIR_DERIVED_INTERVAL` and `JOBS_ENROLLMENT_COUNT_INTERVAL` are no longer read or validated: no job uses them since the redesign (the twice-daily stats check replaced the reconcilers and the derived-data repair).
 
+- `APP_ENV` must be development, test, staging or production; staging and production refuse: Postgres without `sslmode=require|verify-*`, empty or development-default passwords (Postgres, Redis, MinIO), MinIO (both endpoints) without TLS, MongoDB without TLS or with certificate checks off, SMTP without STARTTLS.
+
 - Removed `PROCESSED_EVENTS_RETENTION` and `JobsConfig.ProcessedEventsRetention` with the `processed_events` table.
 
 - `InternalAPITargets` adds `analytics` and `notification`.

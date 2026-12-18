@@ -193,6 +193,9 @@ func newStore(cfg *config.Config) objectstore.Store {
 // newRouter builds the public router: the same middleware stack and routes as
 // before the split, with public health but no /metrics.
 func newRouter(p *runtime.Process, starter eventflow.Starter, runner eventflow.Runner) (*gin.Engine, error) {
+	if err := p.Obs.Register(ratelimit.FailOpen); err != nil {
+		return nil, fmt.Errorf("register rate-limit metrics: %w", err)
+	}
 	cfg := p.Config
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
@@ -235,8 +238,8 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		authn, idem)
 
 	// Enrollments, progress and certificates; the public verification has a
-	// per-IP limit (kept in the cache Redis).
-	limiter := ratelimit.New(deps.Cache)
+	// per-IP limit (kept in the queues-and-rate-limits Redis).
+	limiter := ratelimit.New(deps.Queues)
 	enrollmentcontroller.RegisterRoutes(api, enrollmenthandler.NewHandler(newEnrollmentService(deps, cfg, runner)), authn)
 	certificatecontroller.RegisterRoutes(api, certificatehandler.NewHandler(certificatesvc.NewService(deps.DB)), authn,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
