@@ -48,7 +48,7 @@ func TestDelivery_StoresTheTraceparentOfTheWritingSpan(t *testing.T) {
 	register(t, env.DB, student, "ada@example.com", "Ada", 1) // written with no span in ctx
 
 	enrollment := evt("progress.course_completed", 2, map[string]any{"enrollment_id": uuid.New(), "student_id": student})
-	ctx, span := telemetry.StartConsume(context.Background(), "", "notification-dispatcher", "progress.events", enrollment.EventType, enrollment.EventID.String())
+	ctx, span := telemetry.StartConsume(context.Background(), "", "notification-dispatcher", "enrollment.events", enrollment.EventType, enrollment.EventID.String())
 	defer span.End()
 	_, _, want := telemetry.InjectTraceContext(ctx)
 	if want == "" {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
@@ -84,6 +85,18 @@ func New(t testing.TB, db *gorm.DB, rdb *redis.Client) *Kit {
 	k.Sessions = sessionsvc.NewService(db, k.Entries, rdb, k.JWT, k.Session, argon, auth.NewArgonGate(argon))
 	k.Accounts = accountsvc.NewService(db, k.Entries, rdb, k.Queue, k.Flows, argon, auth.NewArgonGate(argon))
 	return k
+}
+
+// ActingAdmin is the id of an admin who may act: it has an active admin
+// authorization entry in Redis (what a role change's deciding step re-reads),
+// and no row in Postgres, which the check does not read.
+func (k *Kit) ActingAdmin(t testing.TB) uuid.UUID {
+	t.Helper()
+	id := uuid.Must(uuid.NewV7())
+	if err := k.Entries.Write(context.Background(), id, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	return id
 }
 
 // Steps registers the identity workflows' steps on flows, as the orchestrator

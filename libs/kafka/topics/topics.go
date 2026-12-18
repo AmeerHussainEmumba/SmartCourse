@@ -1,7 +1,7 @@
 // Package topics holds the Kafka topic list of RFC §6.5 as code, and creates
 // the topics idempotently. It is the in-process twin of docker-compose's
 // kafka-init service, which creates the same topics with the kafka CLI: the
-// four event topics and one retry topic per consumer (design §4.1).
+// three event topics and one retry topic per consumer (design §4.1).
 //
 // One topic per aggregate, not per event type (RFC §6.5): per-type topics
 // would multiply partitions and lose ordering between related facts. The
@@ -25,7 +25,6 @@ const (
 	Identity   = "identity.events"
 	Course     = "course.events"
 	Enrollment = "enrollment.events"
-	Progress   = "progress.events"
 )
 
 // RetryPrefix starts the name of every retry topic: a consumer named N reads
@@ -87,8 +86,8 @@ func All() []Topic {
 	return []Topic{
 		{Name: Identity, Key: "user_id"},
 		{Name: Course, Key: "course_id"},
-		{Name: Enrollment, Key: "course_id"},
-		{Name: Progress, Key: "enrollment_id"},
+		// Every enrollment event, completion and certificate included.
+		{Name: Enrollment, Key: "enrollment_id"},
 	}
 }
 
