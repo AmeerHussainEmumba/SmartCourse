@@ -107,6 +107,13 @@ func activeEnrollments(t testing.TB, s *harness.Stack, courseID uuid.UUID) int64
 	return s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND completed_at IS NULL AND withdrawn_at IS NULL`, courseID)
 }
 
+// courseBody is a POST /courses body with a unique title (the server makes
+// the slug from it); the request also needs an Idempotency-Key header.
+func courseBody(titlePrefix string) map[string]any {
+	return map[string]any{"title": titlePrefix + " " + uuid.NewString()[:12], "description": "e2e", "level": "beginner",
+		"category_id": harness.EngineeringCategory}
+}
+
 // enrollKey is an Idempotency-Key header, which POST /enrollments requires.
 func enrollKey() map[string]string { return map[string]string{"Idempotency-Key": uuid.NewString()} }
 
