@@ -7,7 +7,7 @@
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
-> **Update 2026-12-18 (schema redesign, ADR-0040 to ADR-0047).** There is no `processed_events`, `token_version`, `course_stats`, `platform_snapshot`, `daily_enrollments`, `course_search_index`, per-minute reconciler or notification titles table any more: consumers are idempotent by their own keys, every request reads the user's role and status from the auth Redis, analytics figures are counted on read and a twice-daily stats check repairs the copies. Records below that name those mechanisms describe the system when they were written; dated updates in DR-014, DR-018, DR-022, DR-024, DR-026, DR-027 and DR-028 say what changed. DR-031 to DR-036 record the redesign's own departures.
+> **Update 2026-12-18 (schema redesign, ADR-0040 to ADR-0047).** There is no `processed_events`, `token_version`, `course_stats`, `platform_snapshot`, `daily_enrollments`, `course_search_index`, per-minute reconciler or notification titles table any more: consumers are idempotent by their own keys, every request reads the user's role and status from the auth Redis, analytics figures are counted on read and a twice-daily stats check repairs the copies. Records below that name those mechanisms describe the system when they were written; dated updates in DR-014, DR-018, DR-022, DR-024, DR-026, DR-027 and DR-028 say what changed. DR-031 to DR-038 record the redesign's own departures.
 
 > **Update 2026-12-09 (ADR-0037).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
 
@@ -63,6 +63,8 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-034](#dr-034--audit-and-event-history-are-kept-120-and-90-days) | Audit and event history are kept 120 and 90 days | Interpretation | Accepted by the project owner (2026-12-15) |
 | [DR-035](#dr-035--certificate-verification-shows-a-suspended-or-deleted-users-name) | Certificate verification shows a suspended or deleted user's name | Interpretation | Proposed (2026-12-18): open for the owner |
 | [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Proposed (2026-12-18): open for the owner |
+| [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Proposed (2026-12-18): open for the owner |
+| [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Proposed (2026-12-18): open for the owner |
 
 ---
 
@@ -841,11 +843,48 @@ Suspending or deleting an instructor archives their live courses. An instructor 
 
 ### Why
 
-The design covers only suspended and deleted.
+The design covers only suspended and deleted. The refusal is also at the route: `POST /courses/{id}/archive` and `DELETE /courses/{id}` sit behind `RequireRole("instructor")` (`core/course/controllers/v1/course/routes.go`), so a demoted user's request never reaches the deciding step.
 
 ### If this turns out to be wrong
 
 Archive the courses as the system when the previous role is instructor and the new one is not, as suspension does.
+
+---
+
+## DR-037 — A slow enroll answers 202 without a status URL
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** ADR-0040, ADR-0038, the design's public API (`POST /enrollments`)
+
+### What differs
+
+The design's API list says `POST /enrollments` answers "202 with a status URL if it takes longer than about 5 seconds". The build answers 202 with no status URL: the client repeats the same `POST /enrollments` with the same `Idempotency-Key`, and the repeat answers 201 with the enrollment (or the refusal) once the workflow has decided (ADR-0040).
+
+### Why
+
+ADR-0040 has the client read the answer by repeating the request with the same `Idempotency-Key`: the repeat reaches the same workflow, so a status resource and route would only duplicate that answer.
+
+### If this turns out to be wrong
+
+Add a status URL (a `Location` header naming a status route) to the 202 answer; the route would read the workflow's outcome, as ADR-0038's status read did.
+
+---
+
+## DR-038 — Two refusals the design does not list
+
+**Category:** Clarification · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** the design's public API (`POST /courses/{id}/prerequisites`, `POST /courses/{id}/publish`)
+
+### What differs
+
+- Adding a prerequisite that is not published answers 404 (as an unknown course), not only an archived one 409 (`prerequisite_archived`), which is the refusal the design lists.
+- Publishing an archived course is refused (409 `course_archived`), checked when the publish is requested and again in the Promote step (`core/course/services/course/publish.go`). The design lists no refusal for it.
+
+### Why
+
+A course that is not in the catalogue cannot be picked as a prerequisite (the design says the id comes "from the catalogue"), and answering as for an unknown course does not reveal another instructor's drafts. An archived course is hidden and its students withdrawn; publishing it would bring it back without the unarchive flow, which is the design's way back.
+
+### If this turns out to be wrong
+
+Prerequisites: accept any existing course and check publication at enroll time. Publish: let a publish of an archived course unarchive it, which means running the unarchive step inside the publish workflow.
 
 ---
 

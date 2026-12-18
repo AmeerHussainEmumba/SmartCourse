@@ -58,7 +58,7 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0003](#adr-0003--course-content-in-postgresql-with-jsonb) | Course content in PostgreSQL with JSONB | Accepted | §5.5 |
 | [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §3.4, §5.1, §5.4, §19.9 |
 | [0005](#adr-0005--uuidv7-for-primary-keys) | UUIDv7 for primary keys | Accepted | §5.2 |
-| [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted | §6.5 |
+| [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted; the `course_id` key of `enrollment.events` superseded by the redesign (keyed by `enrollment_id`) | §6.5 |
 | [0008](#adr-0008--protobuf-with-schema-registry-backward-compatibility) | Protobuf with Schema Registry, BACKWARD compatibility | Accepted | §6.8 |
 | [0010](#adr-0010--immutable-course-versions-with-blue-green-promotion) | Immutable course versions with blue-green promotion | Accepted; superseded in part by ADR-0040 (two slots, no pointers) | §7.2 |
 | [0011](#adr-0011--lesson_key-stable-across-versions) | `lesson_key` stable across versions | Accepted | §5.3.3 |
@@ -319,6 +319,8 @@ Option A destroys ordering between related facts: `CourseCompleted` could be pro
 Partitioning by aggregate ID guarantees ordering **per aggregate** — all events for one course arrive in order. No global ordering is assumed anywhere in the design, and consumers must tolerate seeing events for different aggregates out of relative order.
 
 `enrollment.events` is keyed on `course_id` rather than `student_id`, so all enrollment activity for one course lands on one partition and per-course counter updates stay ordered.
+
+> **Note (2026-12-18, schema redesign).** Superseded in this point: every event is now keyed by its aggregate id (`libs/eventbus`), and the enrollment events' aggregate is the enrollment, so `enrollment.events` is keyed by `enrollment_id`. Per-course counters no longer exist (figures are counted on read, ADR-0044) and mirrors guard by `event_seq` (ADR-0041), so nothing relies on one partition per course. The rest of this record stands.
 
 ### Consequences
 

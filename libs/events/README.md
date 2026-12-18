@@ -15,7 +15,7 @@ The ten events the services publish today (from workflow steps, `eventflow.Flow.
 | `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
 | `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
 | `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |
-| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
+| `enrollment.student_enrolled` | yes | `enrollment.events` (enrollment_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
 | `enrollment.student_withdrawn` | yes | `enrollment.events` | `enrollment.v1.StudentWithdrawn` | same |
 | `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `core/course/services/progress/service.go` |
 | `progress.course_completed` | yes | `progress.events` | `progress.v1.CourseCompleted` | same |
