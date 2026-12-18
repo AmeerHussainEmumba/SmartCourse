@@ -7,4 +7,6 @@ The course flows (sequence doc, flows 11, 12 and 14). Names, ids and inputs are 
 
 - `ArchiveCourseWorkflow` and `DeleteCourseWorkflow` (flows 15 and 17): the deciding archive step (a refusal ends the run), then on a disconnected context with unlimited retries the withdraw batches, for a delete the enrollment delete batches, the course row and its files (a files failure is logged; the cleanup job removes what is left), for an archive the end of the claim. Phases survive continue-as-new. `UnarchiveCourseWorkflow` (flow 16) is one step through `eventflow.Change`.
 
+- `DeleteCategoryWorkflow` (flow 9, owner's decision on DR-031): an admin's category delete, one deciding step through `eventflow.Change` (`category.go`). The step re-reads the admin's entry, moves the courses to Misc and deletes the category; `course.category_deleted` is handed to a detached publish and the audit log records it. course-api waits on it like a role change.
+
 Tests: `workflows_test.go` (results, hand-offs, rejections, retries, the recheck's retry pass, hand-off and pass cap) and `core/orchestrator/activities/course_test.go` and `publish_test.go` (over HTTP against a fake course service, including the recheck paging). The steps are tested against Postgres in `core/course/services/enrollment`.
