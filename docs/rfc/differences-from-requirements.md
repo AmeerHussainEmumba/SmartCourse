@@ -57,14 +57,14 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) ; built in the redesign, 2026-12-18 (`GET /courses/{id}/students`) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 | [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
-| [DR-031](#dr-031--category-deletes-are-not-audited) | Category deletes are not audited | Interpretation | Proposed (2026-12-18): open for the owner |
+| [DR-031](#dr-031--category-deletes-are-not-audited) | Category deletes are not audited | Interpretation | Resolved by the project owner (2026-12-18): option A, built (`course.category_deleted` is audited) |
 | [DR-032](#dr-032--analytics-copies-can-be-wrong-for-up-to-12-hours) | Analytics copies can be wrong for up to 12 hours | Interpretation | Accepted by the project owner (2026-12-17) |
 | [DR-033](#dr-033--user-copies-are-compared-by-totals-only) | User copies are compared by totals only | Interpretation | Accepted as designed (2026-12-18); logged |
 | [DR-034](#dr-034--audit-and-event-history-are-kept-120-and-90-days) | Audit and event history are kept 120 and 90 days | Interpretation | Accepted by the project owner (2026-12-15) |
-| [DR-035](#dr-035--certificate-verification-shows-a-suspended-or-deleted-users-name) | Certificate verification shows a suspended or deleted user's name | Interpretation | Proposed (2026-12-18): open for the owner |
-| [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Proposed (2026-12-18): open for the owner |
-| [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Proposed (2026-12-18): open for the owner |
-| [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Proposed (2026-12-18): open for the owner |
+| [DR-035](#dr-035--certificate-verification-shows-a-suspended-or-deleted-users-name) | Certificate verification shows a suspended or deleted user's name | Interpretation | Accepted by the project owner (2026-12-18) |
+| [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built |
+| [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Accepted by the project owner (2026-12-18) |
+| [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Accepted by the project owner (2026-12-18) |
 
 ---
 
@@ -759,6 +759,11 @@ Category changes were designed as direct transactions (sequence doc, flow 9), an
 
 Either a small workflow for category delete that publishes `course.category_deleted` (audited like the other admin actions), or drop category deletes from the audit list.
 
+### Owner decision (2026-12-18)
+
+Option A. Deleting a category is now a workflow like the other admin actions: `DELETE /admin/categories/{id}` runs `DeleteCategoryWorkflow` in the orchestrator, whose deciding step in course-api re-reads the admin's entry, moves the category's courses to Misc, deletes the category and describes `course.category_deleted` (the category id; the admin is the envelope's `actor_id`). The audit log records it. The answers are 204, 404, 409 `fallback_category`, 409 `not_authorized` when the caller is no longer an active admin, and 503 when the workflow has not answered within the wait. The entry above describes the build before this decision.
+
+
 ---
 
 ## DR-032 — Analytics copies can be wrong for up to 12 hours
@@ -831,6 +836,11 @@ A certificate that cannot show its holder cannot be verified (RFC §16.1).
 
 Hide the name, or refuse verification, for a user whose status is not active; the certificate row would need the status or a lookup.
 
+### Owner decision (2026-12-18)
+
+Accepted. A certificate is a historical record and is never voided; showing the holder's name after a suspension or deletion is intended.
+
+
 ---
 
 ## DR-036 — An instructor demoted while active keeps live courses
@@ -848,6 +858,11 @@ The design covers only suspended and deleted. The refusal is also at the route: 
 ### If this turns out to be wrong
 
 Archive the courses as the system when the previous role is instructor and the new one is not, as suspension does.
+
+### Owner decision (2026-12-18)
+
+Option (b), built. When an active instructor's role changes to student or admin, the system archives their live courses through the normal archive flow (students withdrawn with reason `archived`), as a suspension does, and marks those courses `archive_cause = demoted` (`migrations/course/000002_archive_cause`). If the user becomes an active instructor again, only the courses archived by the demotion are unarchived; withdrawn students stay withdrawn. Courses the instructor archived, or that a suspension or deletion archived, stay archived. Changes are applied in event order. Admins cannot archive a course: archive is the owner's action in the design. This departs from the sequence doc's flow 15, which archives only on suspension or deletion. The entry above describes the build before this decision.
+
 
 ---
 
@@ -867,6 +882,11 @@ ADR-0040 has the client read the answer by repeating the request with the same `
 
 Add a status URL (a `Location` header naming a status route) to the 202 answer; the route would read the workflow's outcome, as ADR-0038's status read did.
 
+### Owner decision (2026-12-18)
+
+Accepted. The client follows a 202 by repeating the request with the same `Idempotency-Key` or by reading `GET /enrollments` until the enrollment appears; the frontend will show a loader until then.
+
+
 ---
 
 ## DR-038 — Two refusals the design does not list
@@ -885,6 +905,11 @@ A course that is not in the catalogue cannot be picked as a prerequisite (the de
 ### If this turns out to be wrong
 
 Prerequisites: accept any existing course and check publication at enroll time. Publish: let a publish of an archived course unarchive it, which means running the unarchive step inside the publish workflow.
+
+### Owner decision (2026-12-18)
+
+Both accepted. An unpublished prerequisite answers 404 (the frontend will only offer published courses), and publishing an archived course is refused with 409 `course_archived`; unarchive is the way back.
+
 
 ---
 
