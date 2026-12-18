@@ -6,7 +6,7 @@
 // recording stand-in here (the real Kafka path is in replay_kafka_integration_test.go
 // at the module root). The matrix is who may call (401/403, a demoted or
 // suspended admin, missing entries), what each
-// route answers (200/400/404/422/503) and that a replay produces, marks and
+// route answers (200/202/400/404/409/422/503) and that a replay produces, marks and
 // audits exactly as designed.
 //
 // One Postgres+Redis and one MongoDB container serve all subtests (each subtest
@@ -445,7 +445,7 @@ func TestAdmin(t *testing.T) {
 		path := base + "/" + id.String() + "/replay"
 
 		rec := e.do("POST", path, tok, nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		first := decode[replayBody](t, rec)
 		if !first.Replayed || len(first.Outcomes) != 1 || first.Outcomes[0].Status != "replayed" || first.Outcomes[0].RetryTopic != topics.Retry(consumer) {
 			t.Errorf("first replay = %+v", first)
@@ -454,7 +454,7 @@ func TestAdmin(t *testing.T) {
 			t.Fatalf("produced %d, status %s: want 1 and replayed", e.prod.count(), e.status(id, consumer))
 		}
 		rec = e.do("POST", path, tok, nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		second := decode[replayBody](t, rec)
 		if second.Replayed || second.Outcomes[0].Status != "already_replayed" {
 			t.Errorf("second replay = %+v, want replayed=false, already_replayed", second)
@@ -529,6 +529,21 @@ func TestAdmin(t *testing.T) {
 		wantStatus(t, e.do("POST", base+"/"+old.String()+"/replay", tok, nil), 422, "replay_refused")
 	})
 
+	run("replay: an event older than 90 days is 409 and stays parked", func(t *testing.T, e *env) {
+		user := uuid.New()
+		payload, _ := json.Marshal(map[string]any{"user_id": user, "full_name": "Old"})
+		evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: user,
+			EventType: "identity.user_activated", SchemaVersion: 1, Payload: payload,
+			OccurredAt: time.Now().UTC().Add(-mongostore.EventRetention - time.Hour)}
+		if err := e.sink.Park(context.Background(), deadletter.Parked{Event: evt, Consumer: consumer, SchemaID: 7, Topic: topics.Identity, Err: errors.New("x"), Attempts: 5}); err != nil {
+			t.Fatal(err)
+		}
+		wantStatus(t, e.do("POST", base+"/"+evt.EventID.String()+"/replay", e.admin(), nil), 409, "replay_too_old")
+		if e.prod.count() != 0 || e.status(evt.EventID, consumer) != mongostore.StatusParked {
+			t.Fatal("a too-old event was produced or marked")
+		}
+	})
+
 	run("replay: produce failure is 503 without detail and leaves the record parked", func(t *testing.T, e *env) {
 		e.prod.err = errors.New("kafka: dial tcp 10.9.8.7:9092: connection refused (password=S3cret)")
 		tok := e.admin()
@@ -543,7 +558,7 @@ func TestAdmin(t *testing.T) {
 		}
 		// Broker back: the same record replays.
 		e.prod.err = nil
-		wantStatus(t, e.do("POST", base+"/"+id.String()+"/replay", tok, nil), 200, "")
+		wantStatus(t, e.do("POST", base+"/"+id.String()+"/replay", tok, nil), 202, "")
 		if e.status(id, consumer) != mongostore.StatusReplayed || e.prod.count() != 1 {
 			t.Fatal("the retry after the outage did not replay")
 		}
@@ -564,7 +579,7 @@ func TestAdmin(t *testing.T) {
 		id := e.parkProfile(uuid.New(), "Replayed", 5)
 		before := admin.AuditFailures()
 		rec := e.do("POST", base+"/"+id.String()+"/replay", e.admin(), nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		if body := decode[replayBody](t, rec); !body.Replayed {
 			t.Errorf("replay = %+v, want replayed", body)
 		}

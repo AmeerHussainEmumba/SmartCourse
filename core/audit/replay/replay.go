@@ -81,8 +81,12 @@ const (
 	StatusProduceFailed = "produce_failed"
 	// StatusProducedNotMarked: the retry record was acknowledged but the record
 	// could not be marked replayed. It stays parked; replaying again is safe
-	// (processed_events absorbs the duplicate).
+	// (the consumer's own keys absorb the duplicate).
 	StatusProducedNotMarked = "produced_not_marked"
+	// StatusTooOld: the event is older than mongostore.EventRetention (90
+	// days), past the consumers' tombstones, so it is not replayed. It stays
+	// parked.
+	StatusTooOld = "too_old"
 )
 
 // Outcome is the result for one (event, consumer) record.
@@ -106,6 +110,9 @@ type Result struct {
 
 // Replayed reports whether any record was moved to replayed by this call.
 func (r *Result) Replayed() bool { return r.has(StatusReplayed) }
+
+// TooOld reports whether any record was too old to replay.
+func (r *Result) TooOld() bool { return r.has(StatusTooOld) }
 
 // Refused reports whether any record was refused.
 func (r *Result) Refused() bool { return r.has(StatusRefused) }
@@ -259,6 +266,14 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 		return o, nil
 	}
 
+	born := rec.OccurredAt
+	if born.IsZero() {
+		born = rec.FirstFailedAt
+	}
+	if r.now().Sub(born) > mongostore.EventRetention {
+		o.Status, o.Error = StatusTooOld, "the event is older than 90 days, past what the consumers keep to judge it, so it is not replayed"
+		return o, nil
+	}
 	if mongostore.IsJobConsumer(rec.Consumer) {
 		return r.refuse(o, rec, "this record is a background job that used its retries, not a Kafka event: there is no retry topic, and the job runs again on its next schedule", nil), nil
 	}
