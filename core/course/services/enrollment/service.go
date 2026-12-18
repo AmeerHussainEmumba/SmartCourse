@@ -572,8 +572,13 @@ func (s *Service) StepRecheck(ctx context.Context, f step.Flow, in courseflow.Re
 				continue
 			}
 			c, evs, err := s.completeIfDone(ctx, tx, repo, f, e)
-			// ErrNameNotKnown fails the batch too: this student has no lesson
-			// left to complete, so only a retry of the recheck completes them.
+			if errors.Is(err, ErrNameNotKnown) {
+				// Nothing was written: the student stays active, and their next
+				// click on any live lesson (progress is idempotent) runs the
+				// completion workflow, certificate included. Skipping keeps one
+				// missing name from holding up the batch.
+				continue
+			}
 			if err != nil {
 				return recheckResult{}, err
 			}
