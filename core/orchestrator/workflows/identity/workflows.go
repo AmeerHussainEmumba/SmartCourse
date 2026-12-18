@@ -282,10 +282,9 @@ func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityWithdrawStudent, courseflow.StudentBatchInput{StudentID: in.UserID, Reason: reason}).Get(ctx, &out); err != nil {
 			return err
 		}
-		for _, ev := range out.All() {
-			if err := eventflow.Publish(ctx, ev); err != nil {
-				return err
-			}
+		// The batch's events go, in order, to one detached publish.
+		if err := eventflow.HandOffAll(ctx, out.All()); err != nil {
+			return err
 		}
 		var b courseflow.Batch
 		if len(out.Result) > 0 {
