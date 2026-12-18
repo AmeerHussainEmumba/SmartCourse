@@ -43,11 +43,13 @@
 // decision 2026-12-19). It has no retry topic: a replay starts the workflow
 // again (Starter) under the id its WorkflowReplay names, on the task queue the
 // record keeps as its topic, with the stored input. The same order holds:
-// start, then mark. A start that finds the workflow already running counts as
-// started (the running one does the work; for the course side it is a newer
-// change's, which supersedes the parked one), and concurrent replays share the
-// one id, so they start one run. Only the workflow types given to
-// WithWorkflows are replayed; any other is refused.
+// start, then mark. A start that finds a run already open under the id
+// (ErrWorkflowRunning) starts nothing and marks nothing: the open run may be
+// the parked one itself, still closing, so the record stays parked and the
+// admin replays again once that run has closed (status already_running).
+// Concurrent replays share the one id, so one starts the run and the others
+// answer already_running. Only the workflow types given to WithWorkflows are
+// replayed; any other is refused.
 package replay
 
 import (
@@ -105,6 +107,11 @@ const (
 	// StatusStartFailed: a parked workflow could not be started again
 	// (Temporal unreachable). The record stays parked.
 	StatusStartFailed = "start_failed"
+	// StatusAlreadyRunning: a run of the workflow is already open under the
+	// replay's id (the parked run still closing, a newer change's run, or a
+	// concurrent replay's). Nothing was started; the record stays parked and
+	// can be replayed once that run has closed.
+	StatusAlreadyRunning = "already_running"
 	// StatusStartedNotMarked: the workflow was started but the record could
 	// not be marked replayed. It stays parked; replaying again is safe (the
 	// start joins the running workflow, or runs it again, and its steps are
@@ -137,6 +144,10 @@ type Result struct {
 // Replayed reports whether any record was moved to replayed by this call.
 func (r *Result) Replayed() bool { return r.has(StatusReplayed) }
 
+// Running reports whether any parked workflow could not be started because a
+// run of it is still open.
+func (r *Result) Running() bool { return r.has(StatusAlreadyRunning) }
+
 // TooOld reports whether any record was too old to replay.
 func (r *Result) TooOld() bool { return r.has(StatusTooOld) }
 
@@ -164,8 +175,13 @@ type Producer interface {
 	PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt eventing.DecodedEvent) error
 }
 
+// ErrWorkflowRunning is what a Starter returns when a run is already open
+// under the id: nothing was started.
+var ErrWorkflowRunning = errors.New("replay: a run of the workflow is already open")
+
 // Starter starts a parked workflow again: audit-api's Temporal client. It
-// returns nil when the workflow started, or was already running under id.
+// returns nil only when it started a new run, and ErrWorkflowRunning when one
+// is already open under id.
 type Starter interface {
 	StartWorkflow(ctx context.Context, id, workflowType, taskQueue string, input json.RawMessage) error
 }
@@ -380,6 +396,10 @@ func (r *Replayer) replayWorkflow(ctx context.Context, o Outcome, rec *mongostor
 	sctx, cancel := context.WithTimeout(ctx, r.timeout)
 	err = r.starter.StartWorkflow(sctx, id, typ, rec.Topic, json.RawMessage(rec.Payload))
 	cancel()
+	if errors.Is(err, ErrWorkflowRunning) {
+		o.Status, o.WorkflowID = StatusAlreadyRunning, id
+		return o, nil
+	}
 	if err != nil {
 		o.Status = StatusStartFailed
 		return o, fmt.Errorf("start workflow: %w", err)

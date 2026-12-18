@@ -27,3 +27,11 @@ func TestStoredInputTravelsAsTheJSONArgument(t *testing.T) {
 		t.Fatalf("decoded %+v, %v", out, err)
 	}
 }
+
+// A replay never joins an open run (it may be the parked run still closing).
+func TestStartOptions_FailWhenARunIsOpen(t *testing.T) {
+	o := startOptions("role-change-courses-u", "identity-flows")
+	if !o.WorkflowExecutionErrorWhenAlreadyStarted || o.ID != "role-change-courses-u" || o.TaskQueue != "identity-flows" {
+		t.Fatalf("options = %+v", o)
+	}
+}
