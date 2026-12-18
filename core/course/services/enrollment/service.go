@@ -509,7 +509,7 @@ func (s *Service) completeIfDone(ctx context.Context, tx *gorm.DB, repo *enrollm
 	if err != nil {
 		return courseflow.Completed{}, nil, err
 	}
-	if c.LiveTitle == nil || c.LessonCount == 0 {
+	if c.LiveTitle == nil || c.LessonCount == 0 || c.Archived {
 		return courseflow.Completed{}, nil, nil
 	}
 	completedAt, err := repo.Complete(ctx, e.ID)

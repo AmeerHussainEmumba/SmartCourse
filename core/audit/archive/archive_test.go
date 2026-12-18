@@ -62,8 +62,8 @@ func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.
 // side is a deliberate one.
 func TestAuditTypes_MatchTheRFC(t *testing.T) {
 	want := []string{
-		"course.course_archived", "course.course_published", "course.publish_failed",
-		"identity.user_role_changed", "progress.certificate_issued",
+		"course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
+		"course.publish_failed", "identity.user_role_changed", "progress.certificate_issued",
 	}
 	got := archive.AuditTypes()
 	sort.Strings(got)
@@ -84,6 +84,8 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 		{"identity.user_role_changed", "user_id", "user"},
 		{"course.course_published", "course_id", "course"},
 		{"course.course_archived", "course_id", "course"},
+		{"course.course_unarchived", "course_id", "course"},
+		{"course.course_deleted", "course_id", "course"},
 		{"course.publish_failed", "course_id", "course"},
 		{"progress.certificate_issued", "certificate_id", "certificate"},
 	}

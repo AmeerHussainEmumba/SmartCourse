@@ -110,7 +110,8 @@ type StudentWithdrawn struct {
 	StudentId    string                 `protobuf:"bytes,2,opt,name=student_id,json=studentId,proto3" json:"student_id,omitempty"`
 	CourseId     string                 `protobuf:"bytes,3,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
 	CourseTitle  string                 `protobuf:"bytes,4,opt,name=course_title,json=courseTitle,proto3" json:"course_title,omitempty"`
-	// reason is "self" (the student withdrew) or "removed" (the instructor).
+	// reason is "self" (the student withdrew), "removed" (the instructor),
+	// "archived" or "deleted" (the course), "suspended" or "user_deleted" (the user).
 	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	WithdrawnAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=withdrawn_at,json=withdrawnAt,proto3" json:"withdrawn_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
