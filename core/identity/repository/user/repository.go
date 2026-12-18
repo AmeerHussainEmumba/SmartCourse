@@ -227,10 +227,28 @@ func (r *Repository) DeleteExpiredSignups(ctx context.Context, cutoff time.Time,
 // a password) but are still pending: their activation workflow never started or
 // stopped. The sweeper starts it again; the workflow id names the user, so a run
 // still going is joined, not repeated.
-func (r *Repository) StuckActivations(ctx context.Context, limit int) ([]uuid.UUID, error) {
+//
+// Only users who still hold a verification link are listed, and only once that
+// link is older than cutoff:
+//   - the link is deleted by the activation step itself, so every clicked but
+//     unactivated signup still has one, while the first admin saved by the
+//     identity-admin CLI never has one. The sweeper therefore never activates a
+//     bootstrap user as a student; rerunning the CLI resumes its bootstrap.
+//   - the grace leaves a click whose own request is still starting the
+//     workflow to that request.
+func (r *Repository) StuckActivations(ctx context.Context, cutoff time.Time, limit int) ([]uuid.UUID, error) {
 	var ids []uuid.UUID
-	err := r.db.WithContext(ctx).Raw(`SELECT id FROM users WHERE status = 'pending' AND password_hash IS NOT NULL ORDER BY id LIMIT ?`, limit).Scan(&ids).Error
+	err := r.db.WithContext(ctx).Raw(`SELECT u.id FROM users u JOIN email_verification_tokens t ON t.user_id = u.id
+		WHERE u.status = 'pending' AND u.password_hash IS NOT NULL AND t.created_at < ?
+		ORDER BY u.id LIMIT ?`, cutoff, limit).Scan(&ids).Error
 	return ids, err
+}
+
+// HasLink reports whether the user holds a link of that kind.
+func (r *Repository) HasLink(ctx context.Context, t LinkTable, userID uuid.UUID) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Raw(`SELECT count(*) FROM `+string(t)+` WHERE user_id = ?`, userID).Scan(&n).Error
+	return n > 0, err
 }
 
 // Link is a one-time link row (verification or reset).
@@ -254,8 +272,10 @@ func (r *Repository) ReplaceLink(ctx context.Context, t LinkTable, userID uuid.U
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_at = EXCLUDED.created_at`, userID, hash).Error
 }
 
-// FindLink finds a link without locking it (a cheap check before expensive
-// work; the transaction looks it up again with LinkByHash).
+// FindLink finds a link without locking it: the user it belongs to, so the
+// caller can lock that user first and then the link (LockLink). Every identity
+// flow locks the user row before a link row, one order, so two flows never
+// wait on each other in a cycle.
 func (r *Repository) FindLink(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
 	var l Link
 	err := r.db.WithContext(ctx).Raw(`SELECT user_id, created_at FROM `+string(t)+` WHERE token_hash = ?`, hash).Row().Scan(&l.UserID, &l.CreatedAt)
@@ -273,10 +293,21 @@ func (r *Repository) EmailTakenByOther(ctx context.Context, id uuid.UUID, email 
 	return n > 0, err
 }
 
-// LinkByHash finds a link and locks it.
-func (r *Repository) LinkByHash(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
-	var l Link
-	err := r.db.WithContext(ctx).Raw(`SELECT user_id, created_at FROM `+string(t)+` WHERE token_hash = ? FOR UPDATE`, hash).Row().Scan(&l.UserID, &l.CreatedAt)
+// LockLink locks the user's link of that kind if it is still the one with
+// hash, then reads it. Call it while holding the user's row lock (user first,
+// then link). The lock is a statement of its own; a link replaced or deleted
+// since FindLink is ErrNotFound.
+func (r *Repository) LockLink(ctx context.Context, t LinkTable, userID uuid.UUID, hash []byte) (Link, error) {
+	var one int
+	err := r.db.WithContext(ctx).Raw(`SELECT 1 FROM `+string(t)+` WHERE user_id = ? AND token_hash = ? FOR UPDATE`, userID, hash).Row().Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Link{}, ErrNotFound
+	}
+	if err != nil {
+		return Link{}, err
+	}
+	l := Link{UserID: userID}
+	err = r.db.WithContext(ctx).Raw(`SELECT created_at FROM `+string(t)+` WHERE user_id = ?`, userID).Row().Scan(&l.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Link{}, ErrNotFound
 	}

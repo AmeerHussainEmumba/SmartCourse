@@ -90,6 +90,8 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 		cctx := workflow.WithChildOptions(pctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        courseflow.RecheckWorkflowID(workflow.GetInfo(ctx).WorkflowExecution.ID),
 			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+			// Per run: the recheck's retry passes are runs of their own.
+			WorkflowRunTimeout: courseflow.RecheckRunTimeout,
 		})
 		f := workflow.ExecuteChildWorkflow(cctx, courseflow.RecheckWorkflowName, courseflow.RecheckInput{CourseID: in.CourseID})
 		if err := f.GetChildWorkflowExecution().Get(pctx, nil); err != nil {
@@ -154,12 +156,7 @@ func fail(ctx workflow.Context, in publishflow.Input, step string, cause error) 
 }
 
 func handOff(ctx workflow.Context, out eventflow.Outcome) error {
-	for _, ev := range out.All() {
-		if err := eventflow.HandOff(ctx, ev); err != nil {
-			return err
-		}
-	}
-	return nil
+	return eventflow.HandOffOutcomes(ctx, out)
 }
 
 // maxReason bounds a recorded reason.

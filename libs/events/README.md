@@ -15,13 +15,13 @@ The ten events the services publish today (from workflow steps, `eventflow.Flow.
 | `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
 | `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
 | `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |
-| `enrollment.student_enrolled` | yes | `enrollment.events` (course_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
+| `enrollment.student_enrolled` | yes | `enrollment.events` (enrollment_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
 | `enrollment.student_withdrawn` | yes | `enrollment.events` | `enrollment.v1.StudentWithdrawn` | same |
-| `progress.lesson_completed` | yes (`LessonCompleted`) | `progress.events` (enrollment_id) | `progress.v1.LessonCompleted` | `core/course/services/progress/service.go` |
-| `progress.course_completed` | yes | `progress.events` | `progress.v1.CourseCompleted` | same |
-| `progress.certificate_issued` | yes (`CertificateIssued`) | `progress.events` | `progress.v1.CertificateIssued` (no verification code) | `core/course/services/certificate/service.go` |
+| `progress.lesson_completed` | yes (`LessonCompleted`) | `enrollment.events` | `progress.v1.LessonCompleted` | `core/course/services/progress/service.go` |
+| `progress.course_completed` | yes | `enrollment.events` | `progress.v1.CourseCompleted` | same |
+| `progress.certificate_issued` | yes (`CertificateIssued`) | `enrollment.events` | `progress.v1.CertificateIssued` (no verification code) | `core/course/services/certificate/service.go` |
 
-The topic follows the event type's prefix, not the event's `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). `events.Types()` is the machine-readable form of this table.
+The topic follows the event type's prefix, not the event's `aggregate_type` (which is `user`, `course` or `enrollment`; enrollment and progress events use `enrollment`). There are three topics since the schema redesign: the `progress.*` events are about an enrollment, so they go to `enrollment.events`, keyed by the enrollment id like the other enrollment events, and stay in order with them; `progress.events` is gone. The `.proto` comment of `progress/v1` still names the old topic (the embedded text is the registered schema, so it is left alone). `events.Types()` is the machine-readable form of this table.
 
 ## Layout
 

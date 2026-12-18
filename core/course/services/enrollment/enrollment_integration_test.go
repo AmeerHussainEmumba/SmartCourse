@@ -334,8 +334,9 @@ func TestRecheckCompletesStudentsWhoseLastMissingLessonWasRemoved(t *testing.T) 
 }
 
 // A recheck that finds a finished student missing from the directory leaves
-// them active, writing nothing (no completion without a certificate); their
-// next lesson click completes them once the name has arrived.
+// them active, writing nothing (no completion without a certificate), and
+// reports them as waiting; once the name has arrived, the workflow's next pass
+// (a new run, so a new step key) completes and certifies them.
 func TestRecheckLeavesANamelessStudentActive(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -351,20 +352,35 @@ func TestRecheckLeavesANamelessStudentActive(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, e.DB.Exec(`DELETE FROM lessons WHERE id = ?`, secondID).Error)
 
-	f := step.Flow{Key: "recheck-n/1", WorkflowID: "recheck-n", Step: courseflow.ActivityRecheck}
+	f := step.Flow{Key: "recheck-n/run-1/1", WorkflowID: "recheck-n", Step: courseflow.ActivityRecheck}
 	res, evs, err := e.svc.StepRecheck(ctx, f, courseflow.RecheckInput{CourseID: c.ID})
 	require.NoError(t, err)
 	require.Zero(t, res.Completed)
+	require.Equal(t, 1, res.Waiting, "the skipped student is reported so the workflow runs another pass")
+	require.Nil(t, res.Next)
 	require.Empty(t, evs)
 	got, err := e.svc.Get(ctx, ghost, g.EnrollmentID)
 	require.NoError(t, err)
 	require.Equal(t, domain.EnrollmentActive, got.Status(), "not completed without a certificate")
 
 	coursetest.Name(t, e.DB, ghost, "Ghost")
-	done, _, err := e.svc.StepComplete(as(ghost), step.Flow{Key: "again", WorkflowID: "again", Step: "Complete"},
-		courseflow.CompleteInput{EnrollmentID: g.EnrollmentID, LessonKey: first.LessonKey})
+	// A retry of the first pass's step replays its stored answer.
+	res, _, err = e.svc.StepRecheck(ctx, f, courseflow.RecheckInput{CourseID: c.ID})
 	require.NoError(t, err)
-	require.True(t, done.Completed)
+	require.Equal(t, 1, res.Waiting)
+
+	// The second pass is a new run: a new key, a fresh look.
+	f2 := step.Flow{Key: "recheck-n/run-2/1", WorkflowID: "recheck-n", Step: courseflow.ActivityRecheck}
+	res, evs, err = e.svc.StepRecheck(ctx, f2, courseflow.RecheckInput{CourseID: c.ID})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Completed)
+	require.Zero(t, res.Waiting)
+	require.Len(t, evs, 2)
+	require.Equal(t, enrollmentsvc.EventCourseCompleted, evs[0].EventType)
+	require.Equal(t, enrollmentsvc.EventCertificateIssued, evs[1].EventType)
+	got, err = e.svc.Get(ctx, ghost, g.EnrollmentID)
+	require.NoError(t, err)
+	require.Equal(t, domain.EnrollmentCompleted, got.Status())
 	var certs int64
 	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ? AND student_name = 'Ghost'`, g.EnrollmentID).Scan(&certs).Error)
 	require.EqualValues(t, 1, certs)
