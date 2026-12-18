@@ -278,7 +278,7 @@ func TestDoChangeRole_ReReadsTheActingAdmin(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	target := f.user(t, "t@example.com", domain.RoleStudent, domain.StatusActive)
-	f.user(t, "root@example.com", domain.RoleAdmin, domain.StatusActive)
+	root := f.user(t, "root@example.com", domain.RoleAdmin, domain.StatusActive)
 	entry := func(role, status string) uuid.UUID {
 		id := uuid.New()
 		require.NoError(t, f.kit.Entries.Write(ctx, id, auth.UserEntry{Role: role, Status: status}, uuid.New(), time.Minute))
@@ -301,15 +301,27 @@ func TestDoChangeRole_ReReadsTheActingAdmin(t *testing.T) {
 	}
 	require.NoError(t, tx.Rollback().Error)
 
+	// A missing entry (a Redis flush) falls back to the actor's row, as
+	// identity's middleware does: an admin row may act, another row may not.
+	inst := f.user(t, "inst@example.com", domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, f.kit.Entries.DeleteUser(ctx, inst))
+	_, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: inst, TargetUserID: target, Role: "instructor", Status: "active"})
+	require.ErrorIs(t, err, domain.ErrNotAuthorized, "an instructor row with no entry")
+	require.NoError(t, f.kit.Entries.DeleteUser(ctx, root))
+	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: root, TargetUserID: target, Role: "instructor", Status: "active"})
+	require.NoError(t, err, "an admin row with no entry")
+	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: root, TargetUserID: target, Role: "student", Status: "active"})
+	require.NoError(t, err)
+
 	// No actor: not a way around the check.
-	_, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
+	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
 	require.ErrorIs(t, err, domain.ErrNotAuthorized)
 	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: target, Role: "admin", Status: "active"})
 	require.ErrorIs(t, err, domain.ErrNotAuthorized, "with an active admin, the bootstrap's change is refused")
 	u, err := f.kit.Users.Me(ctx, target)
 	require.NoError(t, err)
 	require.Equal(t, domain.RoleStudent, u.Role)
-	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM flow_results`))
+	require.Equal(t, "2", f.scalar(t, `SELECT count(*) FROM flow_results`), "only the two changes the row-only admin made")
 
 	// The API refuses a request with no caller before starting anything.
 	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), uuid.Nil, target, domain.RoleInstructor, domain.StatusActive)
