@@ -1,0 +1,188 @@
+// Package delivery sends the queued mail: the sweeper hands pending deliveries
+// to Asynq, and one task sends one delivery.
+package delivery
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"gorm.io/gorm"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
+	deliveryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/delivery"
+	recipientrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/recipient"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/sanitize"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
+)
+
+// TaskType is the Asynq task that sends one delivery.
+const TaskType = "notification:deliver"
+
+// Defaults.
+const (
+	DefaultLease       = 5 * time.Minute
+	DefaultMaxAttempts = 10
+	Retention          = 30 * 24 * time.Hour
+)
+
+// Enqueuer hands a task to Asynq.
+type Enqueuer interface {
+	Enqueue(ctx context.Context, taskType string, payload []byte) error
+}
+
+// Service sends deliveries.
+type Service struct {
+	deliveries  *deliveryrepo.Repository
+	recipients  *recipientrepo.Repository
+	provider    domain.Provider
+	lease       time.Duration
+	maxAttempts int
+}
+
+// NewService returns the service on db; provider may be nil (nothing is sent).
+func NewService(db *gorm.DB, provider domain.Provider) *Service {
+	return &Service{
+		deliveries: deliveryrepo.New(db), recipients: recipientrepo.New(db), provider: provider,
+		lease: DefaultLease, maxAttempts: DefaultMaxAttempts,
+	}
+}
+
+// WithLease sets how long a send holds its delivery.
+func (s *Service) WithLease(d time.Duration) *Service {
+	if d > 0 {
+		s.lease = d
+	}
+	return s
+}
+
+// Payload is a task's payload: the delivery's key.
+func Payload(k domain.Key) []byte {
+	b, _ := json.Marshal(k)
+	return b
+}
+
+// Sweep marks failed the deliveries that used their attempts, then hands up
+// to batch pending deliveries to the queue (their recipient must have
+// arrived). The task id is deterministic per delivery and time bucket, so a
+// delivery is queued at most once per bucket.
+func (s *Service) Sweep(ctx context.Context, enq Enqueuer, batch int) (int, error) {
+	if n, err := s.deliveries.FailExhausted(ctx, s.maxAttempts, s.lease); err != nil {
+		return 0, fmt.Errorf("fail exhausted: %w", err)
+	} else if n > 0 {
+		slog.ErrorContext(ctx, "notification deliveries failed for good after their attempts", slog.Int64("count", n))
+	}
+	due, err := s.deliveries.Due(ctx, s.lease, batch)
+	if err != nil {
+		return 0, err
+	}
+	var errs []error
+	n := 0
+	for _, d := range due {
+		tp := ""
+		if d.Traceparent != nil {
+			tp = *d.Traceparent
+		}
+		if err := enq.Enqueue(telemetry.ContinueFromEvent(ctx, tp), TaskType, Payload(d.Key)); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// RunSweeper sweeps every interval until ctx ends.
+func (s *Service) RunSweeper(ctx context.Context, enq Enqueuer, interval time.Duration, batch int) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if _, err := s.Sweep(ctx, enq, batch); err != nil && !errors.Is(err, context.Canceled) {
+			slog.ErrorContext(ctx, "notification sweep failed", slog.Any("error", err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// Send is one task: it claims the delivery, re-reads the recipient (one who is
+// no longer active has the row deleted), renders and sends the mail, and
+// marks it sent (clearing params and traceparent). A send that fails is
+// released for a later attempt; a permanent failure marks it failed.
+func (s *Service) Send(ctx context.Context, payload []byte) error {
+	var k domain.Key
+	if err := json.Unmarshal(payload, &k); err != nil || k.Kind == "" {
+		return fmt.Errorf("%w: unreadable delivery payload", domain.ErrPermanent)
+	}
+	if s.provider == nil {
+		return errors.New("notification: no mail provider configured")
+	}
+	c, ok, err := s.deliveries.Claim(ctx, k, s.lease)
+	if err != nil {
+		return fmt.Errorf("claim delivery: %w", err)
+	}
+	if !ok {
+		return nil // sent, failed, deleted, or another sender holds it
+	}
+	rcpt, found, err := s.recipients.Get(ctx, k.RecipientID)
+	if err != nil {
+		s.release(k)
+		return fmt.Errorf("read recipient: %w", err)
+	}
+	if !found {
+		s.release(k) // the sweeper waits for the recipient
+		return nil
+	}
+	if rcpt.Status != domain.StatusActive {
+		return s.deliveries.Delete(context.WithoutCancel(ctx), k)
+	}
+	subject, text, html, err := Render(k.Kind, TemplateData{
+		Name: rcpt.FullName, CourseTitle: c.Params["title"], WithdrawReason: c.Params["reason"],
+		FailedActivity: c.Params["failed_activity"], Reason: c.Params["failure_reason"],
+	})
+	if err != nil {
+		_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), k)
+		return err
+	}
+	msgID := k.EventID.String() + "." + k.Kind + "." + k.RecipientID.String()
+	if err := s.provider.Send(ctx, domain.Message{
+		ID: msgID, To: rcpt.Email, ToName: sanitize.DisplayName(rcpt.FullName), Subject: subject, Text: text, HTML: html,
+	}); err != nil {
+		if errors.Is(err, domain.ErrPermanent) {
+			_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), k)
+			return err
+		}
+		s.release(k)
+		return fmt.Errorf("send: %w", err)
+	}
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var markErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if markErr = s.deliveries.MarkSent(mctx, k); markErr == nil {
+			return nil
+		}
+		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+	}
+	slog.ErrorContext(ctx, "mail sent but not marked sent; it may be sent again once the lease expires", slog.Any("error", markErr))
+	return fmt.Errorf("mark sent: %w", markErr)
+}
+
+func (s *Service) release(k domain.Key) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := s.deliveries.Release(ctx, k); err != nil {
+		slog.Error("notification: release failed", slog.Any("error", err))
+	}
+}
+
+// Prune deletes deliveries older than Retention, batch rows a call.
+func (s *Service) Prune(ctx context.Context, batch int) (int64, error) {
+	return s.deliveries.Prune(ctx, Retention, batch)
+}

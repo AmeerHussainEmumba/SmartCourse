@@ -1,6 +1,8 @@
 package main
 
 import (
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
+	deliverysvc "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 
 	"context"
@@ -10,9 +12,6 @@ import (
 	"strconv"
 	"time"
 
-	"gorm.io/gorm"
-
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
@@ -27,6 +26,9 @@ const deliveryTimeout = 2 * time.Minute
 // what repairs a crash between commit and enqueue or a flushed Redis.
 const sweepInterval = 2 * time.Second
 
+// sweepBatch bounds the deliveries one sweep queues.
+const sweepBatch = 100
+
 // One task ID stays the same for one delivery for a bucket of
 // NOTIFICATION_REQUEUE_AFTER (cfg.Jobs.NotificationRequeueAfter, default 5m),
 // the same value the sweep's RequeueAfter uses: inside the window a second
@@ -38,7 +40,7 @@ const sweepInterval = 2 * time.Second
 // newProvider builds the mail provider from cfg, or returns nil when SMTP_HOST
 // is unset (deliveries then stay pending and a warning says so). The local
 // stack points it at Mailpit; no real mail provider is integrated by decision.
-func newProvider(logger *slog.Logger, cfg *config.Config) notification.Provider {
+func newProvider(logger *slog.Logger, cfg *config.Config) domain.Provider {
 	if !cfg.SMTP.Configured() {
 		return nil
 	}
@@ -54,15 +56,14 @@ func newProvider(logger *slog.Logger, cfg *config.Config) notification.Provider 
 // run before the servers start (Register is refused afterwards). With a nil
 // provider nothing is registered and a warning says deliveries stay pending.
 // It reports whether the task was registered.
-func registerDelivery(logger *slog.Logger, servers *asynqx.Servers, db *gorm.DB, provider notification.Provider) (bool, error) {
-	if provider == nil {
+func registerDelivery(logger *slog.Logger, servers *asynqx.Servers, svc *deliverysvc.Service, haveProvider bool) (bool, error) {
+	if !haveProvider {
 		logger.Warn("notification delivery not wired: no mail provider (set SMTP_HOST); deliveries stay pending")
 		return false, nil
 	}
-	deliver := notification.NewDeliveryHandler(db, provider)
-	err := servers.Register(notification.TaskTypeDeliver, asynqx.QueueCritical, func(ctx context.Context, payload []byte) error {
-		err := deliver(ctx, payload)
-		if errors.Is(err, notification.ErrPermanent) {
+	err := servers.Register(deliverysvc.TaskType, asynqx.QueueCritical, func(ctx context.Context, payload []byte) error {
+		err := svc.Send(ctx, payload)
+		if errors.Is(err, domain.ErrPermanent) {
 			// Retrying cannot help a permanent failure (a 5xx reply, a bad address).
 			return fmt.Errorf("%w: %w", asynqx.SkipRetry, err)
 		}

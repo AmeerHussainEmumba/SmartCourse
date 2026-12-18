@@ -1,0 +1,93 @@
+// Package dispatcher is notification's Kafka consumer (notification-dispatcher):
+// it keeps recipients current from identity's events and queues one delivery
+// per mail an event causes. Keyed: recipients skip an event whose event_seq is
+// not newer, and a delivery's primary key stops a mail being queued twice, so
+// there is no processed_events marker.
+package dispatcher
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
+	deliveryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/delivery"
+	recipientrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/recipient"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
+)
+
+const consumerName = "notification-dispatcher"
+
+// Handlers returns the consumer's handler.
+func Handlers() []delivery.Handler {
+	return []delivery.Handler{delivery.NewKeyedHandler(consumerName, []string{
+		"identity.user_activated", "identity.user_role_changed",
+		"enrollment.student_enrolled", "enrollment.student_withdrawn",
+		"course.course_published", "course.publish_failed",
+		"progress.course_completed", "progress.certificate_issued",
+	}, handle)}
+}
+
+// payload holds every field any handled event may carry.
+type payload struct {
+	UserID       uuid.UUID `json:"user_id"`
+	Email        string    `json:"email"`
+	FullName     string    `json:"full_name"`
+	Status       string    `json:"status"`
+	StudentID    uuid.UUID `json:"student_id"`
+	InstructorID uuid.UUID `json:"instructor_id"`
+	Title        string    `json:"title"`
+	CourseTitle  string    `json:"course_title"`
+	Reason       string    `json:"reason"`
+	FailedStep   string    `json:"failed_activity"`
+}
+
+func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+	var p payload
+	if err := json.Unmarshal(evt.Payload, &p); err != nil {
+		return fmt.Errorf("decode %s payload: %w", evt.EventType, err)
+	}
+	queue := func(kind string, to uuid.UUID, params map[string]string) error {
+		if to == uuid.Nil {
+			return fmt.Errorf("%s without a recipient", evt.EventType)
+		}
+		_, _, tp := telemetry.InjectTraceContext(ctx)
+		_, err := deliveryrepo.New(tx).Insert(ctx, domain.Key{EventID: evt.EventID, Kind: kind, RecipientID: to}, params, tp)
+		return err
+	}
+	switch evt.EventType {
+	case "identity.user_activated", "identity.user_role_changed":
+		if p.UserID == uuid.Nil {
+			return fmt.Errorf("%s without a user id", evt.EventType)
+		}
+		if err := recipientrepo.New(tx).Apply(ctx, domain.Recipient{UserID: p.UserID, Email: p.Email, FullName: p.FullName, Status: p.Status}, evt.Seq); err != nil {
+			return err
+		}
+		if evt.EventType == "identity.user_activated" {
+			return queue(domain.KindWelcome, p.UserID, map[string]string{})
+		}
+		return nil
+	case "enrollment.student_enrolled":
+		return queue(domain.KindEnrollmentConfirm, p.StudentID, map[string]string{"title": p.CourseTitle})
+	case "enrollment.student_withdrawn":
+		switch p.Reason {
+		case "suspended", "user_deleted":
+			return nil // the student is not active: no mail
+		}
+		return queue(domain.KindWithdrawn, p.StudentID, map[string]string{"title": p.CourseTitle, "reason": p.Reason})
+	case "course.course_published":
+		return queue(domain.KindCoursePublished, p.InstructorID, map[string]string{"title": p.Title})
+	case "course.publish_failed":
+		return queue(domain.KindPublishFailed, p.InstructorID, map[string]string{"title": p.Title, "failed_activity": p.FailedStep, "failure_reason": p.Reason})
+	case "progress.course_completed":
+		return queue(domain.KindCourseCompleted, p.StudentID, map[string]string{"title": p.CourseTitle})
+	case "progress.certificate_issued":
+		return queue(domain.KindCertificateIssued, p.StudentID, map[string]string{"title": p.CourseTitle})
+	}
+	return nil
+}
