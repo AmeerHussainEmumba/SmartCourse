@@ -67,23 +67,14 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	if !res.Changed {
 		return raw, nil
 	}
+	kind := courseSide(res)
+	if kind == kindNone {
+		return raw, nil
+	}
 	stepsID := CourseStepsWorkflowID(in.TargetUserID)
-	change := CourseStepsChange{Status: res.Status, Role: res.Role, RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID}
+	change := CourseStepsChange{Kind: kind, Status: res.Status, Role: res.Role, RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID}
 	if out.Event != nil {
 		change.Seq = out.Event.Seq
-	}
-	switch courseSide(res) {
-	case courseSideNone:
-		return raw, nil
-	case courseSideSignal:
-		// Reactivated, and neither an instructor nor demoted from one: tell
-		// the course side of an earlier suspension, so it stops withdrawing
-		// and archiving for an active user. Nothing running is nothing to
-		// stop.
-		if err := signalCourseSteps(ctx, stepsID, change); err != nil {
-			workflow.GetLogger(ctx).Debug("no course steps to stop", "error", err)
-		}
-		return raw, nil
 	}
 	// The course side runs in a detached child (one per user), so the admin's
 	// request is answered once the role is committed, not after every batch.
@@ -91,12 +82,14 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	// by a reactivation since), this change is signalled to it and it starts
 	// its passes again for the newest change; when it closed between the start
 	// and the signal, the start is tried again. Either way the latest change
-	// gets a course-side run.
+	// gets a course-side run, whose first step records its seq on the course
+	// side: a role change that starts its child late (its workflow stalled)
+	// finds a newer change recorded and stops instead of undoing it.
 	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:        stepsID,
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
-	steps := CourseStepsInput{UserID: in.TargetUserID, Status: res.Status, Role: res.Role, RoleChangeWorkflow: change.RoleChangeWorkflow, Seq: change.Seq}
+	steps := CourseStepsInput{UserID: in.TargetUserID, Kind: kind, Status: res.Status, Role: res.Role, RoleChangeWorkflow: change.RoleChangeWorkflow, Seq: change.Seq}
 	for attempt := 1; ; attempt++ {
 		err := workflow.ExecuteChildWorkflow(cctx, CourseStepsWorkflowName, steps).GetChildWorkflowExecution().Get(ctx, nil)
 		if err == nil {
@@ -116,35 +109,38 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	}
 }
 
-// What a role change asks of the course side.
+// The kinds of course-side work a role change asks for (CourseStepsInput.Kind),
+// decided once from the committed change by courseSide.
 const (
-	courseSideNone   = iota // nothing (a change between active non-instructor roles)
-	courseSideSignal        // tell a running course side (a reactivation); start none
-	courseSideStart         // start one, or tell the running one
+	kindNone        = ""            // nothing (a change between active non-instructor roles)
+	kindSuspended   = "suspended"   // suspended or deleted: withdraw, archive the live courses
+	kindDemoted     = "demoted"     // an instructor made another role while active: archive, marked demoted
+	kindPromoted    = "promoted"    // an active instructor again: unarchive what a demotion archived
+	kindReactivated = "reactivated" // reactivated as a non-instructor: record the change, stop older work
 )
 
 // courseSide decides what a committed role change asks of the course side:
-//   - suspended or deleted: start (withdraw, archive the live courses);
+//   - suspended or deleted: kindSuspended;
 //   - active instructor, unless they already were one (a promotion back, or a
-//     reactivation): start (unarchive what a demotion archived);
-//   - active, not an instructor, and an instructor before: start (a demotion:
-//     archive the live courses);
-//   - any other reactivation: signal a running one (it then stops);
+//     reactivation): kindPromoted;
+//   - active, not an instructor, and an instructor before: kindDemoted;
+//   - any other reactivation: kindReactivated (a running course side stops;
+//     the change is recorded so a late older one stops too);
 //   - anything else: nothing.
-func courseSide(res identityflow.RoleChanged) int {
+func courseSide(res identityflow.RoleChanged) string {
 	switch {
 	case res.Status == "suspended" || res.Status == "deleted":
-		return courseSideStart
+		return kindSuspended
 	case res.Status != "active":
-		return courseSideNone
+		return kindNone
 	case res.Role == "instructor" && (res.PreviousRole != "instructor" || res.PreviousStatus != "active"):
-		return courseSideStart
+		return kindPromoted
 	case res.Role != "instructor" && res.PreviousRole == "instructor":
-		return courseSideStart
+		return kindDemoted
 	case res.PreviousStatus != "" && res.PreviousStatus != "active":
-		return courseSideSignal
+		return kindReactivated
 	}
-	return courseSideNone
+	return kindNone
 }
 
 // alreadyStarted reports a child start refused because a run with its id is
@@ -169,11 +165,13 @@ func signalCourseSteps(ctx workflow.Context, stepsID string, change CourseStepsC
 // user (CourseStepsChange).
 const CourseStepsSignal = "role-changed"
 
-// CourseStepsChange is a role change told to a running course side: the new
-// status and role, the user's event seq of the change (identity's event_seq,
-// which orders the changes whatever order their signals arrive in) and the
-// role change's workflow id (which names the system archives it starts).
+// CourseStepsChange is a role change told to a running course side: its kind
+// of course work, the new status and role, the user's event seq of the change
+// (identity's event_seq, which orders the changes whatever order their signals
+// arrive in) and the role change's workflow id (which names the system
+// archives it starts and the course_unarchived events).
 type CourseStepsChange struct {
+	Kind               string
 	Status             string
 	Role               string
 	Seq                int64
@@ -192,11 +190,13 @@ const CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
 // workers'); the worker sets it at start-up from its configuration.
 var CourseTaskQueue = "course-flows"
 
-// CourseStepsInput is the course side's input. Seq is the user's event seq of
-// the change Status and Role come from; Pass counts the passes done (a second
-// pass catches an enroll or a first publish that raced the first).
+// CourseStepsInput is the course side's input. Kind is the course work of the
+// change (courseSide); Seq is the user's event seq of the change Status and
+// Role come from; Pass counts the passes done (a second pass catches an enroll
+// or a first publish that raced the first).
 type CourseStepsInput struct {
 	UserID             uuid.UUID
+	Kind               string
 	Status             string
 	Role               string
 	RoleChangeWorkflow string
@@ -209,17 +209,23 @@ type CourseStepsInput struct {
 const secondPassAfter = 2 * time.Minute
 
 // CourseStepsWorkflow brings the user's courses and enrollments in line with
-// their newest role change (kind):
+// their newest role change (its Kind):
 //   - suspended or deleted: withdraws the user's active enrollments in batches
 //     (freeing their seats; events published here, in order), then claims
 //     their live courses and starts a system archive of each (the role change
 //     was the deciding step, so the archive skips the instructor check); two
 //     passes;
-//   - active, not an instructor (a demotion): claims their live courses and
-//     starts a system archive of each that marks it archived by the demotion;
-//     two passes, enrollments untouched;
-//   - active instructor: unarchives the courses a demotion archived, once (a
-//     course the demotion's archive still holds is tried again every minute).
+//   - demoted (an active instructor made another role): claims their live
+//     courses and starts a system archive of each that marks it archived by
+//     the demotion; two passes, enrollments untouched;
+//   - promoted (an active instructor again): unarchives the courses a demotion
+//     archived, once (a course the demotion's archive still holds after
+//     archiving it is tried again every minute, without limit);
+//   - reactivated (as a non-instructor): one step that records the change.
+//
+// Every course step first records the change's seq as the user's newest on
+// the course side and stops when a newer one is recorded, so a course side
+// started late for an older change does nothing.
 //
 // Every step is retried without limit. Before every step, and before it ends,
 // it reads the role changes signalled to it (CourseStepsSignal) and keeps the
@@ -252,24 +258,6 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 	}
 }
 
-// The kinds of course-side work (kind).
-const (
-	kindSuspended = iota // suspended or deleted
-	kindDemoted          // active, not an instructor
-	kindPromoted         // active instructor
-)
-
-// kind is the course-side work of a change's status and role.
-func kind(status, role string) int {
-	switch {
-	case status != "active":
-		return kindSuspended
-	case role == "instructor":
-		return kindPromoted
-	}
-	return kindDemoted
-}
-
 // errNewerChange stops a pass when a newer role change was signalled.
 var errNewerChange = errors.New("a newer role change was signalled")
 
@@ -289,7 +277,7 @@ func (st *courseSteps) newer() bool {
 		if c.Seq <= st.in.Seq {
 			continue
 		}
-		st.in.Status, st.in.Role, st.in.Seq, st.in.RoleChangeWorkflow, st.in.Pass = c.Status, c.Role, c.Seq, c.RoleChangeWorkflow, 0
+		st.in.Kind, st.in.Status, st.in.Role, st.in.Seq, st.in.RoleChangeWorkflow, st.in.Pass = c.Kind, c.Status, c.Role, c.Seq, c.RoleChangeWorkflow, 0
 		changed = true
 	}
 	return changed
@@ -304,11 +292,11 @@ func (st *courseSteps) check() error {
 }
 
 // passes runs the passes from in.Pass on: two for an archive (suspension or
-// demotion), one for an unarchive.
+// demotion), one for an unarchive or a reactivation.
 func (st *courseSteps) passes(ctx, actx workflow.Context) error {
 	for ; st.in.Pass < 2; st.in.Pass++ {
 		if st.in.Pass == 1 {
-			if kind(st.in.Status, st.in.Role) == kindPromoted {
+			if st.in.Kind == kindPromoted || st.in.Kind == kindReactivated {
 				return nil
 			}
 			if err := workflow.Sleep(ctx, secondPassAfter); err != nil {
@@ -319,13 +307,15 @@ func (st *courseSteps) passes(ctx, actx workflow.Context) error {
 			return err
 		}
 		var err error
-		switch kind(st.in.Status, st.in.Role) {
+		switch st.in.Kind {
 		case kindSuspended:
 			err = coursePass(ctx, actx, st)
 		case kindDemoted:
 			err = claimArchives(ctx, actx, st)
-		default:
+		case kindPromoted:
 			err = unarchivePass(ctx, actx, st)
+		default:
+			err = recordChange(ctx, actx, st)
 		}
 		if err != nil {
 			return err
@@ -346,7 +336,7 @@ func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
 			reason = courseflow.ReasonUserDeleted
 		}
 		var out eventflow.Outcome
-		if err := workflow.ExecuteActivity(actx, courseflow.ActivityWithdrawStudent, courseflow.StudentBatchInput{StudentID: in.UserID, Reason: reason}).Get(ctx, &out); err != nil {
+		if err := workflow.ExecuteActivity(actx, courseflow.ActivityWithdrawStudent, courseflow.StudentBatchInput{StudentID: in.UserID, Reason: reason, Seq: in.Seq}).Get(ctx, &out); err != nil {
 			return err
 		}
 		// The batch's events go, in order, to one detached publish.
@@ -382,14 +372,14 @@ func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
 // of a suspended or demoted instructor stays.
 func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 	in := st.in
-	demoted := kind(in.Status, in.Role) == kindDemoted
+	demoted := in.Kind == kindDemoted
 	for attempt := 0; attempt < claimAttempts; attempt++ {
 		if err := st.check(); err != nil {
 			return err
 		}
 		var out eventflow.Outcome
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityClaimInstructorArchives,
-			courseflow.ClaimArchivesInput{InstructorID: in.UserID, RoleChangeWorkflow: in.RoleChangeWorkflow, Demoted: demoted}).Get(ctx, &out); err != nil {
+			courseflow.ClaimArchivesInput{InstructorID: in.UserID, RoleChangeWorkflow: in.RoleChangeWorkflow, Demoted: demoted, Seq: in.Seq}).Get(ctx, &out); err != nil {
 			return err
 		}
 		var claimed courseflow.ClaimedArchives
@@ -414,12 +404,18 @@ func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 
 // unarchivePass unarchives the courses a demotion archived (their
 // course_unarchived events published here, in order). A course the
-// demotion's archive (or a delete) still holds is tried again a minute later,
-// up to an hour. A step that finds the user not an active instructor stops the
-// pass; a newer change signalled in between stops it with errNewerChange.
+// demotion's archive (after archiving it) or a delete still holds is tried
+// again a minute later, without limit (continuing as new when Temporal
+// suggests it): giving up would leave a promoted instructor's course archived
+// for good. A step that finds the user not an active instructor, or a newer
+// change recorded, stops the pass; a newer change signalled in between stops
+// it with errNewerChange.
 func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
-	for attempt := 0; attempt < claimAttempts; attempt++ {
+	for attempt := 0; ; attempt++ {
 		if attempt > 0 {
+			if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
+				return workflow.NewContinueAsNewError(ctx, CourseStepsWorkflow, *st.in)
+			}
 			if err := workflow.Sleep(ctx, time.Minute); err != nil {
 				return err
 			}
@@ -429,7 +425,7 @@ func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
 		}
 		var out eventflow.Outcome
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityUnarchiveDemoted,
-			courseflow.UnarchiveDemotedInput{InstructorID: st.in.UserID}).Get(ctx, &out); err != nil {
+			courseflow.UnarchiveDemotedInput{InstructorID: st.in.UserID, RoleChangeWorkflow: st.in.RoleChangeWorkflow, Seq: st.in.Seq}).Get(ctx, &out); err != nil {
 			return err
 		}
 		if err := eventflow.HandOffAll(ctx, out.All()); err != nil {
@@ -445,7 +441,14 @@ func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
 			return nil
 		}
 	}
-	return temporal.NewApplicationError("courses a demotion archived are still held by another run after an hour", "CourseStepsIncomplete")
+}
+
+// recordChange records a reactivation (as a non-instructor) as the user's
+// newest role change on the course side: a course side of an older change
+// that starts late then stops at its first step.
+func recordChange(ctx, actx workflow.Context, st *courseSteps) error {
+	return workflow.ExecuteActivity(actx, courseflow.ActivityRecordRoleChange,
+		courseflow.RoleChangeSeqInput{UserID: st.in.UserID, Seq: st.in.Seq}).Get(ctx, nil)
 }
 
 // claimAttempts bounds the re-claims of held courses (one a minute).

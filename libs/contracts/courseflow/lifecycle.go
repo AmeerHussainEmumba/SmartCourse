@@ -133,10 +133,12 @@ const (
 	ActivityWithdrawStudent         = "WithdrawStudentBatch"
 	ActivityClaimInstructorArchives = "ClaimInstructorArchives"
 	ActivityUnarchiveDemoted        = "UnarchiveDemotedCourses"
+	ActivityRecordRoleChange        = "RecordRoleChange"
 
 	PathWithdrawStudent         = "/internal/v1/users/withdraw-batch"
 	PathClaimInstructorArchives = "/internal/v1/users/claim-archives"
 	PathUnarchiveDemoted        = "/internal/v1/users/unarchive-demoted"
+	PathRecordRoleChange        = "/internal/v1/users/record-role-change"
 
 	// ArchiveCauseDemoted is courses.archive_cause of a course a demotion
 	// archived (NULL for every other archive).
@@ -147,10 +149,17 @@ const (
 	ReasonUserDeleted = "user_deleted"
 )
 
+// Every role-change course step carries Seq, the user's event seq of the role
+// change it runs for (identity's event_seq of user_role_changed). The step
+// first records it as the user's newest role change on the course side and
+// stops (Stopped) when a newer one is recorded already, so a role change whose
+// course side starts late cannot undo a newer change's.
+
 // StudentBatchInput withdraws a batch of the user's active enrollments.
 type StudentBatchInput struct {
 	StudentID uuid.UUID `json:"student_id" binding:"required"`
 	Reason    string    `json:"reason" binding:"required"`
+	Seq       int64     `json:"seq"`
 }
 
 // ClaimArchivesInput claims the user's live courses for system archives
@@ -162,6 +171,7 @@ type ClaimArchivesInput struct {
 	InstructorID       uuid.UUID `json:"instructor_id" binding:"required"`
 	RoleChangeWorkflow string    `json:"role_change_workflow" binding:"required"`
 	Demoted            bool      `json:"demoted,omitempty"`
+	Seq                int64     `json:"seq"`
 }
 
 // ClaimedArchive is a course the step claimed and the archive run to start.
@@ -177,25 +187,50 @@ type ClaimedArchive struct {
 type ClaimedArchives struct {
 	Courses []ClaimedArchive `json:"courses"`
 	Waiting int              `json:"waiting"`
-	// Stopped: the user is active again (reactivated); nothing was claimed.
+	// Stopped: the user is active again (reactivated), or a newer role change
+	// is recorded; nothing was claimed.
 	Stopped bool `json:"stopped"`
 }
 
 // UnarchiveDemotedInput unarchives the courses of a user who is an active
-// instructor again that a demotion archived.
+// instructor again that a demotion archived. RoleChangeWorkflow (the
+// promotion's workflow id) names the course_unarchived events, so a second
+// demote and promote describes new events, not the first cycle's again.
 type UnarchiveDemotedInput struct {
-	InstructorID uuid.UUID `json:"instructor_id" binding:"required"`
+	InstructorID       uuid.UUID `json:"instructor_id" binding:"required"`
+	RoleChangeWorkflow string    `json:"role_change_workflow" binding:"required"`
+	Seq                int64     `json:"seq"`
+}
+
+// RoleChangeSeqInput records a role change that asks no course work of its own
+// (a reactivation of a user who is not an instructor) as the user's newest on
+// the course side, so a late course side of an older change stops.
+type RoleChangeSeqInput struct {
+	UserID uuid.UUID `json:"user_id" binding:"required"`
+	Seq    int64     `json:"seq"`
+}
+
+// RoleChangeRecorded is that step's result. Stopped: a newer role change was
+// recorded already.
+type RoleChangeRecorded struct {
+	Stopped bool `json:"stopped"`
 }
 
 // UnarchivedDemoted is that step's result (one course_unarchived event per
 // course, in the outcome's events). Waiting counts such courses an archive or
-// delete still holds (the demotion's own archive, still withdrawing): the
-// workflow tries again later. Stopped: the user's entry says they are not an
-// active instructor (demoted or suspended again); nothing was unarchived.
+// delete still holds (the demotion's own archive, still withdrawing, or a
+// delete): the workflow tries again later. Stopped: the user's entry says they
+// are not an active instructor (demoted or suspended again), or a newer role
+// change is recorded; nothing was unarchived.
+//
+// Released counts courses a demotion's archive had claimed but not yet
+// archived: the claim was cleared and the course stays live (that archive ends
+// having changed nothing).
 type UnarchivedDemoted struct {
-	Done    int  `json:"done"`
-	Waiting int  `json:"waiting"`
-	Stopped bool `json:"stopped"`
+	Done     int  `json:"done"`
+	Waiting  int  `json:"waiting"`
+	Released int  `json:"released,omitempty"`
+	Stopped  bool `json:"stopped"`
 }
 
 // SystemArchiveRequest is the request id of the system archives a role change
