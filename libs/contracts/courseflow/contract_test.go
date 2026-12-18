@@ -42,3 +42,14 @@ func TestLifecycleIDsRoundTrip(t *testing.T) {
 		t.Error("another course's id")
 	}
 }
+
+func TestDeleteCategoryWorkflowID(t *testing.T) {
+	c, r := uuid.New(), uuid.New()
+	id := DeleteCategoryWorkflowID(c, r)
+	if id != "category-delete-"+c.String()+"-"+r.String() || id == DeleteCategoryWorkflowID(c, uuid.New()) {
+		t.Errorf("category delete id %q", id)
+	}
+	if _, _, ok := InputFromWorkflowID(c, id); ok {
+		t.Error("a category delete id is not a course lifecycle id")
+	}
+}

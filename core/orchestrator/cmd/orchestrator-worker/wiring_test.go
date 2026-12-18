@@ -65,7 +65,7 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 	wantWorkflows := []string{
 		courseflow.EnrollWorkflowName, courseflow.WithdrawWorkflowName, courseflow.CompleteCourseWorkflowName,
 		courseflow.ArchiveWorkflowName, courseflow.DeleteWorkflowName, courseflow.UnarchiveWorkflowName,
-		courseflow.RecheckWorkflowName, eventflow.PublishEventWorkflowName,
+		courseflow.DeleteCategoryWorkflowName, courseflow.RecheckWorkflowName, eventflow.PublishEventWorkflowName,
 	}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
@@ -74,7 +74,7 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 		courseflow.ActivityEnroll, courseflow.ActivityWithdraw, courseflow.ActivityCompleteCourse,
 		courseflow.ActivityRecheck, courseflow.ActivityArchiveCourse, courseflow.ActivityWithdrawBatch,
 		courseflow.ActivityDeleteEnrollments, courseflow.ActivityDeleteCourse, courseflow.ActivityDeleteFiles,
-		courseflow.ActivityEndLifecycle, courseflow.ActivityUnarchiveCourse,
+		courseflow.ActivityEndLifecycle, courseflow.ActivityUnarchiveCourse, courseflow.ActivityDeleteCategory,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
 		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)
