@@ -81,3 +81,33 @@ func TestJWT_MalformedValuesAreRefused(t *testing.T) {
 		}
 	}
 }
+
+// No WAIT (0 standbys) is a development setting for one local Redis: staging and
+// production refuse it, development and test accept it.
+func TestAuthRedis_ZeroWaitReplicasOnlyOutsideStagingAndProduction(t *testing.T) {
+	for _, tc := range []struct {
+		env string
+		ok  bool
+	}{{"development", true}, {"test", true}, {"staging", false}, {"production", false}} {
+		authEnv(t, tc.env)
+		t.Setenv("AUTH_REDIS_WAIT_REPLICAS", "0")
+		cfg, errs := loadAuthRedis(tc.env, func(k string, d int) int {
+			if k == "AUTH_REDIS_WAIT_REPLICAS" {
+				return 0
+			}
+			return d
+		})
+		if got := len(errs) == 0; got != tc.ok {
+			t.Errorf("%s: errors %v, want ok=%v", tc.env, errs, tc.ok)
+		}
+		if !tc.ok && !strings.Contains(strings.Join(errs, ";"), "AUTH_REDIS_WAIT_REPLICAS must be at least 1") {
+			t.Errorf("%s: message %v", tc.env, errs)
+		}
+		if cfg.WaitReplicas != 0 {
+			t.Errorf("%s: WaitReplicas = %d", tc.env, cfg.WaitReplicas)
+		}
+		if _, errs := loadAuthRedis(tc.env, func(_ string, d int) int { return d }); len(errs) != 0 {
+			t.Errorf("%s: the default (1) is refused: %v", tc.env, errs)
+		}
+	}
+}
