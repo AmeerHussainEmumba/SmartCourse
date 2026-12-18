@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 5: `TopicFor` routes `progress.*` event types to `enrollment.events` (there is no `progress.events`), so a consumer of `progress.course_completed` or `progress.certificate_issued` subscribes to `enrollment.events`.
+
 - ADR-0039 (O4): the consumers (`NewConsumers`, `NewStreamConsumers`, the options), `PruneProcessed` and `TopicsFor` moved to the package `libs/eventbus/consume`; the root package no longer imports gorm. `DecodeFramed`, `RecordSource` and `HeaderTraceparent` are exported from the root for it.
 
 - `LazyPublisher`, `PublisherFactory`, `KafkaPublisherFactory`: the producer is built on the first publish (`Prepare` included), so a worker starts while Kafka or the Schema Registry is down. A failed build is `eventing.Transient`, so the publish step retries it. Moved here from `identity-worker`; `course-worker` uses it too (ADR-0037, E2E scenario F6).

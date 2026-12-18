@@ -21,13 +21,15 @@ import (
 )
 
 // topicByPrefix is RFC §6.5: the topic follows the event type's prefix (the
-// text before the first dot), not the outbox aggregate_type, because enrollment
-// events are keyed by a course aggregate and progress events by an enrollment.
+// text before the first dot), not the outbox aggregate_type. progress.* events
+// (course completion, certificate) are enrollment events and share
+// enrollment.events with them, keyed by the enrollment id, so each
+// enrollment's events stay in order.
 var topicByPrefix = map[string]string{
 	"identity":   topics.Identity,
 	"course":     topics.Course,
 	"enrollment": topics.Enrollment,
-	"progress":   topics.Progress,
+	"progress":   topics.Enrollment,
 	"resync":     topics.Resync,
 }
 

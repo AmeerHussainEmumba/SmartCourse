@@ -91,8 +91,8 @@ func TestRun_RegistersEverySubjectIdempotently(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 5 envelope subjects (one per topic) + 14 payload records.
-	if len(subjects) != 19 {
+	// 4 envelope subjects (one per topic) + 14 payload records.
+	if len(subjects) != 18 {
 		t.Fatalf("%d subjects", len(subjects))
 	}
 
