@@ -17,7 +17,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -34,14 +33,9 @@ import (
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
 	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/flowtest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
-
-func jwtCfg() config.JWTConfig {
-	return config.JWTConfig{SigningKey: "test-signing-key-at-least-32-bytes-long!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: time.Hour, Issuer: "smartcourse-test"}
-}
 
 // fakeTemporal overrides only ExecuteWorkflow (what Service.Publish calls).
 type fakeTemporal struct{ temporalclient.Client }
@@ -99,9 +93,10 @@ func newWorld(t *testing.T) *world {
 	r := gin.New()
 	r.Use(gin.Recovery())
 	api := r.Group("/api/v1")
-	coursecontroller.RegisterRoutes(api, w.svc, jwtCfg())
-	enrollmentcontroller.RegisterRoutes(api, w.esvc, jwtCfg())
-	progresscontroller.RegisterRoutes(api, w.psvc, jwtCfg())
+	authn := authtest.Authenticator(env.RDB)
+	coursecontroller.RegisterRoutes(api, w.svc, authn)
+	enrollmentcontroller.RegisterRoutes(api, w.esvc, authn)
+	progresscontroller.RegisterRoutes(api, w.psvc, authn)
 	w.r = r
 
 	for i, spec := range []struct{ name, role string }{
@@ -116,11 +111,7 @@ func newWorld(t *testing.T) *world {
 					t.Fatal(err)
 				}
 			}
-			tok, err := auth.IssueAccessToken(jwtCfg(), a.id, spec.role, 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			a.token = tok
+			a.token = authtest.Token(t, env.RDB, a.id, spec.role)
 		}
 		w.actors[i] = a
 	}
@@ -269,6 +260,8 @@ var _ = http.StatusOK
 
 var ctxBG = context.Background()
 
-func issue(id uuid.UUID, role string) (string, error) {
-	return auth.IssueAccessToken(jwtCfg(), id, role, 1)
+// issue signs a user in (writes the entries) in w's Redis.
+func (w *world) issue(t *testing.T, id uuid.UUID, role string) string {
+	t.Helper()
+	return authtest.Token(t, w.env.RDB, id, role)
 }

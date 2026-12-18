@@ -37,7 +37,7 @@ func newPopularEnv(t *testing.T, withRedis bool) *popularEnv {
 	if withRedis {
 		svc = svc.WithPopularCache(env.RDB)
 	}
-	return &popularEnv{secEnv: &secEnv{t: t, env: env, r: newTestEngine(t, svc)}, nextOutbox: 100}
+	return &popularEnv{secEnv: &secEnv{t: t, env: env, r: newTestEngine(t, svc, env.RDB)}, nextOutbox: 100}
 }
 
 func (p *popularEnv) publish(c uuid.UUID) {
@@ -156,7 +156,7 @@ func TestPopularCourses_RedisDown_FallsBackToPostgres_Never5xx(t *testing.T) {
 	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond, MaxRetries: -1})
 	defer func() { _ = dead.Close() }()
 	svc := analytics.NewService(analytics.NewRepository(env.DB)).WithPopularCache(dead)
-	p := &popularEnv{secEnv: &secEnv{t: t, env: env, r: newTestEngine(t, svc)}, nextOutbox: 100}
+	p := &popularEnv{secEnv: &secEnv{t: t, env: env, r: newTestEngine(t, svc, env.RDB)}, nextOutbox: 100}
 
 	a := uuid.New()
 	p.publish(a)

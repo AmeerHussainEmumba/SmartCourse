@@ -15,7 +15,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -23,18 +24,8 @@ import (
 	progresscontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress"
 	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/progresstest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
-
-func testJWTConfig() config.JWTConfig {
-	return config.JWTConfig{
-		SigningKey:     "test-signing-key-at-least-32-bytes-long!!",
-		Issuer:         "smartcourse-test",
-		AccessTokenTTL: 15 * time.Minute,
-	}
-}
 
 func newTestEngine(t *testing.T, env *testenv.Env) *gin.Engine {
 	t.Helper()
@@ -42,13 +33,13 @@ func newTestEngine(t *testing.T, env *testenv.Env) *gin.Engine {
 	r := gin.New()
 	api := r.Group("/api/v1")
 	svc := progresstest.NewSvc(env)
-	progresscontroller.RegisterRoutes(api, svc, testJWTConfig())
+	progresscontroller.RegisterRoutes(api, svc, coursetest.Authenticator(env.RDB))
 	return r
 }
 
 func bearerToken(t *testing.T, userID uuid.UUID, role string) string {
 	t.Helper()
-	tok, err := auth.IssueAccessToken(testJWTConfig(), userID, role, 1)
+	tok, err := coursetest.IssueToken(t, userID, role)
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

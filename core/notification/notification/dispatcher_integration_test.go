@@ -10,8 +10,8 @@
 package notification
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp/smtptest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/smtptest"
 
 	"context"
 	"encoding/json"
@@ -143,7 +143,7 @@ func count(t *testing.T, db *gorm.DB, q string, args ...any) int64 {
 
 func register(t *testing.T, db *gorm.DB, id uuid.UUID, email, name string, outboxID int64) {
 	t.Helper()
-	mustApply(t, db, evt("identity.user_registered", outboxID,
+	mustApply(t, db, evt("identity.user_activated", outboxID,
 		map[string]any{"user_id": id, "email": email, "role": "student", "full_name": name}))
 }
 
@@ -428,7 +428,7 @@ func TestDeliveryHandler_BadPayloadIsPermanent(t *testing.T) {
 	}
 }
 
-func TestRecipientMirror_OutOfOrderProfileUpdateDoesNotRegress(t *testing.T) {
+func TestRecipientMirror_OutOfOrderEventsDoNotRegress(t *testing.T) {
 	env := setup(t)
 	user := uuid.New()
 	name := func() (string, *string) {
@@ -442,22 +442,22 @@ func TestRecipientMirror_OutOfOrderProfileUpdateDoesNotRegress(t *testing.T) {
 		return r.Name, r.Email
 	}
 
-	// The profile update (outbox id 20) commits BEFORE the registration (10).
-	mustApply(t, env.DB, evt("identity.user_profile_updated", 20, map[string]any{"user_id": user, "full_name": "Ada Lovelace"}))
-	if n, e := name(); n != "Ada Lovelace" || e != nil {
+	// A role change (event_seq 20) is consumed BEFORE the activation (10).
+	mustApply(t, env.DB, evt("identity.user_role_changed", 20, map[string]any{"user_id": user, "email": "ada@example.com", "full_name": "Ada Lovelace"}))
+	if n, e := name(); n != "Ada Lovelace" || e == nil || *e != "ada@example.com" {
 		t.Fatalf("after the early update: name=%q email=%v", n, e)
 	}
-	mustApply(t, env.DB, evt("identity.user_registered", 10, map[string]any{"user_id": user, "email": "ada@example.com", "role": "student", "full_name": "Ada"}))
+	mustApply(t, env.DB, evt("identity.user_activated", 10, map[string]any{"user_id": user, "email": "ada@example.com", "role": "student", "full_name": "Ada"}))
 	if n, e := name(); n != "Ada Lovelace" || e == nil || *e != "ada@example.com" {
 		t.Fatalf("the older registration regressed the name or lost the email: name=%q email=%v", n, e)
 	}
 	// And a stale update arriving last is ignored too.
-	mustApply(t, env.DB, evt("identity.user_profile_updated", 15, map[string]any{"user_id": user, "full_name": "Stale"}))
+	mustApply(t, env.DB, evt("identity.user_role_changed", 15, map[string]any{"user_id": user, "email": "ada@example.com", "full_name": "Stale"}))
 	if n, _ := name(); n != "Ada Lovelace" {
 		t.Fatalf("stale update applied: %q", n)
 	}
 	// A newer one wins.
-	mustApply(t, env.DB, evt("identity.user_profile_updated", 30, map[string]any{"user_id": user, "full_name": "Ada King"}))
+	mustApply(t, env.DB, evt("identity.user_role_changed", 30, map[string]any{"user_id": user, "email": "ada@example.com", "full_name": "Ada King"}))
 	if n, _ := name(); n != "Ada King" {
 		t.Fatalf("newer update lost: %q", n)
 	}
@@ -564,8 +564,8 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 		return e
 	}
 	evil := "Mallory\r\nBcc: victim@evil.test\r\n\r\n<script>x</script>"
-	deliver("identity.user_registered", map[string]any{"user_id": instructor, "email": "teacher@example.com", "role": "instructor", "full_name": "Grace"})
-	first := deliver("identity.user_registered", map[string]any{"user_id": student, "email": "mallory@example.com", "role": "student", "full_name": evil})
+	deliver("identity.user_activated", map[string]any{"user_id": instructor, "email": "teacher@example.com", "role": "instructor", "full_name": "Grace"})
+	first := deliver("identity.user_activated", map[string]any{"user_id": student, "email": "mallory@example.com", "role": "student", "full_name": evil})
 	deliver("course.course_published", map[string]any{"course_id": course, "version_id": uuid.New(), "title": "Go 101", "instructor_id": instructor})
 	deliver("enrollment.student_enrolled", map[string]any{"enrollment_id": enrollment, "student_id": student, "course_id": course})
 	deliver("progress.course_completed", map[string]any{"enrollment_id": enrollment, "student_id": student})
@@ -575,7 +575,7 @@ func TestEndToEnd_EventsToSMTP_WithHeaderInjectionInName(t *testing.T) {
 	if n := count(t, env.Owner, `SELECT count(*) FROM notification.processed_events`); n != 5 {
 		t.Fatalf("notification.processed_events has %d markers, want 5", n)
 	}
-	if dup, err := delivery.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_registered"), first); err != nil || !dup {
+	if dup, err := delivery.DeliverEvent(ctx, env.DB, handlerFor(t, "identity.user_activated"), first); err != nil || !dup {
 		t.Fatalf("redelivery: duplicate=%v err=%v, want a recognised duplicate", dup, err)
 	}
 

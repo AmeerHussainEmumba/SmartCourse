@@ -3,7 +3,7 @@
 package notification
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 
 	"context"
 	"encoding/json"

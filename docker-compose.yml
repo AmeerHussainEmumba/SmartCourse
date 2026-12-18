@@ -26,7 +26,7 @@ x-profiles-observability: &profiles-observability [observability, full]
 # ---------------------------------------------------------------------------
 # Environment shared by the binaries. Every value is a local-dev-only
 # placeholder, like the hardcoded postgres/minio credentials below; never reuse
-# JWT_SIGNING_KEY beyond local dev. Environment is set here, not via env_file:
+# JWT_PRIVATE_KEY beyond local dev. Environment is set here, not via env_file:
 # .env, so `docker compose up` works on a fresh clone and because in-network
 # values (service names) differ from what env.example gives a host-side `go run`.
 # Each binary below takes only the groups env.example section 2 lists for it.
@@ -53,8 +53,16 @@ x-env-redis: &env-redis
   REDIS_CACHE_ADDR: redis-cache:6379
   REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
+# Access tokens: every API verifies with the public key; only identity-api signs
+# (x-env-jwt-signer). Dev placeholders, refused outside APP_ENV=development.
 x-env-jwt: &env-jwt
-  JWT_SIGNING_KEY: local-dev-only-signing-key-do-not-use-elsewhere-32b
+  JWT_PUBLIC_KEYS: k1=OvhepbGK7dEjh5MMQQP8t8eZY9OQk26QSBUCr2jzAUE=
+
+x-env-jwt-signer: &env-jwt-signer
+  JWT_KEY_ID: k1
+  JWT_PRIVATE_KEY: c21hcnRjb3Vyc2UtZGV2LWp3dC1lZDI1NTE5LXNlZWQ=
+  REFRESH_TOKEN_KEY: c21hcnRjb3Vyc2UtZGV2LXJlZnJlc2gtdG9rZW4tazE=
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
 
 x-env-http: &env-http
   HTTP_PORT: "8080"
@@ -434,7 +442,7 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal, *env-internal-api-identity]
+      <<: [*env-base, *env-redis, *env-jwt-signer, *env-http, *env-temporal, *env-internal-api-identity]
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       # The internal listener (the identity flows' steps, called by the
@@ -467,13 +475,17 @@ services:
     restart: *restart-dev
     environment:
       # No Kafka and no Schema Registry: identity-worker hosts no workflow and
-      # publishes no event (ADR-0039); it runs jobs, the re-seeder and the sweeper.
+      # publishes no event (ADR-0039); it sends the verification and reset links,
+      # removes expired signups, restarts stuck activations and prunes sessions.
       <<: [*env-base, *env-redis, *env-mongo, *env-temporal]
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM: no-reply@smartcourse.local
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
       POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
       JOBS_PENDING_USERS_INTERVAL: 1m # the sweeper that activates users the API saved as pending (ADR-0038)
-      PENDING_USER_GRACE: 2m
     ports: ["127.0.0.1:9111:9100"]
     healthcheck: *healthcheck-internal
     depends_on:

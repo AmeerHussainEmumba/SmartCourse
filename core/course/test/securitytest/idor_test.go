@@ -284,7 +284,7 @@ func TestEnroll_OverHTTP_ConcurrentSeats_NeverOversold(t *testing.T) {
 	var tokens []string
 	for i := 0; i < 12; i++ {
 		id := uuid.Must(uuid.NewV7())
-		tok, _ := issue(id, "student")
+		tok := w.issue(t, id, "student")
 		tokens = append(tokens, tok)
 	}
 	done := make(chan int, len(tokens))

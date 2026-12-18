@@ -1,6 +1,6 @@
 // Package identityflow holds the identity service's request-driven workflows:
-// registration, role and status changes, profile updates and the first-admin
-// bootstrap (ADR-0037). Each is the shape libs/eventflow describes: a database
+// activation (the emailed link was clicked), role and status changes, and the
+// first-admin bootstrap (redesign of 2026-12-17; sequence doc, flows 1, 3, 5). Each is the shape libs/eventflow describes: a database
 // activity (an identity service method, one transaction, returns the event it
 // produced), then a detached publish of that event.
 //
@@ -19,13 +19,10 @@ import (
 const (
 	ActivateWorkflowName       = "ActivateUserWorkflow"
 	RoleChangeWorkflowName     = "ChangeRoleWorkflow"
-	ProfileWorkflowName        = "UpdateProfileWorkflow"
 	BootstrapAdminWorkflowName = "BootstrapAdminWorkflow"
 
-	ActivityActivateUser      = "ActivateUser"
-	ActivityChangeRole        = "ChangeRole"
-	ActivityUpdateProfile     = "UpdateProfile"
-	ActivitySetSessionVersion = "SetTokenVersion"
+	ActivityActivateUser = "ActivateUser"
+	ActivityChangeRole   = "ChangeRole"
 )
 
 // ActivateInput is the whole input of the registration workflow: the id of a user
@@ -36,28 +33,27 @@ type ActivateInput struct {
 	UserID uuid.UUID
 }
 
-// RoleChangeInput is a role and status change by an admin.
+// RoleChangeInput is a role and status change by an admin (or by the bootstrap,
+// with no actor). ActorID is the admin who asked, set by identity-api from the
+// caller; the ChangeRole step, the deciding step, re-reads that admin's
+// authorization entry. uuid.Nil (the bootstrap) may only make the first active
+// admin.
 type RoleChangeInput struct {
+	ActorID      uuid.UUID
 	TargetUserID uuid.UUID
 	Role         string
 	Status       string
 }
 
-// RoleChanged is ChangeRole's result: the token version the change committed.
+// RoleChanged is ChangeRole's result. Changed is false when the user already had
+// that role and status (nothing was written, no event). The previous role and the
+// new status let the workflow decide what follows: a student who is suspended or
+// deleted has their seats freed, an instructor has their live courses archived.
 type RoleChanged struct {
-	TokenVersion int16
-}
-
-// TokenVersionInput is the Redis write that follows a committed role change.
-type TokenVersionInput struct {
-	UserID  uuid.UUID
-	Version int16
-}
-
-// ProfileInput is a user renaming themselves.
-type ProfileInput struct {
-	UserID   uuid.UUID
-	FullName string
+	Changed      bool
+	PreviousRole string
+	Role         string
+	Status       string
 }
 
 // BootstrapInput is the first-admin bootstrap: the user is already saved (pending,
@@ -71,16 +67,10 @@ type BootstrapInput struct {
 // flight instead of running twice.
 func ActivateWorkflowID(userID uuid.UUID) string { return "activate-" + userID.String() }
 
-// RoleChangeWorkflowID names one role-change request; requestKey is a fresh uuid
-// per request (an admin may change the same user's role again and again).
-func RoleChangeWorkflowID(targetID uuid.UUID, requestKey string) string {
-	return "role-" + targetID.String() + "-" + requestKey
-}
-
-// ProfileWorkflowID names one profile-update request.
-func ProfileWorkflowID(userID uuid.UUID, requestKey string) string {
-	return "profile-" + userID.String() + "-" + requestKey
-}
+// RoleChangeWorkflowID names one role-change request (role-change-REQUESTID):
+// requestID is a fresh id per request, since an admin may change the same user's
+// role again and again, and every request is its own operation.
+func RoleChangeWorkflowID(requestID string) string { return "role-change-" + requestID }
 
 // BootstrapWorkflowID names the bootstrap of one admin account.
 func BootstrapWorkflowID(userID uuid.UUID) string { return "bootstrap-admin-" + userID.String() }

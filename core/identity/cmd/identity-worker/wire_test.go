@@ -5,11 +5,14 @@ package main
 // would leave every other test green and the feature silently off.
 
 import (
+	"context"
 	"reflect"
 	"sort"
 	"testing"
 	"time"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
+	linkmail "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -45,8 +48,8 @@ func jobNames(js []jobs.Job) []string {
 	return out
 }
 
-// Identity has no consumers (no processed_events) and no idempotency table, and
-// no outbox: the only housekeeping is the flow_results prune.
+// buildJobs adds the flow_results prune to the jobs it is given (identity has no
+// consumers and no idempotency table).
 func TestBuildJobs_IsPruneFlowResultsOnly(t *testing.T) {
 	js, err := buildJobs(nil, testConfig("x"))
 	if err != nil {
@@ -79,7 +82,7 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers, scheduler, err := buildAsynq(cfg, nil, js, nil)
+	servers, scheduler, err := buildAsynq(cfg, nil, js, nil, mail.SenderFunc(func(context.Context, mail.Link) error { return nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +102,11 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 		}
 	}
 	types := field(reflect.ValueOf(servers), "types")
-	if types.Len() != len(js) {
-		t.Fatalf("%d task types registered, want %d", types.Len(), len(js))
+	if types.Len() != len(js)+1 {
+		t.Fatalf("%d task types registered, want the %d jobs and the link mail", types.Len(), len(js))
+	}
+	if q := types.MapIndex(reflect.ValueOf(linkmail.TaskSendLink)); !q.IsValid() || q.String() != asynqx.QueueCritical {
+		t.Error("the link mail is not on the critical queue")
 	}
 	for _, j := range js {
 		if q := types.MapIndex(reflect.ValueOf(j.Name)); !q.IsValid() || q.String() != asynqx.QueueLow {
@@ -112,7 +118,7 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 func TestBuildAsynq_RejectsABrokenPoolConfig(t *testing.T) {
 	cfg := testConfig("127.0.0.1:1")
 	cfg.Asynq.LowConcurrency = 0
-	if _, _, err := buildAsynq(cfg, nil, nil, nil); err == nil {
+	if _, _, err := buildAsynq(cfg, nil, nil, nil, nil); err == nil {
 		t.Fatal("a zero-size pool must be refused")
 	}
 }

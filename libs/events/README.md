@@ -6,13 +6,12 @@ Event contracts (ADR-0030, RFC §6.4, §6.5, §6.8): the `.proto` files, the gen
 
 ## What is defined
 
-The eleven events the services publish today (from workflow steps, `eventflow.Flow.Event` call sites). Each payload's fields were derived from the call sites that wrote them (formerly `outbox.Write`), not from the RFC's wider list. RFC §6.5 names 13 events; three of them (`CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested`) are not written by any service and have no consumer in the RFC's own consumer table, so they get a message when a service starts writing them. `identity.user_profile_updated` is in this catalogue but not in the RFC's §6.5 list.
+The ten events the services publish today (from workflow steps, `eventflow.Flow.Event` call sites). Each payload's fields were derived from the call sites that wrote them (formerly `outbox.Write`), not from the RFC's wider list. RFC §6.5 names 13 events; three of them (`CourseCreated`, `CourseVersionCreated`, `CoursePublishRequested`) are not written by any service and have no consumer in the RFC's own consumer table, so they get a message when a service starts writing them. The identity events are full-state since the redesign (2026-12-18): each carries the whole user row a mirror keeps (id, email, name, role, status), so a consumer overwrites its copy, and profile update is removed.
 
 | event_type | In RFC §6.5 | Topic (key) | Payload message | Emitted in |
 |---|---|---|---|---|
-| `identity.user_registered` | yes | `identity.events` (user_id) | `identity.v1.UserRegistered` | `core/identity/identity/service.go` |
-| `identity.user_profile_updated` | no (added) | `identity.events` | `identity.v1.UserProfileUpdated` | same |
-| `identity.user_role_changed` | yes | `identity.events` | `identity.v1.UserRoleChanged` | same |
+| `identity.user_activated` | yes (`UserRegistered`, renamed) | `identity.events` (user_id) | `identity.v1.UserActivated` | `core/identity/services/user` (activation step) |
+| `identity.user_role_changed` | yes | `identity.events` | `identity.v1.UserRoleChanged` | same (role-change step) |
 | `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
 | `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
 | `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |

@@ -92,11 +92,11 @@ func TestActivateUser_PublishesTheEvent(t *testing.T) {
 	in := activateIn()
 	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, got identityflow.ActivateInput) (eventflow.Outcome, error) {
 		require.Equal(t, in.UserID, got.UserID)
-		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, event("identity.user_registered", got.UserID))
+		return eventflow.NewOutcome(map[string]string{"user_id": got.UserID.String()}, event("identity.user_activated", got.UserID))
 	})
 	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{"identity.user_registered"}, s.pub.types())
+	require.Equal(t, []string{"identity.user_activated"}, s.pub.types())
 }
 
 // Starting the activation again for a user that is already active (the sweeper
@@ -139,7 +139,7 @@ func TestActivateUser_AnInfrastructureErrorIsRetried(t *testing.T) {
 		if calls < 3 {
 			return eventflow.Outcome{}, eventflow.Fail(apperrors.ErrInternal.Wrap(errors.New("connection reset")))
 		}
-		return eventflow.NewOutcome(map[string]string{"user_id": in.UserID.String()}, event("identity.user_registered", in.UserID))
+		return eventflow.NewOutcome(map[string]string{"user_id": in.UserID.String()}, event("identity.user_activated", in.UserID))
 	})
 	s.env.ExecuteWorkflow(identity.ActivateUserWorkflow, activateIn())
 	require.NoError(t, s.env.GetWorkflowError())
@@ -161,110 +161,102 @@ func TestRegistrationInputs_CarryOnlyTheUserID(t *testing.T) {
 	}
 }
 
-// A role change commits, hands off its event, then writes the committed token
-// version to Redis, and the request waits for all of it.
-func TestChangeRole_WritesTheCommittedTokenVersionAfterTheChange(t *testing.T) {
+var roleChanged = identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "instructor", Status: "active"}
+
+// A role change is its one deciding step; the request waits for it and its event
+// is handed off. No Redis write follows: the step deleted the entry itself.
+func TestChangeRole_RunsTheStepAndHandsOffTheEvent(t *testing.T) {
 	s := newStubs(t)
 	target := uuid.New()
 	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 		s.ran(identityflow.ActivityChangeRole)
-		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 7}, event("identity.user_role_changed", in.TargetUserID))
-	})
-	var gotSet identityflow.TokenVersionInput
-	s.activity(identityflow.ActivitySetSessionVersion, func(_ context.Context, in identityflow.TokenVersionInput) error {
-		s.ran(identityflow.ActivitySetSessionVersion)
-		gotSet = in
-		return nil
+		return eventflow.NewOutcome(roleChanged, event("identity.user_role_changed", in.TargetUserID))
 	})
 	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
-	require.Equal(t, identityflow.TokenVersionInput{UserID: target, Version: 7}, gotSet)
+	require.Equal(t, []string{identityflow.ActivityChangeRole}, s.log)
+	var got identityflow.RoleChanged
+	require.NoError(t, s.env.GetWorkflowResult(&got))
+	require.Equal(t, roleChanged, got)
 	require.Equal(t, []string{"identity.user_role_changed"}, s.pub.types())
 }
 
-// A Redis failure is retried without limit and the workflow completes when it
-// recovers: a revoked token must not stay valid because Redis blinked.
-func TestChangeRole_ARedisFailureIsRetriedUntilItSucceeds(t *testing.T) {
+// An unconfirmed Redis delete (the step answers 5xx) is retried until the
+// standby confirms; the workflow then completes.
+func TestChangeRole_AFailedStepIsRetriedUntilItSucceeds(t *testing.T) {
 	s := newStubs(t)
-	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
-		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 3}, event("identity.user_role_changed", in.TargetUserID))
-	})
 	calls := 0
-	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error {
+	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 		calls++
-		if calls < 5 {
-			return errors.New("redis: connection refused")
+		if calls < 4 {
+			return eventflow.Outcome{}, errors.New("auth: the standby did not confirm the delete")
 		}
-		return nil
+		return eventflow.NewOutcome(roleChanged, event("identity.user_role_changed", in.TargetUserID))
 	})
 	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, 5, calls)
+	require.Equal(t, 4, calls)
 }
 
-// The last-admin guard and an unknown user end the workflow before any Redis
-// write or event.
-func TestChangeRole_ARejectionWritesNoRedisKeyAndPublishesNothing(t *testing.T) {
+// The last-admin guard ends the workflow with its code and no event.
+func TestChangeRole_ARejectionPublishesNothing(t *testing.T) {
 	s := newStubs(t)
 	s.activity(identityflow.ActivityChangeRole, func(context.Context, identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "last_admin", "This change would leave the platform without an active admin."))
 	})
-	set := 0
-	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
 	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uuid.New(), Role: "student", Status: "active"})
 	var ae *apperrors.AppError
 	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
 	require.Equal(t, "last_admin", ae.Code)
-	require.Zero(t, set)
 	require.Empty(t, s.pub.types())
 }
 
-func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
-	s := newStubs(t)
-	uid := uuid.New()
-	s.activity(identityflow.ActivityUpdateProfile, func(_ context.Context, in identityflow.ProfileInput) (eventflow.Outcome, error) {
-		return eventflow.NewOutcome(nil, event("identity.user_profile_updated", in.UserID))
-	})
-	s.env.ExecuteWorkflow(identity.UpdateProfileWorkflow, identityflow.ProfileInput{UserID: uid, FullName: "New"})
-	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{"identity.user_profile_updated"}, s.pub.types())
-}
-
-// The first-admin bootstrap runs its steps in order, one event each: the account is
-// registered, then promoted, then the token version is written (the activities run
-// in that order), and the two events are handed to one publish in that order.
-func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) {
+// The first-admin bootstrap activates, then promotes, one event each.
+func TestBootstrapAdmin_ActivatesThenPromotes(t *testing.T) {
 	s := newStubs(t)
 	in := identityflow.BootstrapInput{UserID: uuid.New()}
 	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
 		s.ran(identityflow.ActivityActivateUser)
 		require.Equal(t, in.UserID, a.UserID)
-		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_registered", a.UserID))
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_activated", a.UserID))
 	})
 	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, c identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 		s.ran(identityflow.ActivityChangeRole)
-		require.Equal(t, "admin", c.Role)
-		require.Equal(t, in.UserID, c.TargetUserID)
-		return eventflow.NewOutcome(identityflow.RoleChanged{TokenVersion: 2}, event("identity.user_role_changed", c.TargetUserID))
-	})
-	s.activity(identityflow.ActivitySetSessionVersion, func(_ context.Context, v identityflow.TokenVersionInput) error {
-		s.ran(identityflow.ActivitySetSessionVersion)
-		require.Equal(t, int16(2), v.Version)
-		return nil
+		require.Equal(t, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"}, c)
+		return eventflow.NewOutcome(roleChanged, event("identity.user_role_changed", c.TargetUserID))
 	})
 	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
-	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
+	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole}, s.log)
 	// Both events go out through ONE detached publish, in step order.
-	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	require.Equal(t, []string{"identity.user_activated", "identity.user_role_changed"}, s.pub.types())
+	require.Equal(t, 1, s.children)
+}
+
+// A refused promotion (an active admin already exists) leaves the activation
+// committed: user_activated is still published, and the workflow ends with the
+// refusal.
+func TestBootstrapAdmin_ARefusedPromotionStillPublishesTheActivation(t *testing.T) {
+	s := newStubs(t)
+	in := identityflow.BootstrapInput{UserID: uuid.New()}
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_activated", a.UserID))
+	})
+	s.activity(identityflow.ActivityChangeRole, func(context.Context, identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusConflict, "not_authorized", "not authorized"))
+	})
+	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
+	require.Equal(t, "not_authorized", ae.Code)
+	require.Equal(t, []string{"identity.user_activated"}, s.pub.types())
 	require.Equal(t, 1, s.children)
 }
 
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	u := uuid.New()
-	require.Equal(t, identityflow.RoleChangeWorkflowID(u, "a"), identityflow.RoleChangeWorkflowID(u, "a"))
-	require.NotEqual(t, identityflow.RoleChangeWorkflowID(u, "a"), identityflow.RoleChangeWorkflowID(u, "b"))
-	require.NotEqual(t, identityflow.ProfileWorkflowID(u, "a"), identityflow.ProfileWorkflowID(u, "b"))
+	require.Equal(t, "role-change-a", identityflow.RoleChangeWorkflowID("a"))
+	require.NotEqual(t, identityflow.RoleChangeWorkflowID("a"), identityflow.RoleChangeWorkflowID("b"))
 	require.Equal(t, "activate-"+u.String(), identityflow.ActivateWorkflowID(u))
+	require.Equal(t, "bootstrap-admin-"+u.String(), identityflow.BootstrapWorkflowID(u))
 }

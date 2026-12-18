@@ -29,7 +29,11 @@ import (
 
 type config struct {
 	IdentityURL, CourseURL, AnalyticsURL string
-	AdminEmail, AdminPassword            string
+	// MailpitURL is where the tool reads the verification links (MAILPIT_URL):
+	// signup takes only the email, and the account is activated through the
+	// emailed link, which the local stack delivers to Mailpit.
+	MailpitURL                string
+	AdminEmail, AdminPassword string
 	// Allow lets the tool run against a non-loopback target (SEED_ALLOW=1).
 	Allow bool
 	// SkipPublish skips everything that needs the publish workflow
@@ -53,6 +57,7 @@ func loadConfig(get func(string) string) config {
 	}
 	return config{
 		IdentityURL:       trimSlash(or("IDENTITY_URL", "http://localhost:8090")),
+		MailpitURL:        trimSlash(or("MAILPIT_URL", "http://localhost:8025")),
 		CourseURL:         trimSlash(or("COURSE_URL", "http://localhost:8091")),
 		AnalyticsURL:      trimSlash(or("ANALYTICS_URL", "http://localhost:8092")),
 		AdminEmail:        or("SEED_ADMIN_EMAIL", "admin@smartcourse.local"),

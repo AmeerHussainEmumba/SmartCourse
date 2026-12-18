@@ -13,7 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
@@ -30,7 +31,7 @@ func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 	deps := &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 	cfg := &config.Config{
 		Env: "test",
-		JWT: config.JWTConfig{SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute},
+		JWT: authtest.JWT(),
 		Telemetry: config.TelemetryConfig{
 			OTLPEndpoint: "jaeger:4318", SampleRatio: 1, MetricsEnabled: true,
 		},

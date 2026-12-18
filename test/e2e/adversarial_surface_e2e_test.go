@@ -67,7 +67,7 @@ func TestE2E_Adversarial_Surface(t *testing.T) {
 				continue
 			}
 			body := string(resp.Body)
-			for _, secret := range []string{secretEmail, secretID, rid, student.Token, student.Email, "Bearer ", "postgres://", "password", "JWT_SIGNING_KEY", "e2e-signing-key"} {
+			for _, secret := range []string{secretEmail, secretID, rid, student.Token, student.Email, "Bearer ", "postgres://", "password", "JWT_PUBLIC_KEYS", "e2e-signing-key"} {
 				if strings.Contains(body, secret) {
 					t.Errorf("%s /metrics leaks %q", name, secret)
 				}
@@ -142,7 +142,7 @@ func TestE2E_Adversarial_Surface(t *testing.T) {
 			{"POST", s.AuditURL + "/api/v1/admin/failed-events/%00/replay", admin, ""},
 			{"GET", s.AuditURL + "/health/ready", "", ""},
 		}
-		banned := []string{"SQLSTATE", "pq:", "pgx", "gorm", "postgres://", "mongodb://", "redis://", "goroutine ", "panic:", "runtime error", ".go:", "/Users/", "/home/", "bson", "ERROR:  ", "JWT_SIGNING_KEY", "e2e-signing-key"}
+		banned := []string{"SQLSTATE", "pq:", "pgx", "gorm", "postgres://", "mongodb://", "redis://", "goroutine ", "panic:", "runtime error", ".go:", "/Users/", "/home/", "bson", "ERROR:  ", "JWT_PUBLIC_KEYS", "e2e-signing-key"}
 		for _, r := range reqs {
 			var body any
 			if r.body != "" {

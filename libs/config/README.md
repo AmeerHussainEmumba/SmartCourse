@@ -6,7 +6,7 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 "Fail-fast" means two specific things here, both load-bearing enough to be worth stating explicitly rather than left implicit in the code:
 
-- **No secret has a default.** `JWT_SIGNING_KEY`, `POSTGRES_DSN`, `REDIS_AUTH_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
+- **No secret has a default.** `JWT_PRIVATE_KEY`, `POSTGRES_DSN`, `REDIS_AUTH_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
 - **Every error is collected, not just the first.** `Load()` doesn't return on the first missing/malformed var; it appends every validation failure into one slice and returns them together. An operator fixing a broken `.env` sees every problem in one run instead of fixing one var, rerunning, hitting the next one, repeating.
 
 `PostgresConfig.SearchPath` and `TemporalConfig` are the two fields worth knowing about if you're new to this codebase: the former is the connection-level `search_path` (`<schema>,public`; ADR-0024, ADR-0033), which differs per service and is paired with that service's own Postgres role in its `POSTGRES_DSN`; the latter is all-optional with working defaults, deliberately — see `TemporalConfig`'s own doc comment for why requiring it would be disproportionate (the course and identity binaries use it, and only when a flow starts or runs, not at boot — ADR-0025, ADR-0037). `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`) are each service's one queue for its workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16, at least 1) caps the activities one worker process runs at once.
@@ -23,7 +23,7 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 ## Testing
 
-`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), `JWT_SIGNING_KEY`'s length check, and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
+`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), the JWT key checks (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEYS`; in `auth_test.go`), and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
 
 ## Kafka
 
@@ -61,7 +61,8 @@ All optional; validated at `Load`, never dialled (an unreachable collector must 
 | `Postgres` | `POSTGRES_DSN`, `POSTGRES_SEARCH_PATH`; pool sizes are checked |
 | `Redis` | `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` (each with optional `_PASSWORD` and `_DB`) |
 | `MinIO` | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY` |
-| `JWT` | `JWT_SIGNING_KEY` (length and strength rules), TTLs checked |
+| `JWT` | `JWT_PUBLIC_KEYS` (Ed25519, `kid=base64`), `JWT_ACCESS_TTL` checked |
+| `JWTSigner` | `JWT_PRIVATE_KEY` (Ed25519 seed) and `REFRESH_TOKEN_KEY`; the session settings (`auth.go`) |
 | `Argon` | `ARGON2_*` validated (they have defaults) |
 | `Kafka` | `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, both validated |
 | `Mongo` | `MONGO_URI` |

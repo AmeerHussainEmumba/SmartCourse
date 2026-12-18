@@ -2,9 +2,7 @@ package identity
 
 import (
 	"encoding/json"
-	"time"
 
-	"github.com/google/uuid"
 	"go.temporal.io/sdk/workflow"
 
 	identityflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
@@ -20,7 +18,6 @@ type Registry interface {
 func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(ActivateUserWorkflow, workflow.RegisterOptions{Name: identityflow.ActivateWorkflowName})
 	r.RegisterWorkflowWithOptions(ChangeRoleWorkflow, workflow.RegisterOptions{Name: identityflow.RoleChangeWorkflowName})
-	r.RegisterWorkflowWithOptions(UpdateProfileWorkflow, workflow.RegisterOptions{Name: identityflow.ProfileWorkflowName})
 	r.RegisterWorkflowWithOptions(BootstrapAdminWorkflow, workflow.RegisterOptions{Name: identityflow.BootstrapAdminWorkflowName})
 }
 
@@ -33,35 +30,25 @@ func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (
 	return eventflow.Change(ctx, identityflow.ActivityActivateUser, in)
 }
 
-// ChangeRoleWorkflow changes a user's role and status, then writes the new token
-// version to Redis. ChangeRole commits the change, bumps token_version and returns
-// identity.user_role_changed (handed off to a detached publish); SetTokenVersion
-// then makes the revocation visible to every API. The request waits for both, as
-// it did before workflows: the revocation must be live when the admin is told.
+// ChangeRoleWorkflow runs the ChangeRole step, the deciding step: identity
+// re-reads the acting admin's authorization entry (in.ActorID), then locks the
+// admins and the user, deletes the user's authorization entry (confirmed by
+// the standby), commits the new role and status and describes
+// identity.user_role_changed. No entry is written: the next request rebuilds it
+// under the lock (sequence doc, flow 3). Freeing a suspended or deleted
+// student's seats and archiving an instructor's live courses follow in a later
+// part of the redesign build.
 func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (json.RawMessage, error) {
-	res, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, in)
-	if err != nil {
-		return nil, err
-	}
-	var changed identityflow.RoleChanged
-	if err := json.Unmarshal(res, &changed); err != nil {
-		return nil, err
-	}
-	if err := setTokenVersion(ctx, in.TargetUserID, changed.TokenVersion); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return eventflow.Change(ctx, identityflow.ActivityChangeRole, in)
 }
 
-// UpdateProfileWorkflow renames the user and hands off identity.user_profile_updated.
-func UpdateProfileWorkflow(ctx workflow.Context, in identityflow.ProfileInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, identityflow.ActivityUpdateProfile, in)
-}
-
-// BootstrapAdminWorkflow activates the first admin's pending, verified account,
-// then promotes it, in two steps with an event each, and hands both events to
-// one detached publish, in that order: a consumer never sees the role change of
-// a user it has not yet seen activated.
+// BootstrapAdminWorkflow activates the first admin (identity.user_activated) and
+// makes them an admin with the usual role-change step
+// (identity.user_role_changed). The identity-admin CLI saved the user, pending
+// and with the password it was given. Both events go to one detached publish,
+// in that order: a consumer never sees the role change of a user it has not
+// yet seen activated. If the promotion fails after the activation committed,
+// user_activated is still handed off before the workflow returns the error.
 func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
 	activated, err := eventflow.RunStep(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
@@ -70,26 +57,17 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput
 	}
 	promoted, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	if err != nil {
+		// The activation is committed even though the promotion was refused
+		// (an active admin already exists) or the workflow was cancelled: its
+		// event still goes out, on a context a cancellation does not stop.
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		if hErr := eventflow.HandOffOutcomes(dctx, activated); hErr != nil {
+			workflow.GetLogger(ctx).Error("hand off user_activated after the promotion failed", "error", hErr)
+		}
 		return nil, err
 	}
 	if err := eventflow.HandOffOutcomes(ctx, activated, promoted); err != nil {
 		return nil, err
 	}
-	res := promoted.Result
-	var changed identityflow.RoleChanged
-	if err := json.Unmarshal(res, &changed); err != nil {
-		return nil, err
-	}
-	if err := setTokenVersion(ctx, in.UserID, changed.TokenVersion); err != nil {
-		return nil, err
-	}
-	return res, nil
-}
-
-// setTokenVersion runs the Redis write with the same unlimited, quickly capped
-// retry as a database change: it is idempotent (the activity only ever raises the
-// stored version), and giving up would leave a revoked token valid.
-func setTokenVersion(ctx workflow.Context, userID uuid.UUID, version int16) error {
-	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 10 * time.Second, RetryPolicy: eventflow.ChangeRetry})
-	return workflow.ExecuteActivity(actx, identityflow.ActivitySetSessionVersion, identityflow.TokenVersionInput{UserID: userID, Version: version}).Get(ctx, nil)
+	return promoted.Result, nil
 }

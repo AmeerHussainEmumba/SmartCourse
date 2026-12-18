@@ -28,6 +28,7 @@ COPY libs/mongostore ./libs/mongostore
 COPY libs/eventing ./libs/eventing
 COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
+COPY libs/smtp ./libs/smtp
 COPY libs/telemetry ./libs/telemetry
 COPY libs/testenv ./libs/testenv
 COPY core/notification ./core/notification

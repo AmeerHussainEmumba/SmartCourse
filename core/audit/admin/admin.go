@@ -72,7 +72,8 @@ const ResourceFailedEvent = "failed_event"
 // Deps is what the admin surface needs.
 type Deps struct {
 	Config *config.Config
-	// RDB backs RequireFreshPrivilegeStrict (the token-version cache).
+	// RDB is the auth Redis: the admin routes read the caller's authorization
+	// entries there (libs/auth); a missing entry is 401, Redis down is 503.
 	RDB *redis.Client
 	// Failed and Replayer may be nil when MongoDB is not configured: the
 	// failed-events routes then answer 503.
@@ -108,7 +109,8 @@ func Handler(d Deps) (*gin.Engine, error) {
 	registerHealth(r, d.Required, d.Optional)
 
 	g := r.Group("/api/v1/admin/failed-events")
-	g.Use(auth.RequireAuth(cfg.JWT), auth.RequireRole("admin"), auth.RequireFreshPrivilegeStrict(d.RDB))
+	authn := auth.NewAuthenticator(cfg.JWT, auth.NewEntries(d.RDB, cfg.AuthRedis))
+	g.Use(authn.Require(), auth.RequireRole("admin"))
 	g.GET("", h.list)
 	g.GET("/:event_id", h.get)
 	g.POST("/:event_id/replay", h.replay)

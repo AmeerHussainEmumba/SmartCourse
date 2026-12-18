@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
@@ -36,7 +38,7 @@ func productionEngine(t *testing.T, env *testenv.Env) *gin.Engine {
 		t.Fatal(err)
 	}
 	svc := certificatesvc.NewService(certificaterepo.NewRepository(env.DB))
-	certificatecontroller.RegisterRoutes(r.Group("/api/v1"), svc, testJWTConfig(),
+	certificatecontroller.RegisterRoutes(r.Group("/api/v1"), svc, coursetest.Authenticator(env.RDB),
 		ratelimit.New(env.RDB).Middleware("cv-adv-"+uuid.NewString(), ratelimit.PerMinute(30)))
 	return r
 }

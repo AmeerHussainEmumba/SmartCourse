@@ -269,7 +269,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	s.StopKafka(t)
 	began := time.Now()
 	// Registrations are flows too: two accounts registered during the outage
-	// commit at once and leave identity.user_registered events pending.
+	// commit at once and leave identity.user_activated events pending.
 	outageUsers := []*harness.User{s.NewStudentNamed(t, "OutageOne"), s.NewStudentNamed(t, "OutageTwo")}
 	for i := range students {
 		s.Enroll(t, students[i], courses[i]) // accepted and active, or the test fails
@@ -360,7 +360,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		}
 	}
 	for _, u := range outageUsers {
-		if _, err := s.EventIDFor("identity.user_registered", "user_id", u.ID.String()); err != nil {
+		if _, err := s.EventIDFor("identity.user_activated", "user_id", u.ID.String()); err != nil {
 			t.Errorf("registration of %s: its event never reached a topic: lost (%v)", u.Email, err)
 		}
 	}
@@ -396,7 +396,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		if id > lastSeq[k] {
 			lastSeq[k] = id
 		}
-		if et := r.EventType(); r.Topic == "identity.events" && (et == "identity.user_registered" || et == "identity.user_role_changed") && id > newestRoleSeq[r.Key] {
+		if et := r.EventType(); r.Topic == "identity.events" && (et == "identity.user_activated" || et == "identity.user_role_changed") && id > newestRoleSeq[r.Key] {
 			newestRoleSeq[r.Key] = id
 		}
 	}

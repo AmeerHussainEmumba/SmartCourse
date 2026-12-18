@@ -177,7 +177,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			return n
 		}
 		for eventType, want := range map[string]int{
-			"identity.user_registered":     4, // admin, instructor, A, B
+			"identity.user_activated":     4, // admin, instructor, A, B
 			"identity.user_role_changed":   2, // the admin created by identity-admin, the instructor promoted over the API
 			"course.course_published":      1,
 			"enrollment.student_enrolled":  2,

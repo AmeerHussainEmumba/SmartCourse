@@ -14,7 +14,7 @@ import (
 )
 
 // UpsertInstructorMirror records (or updates) one user's display name,
-// fed by identity.user_registered and identity.user_profile_updated
+// fed by identity.user_activated and identity.user_role_changed
 // (consumer.go). eventID (the event's ordering number from the writer's event_seq,
 // relay.DecodedEvent.Seq) guards against those two events
 // being processed out of order for the same user — same

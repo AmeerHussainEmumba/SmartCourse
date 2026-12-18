@@ -6,15 +6,14 @@ import (
 	certificatehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
 // publicMW runs before GET /certificates/verify/{code}, the one route that
 // needs no token. The caller passes a rate limiter (it holds the Redis
 // client), as the identity module's public routes do.
-func RegisterRoutes(r *gin.RouterGroup, svc *certificatesvc.Service, jwtCfg config.JWTConfig, publicMW ...gin.HandlerFunc) {
+func RegisterRoutes(r *gin.RouterGroup, svc *certificatesvc.Service, authn *auth.Authenticator, publicMW ...gin.HandlerFunc) {
 	h := certificatehandler.NewHandler(svc)
-	requireAuth := auth.RequireAuth(jwtCfg)
+	requireAuth := authn.Require()
 
 	g := r.Group("/certificates")
 	g.GET("", requireAuth, h.ListMine)

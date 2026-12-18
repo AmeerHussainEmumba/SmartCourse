@@ -25,7 +25,7 @@ const (
 // Type describes one event the services write to the outbox: its name, the
 // topic it is published to, and the payload message.
 type Type struct {
-	// EventType is the outbox event_type string, e.g. "identity.user_registered".
+	// EventType is the outbox event_type string, e.g. "identity.user_activated".
 	EventType string
 	Topic     string
 	// New returns an empty payload message.
@@ -49,8 +49,7 @@ func (t Type) ProtoFile() string { return t.Message().ParentFile().Path() }
 // starts writing them.
 func Types() []Type {
 	return []Type{
-		{"identity.user_registered", TopicIdentity, func() proto.Message { return new(identityv1.UserRegistered) }},
-		{"identity.user_profile_updated", TopicIdentity, func() proto.Message { return new(identityv1.UserProfileUpdated) }},
+		{"identity.user_activated", TopicIdentity, func() proto.Message { return new(identityv1.UserActivated) }},
 		{"identity.user_role_changed", TopicIdentity, func() proto.Message { return new(identityv1.UserRoleChanged) }},
 		{"course.course_published", TopicCourse, func() proto.Message { return new(coursev1.CoursePublished) }},
 		{"course.course_archived", TopicCourse, func() proto.Message { return new(coursev1.CourseArchived) }},

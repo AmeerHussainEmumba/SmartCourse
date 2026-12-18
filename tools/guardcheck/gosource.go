@@ -346,7 +346,7 @@ func (p *pkgInfo) guardedLiterals() []string {
 	return out
 }
 
-// envExampleKeys reads JWT_SIGNING_KEY=value and TEMPORAL_PAYLOAD_KEY=value lines
+// envExampleKeys reads the secretKeyVars=value lines
 // (not comments) of env.example.
 func envExampleKeys(root string) []string {
 	f, err := os.Open(filepath.Join(root, "env.example"))

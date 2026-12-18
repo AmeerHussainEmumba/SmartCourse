@@ -19,11 +19,11 @@ The binary connects as the Postgres role `svc_analytics` (`POSTGRES_SEARCH_PATH=
 
 ## GET /analytics/issues and MongoDB
 
-Admin only, token version checked and **failing closed** (a missing Redis key is 401 `token_stale`, Redis unreachable is 503). The failed-events half reads the audit store's `failed_events` collection read-only through `libs/mongostore`: a documented, deliberate exception to service independence (ADR-0031 deviation note), connected lazily so start-up and every other route never depend on MongoDB. With `MONGO_URI` unset or MongoDB unreachable the route is 503, never zeros. The workflow-issues half is analytics' own `workflow_issue_stats`.
+Admin only. Like every protected route, the role and status are read from the auth Redis on the request: a missing entry is 401 `auth_entry_missing`, Redis unreachable is 503. The failed-events half reads the audit store's `failed_events` collection read-only through `libs/mongostore`: a documented, deliberate exception to service independence (ADR-0031 deviation note), connected lazily so start-up and every other route never depend on MongoDB. With `MONGO_URI` unset or MongoDB unreachable the route is 503, never zeros. The workflow-issues half is analytics' own `workflow_issue_stats`.
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_analytics`), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `JWT_SIGNING_KEY` (groups Postgres, Redis, JWT).
+**Required:** `POSTGRES_DSN` (`svc_analytics`), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `JWT_PUBLIC_KEYS` (groups Postgres, Redis, JWT).
 
 **Optional:** `HTTP_PORT`, `MONGO_URI` and `MONGO_*` (without it the failed-events route answers 503), `JWT_ISSUER`, `CORS_ALLOWED_ORIGINS`, the HTTP hardening settings, `METRICS_HTTP_ADDR`, `OTEL_*`.
 

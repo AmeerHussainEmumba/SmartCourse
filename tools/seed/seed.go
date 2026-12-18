@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"time"
 )
 
@@ -24,10 +26,11 @@ type account struct {
 
 type authResponse struct {
 	AccessToken string `json:"access_token"`
-	User        struct {
-		ID   string `json:"id"`
-		Role string `json:"role"`
-	} `json:"user"`
+}
+
+type meResponse struct {
+	ID   string `json:"id"`
+	Role string `json:"role"`
 }
 
 // seeder drives the public HTTP APIs; it imports no service code.
@@ -149,7 +152,13 @@ func (s *seeder) login(ctx context.Context, email, password string) (account, er
 	if err != nil {
 		return account{}, err
 	}
-	return account{email: email, id: resp.User.ID, token: resp.AccessToken, role: resp.User.Role}, nil
+	// The token carries only the user and the session: the id and role come
+	// from /me.
+	var me meResponse
+	if err := s.identity.do(ctx, http.MethodGet, "/api/v1/me", resp.AccessToken, nil, &me); err != nil {
+		return account{}, fmt.Errorf("me: %w", err)
+	}
+	return account{email: email, id: me.ID, token: resp.AccessToken, role: me.Role}, nil
 }
 
 // activationWait bounds how long a registered account may stay pending: the API
@@ -191,7 +200,7 @@ func (s *seeder) loginWhenActive(ctx context.Context, email, password string) (a
 // ensureUser logs in as the account and registers it first when the login is
 // refused (an existing account is thereby detected, not duplicated), then
 // promotes it to the wanted role through the admin endpoint and logs in again,
-// because a role change invalidates the old token (ADR-0015 addendum).
+// so the account's role reads back right.
 func (s *seeder) ensureUser(ctx context.Context, name, email, role string) (account, error) {
 	a, err := s.login(ctx, email, seedPassword)
 	switch {
@@ -199,8 +208,16 @@ func (s *seeder) ensureUser(ctx context.Context, name, email, role string) (acco
 		s.usersExisting++
 	case statusOf(err) == http.StatusUnauthorized:
 		if err := s.identity.do(ctx, http.MethodPost, "/api/v1/auth/register", "",
-			map[string]string{"email": email, "password": seedPassword, "full_name": name}, nil); err != nil {
+			map[string]string{"email": email}, nil); err != nil {
 			return account{}, fmt.Errorf("register: %w", err)
+		}
+		token, err := s.verificationToken(ctx, email)
+		if err != nil {
+			return account{}, fmt.Errorf("verification link: %w", err)
+		}
+		if err := s.identity.do(ctx, http.MethodPost, "/api/v1/auth/verify-email/confirm", "",
+			map[string]string{"token": token, "password": seedPassword, "full_name": name}, nil); err != nil {
+			return account{}, fmt.Errorf("verify: %w", err)
 		}
 		if a, err = s.loginWhenActive(ctx, email, seedPassword); err != nil {
 			return account{}, fmt.Errorf("login after register: %w", err)
@@ -579,4 +596,58 @@ func (s *seeder) summary() {
 	for _, t := range s.stale {
 		_, _ = fmt.Fprintf(w, "WARNING: %q exists but is not published (half-finished earlier run); reset the database for a clean seed.\n", t)
 	}
+}
+
+var linkTokenPattern = regexp.MustCompile(`token=([A-Za-z0-9_%-]+)`)
+
+// verificationToken waits for the verification mail to email in Mailpit and
+// returns its link's token.
+func (s *seeder) verificationToken(ctx context.Context, email string) (string, error) {
+	hc := &http.Client{Timeout: 5 * time.Second}
+	deadline := time.Now().Add(activationWait)
+	for {
+		var list struct {
+			Messages []struct {
+				ID string `json:"ID"`
+			} `json:"messages"`
+		}
+		q := url.QueryEscape("to:" + email + " subject:Confirm")
+		if err := getJSON(ctx, hc, s.cfg.MailpitURL+"/api/v1/search?query="+q, &list); err == nil && len(list.Messages) > 0 {
+			var msg struct {
+				Text string `json:"Text"`
+			}
+			if err := getJSON(ctx, hc, s.cfg.MailpitURL+"/api/v1/message/"+list.Messages[0].ID, &msg); err != nil {
+				return "", err
+			}
+			m := linkTokenPattern.FindStringSubmatch(msg.Text)
+			if m == nil {
+				return "", fmt.Errorf("no link in the verification mail")
+			}
+			return url.QueryUnescape(m[1])
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("no verification mail to %s in Mailpit (%s) within %s", email, s.cfg.MailpitURL, activationWait)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
+func getJSON(ctx context.Context, hc *http.Client, u string, into any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: HTTP %d", u, resp.StatusCode)
+	}
+	return json.NewDecoder(resp.Body).Decode(into)
 }

@@ -17,28 +17,19 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
 	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/certificatetest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
-
-func testJWTConfig() config.JWTConfig {
-	return config.JWTConfig{
-		SigningKey:     "test-signing-key-at-least-32-bytes-long!!",
-		Issuer:         "smartcourse-test",
-		AccessTokenTTL: 15 * time.Minute,
-	}
-}
 
 func newTestEngine(t *testing.T, env *testenv.Env, verifyPerMinute int) *gin.Engine {
 	t.Helper()
@@ -47,14 +38,14 @@ func newTestEngine(t *testing.T, env *testenv.Env, verifyPerMinute int) *gin.Eng
 	api := r.Group("/api/v1")
 	svc := certificatesvc.NewService(certificaterepo.NewRepository(env.DB))
 	limiter := ratelimit.New(env.RDB)
-	certificatecontroller.RegisterRoutes(api, svc, testJWTConfig(),
+	certificatecontroller.RegisterRoutes(api, svc, coursetest.Authenticator(env.RDB),
 		limiter.Middleware("certificate-verify-test-"+uuid.NewString(), ratelimit.PerMinute(verifyPerMinute)))
 	return r
 }
 
 func bearerToken(t *testing.T, userID uuid.UUID) string {
 	t.Helper()
-	tok, err := auth.IssueAccessToken(testJWTConfig(), userID, "student", 1)
+	tok, err := coursetest.IssueToken(t, userID, "student")
 	if err != nil {
 		t.Fatalf("IssueAccessToken: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/clients/failedevents"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
@@ -85,7 +86,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config)
 
 	// Redis serves the Most Popular Courses ranking the reconciler keeps; every
 	// read falls back to Postgres if it is empty or down.
-	analyticsSvc := analytics.NewService(analytics.NewRepository(deps.DB)).WithPopularCache(deps.Cache).WithAuthRedis(deps.Auth)
+	analyticsSvc := analytics.NewService(analytics.NewRepository(deps.DB)).WithPopularCache(deps.Cache)
 	closeFn = func(context.Context) {}
 
 	// GET /analytics/issues reads failed_events from MongoDB (ADR-0031; the one
@@ -106,6 +107,6 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config)
 		analyticsSvc = analyticsSvc.WithIssueSources(failedevents.NewSource(lazy), workflowIssues)
 		closeFn = func(ctx context.Context) { _ = lazy.Close(ctx) }
 	}
-	analytics.RegisterRoutes(api, analyticsSvc, cfg.JWT)
+	analytics.RegisterRoutes(api, analyticsSvc, auth.NewAuthenticator(cfg.JWT, auth.NewEntries(deps.Auth, cfg.AuthRedis)))
 	return closeFn
 }

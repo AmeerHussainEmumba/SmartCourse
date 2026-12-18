@@ -140,7 +140,7 @@ func (p *fakeProducer) count() int {
 func validRecord(eventID uuid.UUID) mongostore.FailedEvent {
 	agg := uuid.New()
 	return mongostore.FailedEvent{
-		EventID: eventID.String(), Consumer: consumer, EventType: "identity.user_profile_updated",
+		EventID: eventID.String(), Consumer: consumer, EventType: "identity.user_activated",
 		Topic: topics.Identity, AggregateType: "user", AggregateID: agg.String(),
 		Payload: []byte(fmt.Sprintf(`{"user_id":%q,"full_name":"Ada"}`, agg)),
 		Seq:     42, SchemaID: 7, SchemaVersion: 1, OccurredAt: time.Now().UTC(), TraceID: "trace-1", SpanID: "span-1",

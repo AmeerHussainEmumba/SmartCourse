@@ -4,21 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/google/uuid"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/gin-gonic/gin"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/internalapi"
+	authroutes "github.com/AmeerHussainEmumba/SmartCourse/core/identity/controllers/v1/auth"
+	userroutes "github.com/AmeerHussainEmumba/SmartCourse/core/identity/controllers/v1/user"
+	identityia "github.com/AmeerHussainEmumba/SmartCourse/core/identity/handlers/internalapi"
+	authhandler "github.com/AmeerHussainEmumba/SmartCourse/core/identity/handlers/v1/auth"
+	userhandler "github.com/AmeerHussainEmumba/SmartCourse/core/identity/handlers/v1/user"
+	linkmail "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
+	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
+	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	iaserver "github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -26,6 +36,13 @@ import (
 
 // shutdownGrace bounds the drain of in-flight requests (inside runtime's shutdown timeout).
 const shutdownGrace = 15 * time.Second
+
+// workflowWait is how long a request waits for its workflow (activation, role
+// change) before answering 202 or 503 while the workflow finishes.
+const workflowWait = 5 * time.Second
+
+// asynqNamespace prefixes identity's queues (identity-worker runs them).
+const asynqNamespace = "identity"
 
 // wire registers the two components identity-api runs: the public HTTP server and
 // the internal listener the orchestrator calls (ADR-0039). Both are critical (an
@@ -42,7 +59,10 @@ func wire(p *runtime.Process) error {
 		return fmt.Errorf("build temporal client: %w", err)
 	}
 	p.OnShutdown("temporal-client", func(context.Context) error { tc.Close(); return nil })
-	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor})
+	runner := eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor, ResultTimeout: workflowWait}
+	queue := asynqx.NewClient(asynqx.RedisClient(p.Config.Redis.Queues.Addr, p.Config.Redis.Queues.Password, p.Config.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
+	p.OnShutdown("asynq-client", func(context.Context) error { return queue.Close() })
+	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, runner, queue)
 	if err != nil {
 		return err
 	}
@@ -56,7 +76,8 @@ func wire(p *runtime.Process) error {
 	// The internal listener: the steps the orchestrator calls to run the identity
 	// flows. A separate address, never published to the host, behind the service
 	// token; a bind failure is a configuration error, so it is critical.
-	isrv, err := newInternalServer(p, newService(infra.Of(p.Deps), p.Config))
+	deps := infra.Of(p.Deps)
+	isrv, err := newInternalServer(p, usersvc.NewService(deps.DB, auth.NewEntries(deps.Auth, p.Config.AuthRedis), nil))
 	if err != nil {
 		return err
 	}
@@ -70,7 +91,7 @@ const internalMaxBody = 1 << 20
 // newInternalServer builds the internal listener: the same hardened router as the
 // public one, with the service token required on every route, and only the
 // service's internal routes on it.
-func newInternalServer(p *runtime.Process, svc *identity.Service) (*http.Server, error) {
+func newInternalServer(p *runtime.Process, svc *usersvc.Service) (*http.Server, error) {
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
 	v, err := internalapi.NewVerifier("identity", ring, cfg.InternalAPI.Issuers...)
@@ -97,9 +118,6 @@ func newInternalServer(p *runtime.Process, svc *identity.Service) (*http.Server,
 
 // newService is the identity service the internal steps run on: the database and
 // Redis, built the way the public routes build it, without a workflow runner.
-func newService(deps *infra.Dependencies, cfg *config.Config) *identity.Service {
-	return identity.NewService(identity.NewRepository(deps.DB), deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{})
-}
 
 // serve runs srv until ctx is cancelled, then drains in-flight requests.
 func serve(ctx context.Context, logger *slog.Logger, srv *http.Server) error {
@@ -125,7 +143,7 @@ func serve(ctx context.Context, logger *slog.Logger, srv *http.Server) error {
 // newRouter builds the public router: the identity routes and the public
 // health routes, with tracing and request metrics recorded by obs. It does not
 // mount /metrics: that is served by the internal listener (libs/runtime).
-func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Flows) (*gin.Engine, error) {
+func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Flows, queue linkmail.Enqueuer) (*gin.Engine, error) {
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
@@ -138,7 +156,7 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, deps.HealthCheckers())
-	registerRoutes(r, deps, cfg, runner)
+	registerRoutes(r, deps, cfg, runner, queue)
 	return r, nil
 }
 
@@ -146,13 +164,23 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 // self-contained: no other module reads identity's tables directly; everyone
 // else gets the caller's identity from the JWT claims (auth.FromContext), never
 // a lookup into `users`. See ADR-0023.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Flows) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Flows, queue linkmail.Enqueuer) {
 	api := r.Group("/api/v1")
+	entries := auth.NewEntries(deps.Auth, cfg.AuthRedis)
+	limiter := ratelimit.New(deps.Auth)
+	// Two argon2 pools: hashing a new password (verify, reset) and checking one
+	// (login), so a flood of one cannot starve the other.
+	setGate, loginGate := auth.NewArgonGate(cfg.Argon), auth.NewArgonGate(cfg.Argon)
 
-	identityRepo := identity.NewRepository(deps.DB)
-	identitySvc := identity.NewService(identityRepo, deps.Auth, cfg.JWT, cfg.Argon, identity.LoggingEmailSender{}).
-		WithRunner(runner)
-	identity.RegisterRoutes(api, identitySvc, cfg.JWT, deps.Auth)
+	sessions := sessionsvc.NewService(deps.DB, entries, deps.Auth, cfg.JWT, cfg.Session, cfg.Argon, loginGate)
+	accounts := accountsvc.NewService(deps.DB, entries, deps.Auth, queue, runner, cfg.Argon, setGate)
+	users := usersvc.NewService(deps.DB, entries, runner)
+	// identity-api reads its own Postgres for a missing entry instead of sending
+	// the client to refresh.
+	authn := auth.NewAuthenticator(cfg.JWT, entries).WithFallback(sessions.Fallback)
+
+	authroutes.RegisterRoutes(api, authhandler.NewHandler(accounts, sessions), authn, limiter)
+	userroutes.RegisterRoutes(api, userhandler.NewHandler(users), authn, limiter)
 }
 
 // requestActor is the authenticated user of the request, which the flows' events

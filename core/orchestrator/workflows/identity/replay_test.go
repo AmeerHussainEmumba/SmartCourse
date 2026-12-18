@@ -161,7 +161,7 @@ func activateHistory(t *testing.T, activityName string) *historypb.History {
 	b := newBuilder(t)
 	in := identityflow.ActivateInput{UserID: uuid.New()}
 	b.started(identityflow.ActivateWorkflowName, in)
-	ev := replayEvent("identity.user_registered", in.UserID)
+	ev := replayEvent("identity.user_activated", in.UserID)
 
 	w1 := b.workflowTask()
 	s := b.schedule(w1, activityName, in)
@@ -177,7 +177,7 @@ func bootstrapHistory(t *testing.T) *historypb.History {
 	b := newBuilder(t)
 	in := identityflow.BootstrapInput{UserID: uuid.New()}
 	b.started(identityflow.BootstrapAdminWorkflowName, in)
-	reg := replayEvent("identity.user_registered", in.UserID)
+	reg := replayEvent("identity.user_activated", in.UserID)
 	role := replayEvent("identity.user_role_changed", in.UserID)
 
 	w1 := b.workflowTask()
@@ -185,14 +185,12 @@ func bootstrapHistory(t *testing.T) *historypb.History {
 	b.complete(s1, outcome(b, map[string]string{"user_id": in.UserID.String()}, reg))
 	w2 := b.workflowTask()
 	s2 := b.schedule(w2, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
-	b.complete(s2, outcome(b, identityflow.RoleChanged{TokenVersion: 2}, role))
+	changed := identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "admin", Status: "active"}
+	b.complete(s2, outcome(b, changed, role))
 	w4 := b.workflowTask()
 	b.handOff(w4, reg, role)
 	w5 := b.workflowTask()
-	s3 := b.schedule(w5, identityflow.ActivitySetSessionVersion, identityflow.TokenVersionInput{UserID: in.UserID, Version: 2})
-	b.complete(s3, nil)
-	w6 := b.workflowTask()
-	b.completeWorkflow(w6, b.payloads(identityflow.RoleChanged{TokenVersion: 2}))
+	b.completeWorkflow(w5, b.payloads(changed))
 	return &historypb.History{Events: b.events}
 }
 
