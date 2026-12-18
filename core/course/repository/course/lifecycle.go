@@ -83,3 +83,21 @@ func (r *Repository) ReferencedAssets(ctx context.Context, keys []string) (map[s
 	}
 	return out, nil
 }
+
+// LiveCoursesOf lists the instructor's published, unarchived courses, by id.
+func (r *Repository) LiveCoursesOf(ctx context.Context, instructorID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := r.q(ctx).Raw(`SELECT id FROM courses WHERE instructor_id = ? AND first_published_at IS NOT NULL AND archived_at IS NULL ORDER BY id`, instructorID).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}

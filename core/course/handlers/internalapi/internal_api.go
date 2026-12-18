@@ -126,6 +126,21 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 		}
 		return eventflow.NewOutcome(struct{}{}, nil)
 	}))
+	// The course steps of identity's role change (flow 3).
+	r.POST(courseflow.PathWithdrawStudent, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
+		res, evs, err := enroll.StepWithdrawStudentBatch(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
+	}))
+	r.POST(courseflow.PathClaimInstructorArchives, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
+		res, err := svc.StepClaimInstructorArchives(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, nil)
+	}))
 	r.POST(courseflow.PathUnarchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
 		ev, err := svc.StepUnarchive(ctx, f, in)
 		if err != nil {
