@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Breaking:** the `cutover` migration set and `cutover_integration_test.go` are gone; `Setup` applies the fresh per-service migrations.
+
 - README follows ADR-0037: the `outbox` tables are gone (migrations `course/000011`, `identity/000004`), `flow_results` and `event_seq` exist in `identity` and `course`; isolation tests list `flow_results` instead of `outbox`. `libs/outbox` and `libs/relay` are no longer users.
 - README: states who uses the module and which services have a Postgres role. No code change.
 

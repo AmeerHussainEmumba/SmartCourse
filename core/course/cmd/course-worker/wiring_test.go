@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -24,40 +23,29 @@ import (
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// One consumer set carries the three handler families, and every group reads its
-// source topics plus its own retry topic (replay is republish to retry.<name>).
-func TestBuildConsumers_OneSetWithAllThreeGroupsAndTheirRetryTopics(t *testing.T) {
-	c, err := buildConsumers(config.KafkaConfig{Brokers: []string{"127.0.0.1:1"}}, &gorm.DB{}, nil, nil, quiet(), &infra.Observability{})
+// The one course consumer, the user directory, reads identity's topic and its
+// own retry topic (replay is republish to retry.<name>).
+func TestBuildConsumers_TheUserDirectoryReadsIdentityAndItsRetryTopic(t *testing.T) {
+	c, err := buildConsumers(config.KafkaConfig{Brokers: []string{"127.0.0.1:1"}}, &gorm.DB{}, nil, quiet(), &infra.Observability{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string][]string{
-		topics.ConsumerCourseInstructorMirror:   {topics.Identity},
-		topics.ConsumerEnrollmentCourseArchival: {topics.Course},
-		topics.ConsumerCertificateIssuer:        {topics.Progress},
-	}
-	got := c.Groups()
-	slices.Sort(got)
-	if !reflect.DeepEqual(got, []string{"certificate-issuer", "course-instructor-mirror", "enrollment-course-archival"}) {
+	if got := c.Groups(); !reflect.DeepEqual(got, []string{topics.ConsumerCourseUserDirectory}) {
 		t.Fatalf("groups = %v", got)
 	}
-	for group, source := range want {
-		wantTopics := append(slices.Clone(source), topics.Retry(group))
-		slices.Sort(wantTopics)
-		gotTopics := c.Topics(group)
-		slices.Sort(gotTopics)
-		if !reflect.DeepEqual(gotTopics, wantTopics) {
-			t.Errorf("%s topics = %v, want %v", group, gotTopics, wantTopics)
-		}
+	want := []string{topics.Identity, topics.Retry(topics.ConsumerCourseUserDirectory)}
+	slices.Sort(want)
+	got := c.Topics(topics.ConsumerCourseUserDirectory)
+	slices.Sort(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("topics = %v, want %v", got, want)
 	}
 }
 
 func jobsConfig() *config.Config {
 	return &config.Config{
 		Jobs: config.JobsConfig{
-			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
 			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 168 * time.Hour,
-			ProcessedEventsRetention: 14 * 24 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 3, MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 10 * time.Second, ShutdownTimeout: time.Second,
@@ -66,48 +54,33 @@ func jobsConfig() *config.Config {
 	}
 }
 
-// Every job the course worker owns is scheduled, the stale-publish check every
-// minute, and a bad retention is a start-up error.
-func TestBuildJobs_SchedulesTheSixCourseJobs(t *testing.T) {
-	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil)
+// The course worker's housekeeping jobs are scheduled; a bad interval is a
+// start-up error.
+func TestBuildJobs_SchedulesTheHousekeeping(t *testing.T) {
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig())
 	if err != nil {
 		t.Fatal(err)
 	}
-	spec := map[string]string{}
+	var names []string
 	for _, j := range js {
-		spec[j.Name] = j.Spec
+		names = append(names, j.Name)
 	}
-	for _, name := range []string{
-		coursejobs.TypeReconcileStalePublishes, coursejobs.TypeEnrollmentCounts, coursejobs.TypeRepairDerived, jobs.TypeIdempotencyPrune, jobs.TypeFlowResultsPrune, jobs.TypeProcessedPrune,
-	} {
-		if _, ok := spec[name]; !ok {
-			t.Errorf("job %s is not scheduled (have %v)", name, spec)
-		}
+	slices.Sort(names)
+	want := []string{jobs.TypeFlowResultsPrune, jobs.TypeIdempotencyPrune}
+	slices.Sort(want)
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("jobs = %v, want %v", names, want)
 	}
-	if len(js) != 6 {
-		t.Errorf("%d jobs, want 6", len(js))
-	}
-	if spec[coursejobs.TypeRepairDerived] != "*/15 * * * *" {
-		t.Errorf("repair spec = %q, want every 15 minutes", spec[coursejobs.TypeRepairDerived])
-	}
-	if spec[coursejobs.TypeReconcileStalePublishes] != "* * * * *" {
-		t.Errorf("stale-publish spec = %q, want every minute", spec[coursejobs.TypeReconcileStalePublishes])
-	}
-	badRepair := jobsConfig()
-	badRepair.Jobs.RepairDerivedInterval = 0
-	if _, err := coursejobs.Build(&gorm.DB{}, badRepair, nil); err == nil || !strings.Contains(err.Error(), "repair job interval") {
-		t.Errorf("zero repair interval accepted: %v", err)
-	}
-	zero := jobsConfig()
-	zero.Jobs.ProcessedEventsRetention = 0
-	if _, err := coursejobs.Build(&gorm.DB{}, zero, nil); err == nil || !strings.Contains(err.Error(), "processed_events") {
-		t.Errorf("zero processed_events retention accepted: %v", err)
+	bad := jobsConfig()
+	bad.Jobs.PruneInterval = 7 * time.Minute
+	if _, err := coursejobs.Build(&gorm.DB{}, bad); err == nil {
+		t.Error("a 7 minute interval has no common cron tick and must be refused")
 	}
 }
 
 // The jobs register on the scheduler and the low-queue pool without Redis.
 func TestBuildAsynq_RegistersEveryJobOnTheLowQueue(t *testing.T) {
-	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig(), nil)
+	js, err := coursejobs.Build(&gorm.DB{}, jobsConfig())
 	if err != nil {
 		t.Fatal(err)
 	}

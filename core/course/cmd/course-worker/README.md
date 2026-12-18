@@ -4,11 +4,11 @@ The background half of the course service, built on `libs/runtime` (`main.go` is
 
 | Component | Does | Critical |
 |---|---|---|
-| `consumers` | one `eventbus.Consumers` over `course.Handlers()` (instructor mirror), `enrollment.Handlers()` (course archival) and `certificate.Handlers()` (certificate issuer); one group per consumer name, each also on `retry.<name>`; exports `kafka_consumer_lag` | no |
-| `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the six jobs listed in `core/course/README.md`; exports the Asynq queue gauges | no |
+| `consumers` | one `eventbus.Consumers` over `directory.Handlers()` (consumer `course-user-directory`, keyed by `last_event_seq`, no `processed_events`); the group also reads `retry.course-user-directory`; exports `kafka_consumer_lag` | no |
+| `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the housekeeping jobs listed in `core/course/README.md`; exports the Asynq queue gauges | no |
 | `mongo` (only with `MONGO_URI`) | connects MongoDB in the background, retrying | no |
 
-This process runs no Temporal worker and publishes no events: the course workflows and the Kafka publish run in `orchestrator-worker` (ADR-0039). It only STARTS workflows (the certificate issuer consumer, the stale-publish reconciler) through a lazily dialled Temporal client.
+This process runs no Temporal worker and publishes no events: the course workflows and the Kafka publish run in `orchestrator-worker` (ADR-0039). It keeps a lazily dialled Temporal client for the jobs that start workflows (they return with publish and the course lifecycle, PRs 4 and 6).
 
 Readiness: Postgres and Redis are fatal, Kafka (`kafka.HealthCheck`) is non-fatal, because the consumers retry until it is back, and so is `temporal` (the client answers `CheckHealth`; `degraded` while Temporal is unreachable). Start-up never waits for Kafka: the topics are provisioned best-effort for up to 20 s (`provisionTopics`) and the consumers retry on their own. The `workflow_*` counters are not exported here (no workflow worker runs here; they are the orchestrator's); the Temporal client is built after `libtemporal.Observe` with tracing only, so a consumer's trace context reaches the workflow it starts.
 
@@ -22,8 +22,8 @@ A consumer that spends its retry budget, or an event the publish step can never 
 
 **Required:** `POSTGRES_DSN` (`svc_course`), `POSTGRES_SEARCH_PATH=course,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, MinIO, Kafka).
 
-**Optional:** `MONGO_URI` and `MONGO_*` (dead-letter parking), `TEMPORAL_*` (`TEMPORAL_COURSE_TASK_QUEUE`: the one queue for the course workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16: keep it below `POSTGRES_MAX_OPEN_CONNS` with room for the consumers' in-flight handlers), `KAFKA_*` tuning, `ASYNQ_*`, `PROCESSED_EVENTS_RETENTION` (`cfg.Jobs.ProcessedEventsRetention`, default `336h`; zero, negative or unparsable stops startup), the `JOBS_*_INTERVAL` settings (`JOBS_PRUNE_INTERVAL` is the shared prune cadence), `METRICS_HTTP_ADDR`, `OTEL_*`.
+**Optional:** `MONGO_URI` and `MONGO_*` (dead-letter parking), `TEMPORAL_*` (`TEMPORAL_COURSE_TASK_QUEUE`: the one queue for the course workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16: keep it below `POSTGRES_MAX_OPEN_CONNS` with room for the consumers' in-flight handlers), `KAFKA_*` tuning, `ASYNQ_*`, the `JOBS_*_INTERVAL` settings (`JOBS_PRUNE_INTERVAL` is the shared prune cadence), `METRICS_HTTP_ADDR`, `OTEL_*`.
 
 **Not read:** the JWT keys, Argon, SMTP. Declared in `main.go` as `requirements` and loaded with `config.LoadWith` through `runtime.WithConfig`; `config_test.go` proves the binary loads with only these variables. Per-variable reference: `env.example` and `libs/config/README.md`.
 
-`wiring_test.go` and `deadletter_test.go` (no Docker): consumer groups and retry topics, the six jobs and their specs (the repair job's result handling too), the Asynq pool, the park sink. `worker_integration_test.go` (Docker): the whole worker through `runtime.Run` (readiness with Kafka, an event the course wrote goes through Kafka into the worker's own consumer, marker in `course.processed_events`); start-up fails naming Kafka when it is unreachable; MongoDB parking. Not covered here: the Temporal worker (workflow and activities) against a live Temporal server (E2E, `TestE2E_E12_PublishUnderFault` and the flow scenarios; the workflows themselves are tested in `courseflow` and `publishflow` with Temporal's test environment).
+`wiring_test.go` and `deadletter_test.go` (no Docker): the consumer group and its retry topic, the housekeeping jobs, the Asynq pool, the park sink. `worker_integration_test.go` (Docker): the whole worker through `runtime.Run` (readiness with Kafka; an `identity.user_activated` event on Kafka reaches `course.user_directory` through the worker's own consumer, and the schema has no `processed_events`); Kafka unreachable at start-up; MongoDB parking.

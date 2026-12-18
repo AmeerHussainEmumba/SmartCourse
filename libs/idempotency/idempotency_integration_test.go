@@ -235,8 +235,8 @@ func TestAbandonedInProgress_CanBeTakenOver(t *testing.T) {
 	h := newHarness(t)
 	uid := uuid.MustParse(userA)
 	// A crashed owner: in_progress, older than the 2 s test lease.
-	if err := h.db.Exec(`INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at, expires_at)
-		VALUES ('stale', ?, 'POST /things', ?, 'in_progress', now() - interval '1 minute', now() + interval '1 day')`,
+	if err := h.db.Exec(`INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at)
+		VALUES ('stale', ?, 'POST /things', ?, 'in_progress', now() - interval '1 minute')`,
 		uid, []byte("old")).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -248,16 +248,16 @@ func TestAbandonedInProgress_CanBeTakenOver(t *testing.T) {
 func TestExpiredKey_ExecutesAgain_AndPruneRemovesIt(t *testing.T) {
 	h := newHarness(t)
 	h.do(userA, "old", `{}`)
-	if err := h.db.Exec(`UPDATE idempotency_keys SET expires_at = now() - interval '1 second' WHERE key = 'old'`).Error; err != nil {
+	if err := h.db.Exec(`UPDATE idempotency_keys SET created_at = now() - interval '25 hours' WHERE key = 'old'`).Error; err != nil {
 		t.Fatal(err)
 	}
 	if rec := h.do(userA, "old", `{}`); rec.Code != 201 || h.calls.Load() != 2 {
 		t.Fatalf("expired key: %d calls %d want a fresh execution", rec.Code, h.calls.Load())
 	}
-	if err := h.db.Exec(`UPDATE idempotency_keys SET expires_at = now() - interval '1 second'`).Error; err != nil {
+	if err := h.db.Exec(`UPDATE idempotency_keys SET created_at = now() - interval '25 hours'`).Error; err != nil {
 		t.Fatal(err)
 	}
-	n, err := idempotency.PruneExpired(t.Context(), h.db)
+	n, err := idempotency.PruneExpired(t.Context(), h.db, 100)
 	if err != nil || n != 1 {
 		t.Fatalf("PruneExpired = %d, %v; want 1, nil", n, err)
 	}

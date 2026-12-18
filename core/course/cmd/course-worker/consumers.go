@@ -7,12 +7,9 @@ import (
 
 	"gorm.io/gorm"
 
-	certificateconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/certificate"
-	courseconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/course"
-	enrollmentconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/enrollment"
+	directoryconsumer "github.com/AmeerHussainEmumba/SmartCourse/core/course/consumers/directory"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
@@ -29,19 +26,15 @@ const lagGaugeInterval = 15 * time.Second
 // enrollment archival (course.course_archived) and the certificate issuer
 // (progress.course_completed). One consumer set runs them all; each consumer
 // name is its own group, and every group also reads retry.<consumer-name>.
-func consumerHandlers(starter eventflow.Starter) []delivery.Handler {
-	var all []delivery.Handler
-	all = append(all, courseconsumer.Handlers()...)
-	all = append(all, enrollmentconsumer.Handlers()...)
-	all = append(all, certificateconsumer.Handlers(starter)...)
-	return all
+func consumerHandlers() []delivery.Handler {
+	return directoryconsumer.Handlers()
 }
 
 // buildConsumers builds the consumer set over db, which must be the svc_course
 // connection: each handler and its processed_events marker commit in one
 // transaction in the course schema. sink is optional (nil logs and drops an
 // event whose budget is spent). Nothing starts until Run.
-func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, starter eventflow.Starter, logger *slog.Logger, obs *infra.Observability) (*consume.Consumers, error) {
+func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*consume.Consumers, error) {
 	opts := []consume.ConsumerOption{
 		consume.WithLogger(logger),
 		consume.WithTracing(obs.TracingEnabled()),
@@ -50,7 +43,7 @@ func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterS
 	if sink != nil {
 		opts = append(opts, consume.WithSink(sink))
 	}
-	return consume.NewConsumers(k, consumerHandlers(starter), db, opts...)
+	return consume.NewConsumers(k, consumerHandlers(), db, opts...)
 }
 
 // topicWait bounds how long start-up waits for the topics before the consumers

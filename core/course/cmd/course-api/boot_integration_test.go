@@ -93,7 +93,7 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis-auth":"ok"`)
 	})
 	eventually(t, "the public listener", func() bool {
-		code, _ := get(t, "http://"+public+"/api/v1/certificates")
+		code, _ := get(t, "http://"+public+"/api/v1/courses/00000000-0000-7000-8000-000000000000/students")
 		return code == http.StatusUnauthorized // a real route, guarded
 	})
 
@@ -130,7 +130,7 @@ func TestNewRouter_HasNoMetricsRoute(t *testing.T) {
 		t.Fatal("test setup: metrics are not enabled, the check below would be vacuous")
 	}
 
-	r, err := newRouter(&runtime.Process{Config: cfg, Deps: deps, Obs: obs}, nil)
+	r, err := newRouter(&runtime.Process{Config: cfg, Deps: deps, Obs: obs})
 	if err != nil {
 		t.Fatal(err)
 	}

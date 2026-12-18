@@ -52,7 +52,7 @@ func newStack(t *testing.T) *stack {
 	s := newKafkaStack(t)
 	s.env = env
 	// The owner creates the effects table; the stack then acts as the course
-	// service (its processed_events, search_path course,public), the
+	// service (search_path course,public), the
 	// connection a real consumer has (testenv.Env.ServiceDB).
 	if err := env.DB.Exec(`CREATE TABLE public.test_effects (
 		consumer TEXT NOT NULL, event_id UUID NOT NULL, agg UUID NOT NULL, seq INT NOT NULL, n SERIAL, PRIMARY KEY (consumer, event_id))`).Error; err != nil {
@@ -208,7 +208,7 @@ func publishUntilSent(ctx context.Context, pub eventing.Publisher, evt eventing.
 // transaction, keyed (consumer, event_id): a second effect for one event is a
 // primary-key violation, so "one effect" is enforced by the schema.
 func effectHandler(consumer string, before func(ctx context.Context, evt eventing.DecodedEvent) error) delivery.Handler {
-	return delivery.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+	return delivery.NewKeyedHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`
@@ -220,7 +220,7 @@ func effectHandler(consumer string, before func(ctx context.Context, evt eventin
 		if _, err := fmt.Sscan(p.FullName, &seq); err != nil {
 			return err
 		}
-		if err := tx.Exec(`INSERT INTO public.test_effects (consumer, event_id, agg, seq) VALUES (?, ?, ?, ?)`,
+		if err := tx.Exec(`INSERT INTO public.test_effects (consumer, event_id, agg, seq) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`,
 			consumer, evt.EventID, p.UserID, seq).Error; err != nil {
 			return err
 		}

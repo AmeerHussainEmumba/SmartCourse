@@ -33,6 +33,12 @@ type Handler struct {
 	ConsumerName string
 	EventTypes   map[string]bool
 	Handle       HandlerFunc
+	// Keyed marks a handler that makes a redelivered event harmless by its own
+	// keys (a mirror's last_event_seq guard, an insert ON CONFLICT DO NOTHING):
+	// no processed_events marker is read or written for it (redesign: no
+	// processed_events table anywhere). Consumers move to keyed handlers as
+	// their services are rebuilt.
+	Keyed bool
 }
 
 func NewHandler(consumerName string, eventTypes []string, fn HandlerFunc) Handler {
@@ -41,6 +47,14 @@ func NewHandler(consumerName string, eventTypes []string, fn HandlerFunc) Handle
 		set[t] = true
 	}
 	return Handler{ConsumerName: consumerName, EventTypes: set, Handle: fn}
+}
+
+// NewKeyedHandler is NewHandler for a handler that deduplicates by its own keys
+// (see Handler.Keyed).
+func NewKeyedHandler(consumerName string, eventTypes []string, fn HandlerFunc) Handler {
+	h := NewHandler(consumerName, eventTypes, fn)
+	h.Keyed = true
+	return h
 }
 
 // eventLog is the logger for a line about one event: event_id (RFC §12.4) plus
@@ -78,6 +92,9 @@ func DeliverEvent(ctx context.Context, db *gorm.DB, h Handler, evt eventing.Deco
 		}
 	}()
 	err = db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if h.Keyed {
+			return h.Handle(ctx, tx, evt)
+		}
 		var already int64
 		if err := tx.Raw(`SELECT count(*) FROM processed_events WHERE consumer_name = ? AND event_id = ?`,
 			h.ConsumerName, evt.EventID).Scan(&already).Error; err != nil {

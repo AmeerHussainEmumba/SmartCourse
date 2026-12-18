@@ -50,28 +50,28 @@ func TestParkSink_MapsTheEventAndCountsOnlyWhatWasParked(t *testing.T) {
 	s := newParkSink(store, m)
 	evt := sampleEvent()
 	err = s.Park(context.Background(), eventing.DeadLetter{
-		Event: evt, Consumer: "certificate-issuer", Err: errors.New("boom"), Attempts: 8,
+		Event: evt, Consumer: "course-user-directory", Err: errors.New("boom"), Attempts: 8,
 		History: []error{errors.New("a"), errors.New("b")},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	in := store.got[0]
-	if in.EventID != evt.EventID.String() || in.Consumer != "certificate-issuer" || in.EventType != evt.EventType ||
+	if in.EventID != evt.EventID.String() || in.Consumer != "course-user-directory" || in.EventType != evt.EventType ||
 		in.Attempts != 8 || in.Seq != 7 || in.Err != "boom" || len(in.History) != 2 {
 		t.Fatalf("parked %+v", in)
 	}
-	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("certificate-issuer")); got != 1 {
+	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("course-user-directory")); got != 1 {
 		t.Errorf("dead_letter_total = %v, want 1", got)
 	}
 
 	// A failed park is an error ("not parked": the transport keeps the event) and
 	// is not counted as a dead letter.
 	store.err = errors.New("mongo down")
-	if err := s.Park(context.Background(), eventing.DeadLetter{Event: evt, Consumer: "certificate-issuer", Err: errors.New("x")}); err == nil {
+	if err := s.Park(context.Background(), eventing.DeadLetter{Event: evt, Consumer: "course-user-directory", Err: errors.New("x")}); err == nil {
 		t.Fatal("a failed park returned nil: the event would be dropped unparked")
 	}
-	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("certificate-issuer")); got != 1 {
+	if got := testutil.ToFloat64(m.DeadLetterTotal.WithLabelValues("course-user-directory")); got != 1 {
 		t.Errorf("dead_letter_total = %v after a failed park, want still 1", got)
 	}
 }

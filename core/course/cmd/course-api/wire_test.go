@@ -1,9 +1,9 @@
 //go:build integration
 
-// What this file checks: the real registerRoutes boots against real
-// Postgres/Redis without a route-shape panic, still wires the Idempotency-Key
-// middleware onto POST /enrollments, serves the certificate routes, and puts
-// the per-IP limit in front of the public verification route.
+// What this file checks: the real registerRoutes boots against real Postgres
+// and Redis without a route-shape panic (every /courses/<param> route shares
+// one wildcard name), the public catalogue answers without a token, and the
+// authoring routes need an instructor.
 package main
 
 import (
@@ -12,82 +12,59 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
-
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-func bootEngine(t *testing.T) *gin.Engine {
+func bootEngine(t *testing.T) (*gin.Engine, *testenv.Env) {
 	t.Helper()
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	cfg := &config.Config{JWT: authtest.JWT()}
-	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil, nil)
-	return r
+	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil)
+	return r, env
 }
 
-func TestRegisterRoutes_BootsAndServesCertificateRoutes(t *testing.T) {
-	r := bootEngine(t)
-
-	have := map[string]bool{}
-	for _, ri := range r.Routes() {
-		have[ri.Method+" "+ri.Path] = true
+func call(r *gin.Engine, method, path, token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	for _, want := range []string{
-		"GET /api/v1/certificates",
-		"GET /api/v1/certificates/:id",
-		"GET /api/v1/certificates/verify/:code",
-		"POST /api/v1/enrollments", // Idempotency-Key route must survive this edit
-		"PUT /api/v1/enrollments/:id/lessons/:lessonKey/complete",
-	} {
-		if !have[want] {
-			t.Errorf("route %q is not registered", want)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestRegisterRoutes_PublicCatalogueAndGuardedAuthoring(t *testing.T) {
+	r, env := bootEngine(t)
+	for _, path := range []string{"/api/v1/courses", "/api/v1/courses/search?q=go", "/api/v1/categories"} {
+		if w := call(r, "GET", path, "", ""); w.Code != http.StatusOK {
+			t.Errorf("GET %s without a token = %d %s, want 200", path, w.Code, w.Body.String())
 		}
 	}
-
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/certificates", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("GET /certificates without a token: expected 401, got %d", rec.Code)
+	if w := call(r, "GET", "/api/v1/courses/no-such-course", "", ""); w.Code != http.StatusNotFound {
+		t.Errorf("unknown slug = %d, want 404", w.Code)
 	}
-}
-
-func TestRegisterRoutes_EnrollmentPostStillRegisteredAndGuarded(t *testing.T) {
-	r := bootEngine(t)
-	// With no token the auth middleware answers first; the point here is only
-	// that the route still exists and is guarded, not that it is open.
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/enrollments", strings.NewReader(`{"course_id":"`+uuid.NewString()+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("POST /enrollments without a token: expected 401, got %d", rec.Code)
+	if w := call(r, "POST", "/api/v1/courses", "", "{}"); w.Code != http.StatusUnauthorized {
+		t.Errorf("create without a token = %d, want 401", w.Code)
 	}
-}
-
-func TestRegisterRoutes_VerifyIsPublicAndRateLimited(t *testing.T) {
-	r := bootEngine(t)
-	code := strings.Repeat("A", 26)
-
-	var codes []int
-	for i := 0; i < 35; i++ {
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/certificates/verify/"+code, nil)
-		req.RemoteAddr = "203.0.113.9:4000"
-		r.ServeHTTP(rec, req)
-		codes = append(codes, rec.Code)
+	student := authtest.Token(t, env.RDB, uuid.New(), "student")
+	if w := call(r, "POST", "/api/v1/courses", student, "{}"); w.Code != http.StatusForbidden {
+		t.Errorf("create as a student = %d, want 403", w.Code)
 	}
-	if codes[0] != http.StatusNotFound {
-		t.Fatalf("an unknown code with no token must reach the handler (404), got %d", codes[0])
+	admin := authtest.Token(t, env.RDB, uuid.New(), "admin")
+	if w := call(r, "POST", "/api/v1/admin/categories", admin, `{"name":"Law"}`); w.Code != http.StatusCreated {
+		t.Errorf("admin creates a category = %d %s, want 201", w.Code, w.Body.String())
 	}
-	if codes[len(codes)-1] != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 after 30 requests a minute from one IP, got %v", codes)
+	if w := call(r, "POST", "/api/v1/admin/categories", student, `{"name":"Law2"}`); w.Code != http.StatusForbidden {
+		t.Errorf("student creates a category = %d, want 403", w.Code)
 	}
 }

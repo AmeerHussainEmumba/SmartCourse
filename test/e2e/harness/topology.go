@@ -80,32 +80,27 @@ var specs = map[string]spec{
 // ConsumerGroups are the Kafka consumer groups of the system, one per
 // consumer name (RFC 6.5), each owned by one binary's process.
 var ConsumerGroups = []string{
-	"analytics-aggregator", "audit-archiver", "certificate-issuer",
-	"course-instructor-mirror", "enrollment-course-archival", "notification-dispatcher",
+	"analytics-aggregator", "audit-archiver", "course-user-directory", "notification-dispatcher",
 }
 
 // ConsumerOwner is the binary whose process runs a consumer group.
 var ConsumerOwner = map[string]string{
-	"analytics-aggregator":       AnalyticsWorker,
-	"audit-archiver":             AuditWorker,
-	"certificate-issuer":         CourseWorker,
-	"course-instructor-mirror":   CourseWorker,
-	"enrollment-course-archival": CourseWorker,
-	"notification-dispatcher":    NotificationWorker,
+	"analytics-aggregator":    AnalyticsWorker,
+	"audit-archiver":          AuditWorker,
+	"course-user-directory":   CourseWorker,
+	"notification-dispatcher": NotificationWorker,
 }
 
 // RetryTopic is the topic a consumer reads replayed events from.
 func RetryTopic(consumer string) string { return "retry." + consumer }
 
 // processedSchema is the schema whose processed_events table guards a
-// consumer's effects. The audit archiver has none: it is idempotent by event
-// id in MongoDB (ProcessedCount asks the archive instead).
+// consumer's effects. The audit archiver has none (idempotent by event id in
+// MongoDB), and neither has course's user directory (keyed by last_event_seq;
+// the redesign drops processed_events everywhere).
 var processedSchema = map[string]string{
-	"analytics-aggregator":       "analytics",
-	"certificate-issuer":         "course",
-	"course-instructor-mirror":   "course",
-	"enrollment-course-archival": "course",
-	"notification-dispatcher":    "notification",
+	"analytics-aggregator":    "analytics",
+	"notification-dispatcher": "notification",
 }
 
 // envFor builds the environment of one binary. httpPort is the API port (0 for

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `delivery.NewKeyedHandler` and `Handler.Keyed`: a handler that is idempotent by its own key skips the `processed_events` marker (schema redesign: course's user directory).
+
 - ADR-0039 (O4): `Handler`, `NewHandler`, `HandlerFunc`, `Deliver` and `DeliverEvent` moved to the package `libs/eventing/delivery`; the root package no longer imports gorm, so a binary that only publishes links no database library.
 
 - Breaking (ADR-0037): renamed from `libs/relay` (module path, package `eventing`, `eventingtest`). The outbox relay engine is removed together with `libs/outbox`: `Relay`, `New`, `Run`, the `With*` options, `Observer`, `ModePublish`, `Stats`/`ParkFailures`. Kept: `DecodedEvent`, `Handler`/`NewHandler`/`HandlerFunc`, `Deliver`/`DeliverEvent`, `Publisher`, `Transient`/`IsTransient`, `DeadLetter`/`DeadLetterSink`, `Source`/`WithSource`/`SourceFrom`, `eventingtest.DeliverTo`. `DecodedEvent.OutboxID` is now `Seq` (the producer's `event_seq`), `RelayConsumer` is now `PublishConsumer` (value `"relay"` unchanged). README rewritten. The entries below are the history of the relay.

@@ -115,11 +115,10 @@ func Setup(t *testing.T) *Env {
 }
 
 // migrationServices is the fixed apply order (schema-per-service, ADR-0024):
-// platform first (citext/pg_trgm live in `public`, needed before
-// identity/course's tables that use them), cutover last (it moves and drops
-// the platform tables, so every service's own tables must exist). Matches
-// Makefile's MIGRATION_SERVICES.
-var migrationServices = []string{"platform", "identity", "course", "analytics", "notification", "cutover"}
+// platform first (citext/pg_trgm live in `public`, needed before the service
+// tables that use them). Matches Makefile's MIGRATION_SERVICES. The redesign
+// starts every schema from a fresh 000001, so the old cutover set is gone.
+var migrationServices = []string{"platform", "identity", "course", "analytics", "notification"}
 
 // applyMigrations runs the given migration sets against one database, each
 // tracked by its own x-migrations-table so they don't collide on a single
