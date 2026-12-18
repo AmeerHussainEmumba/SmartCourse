@@ -12,7 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
@@ -149,4 +151,85 @@ func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
 	s, c := uuid.New(), uuid.New()
 	require.Equal(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k"))
 	require.NotEqual(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k2"))
+}
+
+// recheckEnv is a test environment for the recheck with do as its step.
+func recheckEnv(do func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error)) (*testsuite.TestWorkflowEnvironment, *recorder) {
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	e.RegisterActivityWithOptions(do, activity.RegisterOptions{Name: courseflow.ActivityRecheck})
+	return e, rec
+}
+
+// continuedWith returns the input the workflow continued as new with.
+func continuedWith(t *testing.T, err error) courseflow.RecheckInput {
+	t.Helper()
+	var can *workflow.ContinueAsNewError
+	require.ErrorAs(t, err, &can, "the pass must end in continue-as-new")
+	var next courseflow.RecheckInput
+	require.NoError(t, converter.GetDefaultDataConverter().FromPayloads(can.Input, &next))
+	return next
+}
+
+// A student skipped in pass 1 for a missing name makes the workflow continue as
+// new with pass 1 (from the start of the course); that run waits the first
+// back-off, pages again, completes them and ends.
+func TestRecheck_ASkippedStudentIsCompletedByTheNextPass(t *testing.T) {
+	courseID, mid := uuid.New(), uuid.New()
+
+	// Pass 0: two batches; the second has a student waiting for their name.
+	var seen []courseflow.RecheckInput
+	e, rec := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		seen = append(seen, in)
+		if in.After == nil {
+			return eventflow.NewOutcome(courseflow.Rechecked{Next: &mid}, nil)
+		}
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 1}, nil)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID})
+	next := continuedWith(t, e.GetWorkflowError())
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: 1}, next, "the next pass starts from the beginning")
+	require.Len(t, seen, 2)
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, After: &mid}, seen[1], "the step gets only the cursor")
+	require.Empty(t, rec.seen)
+
+	// Pass 1: the name has arrived.
+	completed, issued := event("progress.course_completed"), event("progress.certificate_issued")
+	var waited time.Duration
+	e, rec = recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		o, err := eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &completed)
+		o.Events = []eventflow.EventInput{issued}
+		return o, err
+	})
+	e.SetOnTimerScheduledListener(func(_ string, d time.Duration) { waited += d })
+	e.ExecuteWorkflow(course.RecheckWorkflow, next)
+	require.NoError(t, e.GetWorkflowError(), "nobody waits: the recheck ends")
+	require.Equal(t, courseflow.RecheckRetryFirst, waited)
+	require.Len(t, rec.seen, 2)
+	require.Equal(t, "progress.course_completed", rec.seen[0].EventType)
+	require.Equal(t, "progress.certificate_issued", rec.seen[1].EventType)
+}
+
+// Waiting students are summed over the batches of a pass, carried across a
+// suggested continue-as-new, and a pass that still has some starts another.
+func TestRecheck_StillWaitingRunsAnotherPass(t *testing.T) {
+	courseID, mid := uuid.New(), uuid.New()
+	e, _ := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 2}, nil)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, After: &mid, Pass: 3, Waiting: 1})
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: 4}, continuedWith(t, e.GetWorkflowError()))
+}
+
+func TestRecheckRetryDelay_DoublesUpToAnHour(t *testing.T) {
+	require.Equal(t, 30*time.Second, courseflow.RecheckRetryDelay(1))
+	require.Equal(t, time.Minute, courseflow.RecheckRetryDelay(2))
+	require.Equal(t, 4*time.Minute, courseflow.RecheckRetryDelay(4))
+	require.Equal(t, 32*time.Minute, courseflow.RecheckRetryDelay(7))
+	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(8))
+	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(1000))
+	require.Less(t, courseflow.RecheckRunTimeout, 7*24*time.Hour, "a run must end inside the flow_results prune")
 }

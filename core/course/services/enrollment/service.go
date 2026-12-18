@@ -551,7 +551,8 @@ type recheckResult struct {
 // StepRecheck is one batch of the recheck after a publish that removed
 // lessons: under the course's shared advisory lock it locks each active
 // enrollment of the batch in id order and completes (with a certificate) every
-// one that has now done every live lesson.
+// one that has now done every live lesson. One whose name is not in
+// user_directory yet is skipped and counted in Rechecked.Waiting.
 func (s *Service) StepRecheck(ctx context.Context, f step.Flow, in courseflow.RecheckInput) (courseflow.Rechecked, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (recheckResult, error) {
 		repo := s.repo.WithTx(tx)
@@ -573,10 +574,12 @@ func (s *Service) StepRecheck(ctx context.Context, f step.Flow, in courseflow.Re
 			}
 			c, evs, err := s.completeIfDone(ctx, tx, repo, f, e)
 			if errors.Is(err, ErrNameNotKnown) {
-				// Nothing was written: the student stays active, and their next
-				// click on any live lesson (progress is idempotent) runs the
-				// completion workflow, certificate included. Skipping keeps one
-				// missing name from holding up the batch.
+				// Nothing was written: the student stays active and is counted
+				// as waiting, so the recheck workflow runs another pass over the
+				// course later and completes them, certificate included, once
+				// the directory has their name. Skipping keeps one missing name
+				// from holding up the batch.
+				out.Result.Waiting++
 				continue
 			}
 			if err != nil {
