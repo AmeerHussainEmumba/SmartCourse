@@ -5,18 +5,26 @@ package account_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
+	identityjobs "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
 	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
+	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	libjobs "github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -167,6 +175,59 @@ func TestRestartStuckActivations(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
 	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+}
+
+// failingStarts is a flow runner whose starts fail, as with Temporal down.
+type failingStarts struct{ eventflow.Flows }
+
+func (failingStarts) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
+	return errors.New("temporal unavailable")
+}
+
+// restartJob is identity-worker's identity:restart-activations job over users,
+// reporting into stuck.
+func restartJob(t *testing.T, f fixture, users *usersvc.Service, stuck prometheus.Gauge) libjobs.Job {
+	t.Helper()
+	cfg := &config.Config{Jobs: config.JobsConfig{PendingUsersInterval: time.Minute, PruneInterval: time.Hour}}
+	js, err := identityjobs.Scheduled(users, f.kit.Sessions, cfg, stuck)
+	require.NoError(t, err)
+	for _, j := range js {
+		if j.Name == "identity:restart-activations" {
+			return j
+		}
+	}
+	t.Fatal("no identity:restart-activations job")
+	return libjobs.Job{}
+}
+
+// identity_pending_users_stale is what the restart job found past the grace on
+// its last tick: also when Temporal refuses the restart (the case the
+// IdentityPendingUsersStale alert is for), and back to 0 once the user is
+// active.
+func TestRestartActivationsJob_SetsTheStaleGauge(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	stuck := prometheus.NewGauge(prometheus.GaugeOpts{Name: "stale_test"})
+	require.NoError(t, f.kit.Accounts.Register(ctx, "g@example.com"))
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'G'`, hash).Error)
+
+	down := restartJob(t, f, usersvc.NewService(f.db, f.kit.Entries, failingStarts{f.kit.Flows}), stuck)
+	require.NoError(t, down.Run(ctx))
+	require.Zero(t, testutil.ToFloat64(stuck), "inside the grace nobody is stuck")
+
+	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '3 minutes'`).Error)
+	require.Error(t, down.Run(ctx))
+	require.Equal(t, 1.0, testutil.ToFloat64(stuck), "a failed restart still reports the stuck user")
+
+	up := restartJob(t, f, f.kit.Users, stuck)
+	require.NoError(t, up.Run(ctx))
+	require.Equal(t, 1.0, testutil.ToFloat64(stuck), "the tick that restarts the user found it stuck")
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+	require.NoError(t, up.Run(ctx))
+	require.Zero(t, testutil.ToFloat64(stuck))
+
+	require.NoError(t, restartJob(t, f, f.kit.Users, nil).Run(ctx), "metrics off: no gauge")
 }
 
 // Every identity flow locks the user row before a link row. A click on the

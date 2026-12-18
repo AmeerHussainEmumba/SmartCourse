@@ -4,6 +4,8 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Schema redesign PR 6: `course.course_unarchived` and `course.course_deleted` are audited. An admin's category delete (`course.category_deleted`, resource `category`, the admin as actor) is audited too, now that it is a workflow with an event (owner's decision on DR-031).
+
 - Review fixes: `audit_log` records keep only ids, times, role, status, reason and titles (no email or name); the replay limit is 89 days; an event without a usable time is archived and audited as of now.
 
 - Audit: an instructor removing a student (`enrollment.student_withdrawn`, reason `removed`) is audited; `resync.*` events are not archived; the archive keeps 90 days and `audit_log` 120 days (TTL indexes). A replay of an event older than 90 days answers `409 replay_too_old`; a successful replay answers `202` (was `200`). New `GET /api/v1/admin/audit-log` (admin only; `actor`, `resource`, `from`, `to`, `cursor`, `limit`; newest first). An admin's category delete is audited (`course.category_deleted`, owner's decision on DR-031). No `processed_events` anywhere: the archiver stays idempotent by event id.

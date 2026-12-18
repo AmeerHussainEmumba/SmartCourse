@@ -196,6 +196,7 @@ var auditSpec = map[string]struct {
 	"course.course_unarchived":     {"course", "course_id", ""},
 	"course.course_deleted":        {"course", "course_id", ""},
 	"course.publish_failed":        {"course", "course_id", ""},
+	"course.category_deleted":      {"category", "category_id", ""},
 	"progress.certificate_issued":  {"certificate", "certificate_id", ""},
 }
 
