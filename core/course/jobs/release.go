@@ -35,7 +35,7 @@ func ReleaseStalePublishes(svc *coursesvc.Service, starter eventflow.Starter, sp
 		for _, d := range stale {
 			in := publishflow.ReleaseInput{
 				CourseID: d.CourseID, VersionID: d.VersionID, WorkflowID: d.WorkflowID,
-				Step: "timeout", Reason: "the publish did not finish in time",
+				Step: "reconciler", Reason: "the publish did not finish in time",
 			}
 			if err := starter.Start(ctx, publishflow.ReleaseWorkflowName, publishflow.ReleaseWorkflowID(d.WorkflowID), in); err != nil {
 				errs = append(errs, err)
