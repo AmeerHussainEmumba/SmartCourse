@@ -31,6 +31,10 @@ type progressPlan struct {
 }
 
 type courseSpec struct {
+	// slug is the address the API makes from the title (lower-case words
+	// joined by "-"); the catalogue finds a published course by it.
+	// category is a category name from GET /categories (the course migration
+	// seeds Engineering, Medical, FineArts and Misc).
 	title, slug, category, level string
 	instructor                   int // index into instructors
 	limit                        int // enrollment limit; 0 = none
@@ -68,7 +72,7 @@ var dataset = []courseSpec{
 	// Published, open enrollment, students at every progress stage (not
 	// started / partial / complete): the main demo course.
 	{
-		title: "Introduction to Go", slug: "introduction-to-go", category: "backend", level: "beginner",
+		title: "Introduction to Go", slug: "introduction-to-go", category: "Engineering", level: "beginner",
 		instructor: 0, state: statePublished,
 		modules: []moduleSpec{
 			{title: "Getting Started", lessons: []string{"Installing Go", "Your First Program"}},
@@ -79,7 +83,7 @@ var dataset = []courseSpec{
 	// Published with a tight enrollment limit, filled to capacity: the seat
 	// limit (ADR-0012) with real data.
 	{
-		title: "Advanced PostgreSQL", slug: "advanced-postgresql", category: "backend", level: "advanced",
+		title: "Advanced PostgreSQL", slug: "advanced-postgresql", category: "Engineering", level: "advanced",
 		instructor: 0, limit: 2, state: statePublished,
 		modules: []moduleSpec{
 			{title: "Indexing", lessons: []string{"B-tree vs GIN", "Partial Indexes"}},
@@ -88,7 +92,7 @@ var dataset = []courseSpec{
 	},
 	// Published, nobody enrolled yet: a freshly live course.
 	{
-		title: "Distributed Systems Essentials", slug: "distributed-systems-essentials", category: "backend", level: "intermediate",
+		title: "Distributed Systems Essentials", slug: "distributed-systems-essentials", category: "Engineering", level: "intermediate",
 		instructor: 1, state: statePublished,
 		modules: []moduleSpec{
 			{title: "Consensus", lessons: []string{"Why Consensus Is Hard", "Raft, In Practice"}},
@@ -96,7 +100,7 @@ var dataset = []courseSpec{
 	},
 	// Draft, never published: the instructor is still working on it.
 	{
-		title: "Kubernetes in Production", slug: "kubernetes-in-production", category: "devops", level: "advanced",
+		title: "Kubernetes in Production", slug: "kubernetes-in-production", category: "Engineering", level: "advanced",
 		instructor: 2, state: stateDraft,
 		modules: []moduleSpec{
 			{title: "Scheduling", lessons: []string{"Pods and Deployments"}},
@@ -104,7 +108,7 @@ var dataset = []courseSpec{
 	},
 	// Published, one small module: the first course a new student takes.
 	{
-		title: "Security Fundamentals", slug: "security-fundamentals", category: "security", level: "beginner",
+		title: "Security Fundamentals", slug: "security-fundamentals", category: "Engineering", level: "beginner",
 		instructor: 2, state: statePublished,
 		modules: []moduleSpec{
 			{title: "Basics", lessons: []string{"Threat Modeling 101"}},
@@ -113,7 +117,7 @@ var dataset = []courseSpec{
 	},
 	// Published, then archived: hidden from the catalogue, no enrollments.
 	{
-		title: "Legacy Shell Scripting", slug: "legacy-shell-scripting", category: "devops", level: "beginner",
+		title: "Legacy Shell Scripting", slug: "legacy-shell-scripting", category: "Engineering", level: "beginner",
 		instructor: 1, state: stateArchived,
 		modules: []moduleSpec{
 			{title: "Bash", lessons: []string{"Quoting Rules"}},

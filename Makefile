@@ -302,7 +302,8 @@ BINARIES := identity/identity-api identity/identity-worker identity/identity-adm
             course/course-api course/course-worker \
             analytics/analytics-api analytics/analytics-worker \
             notification/notification-worker \
-            audit/audit-api audit/audit-worker
+            audit/audit-api audit/audit-worker \
+            orchestrator/orchestrator-worker
 
 # `make build` builds every binary into bin/; `make build-course-api` builds one.
 build:
