@@ -58,6 +58,10 @@
       "services": ["identity", "course", "analytics", "audit", "orchestrator"],
       "note": "authorization matrix over audit-api, analytics, certificates, admin routes"
     },
+    "TestE2E_E15_AuditLogEndpoint": {
+      "services": ["identity", "course", "audit", "orchestrator"],
+      "note": "GET /admin/audit-log: role change, publish, removal audited; self-withdrawal not; filters, paging, 403"
+    },
     "TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly": {
       "services": ["identity", "course", "orchestrator"],
       "note": "F-38: token version re-seed after a Redis restart"
