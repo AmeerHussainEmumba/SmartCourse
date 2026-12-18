@@ -316,7 +316,7 @@ paths:
     delete:
       tags: [catalogue]
       summary: (admin) Delete a category; its courses move to Misc
-      description: Misc itself is 409 fallback_category. A plain transaction with no event, so it is not in the audit log.
+      description: Misc itself is 409 fallback_category. Runs as DeleteCategoryWorkflow and waits about 5 s (503 after, while it finishes); 409 not_authorized when the admin may no longer act. The delete is in the audit log (course.category_deleted, DR-031).
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
         '204': { description: Deleted }
@@ -1330,8 +1330,8 @@ paths:
       summary: (admin) Who did what, newest records kept 120 days
       description: >-
         Records for role changes, publishes, publish failures, archives,
-        unarchives, deletes, a student removed by an instructor, certificates
-        issued and failed-event replays. Category deletes are not recorded.
+        unarchives, deletes, a student removed by an instructor, category
+        deletes, certificates issued and failed-event replays.
         `after` holds only ids, times, role, status, reason and titles (no
         email or name).
       parameters:

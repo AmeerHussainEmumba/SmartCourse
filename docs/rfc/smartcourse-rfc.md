@@ -436,6 +436,7 @@ What each consumer does with each event, from the handler registrations (`core/a
 | `course.course_published` | course mirror | instructor mail | — | archive + audit |
 | `course.publish_failed` | `workflow_failures` | instructor mail | — | archive + audit |
 | `course.course_archived`, `course_unarchived`, `course_deleted` | course mirror (deleted is a tombstone) | — | — | archive + audit |
+| `course.category_deleted` | — | — | — | archive + audit |
 | `enrollment.student_enrolled` | enrollment mirror | confirmation mail | — | archive |
 | `enrollment.student_withdrawn` | enrollment mirror | mail, except when the student was suspended or deleted | — | archive (+ audit when the instructor removed the student) |
 | `progress.course_completed` | enrollment mirror | congratulation mail | — | archive |
@@ -903,7 +904,7 @@ failed_events     { _id, event_id, consumer, event_type, topic, aggregate_type, 
 
 Indexes: `events` on `{aggregate_id, occurred_at}`, `{event_type, occurred_at}`, `{trace_id}` (the `_id` index makes the event id unique); `audit_log` on `{resource_type, resource_id, at}`, `{actor_id, at}` and a partial unique index on `{event_id}` so one source event yields one audit record; `failed_events` on a unique `{event_id, consumer}`, `{status, _id}` and `{status, last_failed_at}`. TTL indexes (ADR-0047): `events` by `occurred_at` after 90 days, `audit_log` by `at` after 120 days; `failed_events` has no TTL. A replay of an event older than 89 days is refused. `resync.*` events are not archived.
 
-`events` holds every event the services emit, written by `audit-archiver` with the schema id of the record's registry frame and its Kafka coordinates, idempotently by event id. `audit_log` covers role change, publish, publish failure, archive, unarchive, course delete, a student removed by the instructor and certificate issuance (`core/audit/archive`, `auditSpec`), plus the `failed_event_replayed` entry that `audit-api` writes with the admin's id. Its `after` keeps only ids, times, role, status, reason and titles, never an email or a name. Admins read it through `GET /api/v1/admin/audit-log`. A category delete is not audited: it is a plain transaction with no event (DR-031). It records the actor (`system` when the event had none), not just the change, which is what distinguishes an audit trail from an event log. **Not built:** audit entries for enrollment overrides and administrative deletion, because those operations and their events do not exist.
+`events` holds every event the services emit, written by `audit-archiver` with the schema id of the record's registry frame and its Kafka coordinates, idempotently by event id. `audit_log` covers role change, publish, publish failure, archive, unarchive, course delete, an admin's category delete, a student removed by the instructor and certificate issuance (`core/audit/archive`, `auditSpec`), plus the `failed_event_replayed` entry that `audit-api` writes with the admin's id. Its `after` keeps only ids, times, role, status, reason and titles, never an email or a name. Admins read it through `GET /api/v1/admin/audit-log`. A category delete is audited since the owner's decision on DR-031: it runs as `DeleteCategoryWorkflow`, whose deciding step re-reads the admin's entry and describes `course.category_deleted` (the category id, the admin as actor). It records the actor (`system` when the event had none), not just the change, which is what distinguishes an audit trail from an event log. **Not built:** audit entries for enrollment overrides and administrative deletion, because those operations and their events do not exist.
 
 `failed_events` is what makes the "Failed Events / Workflow Issues" metric (§9) actionable: it holds the payload and the failure history (one entry per attempt), so an operator can diagnose and replay rather than observe a count.
 
@@ -1022,7 +1023,7 @@ Topic per **aggregate**, not per event type. Per-type topics multiply partitions
 | Topic | Events | Key |
 |---|---|---|
 | `identity.events` | `UserActivated`, `UserRoleChanged` | `user_id` |
-| `course.events` | `CoursePublished`, `CoursePublishFailed`, `CourseArchived`, `CourseUnarchived`, `CourseDeleted` | `course_id` |
+| `course.events` | `CoursePublished`, `CoursePublishFailed`, `CourseArchived`, `CourseUnarchived`, `CourseDeleted`, `CategoryDeleted` | `course_id` (`category_id` for `CategoryDeleted`) |
 | `enrollment.events` | `StudentEnrolled`, `StudentWithdrawn`, and the completion events `progress.course_completed` (`CourseCompleted`) and `progress.certificate_issued` (`CertificateIssued`) | the event's aggregate id, the enrollment id |
 | `resync.events` | `resync.user_state`, `resync.course_state`, `resync.enrollment_state` (stats check repairs, ADR-0043) | `aggregate_id` |
 
@@ -1074,7 +1075,7 @@ Asynq queues are priority-weighted (the names are prefixed with the service name
 
 ### 6.8 Schema Registry and Protobuf
 
-Protobuf with Confluent Schema Registry, `BACKWARD` compatibility. The registry holds 18 subjects: one envelope subject per topic and one per event payload. They are registered at deploy by `schema-init` (`libs/events/cmd/register-schemas`, which sets `BACKWARD`, checks compatibility and registers, and fails on an incompatible schema); services do not register schemas, and `eventbus.Prepare` fails at start-up if a subject is missing (called by `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker`).
+Protobuf with Confluent Schema Registry, `BACKWARD` compatibility. The registry holds 19 subjects: one envelope subject per topic and one per event payload. They are registered at deploy by `schema-init` (`libs/events/cmd/register-schemas`, which sets `BACKWARD`, checks compatibility and registers, and fails on an incompatible schema); services do not register schemas, and `eventbus.Prepare` fails at start-up if a subject is missing (called by `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker`).
 
 Two requirements force this. First, **multiple independent consumers of the same event**: `StudentEnrolled` is read by analytics, notifications, and audit. Without registry enforcement, a producer-side field rename breaks three consumers silently at runtime, discovered later as wrong dashboard numbers. The registry rejects the incompatible schema at publish time.
 
@@ -1346,7 +1347,7 @@ Two layers:
 
 Ownership is verified in the service layer, never inferred from a client-supplied id. A missing check here is the classic IDOR vulnerability, and every resource-scoped handler is reviewed for it.
 
-Admin actions on other users' resources are permitted and recorded in `audit_log` with the actor, when they produce an event (a category delete does not, DR-031).
+Admin actions on other users' resources are permitted and recorded in `audit_log` with the actor, when they produce an event (a category delete does since DR-031).
 
 ### 11.5 Input handling
 
@@ -1795,7 +1796,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 - **Kafka and the consumers** — the Kafka library (`libs/kafka`), the Protobuf contracts and registry codec (`libs/events`), the publisher and consumer runner (`libs/eventbus`) and the MongoDB store (`libs/mongostore`) are used by every service; four consumers run (`analytics-aggregator`, `course-user-directory`, `notification-dispatcher`, `audit-archiver`; §6.5). The audit archiver runs in `audit-worker` (ADR-0034).
 - **Notification** — `notification-worker`: the dispatcher's handlers write delivery rows, a sweeper is the single enqueue path, delivery goes to a local SMTP sink (Mailpit) with no real mail provider by decision, and per-service Asynq pools run it.
 - **Certificates** — `core/course/services/certificate` issues one certificate per completed enrollment from `progress.course_completed` (the `certificate-issuer` consumer, `UNIQUE(enrollment_id)`), with `GET /certificates`, `GET /certificates/{id}` (owner only) and the public `GET /certificates/verify/{code}`; it writes `progress.certificate_issued` in the same transaction. An issued certificate is never revoked (§8.3, §8.4). *(Since 2026-12-18 certificates are issued by the course-completion workflow, not a consumer, §8.4.)*
-- **Event catalogue** — 14 events (eleven domain events and the stats check's three `resync.*` events) are published by the orchestrator's workflows and have messages in `libs/events` (§6.5). The audit archiver writes `audit_log` entries for the five audited types, including `course.publish_failed` and `progress.certificate_issued`.
+- **Event catalogue** — 15 events (twelve domain events and the stats check's three `resync.*` events) are published by the orchestrator's workflows and have messages in `libs/events` (§6.5). The audit archiver writes `audit_log` entries for the five audited types, including `course.publish_failed` and `progress.certificate_issued`.
 - **Scheduled reconciliation** — *(superseded 2026-12-18 by ADR-0043 and ADR-0044: figures are counted on read, and the stats check runs at 07:00 and 19:00 Asia/Karachi; `course-worker` keeps the stuck-publish release job.)*
 - **Dead letters** — an event whose consumer retries are spent is parked in MongoDB `failed_events` by the worker that ran it and replayed through `audit-api` by republish to `retry.<consumer>` (ADR-0031, ADR-0034); a refused park holds the partition and raises an alert (§6.9). Without `MONGO_URI` the event is logged in full and dropped, which is the remaining gap.
 - **Observability (ADR-0032)** — trace context through the workflow and the event envelope, 15 metric families, 16 alert rules and one dashboard (§12; `observability/README.md`).
