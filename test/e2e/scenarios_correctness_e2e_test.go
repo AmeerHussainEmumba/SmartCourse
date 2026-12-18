@@ -84,8 +84,8 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	}
 	recompute := func() truth {
 		var tr truth
-		tr.students = s.MustCount(t, `SELECT count(*) FROM analytics.user_role_mirror WHERE role = 'student'`)
-		tr.instructors = s.MustCount(t, `SELECT count(*) FROM analytics.user_role_mirror WHERE role = 'instructor'`)
+		tr.students = s.MustCount(t, `SELECT count(*) FROM analytics.user_mirror WHERE role = 'student'`)
+		tr.instructors = s.MustCount(t, `SELECT count(*) FROM analytics.user_mirror WHERE role = 'instructor'`)
 		tr.published = s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE published`)
 		tr.enrollments = s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id = ? AND status IN ('active','completed')`, course.ID)
 		all := s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE status IN ('active','completed')`)

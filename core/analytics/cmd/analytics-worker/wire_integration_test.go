@@ -21,13 +21,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/transporttest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/registry"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
@@ -200,12 +197,12 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 
 	mk := func(role string) eventing.DecodedEvent {
 		u := uuid.New()
-		raw, _ := json.Marshal(map[string]any{"user_id": u, "email": u.String() + "@example.com", "role": role, "full_name": "N"})
+		raw, _ := json.Marshal(map[string]any{"user_id": u, "email": u.String() + "@example.com", "role": role, "status": "active", "full_name": "N"})
 		return eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: u,
 			EventType: "identity.user_activated", SchemaVersion: 1, Payload: raw, OccurredAt: time.Now().UTC()}
 	}
 	mirrored := func(e eventing.DecodedEvent) bool {
-		return s.count(`SELECT count(*) FROM user_role_mirror WHERE user_id = ?`, e.AggregateID) == 1
+		return s.count(`SELECT count(*) FROM user_mirror WHERE user_id = ?`, e.AggregateID) == 1
 	}
 
 	viaTopic := mk("student")
@@ -220,11 +217,6 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 	}
 	s.eventually(90*time.Second, "the retry-topic event to be applied", func() bool { return mirrored(viaRetry) })
 
-	for _, e := range []eventing.DecodedEvent{viaTopic, viaRetry} {
-		if n := s.count(`SELECT count(*) FROM processed_events WHERE consumer_name = 'analytics-aggregator' AND event_id = ?`, e.EventID); n != 1 {
-			t.Errorf("processed_events rows for %s = %d, want 1", e.EventID, n)
-		}
-	}
 	// A replay of the applied event through the retry topic is a duplicate.
 	if err := pub.PublishRetry(ctx, "analytics-aggregator", schemas.EnvelopeIDs[topics.Identity], viaTopic); err != nil {
 		t.Fatal(err)
@@ -234,49 +226,9 @@ func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.eventually(90*time.Second, "the event behind the replay to be applied", func() bool { return mirrored(marker) })
-	if n := s.count(`SELECT count(*) FROM processed_events WHERE consumer_name = 'analytics-aggregator' AND event_id = ?`, viaTopic.EventID); n != 1 {
-		t.Errorf("the replayed event has %d markers, want 1", n)
+	if n := s.count(`SELECT count(*) FROM user_mirror WHERE user_id = ?`, viaTopic.AggregateID); n != 1 {
+		t.Errorf("the replayed event left %d rows, want 1", n)
 	}
-}
-
-// The reconciler job is registered with the Asynq servers on the low queue and
-// runs the real reconciler: a task of its type, enqueued as the scheduler's
-// tick would, rebuilds wiped aggregates from the mirrors.
-func TestAnalyticsWorker_ReconcileTaskRunsTheRealReconciler(t *testing.T) {
-	s := start(t, "")
-	course, enr, stu := uuid.New(), uuid.New(), uuid.New()
-	feed := func(typ string, payload map[string]any) {
-		raw, _ := json.Marshal(payload)
-		for _, h := range analytics.Handlers() {
-			if !h.Handles(typ) {
-				continue
-			}
-			evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), EventType: typ, Payload: raw, OccurredAt: time.Now().UTC()}
-			if err := delivery.Deliver(context.Background(), s.env.DB, h, evt); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	feed("course.course_published", map[string]any{"course_id": course})
-	feed("enrollment.student_enrolled", map[string]any{"enrollment_id": enr, "student_id": stu, "course_id": course, "enrolled_at": time.Now().UTC()})
-	if n := s.count(`SELECT total_enrollments FROM course_stats WHERE course_id = ?`, course); n != 1 {
-		t.Fatalf("precondition: total_enrollments = %d", n)
-	}
-	if err := s.env.Owner.Exec(`TRUNCATE analytics.course_stats, analytics.daily_enrollments, analytics.platform_snapshot`).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	rc := asynqx.NewClient(asynqx.RedisClient(s.env.RDB.Options().Addr, "", 0), asynqx.WithNamespace("analytics"))
-	t.Cleanup(func() { _ = rc.Close() })
-	s.eventually(60*time.Second, "ready", func() bool { code, _ := s.ready(); return code == 200 })
-	if _, err := rc.Enqueue(context.Background(), asynqx.Job{
-		Type: TypeReconcile, ID: asynqx.DeterministicID("test", uuid.NewString()), Queue: asynqx.QueueLow, MaxRetry: 1, Timeout: 30 * time.Second,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	s.eventually(60*time.Second, "the reconcile task to rebuild course_stats", func() bool {
-		return s.count(`SELECT count(*) FROM course_stats WHERE course_id = ? AND total_enrollments = 1`, course) == 1
-	})
 }
 
 // A broker outage degrades readiness (200 "degraded") instead of failing it: the

@@ -101,7 +101,7 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 			WHERE table_name IN ('outbox', 'processed_events', 'idempotency_keys', 'flow_results') ORDER BY 1`).Scan(&got).Error; err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "identity.flow_results"}
+		want := []string{"course.flow_results", "course.idempotency_keys", "identity.flow_results"}
 		sort.Strings(want)
 		if len(got) != len(want) {
 			t.Fatalf("event bookkeeping tables: %v, want exactly %v", got, want)

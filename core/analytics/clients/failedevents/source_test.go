@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/domain"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
@@ -48,11 +48,11 @@ func TestSource_MapsSummaryAndComputesAge(t *testing.T) {
 func TestSource_StoreErrorIsSourceUnavailable_NeverZeros(t *testing.T) {
 	s := NewSource(fakeStore{err: errors.New("dial tcp 10.0.0.5:27017: refused")})
 	got, err := s.SummarizeFailedEvents(context.Background())
-	if got != nil || !errors.Is(err, analytics.ErrSourceUnavailable) {
+	if got != nil || !errors.Is(err, domain.ErrSourceUnavailable) {
 		t.Fatalf("want (nil, ErrSourceUnavailable), got %+v, %v", got, err)
 	}
 	var nilSource *Source
-	if _, err := nilSource.SummarizeFailedEvents(context.Background()); !errors.Is(err, analytics.ErrSourceUnavailable) {
+	if _, err := nilSource.SummarizeFailedEvents(context.Background()); !errors.Is(err, domain.ErrSourceUnavailable) {
 		t.Errorf("nil source: got %v", err)
 	}
 }

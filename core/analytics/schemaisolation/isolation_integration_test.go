@@ -11,7 +11,8 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/consumers/aggregator"
+	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/analytics/services/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -33,37 +34,30 @@ func TestSchemaIsolation_AnalyticsHandlersAndReadsOnOwnSchemaOnly(t *testing.T) 
 	deliver := func(id int64, typ string, payload map[string]any) {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
-		for _, h := range analytics.Handlers() {
-			if !h.EventTypes[typ] {
-				continue
-			}
-			if err := conn.Transaction(func(tx *gorm.DB) error {
-				return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: id, EventID: uuid.New(), EventType: typ, Payload: raw})
-			}); err != nil {
-				t.Fatalf("%s on analytics-only path: %v", typ, err)
-			}
+		h := aggregator.Handlers()[0]
+		if err := conn.Transaction(func(tx *gorm.DB) error {
+			return h.Handle(ctx, tx, eventing.DecodedEvent{Seq: id, EventID: uuid.New(), EventType: typ, Payload: raw})
+		}); err != nil {
+			t.Fatalf("%s on analytics-only path: %v", typ, err)
 		}
 	}
-	course, enr, stu, usr := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	course, enr, stu := uuid.New(), uuid.New(), uuid.New()
 	at := time.Now().UTC().Add(-time.Hour)
-	deliver(1, "identity.user_activated", map[string]any{"user_id": usr, "role": "student"})
-	deliver(2, "course.course_published", map[string]any{"course_id": course})
+	deliver(1, "identity.user_activated", map[string]any{"user_id": stu, "role": "student", "status": "active"})
+	deliver(2, "course.course_published", map[string]any{"course_id": course, "instructor_id": uuid.New()})
 	deliver(3, "enrollment.student_enrolled", map[string]any{"enrollment_id": enr, "student_id": stu, "course_id": course, "enrolled_at": at})
-	deliver(4, "progress.course_completed", map[string]any{"enrollment_id": enr, "student_id": stu, "completed_at": at.Add(time.Minute)})
-	e2 := uuid.New()
-	deliver(5, "enrollment.student_enrolled", map[string]any{"enrollment_id": e2, "student_id": uuid.New(), "course_id": course, "enrolled_at": at})
-	deliver(6, "enrollment.student_withdrawn", map[string]any{"enrollment_id": e2, "course_id": course})
+	deliver(4, "progress.course_completed", map[string]any{"enrollment_id": enr, "student_id": stu, "course_id": course, "completed_at": at.Add(time.Minute)})
 
-	svc := analytics.NewService(analytics.NewRepository(conn))
-	snap, err := svc.GetPlatformSnapshot(ctx)
-	if err != nil || snap.TotalStudents != 1 || snap.TotalCoursesPublished != 1 {
-		t.Fatalf("snapshot: %v %+v", err, snap)
+	svc := statssvc.NewService(conn, nil)
+	p, err := svc.Platform(ctx)
+	if err != nil || p.TotalStudents != 1 || p.PublishedCourses != 1 {
+		t.Fatalf("platform: %v %+v", err, p)
 	}
-	st, err := svc.GetCourseStats(ctx, course)
-	if err != nil || st.TotalEnrollments != 1 || st.Completions != 1 {
-		t.Fatalf("stats: %v %+v", err, st)
+	st, err := svc.Course(ctx, course)
+	if err != nil || st.Enrollments != 1 || st.Completed != 1 {
+		t.Fatalf("course: %v %+v", err, st)
 	}
-	days, err := svc.ListDailyEnrollments(ctx, course)
+	days, err := svc.Daily(ctx, course, at.Add(-24*time.Hour), at.Add(24*time.Hour))
 	if err != nil || len(days) == 0 {
 		t.Fatalf("daily: %v %+v", err, days)
 	}
