@@ -21,9 +21,9 @@ import (
 // service's schema and which must never be reachable from another service.
 var probeTables = map[string][]string{
 	"identity":     {"users", "sessions", "flow_results"},
-	"course":       {"courses", "enrollments", "flow_results", "processed_events", "idempotency_keys"},
-	"analytics":    {"course_mirror", "course_stats", "processed_events"},
-	"notification": {"recipients", "deliveries", "processed_events"},
+	"course":       {"courses", "enrollments", "flow_results", "idempotency_keys"},
+	"analytics":    {"course_mirror", "enrollment_mirror", "workflow_failures"},
+	"notification": {"recipients", "deliveries"},
 }
 
 // isDenied reports whether err is Postgres's insufficient_privilege error.
@@ -155,7 +155,7 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 	env := testenv.Setup(t)
 
 	hasFlows := map[string]bool{"identity": true, "course": true}
-	hasInbox := map[string]bool{"course": true, "analytics": true, "notification": true}
+	hasInbox := map[string]bool{}
 
 	for _, role := range testenv.Services {
 		t.Run(role, func(t *testing.T) {
@@ -262,8 +262,8 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 				}
 			case "course":
 				var n int
-				if err := g.Raw(`SELECT count(*) FROM course_search_index WHERE title % 'golang' AND similarity(title, 'golang') > 0.3`).Row().Scan(&n); err != nil {
-					t.Fatalf("trigram query on course_search_index: %v", err)
+				if err := g.Raw(`SELECT count(*) FROM course_versions WHERE title % 'golang' AND similarity(title, 'golang') > 0.3`).Row().Scan(&n); err != nil {
+					t.Fatalf("trigram query on course_versions: %v", err)
 				}
 			}
 
