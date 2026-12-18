@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -27,11 +28,15 @@ import (
 // Steps:
 //  1. Stack as E01. An instructor and a second admin are promoted through the
 //     admin API; the bootstrap admin is the one the identity-admin CLI
-//     created.
+//     created. The course of step 2 is published by a second instructor, who
+//     is never demoted (step 5's demotion archives the demoted instructor's
+//     live courses, DR-036).
 //  2. A background client enrolls a dozen students in a course the whole time,
 //     and one student completes a lesson, so consumers and Asynq are active
 //     across the flushes; its status codes (and those of every request below)
-//     are collected: none may be a 5xx.
+//     are collected: none may be a 5xx. The client refreshes on 401
+//     auth_entry_missing, and on 409 not_authorized (a flush between the
+//     request and the enroll's deciding step) also retries with a new key.
 //  3. FLUSHALL. The pre-flush instructor token is refused with 401
 //     auth_entry_missing on a course write (never a 5xx, never accepted); the
 //     second admin's token on audit-api is refused the same way; the
@@ -87,7 +92,11 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	inst := s.NewInstructor(t)
 	admin2 := promoted(t, s, "admin")
 	bootstrap := s.Login(t, s.AdminEmail())
-	course := s.PublishedCourse(t, inst, 1)
+	// The background traffic's course belongs to another instructor: step 5
+	// demotes inst, and a demotion archives the demoted instructor's live
+	// courses (DR-036), which would withdraw these students.
+	owner := s.NewInstructor(t)
+	course := s.PublishedCourse(t, owner, 1)
 	students := s.NewStudents(t, 14, 7)
 	s.WaitSettled(t, time.Minute)
 
@@ -126,15 +135,13 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				return
 			case <-time.After(250 * time.Millisecond):
 			}
+			key := "e10-" + u.ID.String()
 			enroll := func() (*harness.Response, error) {
 				return harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", u.Token,
-					map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": "e10-" + u.ID.String()})
+					map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": key})
 			}
-			resp, err := enroll()
-			// A flush removed the entries: the client refreshes, as a real one
-			// does on auth_entry_missing, and retries with the same key.
-			if err == nil && resp.Status == http.StatusUnauthorized && resp.ErrorCode() == "auth_entry_missing" {
-				obs.add("POST /enrollments (entries flushed, refresh)", resp.Status)
+			// refresh gets new tokens, as a real client does on auth_entry_missing.
+			refresh := func() bool {
 				code, raw, rerr := harness.Do("POST", s.IdentityURL+"/api/v1/auth/refresh", "", map[string]string{"refresh_token": u.RefreshToken})
 				var tok struct {
 					AccessToken  string `json:"access_token"`
@@ -142,9 +149,33 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				}
 				if rerr != nil || code != http.StatusOK || json.Unmarshal(raw, &tok) != nil {
 					obs.add(fmt.Sprintf("background refresh answered %d %s (err %v)", code, raw, rerr), 598)
-					continue
+					return false
 				}
 				u.Token, u.RefreshToken = tok.AccessToken, tok.RefreshToken
+				return true
+			}
+			resp, err := enroll()
+		retry:
+			for attempt := 0; err == nil && attempt < 3; attempt++ {
+				switch {
+				case resp.Status == http.StatusUnauthorized && resp.ErrorCode() == "auth_entry_missing":
+					// A flush removed the entries before the request: refresh
+					// and retry with the same key.
+					obs.add("POST /enrollments (entries flushed, refresh)", resp.Status)
+				case resp.Status == http.StatusConflict && resp.ErrorCode() == "not_authorized":
+					// A flush landed between the request and the enroll's
+					// deciding step, which re-reads the entry and finds none: an
+					// accepted 409 (fail closed on a missing entry), and the key
+					// repeats it. Refresh and retry with a new key.
+					obs.add("POST /enrollments (entry flushed mid-flow, new key)", resp.Status)
+					key = fmt.Sprintf("e10-%s-%d", u.ID, attempt+1)
+				default:
+					break retry
+				}
+				if !refresh() {
+					err = errors.New("refresh failed")
+					break retry
+				}
 				resp, err = enroll()
 			}
 			if err != nil {
@@ -166,7 +197,7 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 			case http.StatusAccepted:
 				// Still being decided: the same key gets the answer later.
 				enrolled.Store(u.Email, struct{}{})
-				pending.Store("e10-"+u.ID.String(), u)
+				pending.Store(key, u)
 			default:
 				obs.add(fmt.Sprintf("background enroll answered %d %s", resp.Status, resp.Body), 598)
 			}
