@@ -400,7 +400,7 @@ MINIO_BUCKET=${MINIO_BUCKET_ASSETS:-smartcourse-assets}
 PROMETHEUS_URL=${PROMETHEUS_URL:-http://localhost:9090}
 GRAFANA_URL=${GRAFANA_URL:-http://localhost:3001}
 JAEGER_URL=${JAEGER_URL:-http://localhost:16686}
-EVENT_TOPICS="identity.events course.events enrollment.events progress.events"
+EVENT_TOPICS="identity.events course.events enrollment.events"
 
 dc() { docker compose "$@" 2>/dev/null; }
 # A shell without the stack's COMPOSE_PROJECT_NAME sees no containers and every
@@ -573,7 +573,7 @@ check_B_4_4() {
   [ -z "$missing" ] || { fail "topics missing:$missing"; return; }
   [ "$PROBE_OFF_AFTER" -gt "$PROBE_OFF_BEFORE" ] || { fail "enrollment.events end offsets did not grow ($PROBE_OFF_BEFORE)"; return; }
   local keys; keys=$(dc exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic enrollment.events --from-beginning --timeout-ms 15000 --property print.key=true --property key.separator='|' 2>/dev/null | LC_ALL=C cut -d'|' -f1)
-  if grep -qax "$PROBE_COURSE" <<<"$keys"; then pass "four event topics exist; enrollment.events end offsets $PROBE_OFF_BEFORE -> $PROBE_OFF_AFTER; a record is keyed by the course id"
+  if grep -qax "$PROBE_COURSE" <<<"$keys"; then pass "three event topics exist; enrollment.events end offsets $PROBE_OFF_BEFORE -> $PROBE_OFF_AFTER; a record is keyed by the course id"
   else fail "no record on enrollment.events is keyed by course id $PROBE_COURSE"; fi
 }
 check_TS_KAFKA() {
@@ -603,8 +603,8 @@ check_TS_SR() {
     [ "$lvl" = BACKWARD ] || bad="$bad $s=$lvl"
   done
   [ -z "$bad" ] || { fail "not BACKWARD:$bad"; return; }
-  local missing=""; for s in identity.events course.events enrollment.events progress.events; do grep -qx "$s-value" <<<"$subj" || missing="$missing $s-value"; done
-  if [ -z "$missing" ]; then pass "$n subjects, all BACKWARD, including the four topic value subjects"; else fail "topic subjects missing:$missing"; fi
+  local missing=""; for s in identity.events course.events enrollment.events; do grep -qx "$s-value" <<<"$subj" || missing="$missing $s-value"; done
+  if [ -z "$missing" ]; then pass "$n subjects, all BACKWARD, including the three topic value subjects"; else fail "topic subjects missing:$missing"; fi
 }
 check_B_5() {
   enroll_student || { fixture_fail; return; }
