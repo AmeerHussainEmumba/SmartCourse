@@ -90,6 +90,8 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 		cctx := workflow.WithChildOptions(pctx, workflow.ChildWorkflowOptions{
 			WorkflowID:        courseflow.RecheckWorkflowID(workflow.GetInfo(ctx).WorkflowExecution.ID),
 			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+			// Per run: the recheck's retry passes are runs of their own.
+			WorkflowRunTimeout: courseflow.RecheckRunTimeout,
 		})
 		f := workflow.ExecuteChildWorkflow(cctx, courseflow.RecheckWorkflowName, courseflow.RecheckInput{CourseID: in.CourseID})
 		if err := f.GetChildWorkflowExecution().Get(pctx, nil); err != nil {

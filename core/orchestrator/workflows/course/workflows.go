@@ -55,7 +55,16 @@ func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (
 // step per batch of courseflow.RecheckBatch (each step's result is stored, so
 // a retried batch changes nothing twice), hands each batch's events off in
 // order, and continues as new when Temporal suggests it, carrying only the
-// cursor.
+// cursor and the pass's count of waiting students.
+//
+// A student the step skipped because their name has not reached
+// user_directory yet is counted as waiting. When a pass ends with any, the
+// workflow continues as new with the next pass number, which sleeps
+// (courseflow.RecheckRetryDelay: 30 s, doubling, at most 1 h) and pages
+// through the course again from the start, until a pass ends with nobody
+// waiting. Each pass is a new run, so its steps get new flow_results keys (the
+// key holds the run id) and never replay an older pass's answer; the history
+// stays bounded.
 func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -64,9 +73,15 @@ func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
 		},
 	})
+	if in.Pass > 0 && in.After == nil {
+		if err := workflow.Sleep(ctx, courseflow.RecheckRetryDelay(in.Pass)); err != nil {
+			return err
+		}
+	}
 	for {
 		var out eventflow.Outcome
-		if err := workflow.ExecuteActivity(actx, courseflow.ActivityRecheck, in).Get(ctx, &out); err != nil {
+		batch := courseflow.RecheckInput{CourseID: in.CourseID, After: in.After}
+		if err := workflow.ExecuteActivity(actx, courseflow.ActivityRecheck, batch).Get(ctx, &out); err != nil {
 			return err
 		}
 		// Nobody waits on the recheck, so its events are published here, in
@@ -82,8 +97,15 @@ func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 				return err
 			}
 		}
+		in.Waiting += res.Waiting
 		if res.Next == nil {
-			return nil
+			if in.Waiting == 0 {
+				return nil
+			}
+			workflow.GetLogger(ctx).Info("recheck pass left students waiting for their name; another pass follows",
+				"pass", in.Pass, "waiting", in.Waiting)
+			return workflow.NewContinueAsNewError(ctx, RecheckWorkflow,
+				courseflow.RecheckInput{CourseID: in.CourseID, Pass: in.Pass + 1})
 		}
 		in.After = res.Next
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
