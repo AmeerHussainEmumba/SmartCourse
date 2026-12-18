@@ -410,8 +410,8 @@ func (s *Stack) StopSMTP(t testing.TB) { s.Mailpit.StopSMTP(t) }
 // StartSMTP starts Mailpit again on the same ports (its inbox is empty).
 func (s *Stack) StartSMTP(t testing.TB) { s.Mailpit.StartSMTP(t) }
 
-// FlushRedis is a Redis restart that lost its data: FLUSHALL (token versions,
-// rate-limit counters, Asynq queues and the popular-courses set are gone).
+// FlushRedis is a Redis restart that lost its data: FLUSHALL (the auth entries
+// when the auth Redis is not a separate pair, rate-limit counters, Asynq queues and the popular-courses set are gone).
 func (s *Stack) FlushRedis(t testing.TB) {
 	t.Helper()
 	if err := s.Env.RDB.FlushAll(t.Context()).Err(); err != nil {

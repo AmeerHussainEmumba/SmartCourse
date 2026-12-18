@@ -27,8 +27,8 @@ type HandlerFunc func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEven
 
 // Handler is one named consumer's reaction to a set of event types.
 // Multiple Handlers can register for the same event type — RFC §6.5's
-// consumer table shows real events read by several consumers each. The relay
-// does not run them: libs/eventbus builds one Kafka consumer group per
+// consumer table shows real events read by several consumers each.
+// libs/eventbus builds one Kafka consumer group per
 // ConsumerName and runs the handler through Deliver.
 type Handler struct {
 	ConsumerName string

@@ -22,10 +22,9 @@ import (
 const lagGaugeInterval = 15 * time.Second
 
 // consumerHandlers is the one list of every consumer the course service runs:
-// the instructor mirror (identity.user_activated, identity.user_role_changed),
-// enrollment archival (course.course_archived) and the certificate issuer
-// (progress.course_completed). One consumer set runs them all; each consumer
-// name is its own group, and every group also reads retry.<consumer-name>.
+// the user directory (identity.user_activated, identity.user_role_changed,
+// resync.user_state). One consumer set runs them all; each consumer name is its
+// own group, and every group also reads retry.<consumer-name>.
 func consumerHandlers() []delivery.Handler {
 	return directoryconsumer.Handlers()
 }
@@ -54,10 +53,8 @@ const (
 )
 
 // provisionTopics creates the Kafka topics the consumers subscribe to, retrying
-// for up to topicWait. The worker no longer needs Kafka to start (its producer is
-// built on the first publish), so a failure is only logged: the consumers restart
-// themselves until the broker is back, and the first publish provisions the topics
-// again. A fresh Kafka without kafka-init is the case this serves: the consumers
+// for up to topicWait. The worker does not need Kafka to start, so a failure is
+// only logged: the consumers restart themselves until the broker is back. A fresh Kafka without kafka-init is the case this serves: the consumers
 // should find their topics already there.
 func provisionTopics(ctx context.Context, brokers []string, logger *slog.Logger) {
 	deadline := time.Now().Add(topicWait)

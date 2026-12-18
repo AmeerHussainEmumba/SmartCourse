@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	// handleTimeout bounds one handler call (decode, transaction, handler), the
-	// same 30 s the relay gives a row. A handler stuck past it fails
+	// handleTimeout bounds one handler call (decode, transaction, handler) to
+	// 30 s. A handler stuck past it fails
 	// the attempt instead of holding its partition forever.
 	handleTimeout = 30 * time.Second
 	// parkBackoffBase and parkBackoffMax bound the pause between two tries of a
@@ -136,9 +136,8 @@ type Consumers struct {
 	live  map[string]*kafka.Consumer
 }
 
-// group is the handlers registered under one ConsumerName. The relay allows
-// several (analytics registers one per event family under "analytics-aggregator",
-// sharing one set of keys), and a consumer group is named by the
+// group is the handlers registered under one ConsumerName. A service may
+// register several (sharing one set of keys), and a consumer group is named by the
 // consumer, so they are one group subscribed to the union of their topics.
 type group struct {
 	name     string
@@ -146,9 +145,8 @@ type group struct {
 	topics   []string
 }
 
-// NewConsumers builds the consumer groups for a service's own handlers (it
-// needs no *eventing.Relay: a service that only consumes, or whose relay only
-// publishes, passes the handlers directly) and validates that every handler's
+// NewConsumers builds the consumer groups for a service's own handlers and
+// validates that every handler's
 // event types map to a topic. cfg supplies the brokers and the tuning
 // (KAFKA_CONSUMER_*). It starts nothing.
 //

@@ -17,17 +17,17 @@ import (
 )
 
 // The dead-letter path (RFC §6.9, ADR-0031). When a Kafka consumer spends its
-// retry budget, or the relay cannot publish a row, the event is parked in
+// retry budget, the event is parked in
 // MongoDB `failed_events` before it is dropped; audit-api lists and replays
 // those records (by republishing to retry.<consumer>, never by re-invoking a
 // handler here). The course-worker only WRITES. With MONGO_URI unset there is
 // no sink at all: the transport logs the event in full and drops it, the
-// documented gap, rather than keeping a poison event unpublished forever.
+// documented gap, rather than stalling the partition on a poison event forever.
 
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.
 	parkTimeout = 5 * time.Second
-	// maxErrorLen caps one stored error message, like the relay's last_error.
+	// maxErrorLen caps one stored error message.
 	maxErrorLen = 2000
 )
 
@@ -107,8 +107,8 @@ func (m *mongoConn) run(ctx context.Context, logger *slog.Logger) error {
 }
 
 // parkSink is the eventing.DeadLetterSink over a parker. A non-nil error from Park
-// means "not parked": the relay keeps the row unpublished and the consumers
-// keep the record retryable rather than dropping the event.
+// means "not parked": the consumers keep the record retryable rather than
+// dropping the event.
 type parkSink struct {
 	store   parker
 	metrics *telemetry.Metrics // counts dead_letter_total{consumer}; nil when metrics are off

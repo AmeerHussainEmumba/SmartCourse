@@ -53,12 +53,12 @@ func prepareKafka(ctx context.Context, k config.KafkaConfig) error {
 // wire is the production wiring.
 func wire(p *runtime.Process) error { return wireWith(p, prepareKafka) }
 
-// wireWith registers the worker's components. There is no outbox, no relay and
-// no producer: analytics emits nothing.
+// wireWith registers the worker's components. There is no producer:
+// analytics emits nothing.
 //
 //   - mongo (only with MONGO_URI): the background MongoDB connection for
 //     dead-letter parking. Non-fatal readiness "mongodb".
-//   - consumers: consume.NewConsumers over analytics.Handlers(). Non-fatal
+//   - consumers: consume.NewConsumers over aggregator.Handlers(). Non-fatal
 //     readiness "kafka".
 //   - asynq: the scheduler and the low-queue servers that run the jobs.
 //
@@ -132,7 +132,7 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 	return nil
 }
 
-// buildConsumers is consume.NewConsumers over analytics.Handlers(): one
+// buildConsumers is consume.NewConsumers over aggregator.Handlers(): one
 // consumer group per consumer name the handlers declare ("analytics-aggregator"),
 // subscribed to the handlers' source topics and its retry topic. sink is nil
 // without MongoDB (log and drop). Nothing is started.

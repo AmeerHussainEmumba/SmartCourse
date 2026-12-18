@@ -1,11 +1,13 @@
-// Package identityflow holds the identity service's request-driven workflows:
-// activation (the emailed link was clicked), role and status changes, and the
-// first-admin bootstrap (redesign of 2026-12-17; sequence doc, flows 1, 3, 5). Each is the shape libs/eventflow describes: a database
-// activity (an identity service method, one transaction, returns the event it
-// produced), then a detached publish of that event.
+// Package identityflow is what the identity service's request-driven workflows'
+// two sides share: activation (the emailed link was clicked), role and status
+// changes, and the first-admin bootstrap (redesign of 2026-12-17; sequence doc,
+// flows 1, 3, 5). identity-api starts them and serves their steps on its
+// internal API, the orchestrator runs them (ADR-0039). Each is the shape
+// libs/eventflow describes: a database step (one transaction, returns the event
+// it produced), then a detached publish of that event.
 //
-// Like courseflow, the workflows call their activities BY NAME and import no
-// database or service code (imports_test.go enforces it). Names and the JSON shape
+// Like courseflow, the workflows call their activities BY NAME; this package
+// imports no database or service code (imports_test.go enforces it). Names and the JSON shape
 // of the inputs are wire format: Temporal stores them in workflow history, so
 // never rename one without a versioning plan. Read README.md, "Sensitive data in
 // workflow history", before adding a field to an input.

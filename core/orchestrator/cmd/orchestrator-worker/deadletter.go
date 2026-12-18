@@ -26,7 +26,7 @@ import (
 const (
 	// parkTimeout bounds one Park call, as the old worker's deadletter.Sink did.
 	parkTimeout = 5 * time.Second
-	// maxErrorLen caps one stored error message, like the old relay's last_error.
+	// maxErrorLen caps one stored error message, like every other park sink.
 	maxErrorLen = 2000
 )
 

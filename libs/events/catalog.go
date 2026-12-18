@@ -27,10 +27,10 @@ const (
 	TopicResync = "resync.events"
 )
 
-// Type describes one event the services write to the outbox: its name, the
-// topic it is published to, and the payload message.
+// Type describes one event the services publish: its name, the topic it is
+// published to, and the payload message.
 type Type struct {
-	// EventType is the outbox event_type string, e.g. "identity.user_activated".
+	// EventType is the event_type string, e.g. "identity.user_activated".
 	EventType string
 	Topic     string
 	// New returns an empty payload message.

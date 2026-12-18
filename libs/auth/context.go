@@ -27,7 +27,7 @@ func WithIdentity(ctx context.Context, id Identity) context.Context {
 // FromContext returns the authenticated identity. ok is false for
 // unauthenticated requests (public endpoints) — callers on an
 // authenticated-only path can treat !ok as a programming error (the route
-// should have RequireAuth), not a normal case to handle gracefully.
+// should have Authenticator.Require), not a normal case to handle gracefully.
 func FromContext(ctx context.Context) (Identity, bool) {
 	id, ok := ctx.Value(ctxKey{}).(Identity)
 	return id, ok

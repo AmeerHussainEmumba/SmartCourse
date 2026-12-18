@@ -43,9 +43,8 @@ import (
 //     fail by a poison event, and the span of that failed consume in Jaeger.
 //
 // Deviation: the spec's "audit" consumer is the audit-archiver group, which
-// writes to MongoDB and to processed_events in Postgres; the handler span
-// assertion is therefore a Postgres span under each of the three consume
-// spans.
+// writes only to MongoDB (not instrumented); the handler's Postgres span is
+// therefore asserted under the analytics and notification consume spans only.
 func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 	t.Run("one trace", func(t *testing.T) {
 		s := harness.Start(t, harness.Options{Tracing: true})

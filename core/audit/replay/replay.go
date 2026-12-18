@@ -4,7 +4,7 @@
 //
 // A replay loads the parked record, encodes it with eventbus.EncodeForRetry
 // (the stored JSON payload, event type, aggregate id, schema id and version,
-// outbox id and trace fields) and produces it to `retry.<consumer>`. The
+// event_seq and trace fields) and produces it to `retry.<consumer>`. The
 // consuming service's own consumer group handles that topic through its normal
 // idempotent path (the handler in one transaction, idempotent by its own keys), so this
 // package knows no handler and imports no other service.

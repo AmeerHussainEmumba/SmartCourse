@@ -44,8 +44,8 @@ func TestNewConsumers_Validation(t *testing.T) {
 	cfg := config.KafkaConfig{Brokers: []string{"localhost:9092"}}
 	h := func(name string, types ...string) delivery.Handler { return delivery.NewHandler(name, types, nil) }
 
-	// The relay allows several handlers under one consumer name (analytics does);
-	// they become one consumer group.
+	// Several handlers may share one consumer name; they become one consumer
+	// group.
 	if _, err := consume.NewConsumers(cfg, []delivery.Handler{
 		h("analytics-aggregator", "identity.user_activated"),
 		h("analytics-aggregator", "enrollment.student_enrolled"),

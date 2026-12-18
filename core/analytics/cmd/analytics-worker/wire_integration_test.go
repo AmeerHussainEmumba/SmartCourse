@@ -179,8 +179,8 @@ func TestAnalyticsWorker_ReadyWithKafkaNonFatal_MetricsOnInternalListener(t *tes
 }
 
 // The consumers really consume: a record on a source topic and one on the
-// group's retry topic are both applied, through the idempotent path
-// (analytics.processed_events), and a retry replay of an applied event is absorbed.
+// group's retry topic are both applied, through the keyed mirror path
+// (user_mirror, guarded by last_event_seq), and a retry replay of an applied event is absorbed.
 func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 	s := start(t, "")
 	ctx := context.Background()

@@ -99,7 +99,7 @@ func TestParkSink_NeverPanicsAndRejectsBadInput(t *testing.T) {
 }
 
 // A store that hangs is cut off by the park timeout and reported as not parked,
-// so the relay keeps the row instead of blocking or dropping it.
+// so the publish activity retries instead of blocking or dropping the event.
 func TestParkSink_TimesOutAHangingStore(t *testing.T) {
 	reg := prometheus.NewRegistry()
 	m, err := telemetry.NewMetrics(reg)

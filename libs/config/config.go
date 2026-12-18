@@ -110,29 +110,28 @@ type MinIOConfig struct {
 }
 
 // TemporalConfig is deliberately all-optional, unlike Postgres/Redis above:
-// Temporal backs course publishing only (ADR-0009, ADR-0025) — identity-api
-// and analytics-api never touch it, and even course-api/worker only need a
-// reachable server at the moment a publish actually runs, not at boot
-// (temporal.Connect uses client.NewLazyClient for exactly this
-// reason). Requiring these at startup the way POSTGRES_DSN is required
-// would make every binary's boot depend on a service only one workflow
-// uses.
+// Temporal runs every multi-step flow (ADR-0037, ADR-0039), hosted by the
+// orchestrator; the APIs and workers that start flows only need a reachable
+// server at the moment they start one, not at boot (temporal.Connect uses
+// client.NewLazyClient for exactly this reason). Requiring these at startup
+// the way POSTGRES_DSN is required would make every binary's boot depend on
+// Temporal.
 type TemporalConfig struct {
 	HostPort  string
 	Namespace string
 	// CourseTaskQueue is TEMPORAL_COURSE_TASK_QUEUE (default "course-flows"): the
-	// one queue of the course service's workflows (publish, enrollment, progress,
-	// archive, certificates). course-api starts them on it and course-worker polls
-	// it for the workflows and their activities. The default equals
-	// core/course/publishflow.TaskQueue.
+	// queue of the course flows (enroll, withdraw, complete, recheck, archive,
+	// unarchive, delete). course-api and course-worker start them on it and the
+	// orchestrator polls it (ADR-0039).
 	CourseTaskQueue string
 	// IdentityTaskQueue is TEMPORAL_IDENTITY_TASK_QUEUE (default "identity-flows"):
-	// the same for the identity service's workflows (registration, role change,
-	// profile update), started by identity-api and run by identity-worker.
+	// the same for the identity service's workflows (activation, role change,
+	// first-admin bootstrap), started by identity-api, identity-worker and
+	// identity-admin and run by the orchestrator.
 	IdentityTaskQueue string
 	// PublishFlowTaskQueue is TEMPORAL_PUBLISH_FLOW_TASK_QUEUE (default
 	// "publish-flows"): the queue of the publish workflows (PublishCourseWorkflow,
-	// ReleaseStalePublishWorkflow) and their steps, hosted by the orchestrator
+	// ReleasePublishWorkflow) and their steps, hosted by the orchestrator
 	// (ADR-0039). course-api and course-worker start them on it. The default equals
 	// libs/contracts/publishflow.TaskQueue.
 	PublishFlowTaskQueue string
