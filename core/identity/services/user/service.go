@@ -251,7 +251,21 @@ func (s *Service) adminMayAct(ctx context.Context, actor uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if !found || e.Status != string(domain.StatusActive) || e.Role != string(domain.RoleAdmin) {
+	role, status := e.Role, e.Status
+	if !found {
+		// A missing entry (a flush, or a role change that deleted it): identity
+		// reads its own row, as its middleware's fallback does. The row is what
+		// the entry is rebuilt from, so the answer is the same.
+		u, err := s.users.ByID(ctx, actor, userrepo.NoLock)
+		if errors.Is(err, userrepo.ErrNotFound) || errors.Is(err, domain.ErrUserNotFound) {
+			return domain.ErrNotAuthorized
+		}
+		if err != nil {
+			return err
+		}
+		role, status = string(u.Role), string(u.Status)
+	}
+	if status != string(domain.StatusActive) || role != string(domain.RoleAdmin) {
 		return domain.ErrNotAuthorized
 	}
 	return nil
