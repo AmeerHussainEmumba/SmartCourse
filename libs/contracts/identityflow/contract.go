@@ -20,6 +20,10 @@ const (
 	ActivateWorkflowName       = "ActivateUserWorkflow"
 	RoleChangeWorkflowName     = "ChangeRoleWorkflow"
 	BootstrapAdminWorkflowName = "BootstrapAdminWorkflow"
+	// CourseStepsWorkflowName is the course side of a role change, run by the
+	// orchestrator; audit-api starts it again when an admin replays a parked
+	// one.
+	CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
 
 	ActivityActivateUser = "ActivateUser"
 	ActivityChangeRole   = "ChangeRole"
@@ -72,6 +76,10 @@ func ActivateWorkflowID(userID uuid.UUID) string { return "activate-" + userID.S
 // requestID is a fresh id per request, since an admin may change the same user's
 // role again and again, and every request is its own operation.
 func RoleChangeWorkflowID(requestID string) string { return "role-change-" + requestID }
+
+// CourseStepsWorkflowID names the course side of a user's role changes: one
+// per user, so a later change (or a replay) reaches the running one.
+func CourseStepsWorkflowID(userID uuid.UUID) string { return "role-change-courses-" + userID.String() }
 
 // BootstrapWorkflowID names the bootstrap of one admin account.
 func BootstrapWorkflowID(userID uuid.UUID) string { return "bootstrap-admin-" + userID.String() }

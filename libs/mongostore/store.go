@@ -173,10 +173,23 @@ func (s *Store) ready() error {
 	return nil
 }
 
+// EventRetention is how long the event archive keeps an event (by its
+// occurred_at), and the age past which a parked event is not replayed: a replay
+// must not outlive the consumers' tombstones. AuditRetention is audit_log's.
+// ReplayLimit is a day under EventRetention: a replayed event must reach its
+// consumer while the tombstones it is judged against (kept 90 days from the
+// deletion, which came after the event) still exist.
+const (
+	EventRetention = 90 * 24 * time.Hour
+	AuditRetention = 120 * 24 * time.Hour
+	ReplayLimit    = EventRetention - 24*time.Hour
+)
+
 func (s *Store) ensureIndexes(ctx context.Context) error {
 	// Safe to run on every start: creating an index that already exists with
-	// the same spec is a no-op. No TTL index anywhere: the archive is
-	// permanent (RFC §6.8, ADR-0004).
+	// the same spec is a no-op. The event archive keeps 90 days and audit_log
+	// 120 days, both by TTL index (schema redesign); failed_events has no TTL
+	// (a parked event stays until an admin replays or discards it).
 	specs := []struct {
 		coll   *mongo.Collection
 		models []mongo.IndexModel
@@ -186,10 +199,13 @@ func (s *Store) ensureIndexes(ctx context.Context) error {
 			{Keys: bson.D{{Key: "aggregate_id", Value: 1}, {Key: "occurred_at", Value: 1}}},
 			{Keys: bson.D{{Key: "event_type", Value: 1}, {Key: "occurred_at", Value: 1}}},
 			{Keys: bson.D{{Key: "trace_id", Value: 1}}},
+			{Keys: bson.D{{Key: "occurred_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(EventRetention.Seconds()))},
 		}},
 		{s.audit, []mongo.IndexModel{
 			{Keys: bson.D{{Key: "resource_type", Value: 1}, {Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}},
 			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "at", Value: 1}}},
+			{Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(AuditRetention.Seconds()))},
+			{Keys: bson.D{{Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}}, // GET /admin/audit-log by resource
 			// One audit record per source event (AppendAuditOnce); records
 			// written by AppendAudit carry no event_id and are not indexed.
 			{Keys: bson.D{{Key: "event_id", Value: 1}}, Options: options.Index().SetUnique(true).

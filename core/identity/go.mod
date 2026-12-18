@@ -88,7 +88,6 @@ require (
 	github.com/opencontainers/go-digest v1.0.0 // indirect
 	github.com/opencontainers/image-spec v1.1.1 // indirect
 	github.com/pelletier/go-toml/v2 v2.2.4 // indirect
-	github.com/pierrec/lz4/v4 v4.1.33 // indirect
 	github.com/power-devops/perfstat v0.0.0-20240221224432-82ca36839d55 // indirect
 	github.com/prometheus/client_golang v1.24.1
 	github.com/prometheus/client_model v0.6.2 // indirect
@@ -106,9 +105,6 @@ require (
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
-	github.com/twmb/franz-go v1.22.3 // indirect
-	github.com/twmb/franz-go/pkg/kadm v1.20.0 // indirect
-	github.com/twmb/franz-go/pkg/kmsg v1.15.1 // indirect
 	github.com/ugorji/go/codec v1.3.1 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
 	go.mongodb.org/mongo-driver/v2 v2.10.0 // indirect
@@ -154,11 +150,7 @@ require (
 	go.temporal.io/sdk v1.50.0
 )
 
-require (
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0 // indirect
-)
+require github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0 // indirect
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi v0.0.0
@@ -186,7 +178,6 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts => ../../libs/contracts
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../../libs/eventbus
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../../libs/eventing
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../../libs/events
@@ -194,7 +185,6 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../../libs/idempotency
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra => ../../libs/infra
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs => ../../libs/jobs
-	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../../libs/kafka
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../../libs/logging
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore => ../../libs/mongostore
 	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit => ../../libs/ratelimit

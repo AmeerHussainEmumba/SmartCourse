@@ -11,8 +11,9 @@ Driver: `go.mongodb.org/mongo-driver/v2` v2.10.0 (Apache-2.0, pure Go, no cgo). 
 | API | Purpose |
 |---|---|
 | `Open(ctx, Config)` / `Ping` / `Close(ctx)` | Connect, verify, create indexes; health check; shutdown bounded by the caller's context |
-| `ArchiveEvent`, `GetEvent` | `events`: permanent archive, keyed by `event_id` (stored as `_id`), with `schema_id` so old events stay interpretable (RFC §6.8) |
-| `AppendAudit` | `audit_log`: append-only; there is no update or delete in this package |
+| `ArchiveEvent`, `GetEvent` | `events`: 90-day archive (TTL on `occurred_at`), keyed by `event_id` (stored as `_id`), with `schema_id` so old events stay interpretable (RFC §6.8) |
+| `ListAudit` | `audit_log` read for `GET /admin/audit-log`: filter by actor, resource, time range; newest first, keyset-paged |
+| `AppendAudit` | `audit_log`: append-only, 120-day TTL on `at`; there is no update or delete in this package |
 | `ParkFailedEvent` | `failed_events`: give up on an event without blocking the stream. An Asynq job that used its retries is parked the same way with `JobParkInput` (consumer `job:<task type>`; not replayable); a Temporal workflow that parked itself with `WorkflowParkInput` (consumer `workflow:<workflow type>`; audit-api replays it by starting the workflow again) |
 | `ListFailedEvents`, `GetFailedEvent` | Operator views; the list omits payloads, `GetFailedEvent` returns them |
 | `MarkReplayed` | `parked -> replayed`, exactly once |
@@ -20,10 +21,10 @@ Driver: `go.mongodb.org/mongo-driver/v2` v2.10.0 (Apache-2.0, pure Go, no cgo). 
 
 ## Semantics
 
-- **Archive is idempotent, first write wins.** `ArchiveEvent` returns `inserted=false` for an id that exists and does not overwrite it. A redelivered event is harmless. The archive has no TTL index: it is permanent.
+- **Archive is idempotent, first write wins.** `ArchiveEvent` returns `inserted=false` for an id that exists and does not overwrite it. A redelivered event is harmless. The archive keeps `EventRetention` (90 days, TTL index on `occurred_at`); `audit_log` keeps `AuditRetention` (120 days, on `at`); `failed_events` has no TTL.
 - **Parking is idempotent per `(event_id, consumer)`**, enforced by a unique index plus an upsert. Repeated or concurrent parking appends to `errors` and adds to `attempts`; it never creates a second document. The error history keeps the newest `MaxErrorHistory` (100) entries; `attempts` stays the true total. The payload comes from the first parking.
 - **`MarkReplayed` is one conditional update** (`status = parked`). Of any number of racing callers exactly one gets `true`; later callers get `false, nil`; an unknown event is `ErrNotFound`. If a replayed event fails again, `ParkFailedEvent` moves it back to `parked` and clears `replayed_at`, so it can be replayed again.
-- **Replay itself is not done here.** `audit-api` replays by republishing to `retry.<consumer>` through `libs/eventbus` (produce first), then calls `MarkReplayed`: a crash in between leaves the record parked, and a second replay is absorbed by the consumer's `processed_events` (ADR-0034).
+- **Replay itself is not done here.** `audit-api` replays by republishing to `retry.<consumer>` through `libs/eventbus` (produce first), then calls `MarkReplayed`: a crash in between leaves the record parked, and a second replay is absorbed by the consumer's own keys (ADR-0034).
 - **Pagination is a keyset on the immutable document id**, newest created first. Pages do not skip or repeat items when documents are parked, replayed or re-parked during the walk. Events created after the walk began are newer than the cursor and are not visited.
 - **Limits.** Payloads over `MaxPayloadBytes` (15 MiB) fail with `ErrPayloadTooLarge` before any I/O (MongoDB's document limit is 16 MiB). Page size defaults to 50, max 500.
 - **Indexes** are created by `Open` on every start (idempotent): RFC §5.4's indexes, a unique `(event_id, consumer)` on `failed_events`, and `(status, _id)` / `(status, last_failed_at)` for listing and counting. Unlike RFC §5.4's `resolved_at`, the implementation uses `status` and `replayed_at` (per the Week 3 brief). Verify with the RFC owner.

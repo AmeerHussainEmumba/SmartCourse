@@ -160,7 +160,7 @@ func (s *stack) start(smtp config.SMTPConfig, mongo config.MongoConfig) *worker 
 			CriticalConcurrency: 4, DefaultConcurrency: 1, LowConcurrency: 1, MaxRetry: 3,
 			BackoffBase: time.Second, BackoffMax: 2 * time.Second, ShutdownTimeout: 5 * time.Second,
 		},
-		Jobs: config.JobsConfig{PruneInterval: time.Hour, ProcessedEventsRetention: 336 * time.Hour},
+		Jobs: config.JobsConfig{PruneInterval: time.Hour},
 		SMTP: smtp, Mongo: mongo,
 		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef"), Issuers: []string{"orchestrator"}},
 	}

@@ -81,16 +81,17 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //     Idempotency-Key behaviour on POST /courses and POST /enrollments.
 //
 // Assertions (the policy is the one in DR-022 to DR-025 and ADR-0031):
-//   - Failed-events list, get and replay: admin 200; student and instructor 403;
+//   - Failed-events list and get: admin 200; replay: admin 202; student and instructor 403;
 //     no token 401; a demoted admin's token 401 auth_entry_missing. A non-admin replay
 //     changes nothing (the document stays parked with its attempt count and no
 //     effect appears). A malformed event id is 400, an unknown one 404. The
-//     admin's replay of the parked event is 200, once.
+//     admin's replay of the parked event is 202, once (a repeat is a 202
+//     no-op).
 //   - Popular courses and the platform totals: any authenticated user 200, no
 //     token 401. Issues (the failed-events metric): admin 200 and counts the
 //     parked event; student and instructor 403; no token 401.
 //   - Per-course analytics: the owning instructor 200, an instructor who does
-//     not own it 404, an enrolled student 200, another student 404, the admin
+//     not own it 404, any student 404 (enrolled or not), the admin
 //     200, a malformed id 400.
 //   - Certificates (student routes): the owner 200 on its list and by id,
 //     another student 404 on the id, an instructor or admin 403, no token 401;
@@ -134,9 +135,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 	s.CompleteAll(t, enrolled, enrollment)
 
 	// A parked event, as in E04.
-	ghostEnrollment, ghostStudent := uuid.New(), uuid.New()
-	payload := fmt.Sprintf(`{"enrollment_id":%q,"student_id":%q,"completed_at":%q}`, ghostEnrollment, ghostStudent, time.Now().UTC().Format(time.RFC3339))
-	poisonID := s.NewEventProducer(t).Produce(t, "progress.course_completed", enrollment, payload, 1<<40)
+	poison := producePoisonCompletion(t, s, s.NewEventProducer(t), enrollment, course.ID)
+	poisonID := poison.EventID
 	harness.Eventually(t, time.Minute, "the poison event parked", func() error {
 		if docs, err := s.Mongo.FailedEvents(poisonID); err != nil || len(docs) != 1 {
 			return harness.Errf("%d failed_events documents (err %v), want 1", len(docs), err)
@@ -235,7 +235,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			course     int
 		}{
 			{"no token", "", 401, 401, 401},
-			{"enrolled student", enrolled.Token, 200, 403, 200},
+			{"enrolled student", enrolled.Token, 200, 403, 404}, // only the owner or an admin (stats.MayRead)
 			{"outsider student", outsider.Token, 200, 403, 404},
 			{"owner instructor", owner.Token, 200, 403, 200},
 			{"other instructor", other.Token, 200, 403, 404},
@@ -445,17 +445,15 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		}
 	})
 
-	// The one admin replay: fix the cause, then replay once (200), then a no-op.
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
-		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course.ID, ghostStudent).Error; err != nil {
-		t.Fatalf("fix the cause of the poison event: %v", err)
-	}
+	// The one admin replay: fix the cause, then replay once (202), then a no-op
+	// (also 202).
+	poison.Fix(t, s)
 	code, res, raw := s.ReplayFailedEvent(t, poisonID)
-	if code != http.StatusOK || res == nil || !res.Replayed {
-		t.Errorf("the admin's replay: HTTP %d %s, want 200 replayed", code, raw)
+	if code != http.StatusAccepted || res == nil || !res.Replayed {
+		t.Errorf("the admin's replay: HTTP %d %s, want 202 replayed", code, raw)
 	}
-	if code, res, raw := s.ReplayFailedEvent(t, poisonID); code != http.StatusOK || res == nil || res.Replayed {
-		t.Errorf("the second replay: HTTP %d %s, want 200 with replayed=false", code, raw)
+	if code, res, raw := s.ReplayFailedEvent(t, poisonID); code != http.StatusAccepted || res == nil || res.Replayed {
+		t.Errorf("the second replay: HTTP %d %s, want 202 with replayed=false", code, raw)
 	}
 	if failures > 0 {
 		t.Logf("%d matrix rows failed; see the errors above", failures)

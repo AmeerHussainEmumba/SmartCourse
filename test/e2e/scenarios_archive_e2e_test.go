@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func asMap(v any) map[string]any {
 //  3. Wait for every consumer group's lag to reach 0 and note the document
 //     count of the events collection.
 //  4. Replay by id (admin) a handled event (not parked: 404, nothing changes)
-//     and a parked one (a poison event fixed and replayed: 200), and
+//     and a parked one (a poison event fixed and replayed: 202), and
 //     re-produce one record twice.
 //  5. Restart audit-worker gracefully (SIGTERM) and drive one more event.
 //  6. Stop MongoDB, enroll a student, start MongoDB.
@@ -66,11 +67,13 @@ func asMap(v any) map[string]any {
 //     RFC 6.8), the aggregate id, the schema subject, and the actor id when the
 //     event had one. The topic, key, partition and offset of the record are
 //     asserted in their own subtest.
-//   - audit_log follows the RFC 4.6 table ("archive + audit"): the five audited
-//     types are role change, publish, publish failure, archive and certificate
-//     issuance (audit-archiver's auditSpec). Each driven one has an entry (the
-//     role change with the acting admin), nothing else is audited from the
-//     events, and the admin replay has its own entry (own subtest).
+//   - audit_log follows audit-archiver's auditSpec: role change, publish,
+//     publish failure, archive, unarchive, delete and certificate issuance
+//     (and an instructor's removal of a student, not driven here). Each
+//     driven one has an entry (the role change with the acting admin),
+//     nothing else is audited from the events (not a student's own
+//     withdrawal, not the withdrawal an archive causes), and the admin
+//     replay has its own entry (own subtest).
 //   - After step 4 the events document count is unchanged (replay and duplicate
 //     delivery do not duplicate the archive).
 //   - After a graceful restart of audit-worker the archive is complete and holds
@@ -234,6 +237,11 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 				}
 				continue
 			}
+			if strings.HasPrefix(ty.EventType, "resync.") {
+				// Repair copies sent only by the stats check (E08), and the
+				// audit-archiver does not archive them (core/audit/README.md).
+				continue
+			}
 			if types[ty.EventType] == 0 {
 				t.Errorf("the catalogue type %s was not driven or is not on a topic", ty.EventType)
 			}
@@ -260,9 +268,14 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	})
 
 	t.Run("audit_log", func(t *testing.T) {
-		// The five audited types of RFC 4.6.
+		// The audited event types (core/audit/README.md, "What is audited").
+		// enrollment.student_withdrawn is audited only with reason "removed"
+		// (an instructor removing a student), which this scenario does not
+		// drive: B's own withdrawal and the one the archive causes are not
+		// audited (TestE2E_E15_AuditLogEndpoint covers the removal).
 		audited := []string{
 			"identity.user_role_changed", "course.course_published", "course.course_archived",
+			"course.course_unarchived", "course.course_deleted",
 			"course.publish_failed", "progress.certificate_issued", "course.category_deleted",
 		}
 		var auditable int64
@@ -294,6 +307,8 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 			{"course.course_published", course1.ID.String()},
 			{"course.course_archived", course2.ID.String()},
 			{"course.publish_failed", course3.ID.String()},
+			{"course.course_unarchived", course2.ID.String()},
+			{"course.course_deleted", course4.ID.String()},
 			{"course.category_deleted", category.ID},
 		} {
 			if docs, err := s.Mongo.Find("audit_log", bson.M{"action": want.action, "resource_id": want.resource}); err != nil || len(docs) != 1 {
@@ -305,15 +320,14 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		}
 		// Every other event type is archived only: nothing else is audited.
 		if n, err := s.Mongo.Count("audit_log", nil); err != nil || n != auditable {
-			t.Errorf("audit_log holds %d entries (err %v), want %d (one per role change, publish, publish failure, archive and certificate)", n, err, auditable)
+			t.Errorf("audit_log holds %d entries (err %v), want %d (one per role change, publish, publish failure, archive, unarchive, delete and certificate)", n, err, auditable)
 		}
 	})
 
 	// Step 4: replay and duplicate delivery change nothing in the archive.
-	ghostEnrollment, ghostStudent := uuid.New(), uuid.New()
-	poisonPayload := fmt.Sprintf(`{"enrollment_id":%q,"student_id":%q,"completed_at":%q}`, ghostEnrollment, ghostStudent, time.Now().UTC().Format(time.RFC3339))
 	producer := s.NewEventProducer(t)
-	poisonID := producer.Produce(t, "progress.course_completed", enrA, poisonPayload, 1<<40)
+	poison := producePoisonCompletion(t, s, producer, enrA, course1.ID)
+	poisonID := poison.EventID
 	harness.Eventually(t, time.Minute, "the poison event parked", func() error {
 		if docs, err := s.Mongo.FailedEvents(poisonID); err != nil || len(docs) != 1 {
 			return harness.Errf("%d failed_events documents (err %v), want 1", len(docs), err)
@@ -335,12 +349,9 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	if code, _, raw := s.ReplayFailedEvent(t, rows[0].EventID); code != http.StatusNotFound {
 		t.Errorf("replay of a handled (never parked) event: HTTP %d %s, want 404", code, raw)
 	}
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
-		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course1.ID, ghostStudent).Error; err != nil {
-		t.Fatalf("fix the cause of the poison event: %v", err)
-	}
-	if code, res, raw := s.ReplayFailedEvent(t, poisonID); code != 200 || res == nil || !res.Replayed {
-		t.Fatalf("replay of the parked event: HTTP %d %s, want 200 replayed", code, raw)
+	poison.Fix(t, s)
+	if code, res, raw := s.ReplayFailedEvent(t, poisonID); code != http.StatusAccepted || res == nil || !res.Replayed {
+		t.Fatalf("replay of the parked event: HTTP %d %s, want 202 replayed", code, raw)
 	}
 	recs, err := s.ReadTopic("enrollment.events")
 	if err != nil || len(recs) == 0 {
@@ -427,6 +438,212 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	})
 	s.WaitSettled(t, 2*time.Minute)
 	harness.Eventually(t, time.Minute, "the archive to be complete and single", archiveCompleteWith(s, eventIDs, poisonID))
+}
+
+// auditItem is one item of GET /api/v1/admin/audit-log.
+type auditItem struct {
+	ID           string         `json:"id"`
+	ActorID      string         `json:"actor_id"`
+	Action       string         `json:"action"`
+	ResourceType string         `json:"resource_type"`
+	ResourceID   string         `json:"resource_id"`
+	At           time.Time      `json:"at"`
+	After        map[string]any `json:"after"`
+	EventID      string         `json:"event_id"`
+}
+
+// auditPage reads one page of the audit log as token; query is the raw query
+// string. It returns the status, the items and the next cursor.
+func auditPage(t *testing.T, s *harness.Stack, token, query string) (int, []auditItem, string, []byte) {
+	t.Helper()
+	code, raw, err := harness.Do("GET", s.AuditURL+"/api/v1/admin/audit-log?"+query, token, nil)
+	if err != nil {
+		t.Fatalf("GET audit-log?%s: %v", query, err)
+	}
+	if code != http.StatusOK {
+		return code, nil, "", raw
+	}
+	var page struct {
+		Items      []auditItem `json:"items"`
+		NextCursor string      `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		t.Fatalf("decode audit-log page %s: %v", raw, err)
+	}
+	return code, page.Items, page.NextCursor, raw
+}
+
+// TestE2E_E15_AuditLogEndpoint covers GET /api/v1/admin/audit-log (audit-api,
+// redesign PR 10).
+//
+// Steps:
+//  1. Stack as E01. The admin promotes a newly registered user (with a
+//     unique full name) to instructor: identity.user_role_changed.
+//  2. The instructor publishes a course: course.course_published.
+//  3. Two students enroll; the instructor removes the first
+//     (DELETE /courses/{id}/students/{studentId}: student_withdrawn with
+//     reason removed); the second withdraws on their own.
+//  4. Wait until every consumer group is at lag 0 (audit-worker writes the
+//     records asynchronously).
+//
+// Assertions:
+//   - actor=<admin>: the role change of the instructor, resource type user,
+//     its event id; its after holds the role but no email and no full name.
+//   - actor=<instructor>: exactly the removal (newest) and the publish, newest
+//     first; resource=<course> holds the publish, resource=<removed
+//     enrollment> the removal (resource type enrollment, reason removed).
+//   - The self-withdrawal is not audited: nothing for actor=<second student>
+//     or resource=<its enrollment>.
+//   - limit=1 pages through the instructor's two records: two pages, one item
+//     each, distinct, newest first, then nothing.
+//   - A student and an instructor get 403 forbidden.
+func TestE2E_E15_AuditLogEndpoint(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	admin := s.Login(t, s.AdminEmail())
+
+	// Step 1: a role change by the admin, of a user with a unique name.
+	fullName := "Auditee " + uuid.NewString()[:8]
+	email := fmt.Sprintf("auditee-%s@e2e.example.test", uuid.NewString()[:8])
+	s.Register(t, email, fullName)
+	u := s.Login(t, email)
+	if code, body, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+u.ID.String()+"/role", admin.Token,
+		map[string]string{"role": "instructor", "status": "active"}); err != nil || code != http.StatusOK {
+		t.Fatalf("promote to instructor: HTTP %d %s (err %v)", code, body, err)
+	}
+	inst := s.Login(t, email)
+
+	// Steps 2 and 3.
+	course := s.PublishedCourse(t, inst, 1)
+	removed, leaver := s.NewStudentNamed(t, "Removed"), s.NewStudentNamed(t, "Leaver")
+	enrRemoved := s.Enroll(t, removed, course)
+	enrLeaver := s.Enroll(t, leaver, course)
+	s.WaitSettled(t, time.Minute)
+	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/students/"+removed.ID.String(), inst.Token, nil); err != nil || code != http.StatusOK {
+		t.Fatalf("the instructor removes a student: HTTP %d %s (err %v), want 200", code, body, err)
+	}
+	s.Withdraw(t, leaver, enrLeaver)
+	s.WaitSettled(t, 2*time.Minute)
+
+	// The admin's role change (polled: audit-worker writes it asynchronously).
+	var roleChange auditItem
+	harness.Eventually(t, time.Minute, "the role change in the audit log", func() error {
+		code, items, _, raw := auditPage(t, s, admin.Token, "actor="+admin.ID.String()+"&limit=100")
+		if code != http.StatusOK {
+			return harness.Errf("HTTP %d %s", code, raw)
+		}
+		for _, it := range items {
+			if it.Action == "identity.user_role_changed" && it.ResourceID == inst.ID.String() {
+				roleChange = it
+				return nil
+			}
+		}
+		return harness.Errf("no role change of %s among %d records", inst.ID, len(items))
+	})
+	if roleChange.ActorID != admin.ID.String() || roleChange.ResourceType != "user" || roleChange.EventID == "" || roleChange.At.IsZero() {
+		t.Errorf("role change record %+v, want actor %s, resource type user, an event id and a time", roleChange, admin.ID)
+	}
+	if roleChange.After["role"] != "instructor" {
+		t.Errorf("role change after %v, want role instructor", roleChange.After)
+	}
+	afterJSON, _ := json.Marshal(roleChange.After)
+	for _, k := range []string{"email", "full_name"} {
+		if _, ok := roleChange.After[k]; ok {
+			t.Errorf("role change after holds %q: %s", k, afterJSON)
+		}
+	}
+	if strings.Contains(string(afterJSON), email) || strings.Contains(string(afterJSON), fullName) {
+		t.Errorf("role change after holds the user's email or full name: %s", afterJSON)
+	}
+
+	// The instructor's records: the removal and the publish, newest first.
+	var instItems []auditItem
+	harness.Eventually(t, time.Minute, "the instructor's publish and removal in the audit log", func() error {
+		code, items, _, raw := auditPage(t, s, admin.Token, "actor="+inst.ID.String()+"&limit=100")
+		if code != http.StatusOK {
+			return harness.Errf("HTTP %d %s", code, raw)
+		}
+		instItems = items
+		if len(items) != 2 {
+			return harness.Errf("%d records for the instructor, want 2: %s", len(items), raw)
+		}
+		return nil
+	})
+	if a := instItems[0]; a.Action != "enrollment.student_withdrawn" || a.ResourceType != "enrollment" || a.ResourceID != enrRemoved.String() || a.After["reason"] != "removed" {
+		t.Errorf("newest instructor record %+v, want the removal of enrollment %s (reason removed)", a, enrRemoved)
+	}
+	if a := instItems[1]; a.Action != "course.course_published" || a.ResourceType != "course" || a.ResourceID != course.ID.String() {
+		t.Errorf("older instructor record %+v, want the publish of course %s", a, course.ID)
+	}
+	if len(instItems) == 2 && instItems[0].At.Before(instItems[1].At) {
+		t.Errorf("records not newest first: %v then %v", instItems[0].At, instItems[1].At)
+	}
+	for _, r := range instItems {
+		if b, _ := json.Marshal(r.After); strings.Contains(string(b), "email") || strings.Contains(string(b), "full_name") {
+			t.Errorf("%s after holds personal fields: %s", r.Action, b)
+		}
+	}
+
+	// Filter by resource.
+	for _, want := range []struct{ resource, action string }{
+		{course.ID.String(), "course.course_published"},
+		{enrRemoved.String(), "enrollment.student_withdrawn"},
+	} {
+		code, items, _, raw := auditPage(t, s, admin.Token, "resource="+want.resource)
+		if code != http.StatusOK {
+			t.Errorf("resource=%s: HTTP %d %s", want.resource, code, raw)
+			continue
+		}
+		found := false
+		for _, it := range items {
+			if it.ResourceID != want.resource {
+				t.Errorf("resource=%s returned a record about %s", want.resource, it.ResourceID)
+			}
+			found = found || it.Action == want.action
+		}
+		if !found {
+			t.Errorf("resource=%s: no %s record in %s", want.resource, want.action, raw)
+		}
+	}
+
+	// The student's own withdrawal is not audited (the stack is settled).
+	for _, q := range []string{"actor=" + leaver.ID.String(), "resource=" + enrLeaver.String()} {
+		if code, items, _, raw := auditPage(t, s, admin.Token, q); code != http.StatusOK || len(items) != 0 {
+			t.Errorf("%s: HTTP %d %s, want 200 with no records (a self-withdrawal is not audited)", q, code, raw)
+		}
+	}
+
+	// Paging with limit=1 through the instructor's two records.
+	t.Run("paging", func(t *testing.T) {
+		var got []auditItem
+		cursor := ""
+		for page := 0; page < 4; page++ {
+			q := "actor=" + inst.ID.String() + "&limit=1"
+			if cursor != "" {
+				q += "&cursor=" + url.QueryEscape(cursor)
+			}
+			code, items, next, raw := auditPage(t, s, admin.Token, q)
+			if code != http.StatusOK || len(items) > 1 {
+				t.Fatalf("page %d: HTTP %d %s, want 200 with at most one item", page+1, code, raw)
+			}
+			got = append(got, items...)
+			if next == "" {
+				break
+			}
+			cursor = next
+		}
+		if len(got) != 2 || got[0].ID == got[1].ID || got[0].ID != instItems[0].ID || got[1].ID != instItems[1].ID {
+			t.Errorf("paging with limit=1 returned %+v, want the two records %+v in that order", got, instItems)
+		}
+	})
+
+	t.Run("non-admins are refused", func(t *testing.T) {
+		for _, who := range []*harness.User{removed, inst} {
+			code, raw, err := harness.Do("GET", s.AuditURL+"/api/v1/admin/audit-log", who.Token, nil)
+			if err != nil || code != http.StatusForbidden || !strings.Contains(string(raw), `"forbidden"`) {
+				t.Errorf("audit-log as %s: HTTP %d %s (err %v), want 403 forbidden", who.Email, code, raw, err)
+			}
+		}
+	})
 }
 
 // archiveCompleteWith asserts that every event on the topics, and the extra ids

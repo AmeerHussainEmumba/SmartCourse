@@ -35,9 +35,7 @@ Kafka is the only event transport (ADR-0029, ADR-0033, `docs/plans/microservices
 
 ## Retention
 
-`FLOW_RESULTS_RETENTION` (`Config.Jobs.FlowResultsRetention`, default `168h` = 7 days, between 1 h and 365 days; validated at startup) is meant to be how long a `flow_results` row (the stored result of a workflow's database step, `libs/eventflow`) is kept before the prune job deletes it; it must exceed Temporal's workflow retention. **Not wired yet:** `course-worker` and `identity-worker` currently prune with a fixed 7-day constant and do not read this setting. `JOBS_PRUNE_INTERVAL` (`Config.Jobs.PruneInterval`, default `1h`) is the shared cadence of the maintenance prunes (`flow_results`, `processed_events`, idempotency keys).
-
-`PROCESSED_EVENTS_RETENTION` (`Config.Jobs.ProcessedEventsRetention`, a Go duration, default `336h` = 14 days) is how long a consumer's `processed_events` marker is kept before the prune job deletes it. A zero, negative or unparsable value stops the binary at startup. Keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed. `course-worker`, `analytics-worker` and `notification-worker` read it from here.
+`FLOW_RESULTS_RETENTION` (`Config.Jobs.FlowResultsRetention`, default `168h` = 7 days, between 1 h and 365 days; validated at startup) is meant to be how long a `flow_results` row (the stored result of a workflow's database step, `libs/eventflow`) is kept before the prune job deletes it; it must exceed Temporal's workflow retention. **Not wired yet:** `course-worker` and `identity-worker` currently prune with a fixed 7-day constant and do not read this setting. `JOBS_PRUNE_INTERVAL` (`Config.Jobs.PruneInterval`, default `1h`) is the shared cadence of the maintenance prunes (`flow_results`, idempotency keys).
 
 ## Telemetry (Phase 7)
 

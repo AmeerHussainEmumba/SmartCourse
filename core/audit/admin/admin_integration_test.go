@@ -6,7 +6,7 @@
 // recording stand-in here (the real Kafka path is in replay_kafka_integration_test.go
 // at the module root). The matrix is who may call (401/403, a demoted or
 // suspended admin, missing entries), what each
-// route answers (200/400/404/422/503) and that a replay produces, marks and
+// route answers (200/202/400/404/409/422/503) and that a replay produces, marks and
 // audits exactly as designed.
 //
 // One Postgres+Redis and one MongoDB container serve all subtests (each subtest
@@ -43,6 +43,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
@@ -91,7 +92,24 @@ type env struct {
 	sink  *deadletter.Sink
 	cfg   *config.Config
 	prod  *recProducer
+	start *recStarter
 	r     *gin.Engine
+}
+
+// recStarter stands in for audit-api's Temporal client: it records the
+// workflows a replay starts.
+type recStarter struct {
+	mu     sync.Mutex
+	starts []string // workflow id, type and queue
+	inputs []string
+}
+
+func (s *recStarter) StartWorkflow(_ context.Context, id, typ, queue string, input json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starts = append(s.starts, id+" "+typ+" "+queue)
+	s.inputs = append(s.inputs, string(input))
+	return nil
 }
 
 func testConfig() *config.Config {
@@ -108,7 +126,7 @@ func newEnv(t *testing.T, sh *shared, aud admin.Auditor) *env {
 
 func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 	t.Helper()
-	e := &env{t: t, sh: sh, uri: uri, db: "t" + strings.ReplaceAll(uuid.NewString(), "-", ""), cfg: testConfig(), prod: &recProducer{}}
+	e := &env{t: t, sh: sh, uri: uri, db: "t" + strings.ReplaceAll(uuid.NewString(), "-", ""), cfg: testConfig(), prod: &recProducer{}, start: &recStarter{}}
 	s, err := mongostore.Open(context.Background(), mongostore.Config{URI: uri, Database: e.db, ServerSelectionTimeout: time.Second, OpTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +137,7 @@ func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 		aud = s
 	}
 	e.r, err = admin.Handler(admin.Deps{
-		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod), Auditor: aud,
+		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod, replay.WithWorkflows(e.start, replay.CourseStepsReplay())), Auditor: aud, AuditLog: s,
 		Required: map[string]router.Checker{"redis": func(ctx context.Context) error { return sh.pg.RDB.Ping(ctx).Err() }},
 		Optional: map[string]router.Checker{"mongodb": s.Ping},
 	})
@@ -273,6 +291,55 @@ func TestAdmin(t *testing.T) {
 			t.Error("an unauthorised call replayed or produced something")
 		}
 		wantStatus(t, e.do("GET", base, e.admin(), nil), 200, "")
+	})
+
+	// Owner decision 2026-12-19: a course side parked after an hour of held
+	// courses is replayed by starting it again (the user's course-side id,
+	// the stored queue and input), audited with the workflow id; parked again
+	// by the rerun, the same record is back to parked and replays again.
+	run("a parked course side is replayed by starting it again", func(t *testing.T, e *env) {
+		user := uuid.New()
+		in := mongostore.WorkflowParkInput(identityflow.CourseStepsWorkflowName, identityflow.CourseStepsWorkflowID(user)+"/rc-5",
+			"identity-flows", "user", user.String(), []byte(`{"UserID":"`+user.String()+`","Kind":"demoted","Seq":5}`), 5, 60, "1 live course(s) still live")
+		in.OccurredAt = time.Now().UTC()
+		if _, err := e.store.ParkFailedEvent(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.MustParse(in.EventID)
+		rec := e.do("POST", base+"/"+in.EventID+"/replay", e.admin(), nil)
+		wantStatus(t, rec, 202, "")
+		body := decode[struct {
+			Replayed bool             `json:"replayed"`
+			Outcomes []map[string]any `json:"outcomes"`
+		}](t, rec)
+		wantID := identityflow.CourseStepsWorkflowID(user)
+		if !body.Replayed || len(body.Outcomes) != 1 || body.Outcomes[0]["workflow_id"] != wantID || body.Outcomes[0]["retry_topic"] != nil {
+			t.Fatalf("body = %+v", body)
+		}
+		if e.status(id, in.Consumer) != mongostore.StatusReplayed || e.prod.count() != 0 {
+			t.Error("not marked replayed, or produced to Kafka")
+		}
+		e.start.mu.Lock()
+		if len(e.start.starts) != 1 || e.start.starts[0] != wantID+" "+identityflow.CourseStepsWorkflowName+" identity-flows" || e.start.inputs[0] != string(in.Payload) {
+			t.Errorf("starts = %v %v", e.start.starts, e.start.inputs)
+		}
+		e.start.mu.Unlock()
+		docs := e.auditDocs(bson.D{{Key: "action", Value: admin.ActionReplayed}, {Key: "resource_id", Value: in.EventID},
+			{Key: "after.workflow_id", Value: wantID}, {Key: "after.outcome", Value: replay.StatusReplayed}})
+		if len(docs) != 1 {
+			t.Errorf("replay audit entries with the workflow id = %d, want 1", len(docs))
+		}
+		// The rerun parks again: the same record, back to parked, replays again.
+		if _, err := e.store.ParkFailedEvent(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		if e.status(id, in.Consumer) != mongostore.StatusParked {
+			t.Fatal("parking again did not re-park the record")
+		}
+		wantStatus(t, e.do("POST", base+"/"+in.EventID+"/replay", e.admin(), nil), 202, "")
+		if e.status(id, in.Consumer) != mongostore.StatusReplayed {
+			t.Error("second replay not marked")
+		}
 	})
 
 	// A demotion or suspension rewrites the user entry; the admin's existing
@@ -445,7 +512,7 @@ func TestAdmin(t *testing.T) {
 		path := base + "/" + id.String() + "/replay"
 
 		rec := e.do("POST", path, tok, nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		first := decode[replayBody](t, rec)
 		if !first.Replayed || len(first.Outcomes) != 1 || first.Outcomes[0].Status != "replayed" || first.Outcomes[0].RetryTopic != topics.Retry(consumer) {
 			t.Errorf("first replay = %+v", first)
@@ -454,7 +521,7 @@ func TestAdmin(t *testing.T) {
 			t.Fatalf("produced %d, status %s: want 1 and replayed", e.prod.count(), e.status(id, consumer))
 		}
 		rec = e.do("POST", path, tok, nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		second := decode[replayBody](t, rec)
 		if second.Replayed || second.Outcomes[0].Status != "already_replayed" {
 			t.Errorf("second replay = %+v, want replayed=false, already_replayed", second)
@@ -529,6 +596,68 @@ func TestAdmin(t *testing.T) {
 		wantStatus(t, e.do("POST", base+"/"+old.String()+"/replay", tok, nil), 422, "replay_refused")
 	})
 
+	run("audit log: admin only, filters, newest first, paged", func(t *testing.T, e *env) {
+		const path = "/api/v1/admin/audit-log"
+		wantStatus(t, e.do("GET", path, e.token("instructor"), nil), 403, "")
+		actor, course := uuid.New(), uuid.New()
+		day := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		for i, a := range []mongostore.AuditEntry{
+			{ActorID: actor.String(), Action: "course.course_published", ResourceType: "course", ResourceID: course.String(), At: day},
+			{ActorID: actor.String(), Action: "course.course_archived", ResourceType: "course", ResourceID: course.String(), At: day.Add(24 * time.Hour)},
+			{ActorID: "system", Action: "progress.certificate_issued", ResourceType: "certificate", ResourceID: uuid.NewString(), At: day.Add(48 * time.Hour)},
+		} {
+			if _, err := e.store.AppendAudit(context.Background(), a); err != nil {
+				t.Fatal(i, err)
+			}
+		}
+		type page struct {
+			Items []struct {
+				Action string `json:"action"`
+			} `json:"items"`
+			NextCursor string `json:"next_cursor"`
+		}
+		tok := e.admin()
+		get := func(q string) page {
+			rec := e.do("GET", path+q, tok, nil)
+			wantStatus(t, rec, 200, "")
+			return decode[page](t, rec)
+		}
+		if p := get("?actor=" + actor.String()); len(p.Items) != 2 || p.Items[0].Action != "course.course_archived" {
+			t.Errorf("by actor = %+v, want the archive then the publish", p)
+		}
+		if p := get("?actor=system"); len(p.Items) != 1 {
+			t.Errorf("system = %+v", p)
+		}
+		if p := get("?resource=" + course.String() + "&from=2026-12-11&to=2026-12-12"); len(p.Items) != 1 || p.Items[0].Action != "course.course_archived" {
+			t.Errorf("by resource and dates = %+v", p)
+		}
+		first := get("?actor=" + actor.String() + "&limit=1")
+		if len(first.Items) != 1 || first.NextCursor == "" {
+			t.Fatalf("first page = %+v", first)
+		}
+		if p := get("?actor=" + actor.String() + "&limit=1&cursor=" + first.NextCursor); len(p.Items) != 1 || p.Items[0].Action != "course.course_published" || p.NextCursor != "" {
+			t.Errorf("second page = %+v", p)
+		}
+		for _, q := range []string{"?actor=bob", "?resource=x", "?from=yesterday", "?from=2026-12-12&to=2026-12-11", "?limit=0", "?cursor=!!"} {
+			wantStatus(t, e.do("GET", path+q, tok, nil), 400, "validation_failed")
+		}
+	})
+
+	run("replay: an event older than 90 days is 409 and stays parked", func(t *testing.T, e *env) {
+		user := uuid.New()
+		payload, _ := json.Marshal(map[string]any{"user_id": user, "full_name": "Old"})
+		evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: user,
+			EventType: "identity.user_activated", SchemaVersion: 1, Payload: payload,
+			OccurredAt: time.Now().UTC().Add(-mongostore.EventRetention - time.Hour)}
+		if err := e.sink.Park(context.Background(), deadletter.Parked{Event: evt, Consumer: consumer, SchemaID: 7, Topic: topics.Identity, Err: errors.New("x"), Attempts: 5}); err != nil {
+			t.Fatal(err)
+		}
+		wantStatus(t, e.do("POST", base+"/"+evt.EventID.String()+"/replay", e.admin(), nil), 409, "replay_too_old")
+		if e.prod.count() != 0 || e.status(evt.EventID, consumer) != mongostore.StatusParked {
+			t.Fatal("a too-old event was produced or marked")
+		}
+	})
+
 	run("replay: produce failure is 503 without detail and leaves the record parked", func(t *testing.T, e *env) {
 		e.prod.err = errors.New("kafka: dial tcp 10.9.8.7:9092: connection refused (password=S3cret)")
 		tok := e.admin()
@@ -543,7 +672,7 @@ func TestAdmin(t *testing.T) {
 		}
 		// Broker back: the same record replays.
 		e.prod.err = nil
-		wantStatus(t, e.do("POST", base+"/"+id.String()+"/replay", tok, nil), 200, "")
+		wantStatus(t, e.do("POST", base+"/"+id.String()+"/replay", tok, nil), 202, "")
 		if e.status(id, consumer) != mongostore.StatusReplayed || e.prod.count() != 1 {
 			t.Fatal("the retry after the outage did not replay")
 		}
@@ -564,7 +693,7 @@ func TestAdmin(t *testing.T) {
 		id := e.parkProfile(uuid.New(), "Replayed", 5)
 		before := admin.AuditFailures()
 		rec := e.do("POST", base+"/"+id.String()+"/replay", e.admin(), nil)
-		wantStatus(t, rec, 200, "")
+		wantStatus(t, rec, 202, "")
 		if body := decode[replayBody](t, rec); !body.Replayed {
 			t.Errorf("replay = %+v, want replayed", body)
 		}
@@ -587,7 +716,7 @@ func TestAdmin(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				rec := e.do("POST", base+"/"+id.String()+"/replay", tok, nil)
-				if rec.Code != 200 {
+				if rec.Code != 202 {
 					t.Errorf("status %d: %s", rec.Code, rec.Body.String())
 					return
 				}

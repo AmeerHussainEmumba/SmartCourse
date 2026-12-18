@@ -1,14 +1,14 @@
 // Package dispatcher is notification's Kafka consumer (notification-dispatcher):
 // it keeps recipients current from identity's events and queues one delivery
 // per mail an event causes. Keyed: recipients skip an event whose event_seq is
-// not newer, and a delivery's primary key stops a mail being queued twice, so
-// there is no processed_events marker.
+// not newer, and a delivery's primary key stops a mail being queued twice.
 package dispatcher
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -16,6 +16,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
 	deliveryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/delivery"
 	recipientrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/recipient"
+	deliveryservice "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
@@ -57,6 +58,12 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		if to == uuid.Nil {
 			return fmt.Errorf("%s without a recipient", evt.EventType)
 		}
+		// A delivery row is the mail's dedupe and is pruned after
+		// deliveryservice.Retention: an event older than that (a late replay,
+		// an offset reset) could mail twice, and its mail is stale anyway.
+		if stale(evt.OccurredAt, time.Now()) {
+			return nil
+		}
 		_, _, tp := telemetry.InjectTraceContext(ctx)
 		_, err := deliveryrepo.New(tx).Insert(ctx, domain.Key{EventID: evt.EventID, Kind: kind, RecipientID: to}, params, tp)
 		return err
@@ -91,4 +98,10 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return queue(domain.KindCertificateIssued, p.StudentID, map[string]string{"title": p.CourseTitle})
 	}
 	return nil
+}
+
+// stale reports whether an event is too old to mail about: older than the
+// delivery retention less a day, or with no usable time.
+func stale(occurred, now time.Time) bool {
+	return occurred.Year() < 2020 || now.Sub(occurred) > deliveryservice.Retention-24*time.Hour
 }

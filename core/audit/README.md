@@ -4,10 +4,10 @@ The audit service (`docs/plans/microservices-split.md` §2, §4.1; ADR-0031). On
 
 | Binary | Does | Port |
 |---|---|---|
-| `audit-worker` | the `audit-archiver` consumer: archives every event, writes `audit_log`, parks its own failures | no API; internal listener (`METRICS_HTTP_ADDR`, host 9116) |
-| `audit-api` | admin failed-events surface: list, inspect, **replay by republish** | 8080 in the container, host 8093; internal listener host 9104 |
+| `audit-worker` | the `audit-archiver` consumer: archives every event except `resync.*`, writes `audit_log`, parks its own failures | no API; internal listener (`METRICS_HTTP_ADDR`, host 9116) |
+| `audit-api` | admin surface: failed events (list, inspect, **replay by republish**) and the audit log (list) | 8080 in the container, host 8093; internal listener host 9104 |
 
-It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). It has **no Postgres tables**; Redis is used by `audit-api` only for the token-version freshness check.
+It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The archive keeps 90 days (TTL index on `occurred_at`) and `audit_log` 120 days (on `at`); `failed_events` has no TTL. It has **no Postgres tables**; Redis is used by `audit-api` only for the token-version freshness check.
 
 ## Why it is its own service
 
@@ -17,18 +17,33 @@ It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). It h
 
 **Alternative considered and rejected: each service owns its own dead letters** (a `failed_events` store and replay endpoint per service). It would give every service a Mongo dependency and an admin surface, scatter the operator's view across five APIs, and still need a shared "audit the replay" story. One owner with one view, fed through a shared library, is smaller. The price is one more service and the dependency of every parking service on the shared Mongo; both are accepted in the design.
 
+## Routes (`audit-api`, admin role only)
+
+| Route | Answers |
+|---|---|
+| `GET /api/v1/admin/failed-events` | parked records, newest first, keyset-paged |
+| `GET /api/v1/admin/failed-events/{event_id}` | every record parked for the event, with payloads |
+| `POST /api/v1/admin/failed-events/{event_id}/replay` | `202` (see below) |
+| `GET /api/v1/admin/audit-log` | audit records, newest first. Query: `actor` (a user id or `system`), `resource` (an id), `from` and `to` (RFC 3339 time or date; `from` inclusive, `to` exclusive), `cursor`, `limit`. Backed by `mongostore.ListAudit`; `503` while MongoDB is down |
+
+## What is audited
+
+`audit_log` gets: role changes, course publish, archive, unarchive and delete, publish failures, an admin's category delete (`course.category_deleted`, resource `category`), certificates issued, an instructor removing a student (`enrollment.student_withdrawn` with reason `removed`; a student's own withdrawal and the withdrawals that an archive, delete, suspension or account deletion cause are not audited, the cause is), and admin replays. `resync.*` events are not archived (they are repair copies of state the domain events already archived). A category delete runs as `DeleteCategoryWorkflow` since the owner's decision on DR-031, so its event is audited like the other admin actions.
+
 ## Replay is republish
 
 `POST /api/v1/admin/failed-events/{event_id}/replay`, for every parked record of the event (one per consumer that parked it):
 
-1. Load the record. Already `replayed`: a clean no-op, answered `200` with `replayed=false` and status `already_replayed`. Unknown event id: `404`.
+1. Load the record. Already `replayed`: a clean no-op, answered `202` with `replayed=false` and status `already_replayed`. Unknown event id: `404`. An event older than 90 days (by its `occurred_at`, else its first failure; `mongostore.EventRetention`) is not replayed: `409 replay_too_old`, nothing produced, the record stays parked, because the consumers' tombstones are older than that.
 2. Rebuild the event from what was stored when it was parked and **refuse** (`422 replay_refused`, nothing produced, record stays parked, audited) if it cannot be decoded or encoded for a retry: unknown or missing event type (this includes the archiver's stand-in for an undecodable Kafka record), no schema id or version, payload that does not match its schema, malformed ids, or a consumer that is not in `libs/kafka/topics.Consumers()` (nobody reads its retry topic, so producing and marking would lose the event silently). Finding B-01: a replay never applies garbage.
-3. Encode with `eventbus.EncodeForRetry` and produce with `Publisher.PublishRetry` to `retry.<consumer>`; it returns after the broker's ack. A produce failure leaves the record parked and answers `503` with no detail.
+3. Encode with `eventbus.EncodeForRetry` and produce with `Publisher.PublishRetry` to `retry.<consumer>`; it returns after the broker's ack. A produce failure leaves the record parked and answers `503` with no detail. A successful replay answers `202` (the retry record is queued, not yet applied).
 4. **Only then** `MarkReplayed` (one conditional update) and append an `audit_log` entry (`failed_event_replayed`: the admin's user id from the verified token, event id, consumer, outcome). An audit write failure does not undo the replay: it is logged at error level and counted (`admin.AuditFailures()`).
 
 **Job records.** An Asynq job that used its retries is also parked in `failed_events` by the worker that ran it (consumer `job:<task type>`, event type `asynq.job_failed`, the task id as aggregate id; RFC §6.9, ADR-0031 amendment 2026-12-01). The list and show routes return it like any record; a replay is refused (`422 replay_refused`, record stays parked), because it is not an event and the job runs again on its next schedule.
 
-The consuming service's own consumer group reads `retry.<consumer>` through its normal idempotent path (handler and `processed_events` in one transaction), in `libs/eventbus`.
+**Workflow records** (owner decision 2026-12-19). The course side of a role change (`RoleChangeCourseStepsWorkflow`, run by the orchestrator) parks itself when a course stays held for an hour (60 tries, one a minute): the orchestrator worker writes a record with consumer `workflow:RoleChangeCourseStepsWorkflow`, event type `temporal.workflow_parked`, the task queue as topic, the user as aggregate and the workflow input as payload, plus an `audit_log` entry `course_steps_parked` (actor `system`, resource the user) that says how many courses are still live, or still archived. A replay of such a record is not a republish: audit-api starts the workflow again (`replay.WithWorkflows`, the lazy Temporal client of `libs/temporal`, payloads encrypted like every other) under the user's course-side id `role-change-courses-<user>`, on the stored queue, with the stored input; then marks the record (start, then mark; outcome `workflow_id`; Temporal unreachable is `503` with status `start_failed`, record parked; a mark failure after the start is `started_not_marked`). A replay never joins an open run: if a course side is still open under that id (the parked run still closing, a newer change's, or a concurrent replay's), nothing is started or marked and the answer is `409 replay_workflow_running` (status `already_running`); the record stays parked for a later replay. Concurrent replays share the id, so exactly one starts the run. The rerun is safe: every course step stops on a seq older than the user's newest, so it never undoes a newer change. If the rerun parks again, the same record goes back to `parked`. Any other workflow type is refused (`422`).
+
+The consuming service's own consumer group reads `retry.<consumer>` through its normal idempotent path (the handler in one transaction, idempotent by its own keys), in `libs/eventbus`.
 
 ### The ordering argument (produce, then mark)
 
@@ -37,7 +52,7 @@ The two writes are in different systems, so one can fail between them. Produce-t
 | Failure | State | Consequence |
 |---|---|---|
 | produce fails | parked, nothing sent | `503`, retry the call; nothing lost |
-| crash or Mongo error after the ack, before the mark | parked although sent | a second replay produces again; `processed_events` absorbs the duplicate; nothing lost, nothing applied twice |
+| crash or Mongo error after the ack, before the mark | parked although sent | a second replay produces again; the consumer's own keys absorb the duplicate; nothing lost, nothing applied twice |
 | (mark-then-produce, rejected) crash after the mark | `replayed` but never sent | **silent loss** |
 
 Guarantee under N concurrent replays of one record: exactly one caller reports `replayed` (the mark is one conditional update), the others `already_replayed`; the retry record is produced at least once and at most N times (a racing caller may produce before it learns it lost the mark); the consumer applies the event once whatever the count; a call that starts after the mark produces nothing. Tests assert exactly this (`replay/replay_test.go`, `integration/`).
@@ -48,7 +63,7 @@ Admin role only, through `libs/auth`: the role and status are read from the auth
 
 ## Readiness (judgement, unverified against any orchestrator)
 
-- `audit-api`: Redis fatal (without it no token can be checked); MongoDB and Kafka non-fatal (`degraded`, 200): the routes answer 503 while MongoDB is down, replay answers 503 while Kafka is down, nothing crashes.
+- `audit-api`: Redis fatal (without it no token can be checked); MongoDB and Kafka non-fatal (`degraded`, 200): the routes answer 503 while MongoDB is down, replay answers 503 while Kafka is down (or, for a parked workflow, while Temporal is down: the client is lazy and is not a readiness check), nothing crashes.
 - `audit-worker`: Kafka fatal (without it the service does nothing); MongoDB non-fatal (events wait in Kafka, the archiver retries then parks).
 - MongoDB connects in the background with capped backoff (`store.Wiring`); neither process waits for it or exits because of it.
 
@@ -64,7 +79,7 @@ Admin role only, through `libs/auth`: the role and status are read from the auth
 
 ## Consumer
 
-`audit-worker` runs `eventbus.NewStreamConsumers` over `archive.Handlers`: the mode of `libs/eventbus` with no Postgres transaction and no `processed_events` marker. The archiver is idempotent by event id in MongoDB (first write wins, `AppendAuditOnce`), which is what makes at-least-once delivery and a replay through `retry.audit-archiver` safe; the old `consume` package, a copy of the consumer loop, is gone.
+`audit-worker` runs `eventbus.NewStreamConsumers` over `archive.Handlers`: the mode of `libs/eventbus` with no Postgres transaction. The archiver is idempotent by event id in MongoDB (first write wins, `AppendAuditOnce`), which is what makes at-least-once delivery and a replay through `retry.audit-archiver` safe; the old `consume` package, a copy of the consumer loop, is gone.
 
 ## Tests
 

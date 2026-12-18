@@ -44,7 +44,7 @@ func wire(p *rt.Process) error {
 
 	sink := deadletter.ForRelay(deadletter.NewSink(countParked(mongo, p.Obs.Metrics)))
 	handlers := archive.Handlers(mongo)
-	// The stream mode: no Postgres transaction and no processed_events marker. The
+	// The stream mode: no Postgres transaction. The
 	// archiver is idempotent by event id in MongoDB (first write wins), which is
 	// what makes the at-least-once delivery and a replay safe.
 	runner, err := consume.NewStreamConsumers(cfg.Kafka, handlers,
