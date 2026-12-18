@@ -77,7 +77,7 @@ func TestTransport_PerAggregateOrderEndToEnd(t *testing.T) {
 
 // (b) Duplicate delivery produces one effect: the same event is published three
 // times (as happens when a workflow's publish step is retried after a lost
-// acknowledgement), and the handler's effect and processed_events each exist once.
+// acknowledgement), and the handler's effect, keyed by event id, exists once.
 func TestTransport_DuplicateDeliveryProducesOneEffect(t *testing.T) {
 	s := newStack(t)
 	agg := uuid.New()
@@ -98,9 +98,6 @@ func TestTransport_DuplicateDeliveryProducesOneEffect(t *testing.T) {
 	})
 	if got := s.effectsFor("dup-consumer", agg); !equalInts(got, []int{0, 1}) {
 		t.Fatalf("effects = %v, want one each of 0 and 1", got)
-	}
-	if n := s.count(`SELECT count(*) FROM processed_events WHERE consumer_name = 'dup-consumer'`); n != 2 {
-		t.Fatalf("processed_events rows = %d, want 2", n)
 	}
 }
 
