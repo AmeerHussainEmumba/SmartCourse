@@ -44,3 +44,43 @@ func (a *Course) CompleteCourse(ctx context.Context, in courseflow.CompleteInput
 func (a *Course) Recheck(ctx context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathRecheck, in)
 }
+
+// ArchiveCourse is the lifecycle's first, deciding step.
+func (a *Course) ArchiveCourse(ctx context.Context, in courseflow.LifecycleInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathArchiveCourse, in)
+}
+
+// WithdrawBatch withdraws a batch of the course's students.
+func (a *Course) WithdrawBatch(ctx context.Context, in courseflow.BatchInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathWithdrawBatch, in)
+}
+
+// DeleteEnrollments deletes a batch of the course's enrollments.
+func (a *Course) DeleteEnrollments(ctx context.Context, in courseflow.BatchInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathDeleteEnrollments, in)
+}
+
+// DeleteCourse deletes the course row.
+func (a *Course) DeleteCourse(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathDeleteCourse, in)
+}
+
+// DeleteFiles deletes the course's files.
+func (a *Course) DeleteFiles(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathDeleteFiles, in)
+}
+
+// EndLifecycle clears the course's lifecycle claim.
+func (a *Course) EndLifecycle(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathEndLifecycle, in)
+}
+
+// DeleteCategory is an admin's category delete, its deciding step.
+func (a *Course) DeleteCategory(ctx context.Context, in courseflow.DeleteCategoryInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathDeleteCategory, in)
+}
+
+// UnarchiveCourse is the unarchive step.
+func (a *Course) UnarchiveCourse(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathUnarchiveCourse, in)
+}

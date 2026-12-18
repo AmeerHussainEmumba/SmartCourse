@@ -45,6 +45,9 @@ func RegisterRoutes(r *gin.RouterGroup, catalogue *cataloguehandler.Handler, h *
 	courses.POST("/:id/publish", h.Publish)
 	courses.GET("/:id/publish-status", h.PublishStatus)
 	courses.PUT("/:id/enrollment", h.SetEnrollment)
+	courses.POST("/:id/archive", h.Archive)
+	courses.POST("/:id/unarchive", h.Unarchive)
+	courses.DELETE("/:id", h.Delete)
 
 	modules := r.Group("/modules", instructor...)
 	modules.PATCH("/:id", h.UpdateModule)

@@ -27,6 +27,10 @@ func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(EnrollWorkflow, workflow.RegisterOptions{Name: courseflow.EnrollWorkflowName})
 	r.RegisterWorkflowWithOptions(WithdrawWorkflow, workflow.RegisterOptions{Name: courseflow.WithdrawWorkflowName})
 	r.RegisterWorkflowWithOptions(CompleteCourseWorkflow, workflow.RegisterOptions{Name: courseflow.CompleteCourseWorkflowName})
+	r.RegisterWorkflowWithOptions(ArchiveCourseWorkflow, workflow.RegisterOptions{Name: courseflow.ArchiveWorkflowName})
+	r.RegisterWorkflowWithOptions(DeleteCourseWorkflow, workflow.RegisterOptions{Name: courseflow.DeleteWorkflowName})
+	r.RegisterWorkflowWithOptions(UnarchiveCourseWorkflow, workflow.RegisterOptions{Name: courseflow.UnarchiveWorkflowName})
+	r.RegisterWorkflowWithOptions(DeleteCategoryWorkflow, workflow.RegisterOptions{Name: courseflow.DeleteCategoryWorkflowName})
 	RegisterRecheck(r)
 }
 

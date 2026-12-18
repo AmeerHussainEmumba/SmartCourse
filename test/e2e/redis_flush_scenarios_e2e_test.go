@@ -80,7 +80,9 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	}
 	// stale: a token whose authorization entries are gone (a flush) or whose
 	// user may no longer act: refused 401 auth_entry_missing.
-	stale := func(resp *harness.Response) bool { return resp.Status == 401 && resp.ErrorCode() == "auth_entry_missing" }
+	stale := func(resp *harness.Response) bool {
+		return resp.Status == 401 && resp.ErrorCode() == "auth_entry_missing"
+	}
 
 	inst := s.NewInstructor(t)
 	admin2 := promoted(t, s, "admin")
@@ -91,8 +93,9 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 
 	createCourse := func(token string) *harness.Response {
 		return call("POST", s.CourseURL+"/api/v1/courses", token, map[string]any{
-			"title": "E10 Course", "slug": "e10-" + uuid.NewString()[:10], "description": "flush", "enrollment_limit": 10,
-		}, nil)
+			"title": "E10 Course " + uuid.NewString()[:10], "description": "flush", "level": "beginner",
+			"category_id": harness.EngineeringCategory, "enrollment_limit": 10,
+		}, map[string]string{"Idempotency-Key": uuid.NewString()})
 	}
 	workerAdmin := func(token string) *harness.Response {
 		return call("GET", s.AuditURL+"/api/v1/admin/failed-events", token, nil, nil)
@@ -111,7 +114,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	// the other; students[12] completes a lesson; students[13] enrolls last.
 	var bg sync.WaitGroup
 	var enrolled sync.Map // email -> struct{}
-	var accepted sync.Map // enrollment id -> the student, for every 202 of the background traffic
+	var created sync.Map  // enrollment id -> the student, for every 201 of the background traffic
+	var pending sync.Map  // Idempotency-Key -> the student, for every 202 (still being decided)
 	stopBG := make(chan struct{})
 	bg.Add(1)
 	go func() {
@@ -148,17 +152,22 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				continue
 			}
 			obs.add("POST /enrollments", resp.Status)
-			if resp.Status == http.StatusAccepted {
+			switch resp.Status {
+			case http.StatusCreated:
 				enrolled.Store(u.Email, struct{}{})
 				var body struct {
 					ID string `json:"id"`
 				}
 				if json.Unmarshal(resp.Body, &body) == nil {
 					if id, err := uuid.Parse(body.ID); err == nil {
-						accepted.Store(id, u)
+						created.Store(id, u)
 					}
 				}
-			} else {
+			case http.StatusAccepted:
+				// Still being decided: the same key gets the answer later.
+				enrolled.Store(u.Email, struct{}{})
+				pending.Store("e10-"+u.ID.String(), u)
+			default:
 				obs.add(fmt.Sprintf("background enroll answered %d %s", resp.Status, resp.Body), 598)
 			}
 		}
@@ -276,11 +285,18 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	flush()
 	bg.Wait()
 	close(stopBG)
-	// Accepted is not enrolled: every background request must end active.
-	accepted.Range(func(k, v any) bool {
+	// Every background enrollment is active; a 202 is asked again with its key.
+	created.Range(func(k, v any) bool {
 		u := s.Login(t, v.(*harness.User).Email) // the last flush removed its entries
-		if st, err := s.SettleEnrollment(u, k.(uuid.UUID), 3*time.Minute); err != nil || st.Status != "active" {
-			t.Errorf("background enrollment %s settled as %+v (err %v), want active", k, st, err)
+		if st, err := s.EnrollmentStatus(u, k.(uuid.UUID)); err != nil || st.Status != "active" {
+			t.Errorf("background enrollment %s reads %+v (err %v), want active", k, st, err)
+		}
+		return true
+	})
+	pending.Range(func(k, v any) bool {
+		u := s.Login(t, v.(*harness.User).Email)
+		if r, err := s.TryEnroll(u, course, k.(string)); err != nil || r.HTTP != http.StatusCreated {
+			t.Errorf("background enrollment with key %s answered %+v (err %v) when asked again, want 201", k, r, err)
 		}
 		return true
 	})
@@ -315,8 +331,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != want {
 		t.Errorf("enrollment rows %d, want %d (one per successful enrollment)", n, want)
 	}
-	if n := s.MustCount(t, `SELECT enrollment_count FROM course.courses WHERE id = ?`, course.ID); n != want {
-		t.Errorf("courses.enrollment_count %d, want %d", n, want)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND withdrawn_at IS NULL`, course.ID); n != want {
+		t.Errorf("enrollments not withdrawn (seats taken plus the completed one) %d, want %d", n, want)
 	}
 	harness.Eventually(t, 3*time.Minute, "analytics, the archive and Mailpit to match the enrollments made", func() error {
 		if cs := s.CourseStatsFor(t, s.Login(t, admin2.Email), course); cs.TotalEnrollments != want {

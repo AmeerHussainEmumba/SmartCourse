@@ -55,10 +55,12 @@ func Types() []Type {
 		{"identity.user_role_changed", TopicIdentity, func() proto.Message { return new(identityv1.UserRoleChanged) }},
 		{"course.course_published", TopicCourse, func() proto.Message { return new(coursev1.CoursePublished) }},
 		{"course.course_archived", TopicCourse, func() proto.Message { return new(coursev1.CourseArchived) }},
+		{"course.course_unarchived", TopicCourse, func() proto.Message { return new(coursev1.CourseUnarchived) }},
+		{"course.course_deleted", TopicCourse, func() proto.Message { return new(coursev1.CourseDeleted) }},
 		{"course.publish_failed", TopicCourse, func() proto.Message { return new(coursev1.CoursePublishFailed) }},
+		{"course.category_deleted", TopicCourse, func() proto.Message { return new(coursev1.CategoryDeleted) }},
 		{"enrollment.student_enrolled", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentEnrolled) }},
 		{"enrollment.student_withdrawn", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentWithdrawn) }},
-		{"progress.lesson_completed", TopicEnrollment, func() proto.Message { return new(progressv1.LessonCompleted) }},
 		{"progress.course_completed", TopicEnrollment, func() proto.Message { return new(progressv1.CourseCompleted) }},
 		{"progress.certificate_issued", TopicEnrollment, func() proto.Message { return new(progressv1.CertificateIssued) }},
 	}

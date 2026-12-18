@@ -22,6 +22,16 @@ message CourseArchived {
   string course_id = 1;
 }
 
+// CourseUnarchived: the course is in the catalogue again.
+message CourseUnarchived {
+  string course_id = 1;
+}
+
+// CourseDeleted: the course is gone; only its certificates remain.
+message CourseDeleted {
+  string course_id = 1;
+}
+
 // course.publish_failed: written when a version ends in publish_failed, by the
 // workflow's failure step or by the stale-publish reconciler. Added in Week 3
 // (RFC §6.5 CoursePublishFailed).
@@ -40,4 +50,13 @@ message CoursePublishFailed {
   // Bounded (at most 500 characters) human-readable cause.
   string reason = 7;
   google.protobuf.Timestamp failed_at = 8;
+}
+
+// course.category_deleted: an admin deleted a category; its courses moved to
+// the fallback category (Misc). Keyed by the category id. Only the id: the
+// actor is the envelope's actor_id, and audit entries keep no names. Declared
+// last, so the message indexes of the earlier messages (in every framed
+// record) do not change.
+message CategoryDeleted {
+  string category_id = 1;
 }

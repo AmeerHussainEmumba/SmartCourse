@@ -35,4 +35,15 @@ type Store interface {
 	PresignUpload(ctx context.Context, key, contentType string, size int64, expires time.Duration) (PresignedUpload, error)
 	// Stat returns ErrNotFound (possibly wrapped) when the key does not exist.
 	Stat(ctx context.Context, key string) (AssetInfo, error)
+	// List calls fn with every object under prefix, page by page (at most
+	// 1000 objects a call), until fn returns false or an error.
+	List(ctx context.Context, prefix string, fn func([]Object) (more bool, err error)) error
+	// Delete removes the keys (at most 1000); a missing key is not an error.
+	Delete(ctx context.Context, keys []string) error
+}
+
+// Object is a listed object.
+type Object struct {
+	Key          string
+	LastModified time.Time
 }

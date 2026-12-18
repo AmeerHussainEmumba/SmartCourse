@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -40,14 +41,16 @@ func asMap(v any) map[string]any {
 //     retry budget of 12 attempts and 200 ms to 2 s backoff (about 19 s, long
 //     enough to outlast the MongoDB outage in step 6 and short enough to park
 //     the poison event of step 4 quickly).
-//  2. Drive one example of every event type of the catalogue (events.Types(),
-//     eleven): UserRegistered, UserProfileUpdated, UserRoleChanged,
-//     CoursePublished, CourseArchived, CoursePublishFailed (a version 2 draft
-//     without lessons, so the publish workflow fails), StudentEnrolled,
-//     StudentWithdrawn, LessonCompleted, CourseCompleted, CertificateIssued.
-//     (CourseCreated, CourseVersionCreated and CoursePublishRequested are in the
-//     RFC but no service emits them yet: not in the catalogue, nothing to
-//     assert.)
+//  2. Drive one example of every event type of the catalogue (events.Types())
+//     that a service emits: UserActivated, UserRoleChanged, CoursePublished,
+//     CoursePublishFailed (a draft whose lessons were deleted, so the Validate
+//     step fails), CourseDeleted (a fourth course deleted), CourseArchived and
+//     CourseUnarchived (the second course archived, which withdraws its
+//     student, then unarchived), StudentEnrolled, StudentWithdrawn,
+//     CourseCompleted, CertificateIssued, CategoryDeleted (an admin creates
+//     and deletes a category). progress.lesson_completed is still in
+//     the catalogue but no longer emitted (an ordinary lesson is one
+//     transaction with no event): asserted absent.
 //  3. Wait for every consumer group's lag to reach 0 and note the document
 //     count of the events collection.
 //  4. Replay by id (admin) a handled event (not parked: 404, nothing changes)
@@ -91,29 +94,62 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	// lessons (the API cannot create one, see E12), and publishing it fails in
 	// the validation activity.
 	course3 := s.PublishedCourse(t, inst, 1)
-	makeDraftV2(t, s, course3, "Failing")
+	draft3 := newDraft(t, s, inst, course3, "Failing")
+	for _, l := range draft3.Lessons {
+		if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/lessons/"+l.String(), inst.Token, nil); err != nil || code != http.StatusNoContent {
+			t.Fatalf("delete a draft lesson: HTTP %d %s (err %v), want 204", code, body, err)
+		}
+	}
 	s.StartPublish(t, inst, course3)
-	harness.Eventually(t, 2*time.Minute, "publish-status publish_failed for the draft without lessons", func() error {
-		if st := s.PublishState(t, inst, course3); st != "publish_failed" {
+	harness.Eventually(t, 2*time.Minute, "publish-status failed for the draft without lessons", func() error {
+		if st := s.PublishState(t, inst, course3); !strings.HasPrefix(st, "failed") {
 			return harness.Errf("publish-status %q", st)
 		}
 		return nil
 	})
+	// CourseDeleted: a fourth course is deleted.
+	course4 := s.PublishedCourse(t, inst, 1)
+	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/courses/"+course4.ID.String(), inst.Token, nil); err != nil || code != http.StatusAccepted {
+		t.Fatalf("delete course: HTTP %d %s (err %v), want 202", code, body, err)
+	}
+	harness.Eventually(t, 2*time.Minute, "the deleted course's row to be gone", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ?`, course4.ID); n != 0 {
+			return harness.Errf("course row still there")
+		}
+		return nil
+	})
+	// CategoryDeleted: the admin creates a category and deletes it (DR-031).
+	var category struct{ ID string }
+	if code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/admin/categories", admin.Token, map[string]string{"name": "E13 " + uuid.NewString()[:8]}); err != nil || code != http.StatusCreated {
+		t.Fatalf("create category: HTTP %d %s (err %v), want 201", code, body, err)
+	} else if err := json.Unmarshal(body, &category); err != nil || category.ID == "" {
+		t.Fatalf("create category answer %s (err %v)", body, err)
+	}
+	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/admin/categories/"+category.ID, admin.Token, nil); err != nil || code != http.StatusNoContent {
+		t.Fatalf("delete category: HTTP %d %s (err %v), want 204", code, body, err)
+	}
 	s.WaitSettled(t, time.Minute)
 	enrA := s.Enroll(t, a, course1)
 	s.CompleteAll(t, a, enrA) // course_completed
 	enrB := s.Enroll(t, b, course1)
 	s.Withdraw(t, b, enrB) // student_withdrawn
 	s.Enroll(t, c, course2)
-	if code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course2.ID.String()+"/archive", inst.Token, nil); err != nil || code/100 != 2 {
-		t.Fatalf("archive course: HTTP %d %s (err %v)", code, body, err) // course_archived, then the archival consumer withdraws C
+	if code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course2.ID.String()+"/archive", inst.Token, nil); err != nil || code != http.StatusAccepted {
+		t.Fatalf("archive course: HTTP %d %s (err %v), want 202", code, body, err) // course_archived, then the archive run withdraws C
 	}
-	s.WaitSettled(t, time.Minute)
-	// The archival consumer writes StudentWithdrawn for the archived course's
-	// student while it consumes; a second settle covers that follow-on event.
+	// The archive run withdraws the course's students (StudentWithdrawn, reason
+	// archived) after course_archived.
 	harness.Eventually(t, time.Minute, "the withdrawal caused by the archive", func() error {
-		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND status = 'withdrawn'`, course2.ID); n != 1 {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND withdrawn_at IS NOT NULL`, course2.ID); n != 1 {
 			return harness.Errf("%d withdrawn enrollments in the archived course, want 1", n)
+		}
+		return nil
+	})
+	// CourseUnarchived: once the archive run has let go of the course (409 until then).
+	harness.Eventually(t, time.Minute, "the unarchive to answer 200", func() error {
+		code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course2.ID.String()+"/unarchive", inst.Token, nil)
+		if err != nil || code != http.StatusOK {
+			return harness.Errf("HTTP %d %s (err %v)", code, body, err)
 		}
 		return nil
 	})
@@ -190,6 +226,14 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 			}
 		}
 		for _, ty := range events.Types() {
+			if ty.EventType == "progress.lesson_completed" {
+				// Still in the catalogue, but the redesign emits no event for an
+				// ordinary lesson (core/course/README.md, Enrollment: "no event").
+				if types[ty.EventType] != 0 {
+					t.Errorf("%d progress.lesson_completed events on the topics, want none", types[ty.EventType])
+				}
+				continue
+			}
 			if types[ty.EventType] == 0 {
 				t.Errorf("the catalogue type %s was not driven or is not on a topic", ty.EventType)
 			}
@@ -219,7 +263,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		// The five audited types of RFC 4.6.
 		audited := []string{
 			"identity.user_role_changed", "course.course_published", "course.course_archived",
-			"course.publish_failed", "progress.certificate_issued",
+			"course.publish_failed", "progress.certificate_issued", "course.category_deleted",
 		}
 		var auditable int64
 		for _, action := range audited {
@@ -250,10 +294,14 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 			{"course.course_published", course1.ID.String()},
 			{"course.course_archived", course2.ID.String()},
 			{"course.publish_failed", course3.ID.String()},
+			{"course.category_deleted", category.ID},
 		} {
 			if docs, err := s.Mongo.Find("audit_log", bson.M{"action": want.action, "resource_id": want.resource}); err != nil || len(docs) != 1 {
 				t.Errorf("%d audit entries for %s of %s (err %v), want 1", len(docs), want.action, want.resource, err)
 			}
+		}
+		if docs, err := s.Mongo.Find("audit_log", bson.M{"action": "course.category_deleted", "resource_id": category.ID}); err == nil && len(docs) == 1 && docs[0]["actor_id"] != admin.ID.String() {
+			t.Errorf("category delete audited with actor %v, want the admin %s", docs[0]["actor_id"], admin.ID)
 		}
 		// Every other event type is archived only: nothing else is audited.
 		if n, err := s.Mongo.Count("audit_log", nil); err != nil || n != auditable {

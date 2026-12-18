@@ -37,12 +37,11 @@ func TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly(t *testing.T) {
 
 	createCourse := func(token string) (int, string, string) {
 		t.Helper()
-		slug := "flush-" + uuid.NewString()[:12]
-		code, raw, err := harness.Do("POST", s.CourseURL+"/api/v1/courses", token, map[string]any{"title": "Flush " + slug, "slug": slug})
+		r, err := harness.DoFull("POST", s.CourseURL+"/api/v1/courses", token, courseBody("Flush"), map[string]string{"Idempotency-Key": uuid.NewString()})
 		if err != nil {
 			t.Fatalf("create course: %v", err)
 		}
-		return code, string(raw), ""
+		return r.Status, string(r.Body), ""
 	}
 	setRole := func(userID, role string) {
 		t.Helper()
@@ -86,7 +85,7 @@ func TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly(t *testing.T) {
 	if err := s.Env.RDB.FlushAll(ctx).Err(); err != nil {
 		t.Fatal(err)
 	}
-	r, err := harness.DoFull("POST", s.CourseURL+"/api/v1/courses", u.Token, map[string]any{"title": "x", "slug": "flush-x-" + uuid.NewString()[:8]}, nil)
+	r, err := harness.DoFull("POST", s.CourseURL+"/api/v1/courses", u.Token, courseBody("Flush x"), map[string]string{"Idempotency-Key": uuid.NewString()})
 	if err != nil || r.Status != http.StatusUnauthorized || r.ErrorCode() != "auth_entry_missing" || r.Header.Get("Retry-After") == "" {
 		t.Fatalf("after a flush: want 401 auth_entry_missing with Retry-After, got %+v (err %v)", r, err)
 	}

@@ -24,7 +24,8 @@ message StudentWithdrawn {
   string student_id = 2;
   string course_id = 3;
   string course_title = 4;
-  // reason is "self" (the student withdrew) or "removed" (the instructor).
+  // reason is "self" (the student withdrew), "removed" (the instructor),
+  // "archived" or "deleted" (the course), "suspended" or "user_deleted" (the user).
   string reason = 5;
   google.protobuf.Timestamp withdrawn_at = 6;
 }

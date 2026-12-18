@@ -1,6 +1,9 @@
 package main
 
 import (
+	"log/slog"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	coursejobs "github.com/AmeerHussainEmumba/SmartCourse/core/course/jobs"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 
@@ -79,7 +82,17 @@ func wire(p *runtime.Process) error {
 	// process.
 	// The release job starts ReleasePublishWorkflow on the publish queue.
 	releaser := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.PublishFlowTaskQueue}
-	js, err := coursejobs.Build(deps.DB, cfg, coursesvc.NewService(deps.DB), releaser)
+	// The lifecycle restart starts archive and delete on the course queue; the
+	// cleanup and the restart need the asset store (nil: the cleanup skips).
+	lifecycle := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue}
+	var store objectstore.Store
+	if s, err := objectstore.New(cfg.MinIO); err != nil {
+		logger.Error("asset storage unavailable: the unused-file cleanup is off", slog.Any("error", err))
+	} else {
+		store = s
+	}
+	svc := coursesvc.NewService(deps.DB).WithPublishing(coursesvc.Publishing{Store: store})
+	js, err := coursejobs.Build(deps.DB, cfg, svc, releaser, lifecycle)
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}

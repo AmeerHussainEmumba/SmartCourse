@@ -29,7 +29,7 @@ import (
 //     anywhere (events are published by workflows, ADR-0037), and
 //     processed_events, idempotency_keys and flow_results exist only in the
 //     schemas of the service that owns each (course.idempotency_keys,
-//     course.flow_results, identity.flow_results, course/analytics/
+//     course.flow_results, identity.flow_results, analytics/
 //     notification.processed_events); each producing service has its own
 //     event_seq; no table outside the service schemas has an event_id column.
 //   - A registration (identity.user_activated) and an enrollment
@@ -101,7 +101,7 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 			WHERE table_name IN ('outbox', 'processed_events', 'idempotency_keys', 'flow_results') ORDER BY 1`).Scan(&got).Error; err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "course.processed_events", "identity.flow_results", "notification.processed_events"}
+		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "identity.flow_results", "notification.processed_events"}
 		sort.Strings(want)
 		if len(got) != len(want) {
 			t.Fatalf("event bookkeeping tables: %v, want exactly %v", got, want)
@@ -138,8 +138,8 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 		if n := onTopic("identity.user_activated", student.ID.String()); n != 1 {
 			t.Errorf("the registration event is on its topic %d times, want 1", n)
 		}
-		// Enrollment: keyed by the course id (ADR-0007).
-		if n := onTopic("enrollment.student_enrolled", course.ID.String()); n != 1 {
+		// Enrollment: the aggregate is the enrollment (enrollment.AggregateEnrollment).
+		if n := onTopic("enrollment.student_enrolled", enrollment.String()); n != 1 {
 			t.Errorf("the enrollment event is on its topic %d times, want 1", n)
 		}
 		for _, r := range rows {
@@ -178,9 +178,8 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 				}
 				return nil
 			})
-			if n := s.MustCount(t, `SELECT count(*) FROM course.processed_events WHERE consumer_name = ? AND event_id = ?`, c.consumer, eventID); n != 0 {
-				t.Errorf("course.processed_events holds %d markers of %s", n, c.consumer)
-			}
 		}
+		// The producer keeps no markers at all: the course schema has no
+		// processed_events table (checked above).
 	})
 }

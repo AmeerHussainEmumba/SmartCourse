@@ -35,6 +35,7 @@ var flows = []flow{
 	{"enroll", coursewf.EnrollWorkflow, courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
 	{"withdraw", coursewf.WithdrawWorkflow, courseflow.PathWithdraw, courseflow.WithdrawInput{EnrollmentID: uuid.New(), Reason: courseflow.ReasonRemoved}},
 	{"complete course", coursewf.CompleteCourseWorkflow, courseflow.PathCompleteCourse, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
+	{"delete category", coursewf.DeleteCategoryWorkflow, courseflow.PathDeleteCategory, courseflow.DeleteCategoryInput{ActorID: uuid.New(), CategoryID: uuid.New()}},
 }
 
 func outcomeJSON(t *testing.T, result any, ev *eventflow.EventInput) string {
@@ -66,6 +67,7 @@ func run(t *testing.T, a *activities.Course, f flow) (*testsuite.TestWorkflowEnv
 	reg(courseflow.ActivityWithdraw, a.Withdraw)
 	reg(courseflow.ActivityCompleteCourse, a.CompleteCourse)
 	reg(courseflow.ActivityRecheck, a.Recheck)
+	reg(courseflow.ActivityDeleteCategory, a.DeleteCategory)
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	published := &atomic.Int32{}
 	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { published.Add(1); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
@@ -131,4 +133,129 @@ func TestCourseFlows_NoEventPublishesNothing(t *testing.T) {
 	env, published := run(t, activities.NewCourse(c), f)
 	require.NoError(t, env.GetWorkflowError())
 	require.EqualValues(t, 0, published.Load())
+}
+
+// runLifecycle runs a lifecycle workflow with the real activities against the
+// fake course; batch answers come from batches (in order), then More false.
+func runLifecycle(t *testing.T, wf any, in any, answers map[string]answer, batches map[string][]answer) (*fakeCourse, *testsuite.TestWorkflowEnvironment, *atomic.Int32) {
+	t.Helper()
+	f, c := newFakeCourseClient(t, answers)
+	f.onCall = func(path string) {
+		if q := batches[path]; len(q) > 0 {
+			f.answers[path] = q[0]
+			batches[path] = q[1:]
+		} else if _, ok := batches[path]; ok {
+			f.answers[path] = answer{200, `{"Result":{"done":0,"more":false}}`}
+		}
+	}
+	if f.answers == nil {
+		f.answers = map[string]answer{}
+	}
+	a := activities.NewCourse(c)
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	coursewf.Register(env)
+	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
+	reg(courseflow.ActivityArchiveCourse, a.ArchiveCourse)
+	reg(courseflow.ActivityWithdrawBatch, a.WithdrawBatch)
+	reg(courseflow.ActivityDeleteEnrollments, a.DeleteEnrollments)
+	reg(courseflow.ActivityDeleteCourse, a.DeleteCourse)
+	reg(courseflow.ActivityDeleteFiles, a.DeleteFiles)
+	reg(courseflow.ActivityEndLifecycle, a.EndLifecycle)
+	reg(courseflow.ActivityUnarchiveCourse, a.UnarchiveCourse)
+	published := &atomic.Int32{}
+	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
+	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { published.Add(1); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	env.ExecuteWorkflow(wf, in)
+	return f, env, published
+}
+
+func batchAnswer(t *testing.T, more bool, events int) answer {
+	o := eventflow.Outcome{}
+	b, _ := json.Marshal(courseflow.Batch{Done: events, More: more})
+	o.Result = b
+	for i := 0; i < events; i++ {
+		o.Events = append(o.Events, *eventOf("enrollment.student_withdrawn"))
+	}
+	raw, _ := json.Marshal(o)
+	return answer{200, string(raw)}
+}
+
+func TestArchiveWorkflow_ArchivesWithdrawsInBatchesThenEnds(t *testing.T) {
+	in := courseflow.LifecycleInput{CourseID: uuid.New()}
+	f, env, published := runLifecycle(t, coursewf.ArchiveCourseWorkflow, in,
+		map[string]answer{courseflow.PathArchiveCourse: {200, outcomeJSON(t, map[string]bool{"refused": false}, eventOf("course.course_archived"))}},
+		map[string][]answer{courseflow.PathWithdrawBatch: {batchAnswer(t, true, 2), batchAnswer(t, false, 1)}})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []string{courseflow.PathArchiveCourse, courseflow.PathWithdrawBatch, courseflow.PathWithdrawBatch, courseflow.PathEndLifecycle}, f.paths())
+	require.EqualValues(t, 4, published.Load(), "course_archived and three withdrawals")
+	var b courseflow.BatchInput
+	require.NoError(t, json.Unmarshal(f.calls[1].Body, &b))
+	require.Equal(t, courseflow.ReasonArchived, b.Reason)
+}
+
+func TestArchiveWorkflow_ARefusalEndsTheRun(t *testing.T) {
+	f, env, published := runLifecycle(t, coursewf.ArchiveCourseWorkflow, courseflow.LifecycleInput{CourseID: uuid.New()},
+		map[string]answer{courseflow.PathArchiveCourse: {200, outcomeJSON(t, map[string]any{"refused": true, "reason": "x"}, nil)}}, nil)
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []string{courseflow.PathArchiveCourse}, f.paths())
+	require.Zero(t, published.Load())
+}
+
+func TestDeleteWorkflow_RunsEveryPhase(t *testing.T) {
+	f, env, published := runLifecycle(t, coursewf.DeleteCourseWorkflow, courseflow.LifecycleInput{CourseID: uuid.New()},
+		map[string]answer{
+			courseflow.PathArchiveCourse: {200, outcomeJSON(t, map[string]bool{"refused": false}, eventOf("course.course_archived"))},
+			courseflow.PathDeleteCourse:  {200, outcomeJSON(t, struct{}{}, eventOf("course.course_deleted"))},
+			courseflow.PathDeleteFiles:   {500, `{"code":"internal","message":"minio down"}`},
+		},
+		map[string][]answer{
+			courseflow.PathWithdrawBatch:     {batchAnswer(t, false, 1)},
+			courseflow.PathDeleteEnrollments: {batchAnswer(t, true, 0), batchAnswer(t, false, 0)},
+		})
+	require.NoError(t, env.GetWorkflowError(), "a files failure does not fail the delete")
+	paths := f.paths()
+	require.Equal(t, courseflow.PathArchiveCourse, paths[0])
+	require.Equal(t, courseflow.PathWithdrawBatch, paths[1])
+	require.Equal(t, []string{courseflow.PathDeleteEnrollments, courseflow.PathDeleteEnrollments, courseflow.PathDeleteCourse}, paths[2:5])
+	require.Equal(t, courseflow.PathDeleteFiles, paths[len(paths)-1])
+	require.NotContains(t, paths, courseflow.PathEndLifecycle)
+	require.EqualValues(t, 3, published.Load(), "archived, one withdrawal, deleted")
+	var b courseflow.BatchInput
+	require.NoError(t, json.Unmarshal(f.calls[1].Body, &b))
+	require.Equal(t, courseflow.ReasonDeleted, b.Reason)
+}
+
+func TestUnarchiveWorkflow(t *testing.T) {
+	f, env, published := runLifecycle(t, coursewf.UnarchiveCourseWorkflow, courseflow.CourseInput{CourseID: uuid.New()},
+		map[string]answer{courseflow.PathUnarchiveCourse: {200, outcomeJSON(t, struct{}{}, eventOf("course.course_unarchived"))}}, nil)
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []string{courseflow.PathUnarchiveCourse}, f.paths())
+	require.EqualValues(t, 1, published.Load())
+}
+
+// The category delete sends the admin and the category to its step and hands
+// course.category_deleted, as the step described it, to the publish workflow.
+func TestDeleteCategoryWorkflow_SendsTheActorAndPublishesTheEvent(t *testing.T) {
+	in := courseflow.DeleteCategoryInput{ActorID: uuid.New(), CategoryID: uuid.New()}
+	ev := eventOf("course.category_deleted")
+	ev.AggregateType, ev.AggregateID, ev.ActorID = "category", in.CategoryID, &in.ActorID
+	fake, c := newFakeCourseClient(t, map[string]answer{courseflow.PathDeleteCategory: {200, outcomeJSON(t, struct{}{}, ev)}})
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	coursewf.Register(env)
+	env.RegisterActivityWithOptions(activities.NewCourse(c).DeleteCategory, activity.RegisterOptions{Name: courseflow.ActivityDeleteCategory})
+	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
+	var got []eventflow.EventInput
+	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error { got = append(got, e); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	env.ExecuteWorkflow(coursewf.DeleteCategoryWorkflow, in)
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []string{courseflow.PathDeleteCategory}, fake.paths())
+	var sent courseflow.DeleteCategoryInput
+	require.NoError(t, json.Unmarshal(fake.calls[0].Body, &sent))
+	require.Equal(t, in, sent)
+	require.Len(t, got, 1)
+	require.Equal(t, ev.EventID, got[0].EventID)
+	require.Equal(t, "course.category_deleted", got[0].EventType)
+	require.Equal(t, in.ActorID, *got[0].ActorID)
 }

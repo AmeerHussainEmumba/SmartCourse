@@ -8,7 +8,7 @@ The background half of the course service, built on `libs/runtime` (`main.go` is
 | `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the housekeeping jobs listed in `core/course/README.md`; exports the Asynq queue gauges | no |
 | `mongo` (only with `MONGO_URI`) | connects MongoDB in the background, retrying | no |
 
-This process runs no Temporal worker and publishes no events: the course workflows and the Kafka publish run in `orchestrator-worker` (ADR-0039). It starts `ReleasePublishWorkflow` from the stale-publish job through a lazily dialled Temporal client; the course lifecycle jobs return in PR 6.
+This process runs no Temporal worker and publishes no events: the course workflows and the Kafka publish run in `orchestrator-worker` (ADR-0039). It starts `ReleasePublishWorkflow` (stale publishes) and restarts stopped archive and delete runs through a lazily dialled Temporal client, and deletes unused MinIO files (it needs the MinIO settings).
 
 Readiness: Postgres and Redis are fatal, Kafka (`kafka.HealthCheck`) is non-fatal, because the consumers retry until it is back, and so is `temporal` (the client answers `CheckHealth`; `degraded` while Temporal is unreachable). Start-up never waits for Kafka: the topics are provisioned best-effort for up to 20 s (`provisionTopics`) and the consumers retry on their own. The `workflow_*` counters are not exported here (no workflow worker runs here; they are the orchestrator's); the Temporal client is built after `libtemporal.Observe` with tracing only, so a consumer's trace context reaches the workflow it starts.
 
