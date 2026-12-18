@@ -3,7 +3,7 @@
 # and the scoped account the services use (scripts/minio/assets-policy.json).
 # The root user is only for this script and operators.
 set -eu
-mc alias set local http://minio:9000 smartcourse smartcourse123
+mc alias set local http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
 mc mb -p local/smartcourse-assets
 mc anonymous set none local/smartcourse-assets
 mc admin policy create local smartcourse-assets /opt/minio/assets-policy.json

@@ -63,6 +63,9 @@ func wire(p *runtime.Process) error {
 	runner := eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor, ResultTimeout: workflowWait}
 	queue := asynqx.NewClient(asynqx.RedisClient(p.Config.Redis.Queues.Addr, p.Config.Redis.Queues.Password, p.Config.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 	p.OnShutdown("asynq-client", func(context.Context) error { return queue.Close() })
+	if err := p.Obs.Register(ratelimit.FailOpen); err != nil {
+		return fmt.Errorf("register rate-limit metrics: %w", err)
+	}
 	r, err := newRouter(p.Config, infra.Of(p.Deps), p.Obs, runner, queue)
 	if err != nil {
 		return err

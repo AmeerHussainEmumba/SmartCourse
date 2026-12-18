@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- `APP_ENV=production` refuses: Postgres without `sslmode=require|verify-*`, empty or development-default passwords (Postgres, Redis, MinIO), MinIO without TLS, MongoDB without TLS, SMTP without STARTTLS.
+- `APP_ENV` must be development, test, staging or production; staging and production refuse: Postgres without `sslmode=require|verify-*`, empty or development-default passwords (Postgres, Redis, MinIO), MinIO (both endpoints) without TLS, MongoDB without TLS or with certificate checks off, SMTP without STARTTLS.
 
 - Removed `PROCESSED_EVENTS_RETENTION` and `JobsConfig.ProcessedEventsRetention` with the `processed_events` table.
 

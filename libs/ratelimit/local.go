@@ -6,14 +6,14 @@ import (
 
 	goredisrate "github.com/go-redis/redis_rate/v10"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
 
 // FailOpen counts rate-limit checks that could not reach Redis (each one
-// either failed open or used the in-process limit). Alert on its rate.
-var FailOpen = promauto.NewCounter(prometheus.CounterOpts{
+// either failed open or used the in-process limit). Alert on its rate. A
+// binary registers it on the registry it serves (observe.Register).
+var FailOpen = prometheus.NewCounter(prometheus.CounterOpts{
 	Name: "ratelimit_redis_unavailable_total",
 	Help: "Rate-limit checks that could not reach Redis (failed open or limited in process).",
 })
@@ -41,12 +41,15 @@ func (l *local) allow(key string, limit goredisrate.Limit, cost int, now time.Ti
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.tats) >= maxLocalKeys {
+		// One sweep of the keys whose budget is full again; if that frees
+		// less than a tenth, start over (rare: it needs 100,000 live keys),
+		// so the sweep cannot run on every call.
 		for k, t := range l.tats {
 			if !t.After(now) {
 				delete(l.tats, k)
 			}
 		}
-		if len(l.tats) >= maxLocalKeys {
+		if len(l.tats) > maxLocalKeys*9/10 {
 			l.tats = map[string]time.Time{}
 		}
 	}
