@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- `identity_pending_users_stale` gauge (`Metrics.IdentityPendingUsersStale`): users still pending after the activation grace period (ADR-0038).
+- `identity_pending_users_stale` gauge (`Metrics.IdentityPendingUsersStale`): users still pending after the activation grace period (ADR-0038). Schema redesign PR 2: it counts users who clicked their link but are still pending past the 2-minute restart grace; identity-worker's `identity:restart-activations` job sets it each tick.
 
 - Added `workflow_rejected_total` (`Metrics.WorkflowRejectedTotal`): workflows that ended by rejecting the request. `workflow_failed_total` now means real failures only.
 
