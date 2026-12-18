@@ -1029,7 +1029,7 @@ Topic per **aggregate**, not per event type. Per-type topics multiply partitions
 
 **Status (2026-12-18, schema redesign):** `UserRegistered` became `UserActivated` (a user exists for other services only once the link is clicked), `UserProfileUpdated` is removed with profile update, and lesson completion emits no event. Events are full-state, so a mirror can overwrite its row from any one of them. `CertificateIssued` and `CoursePublishFailed` were missing until the E2E run found them (DR-026); so was a lesson-completed event, which the redesign removed again (lesson completion emits no event).
 
-The five topics and one `retry.<consumer>` topic per consumer are created by `kafka-init` in compose from `scripts/kafka-topics.conf` and by `topics.Ensure` (`libs/kafka/topics`; a test keeps the two lists equal), with 3 partitions, 7-day retention and replication factor 1, a single-broker development setting. The partition count is a placeholder (§20 D5).
+The four topics (`identity.events`, `course.events`, `enrollment.events`, `resync.events`) and one `retry.<consumer>` topic per consumer are created by `kafka-init` in compose from `scripts/kafka-topics.conf` and by `topics.Ensure` (`libs/kafka/topics`; a test keeps the two lists equal), with 3 partitions, 7-day retention and replication factor 1, a single-broker development setting. The partition count is a placeholder (§20 D5).
 
 Partitioning by aggregate ID guarantees ordering **per aggregate**. No global ordering is assumed anywhere in the design — consumers must tolerate seeing events for different courses out of relative order.
 
@@ -1075,7 +1075,7 @@ Asynq queues are priority-weighted (the names are prefixed with the service name
 
 ### 6.8 Schema Registry and Protobuf
 
-Protobuf with Confluent Schema Registry, `BACKWARD` compatibility. The registry holds 15 subjects: one envelope subject per topic and one per event payload. They are registered at deploy by `schema-init` (`libs/events/cmd/register-schemas`, which sets `BACKWARD`, checks compatibility and registers, and fails on an incompatible schema); services do not register schemas, and `eventbus.Prepare` fails at start-up if a subject is missing (called by `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker`).
+Protobuf with Confluent Schema Registry, `BACKWARD` compatibility. The registry holds 18 subjects: one envelope subject per topic and one per event payload. They are registered at deploy by `schema-init` (`libs/events/cmd/register-schemas`, which sets `BACKWARD`, checks compatibility and registers, and fails on an incompatible schema); services do not register schemas, and `eventbus.Prepare` fails at start-up if a subject is missing (called by `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker`).
 
 Two requirements force this. First, **multiple independent consumers of the same event**: `StudentEnrolled` is read by analytics, notifications, and audit. Without registry enforcement, a producer-side field rename breaks three consumers silently at runtime, discovered later as wrong dashboard numbers. The registry rejects the incompatible schema at publish time.
 
