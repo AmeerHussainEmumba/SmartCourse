@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.
+
 - Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.
 
 - **Breaking (schema redesign PR 4):** the publish flow is rebuilt: steps Start, Validate, VerifyAssets beside BuildOutline, Promote (deciding, re-checks the instructor) and Release (step and reason recorded on the draft, `publish_failed` handed off); `ReleaseStalePublishWorkflow` becomes `ReleasePublishWorkflow`; the old metadata, index-search, warm-cache, mark-failed and cleanup steps and their replay tests are gone (no run of the old workflow survives the data wipe).

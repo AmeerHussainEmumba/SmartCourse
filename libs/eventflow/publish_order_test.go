@@ -165,3 +165,27 @@ func TestEvents_DecodesALoneEvent(t *testing.T) {
 	require.Len(t, got, 2)
 	require.NotEqual(t, uuid.Nil, got[1].EventID)
 }
+
+// twiceHandedOff hands the same outcome off twice, as a new run of the same
+// parent id does while the first run's publish is still retrying: the second
+// start finds the child id running.
+func twiceHandedOff(ctx workflow.Context, evs []eventflow.EventInput) error {
+	if err := eventflow.HandOffAll(ctx, evs); err != nil {
+		return err
+	}
+	return eventflow.HandOffAll(ctx, evs)
+}
+
+// A publish already running under the child id counts as handed off: the
+// second start returns nil, and the events go out once (from the first child).
+func TestHandOffAll_ChildAlreadyRunningIsSuccess(t *testing.T) {
+	transient := eventing.Transient(errors.New("broker down"))
+	pub := &fakePub{errs: []error{transient, transient, transient}}
+	ev := eventOfType("identity.user_activated")
+	env, children := orderEnv(t, pub, nil)
+	env.RegisterWorkflow(twiceHandedOff)
+
+	env.ExecuteWorkflow(twiceHandedOff, []eventflow.EventInput{ev})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, []string{"event-" + ev.EventID.String()}, *children, "the second start joined the running child")
+}
