@@ -450,6 +450,8 @@ func LoadWith(need Requirements) (*Config, error) {
 		errs = append(errs, loadInternalAPI(cfg, need.InternalAPIServer, need.InternalAPIClient, need.InternalAPIAddr)...)
 	}
 
+	errs = append(errs, productionErrs(cfg)...)
+
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
 	}

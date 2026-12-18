@@ -135,3 +135,10 @@ Compose projects keep their volumes. A stack started under the default project n
 
 `orchestrator-worker` runs in the `core` profile (host port 9117 for its internal listener). It hosts the publish flow and has no database: no `POSTGRES_DSN` or `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` reaches it. It calls `course-api`'s internal listener (`INTERNAL_API_ADDR`, `:8191` inside the compose network, **not** published to the host) with a signed service token bound to the request; each service has its own key (`INTERNAL_API_SIGNING_KEY` on the service, `INTERNAL_API_<SERVICE>_SIGNING_KEY` on the orchestrator; dev placeholders in `env.example` and `docker-compose.yml`, refused outside `APP_ENV=development`; generate a real one with `openssl rand -base64 32`). If the orchestrator is down, a publish is accepted (202) and waits in Temporal until it is back; `GET /courses/{id}/publish-status` shows `publishing`. `make dev-core` starts it with everything else.
 
+
+## PgBouncer, MinIO account, limits
+
+- **PgBouncer.** The services reach Postgres through `pgbouncer:6432` (host `127.0.0.1:6432`), in transaction pooling mode; `scripts/pgbouncer/pgbouncer.ini` holds the connection budget and what the services rely on (role search_path, PgBouncer's prepared-statement tracking, transaction-scoped advisory locks only). Migrations, `make db-roles` and pgAdmin use Postgres directly (`127.0.0.1:5433`).
+- **MinIO.** `minio-init` makes `smartcourse-assets` private and creates the scoped account the services use (`MINIO_ASSETS_ACCESS_KEY`, default `svc-assets`; policy `scripts/minio/assets-policy.json`: list, get, put and delete in that bucket only). The root user is for `minio-init` and operators.
+- **Limits.** Every binary runs with a 1 CPU / 512 MiB limit and `GOMEMLIMIT=450MiB` (`x-limits-binary`, `x-env-base`).
+- **Backups.** See `docs/guides/backup-runbook.md`.

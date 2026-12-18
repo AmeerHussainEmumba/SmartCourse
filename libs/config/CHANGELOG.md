@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `APP_ENV=production` refuses: Postgres without `sslmode=require|verify-*`, empty or development-default passwords (Postgres, Redis, MinIO), MinIO without TLS, MongoDB without TLS, SMTP without STARTTLS.
+
 - Removed `PROCESSED_EVENTS_RETENTION` and `JobsConfig.ProcessedEventsRetention` with the `processed_events` table.
 
 - `InternalAPITargets` adds `analytics` and `notification`.

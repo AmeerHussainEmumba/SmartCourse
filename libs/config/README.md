@@ -70,3 +70,7 @@ Unrequested groups are not required and not validated; their fields keep their z
 ## Internal API keys
 
 A service that exposes steps (`InternalAPIServer`) reads its own key, `INTERNAL_API_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`), and `INTERNAL_API_ISSUERS` (default `orchestrator`), the services allowed to call it. The orchestrator (`InternalAPIClient`) reads, for every service in `InternalAPITargets`, `INTERNAL_API_<NAME>_URL` and that service's key, `INTERNAL_API_<NAME>_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`). A key that leaks from one service cannot forge calls to another.
+
+## Production checks
+
+With `APP_ENV=production`, `Load` also refuses a configuration that would send data or credentials in the clear or with a development default: `POSTGRES_DSN` must set `sslmode=require`, `verify-ca` or `verify-full` and carry a non-default password; every configured Redis needs a non-default password; MinIO needs TLS and a non-default secret; `MONGO_URI` needs TLS (`tls=true` or `mongodb+srv`); SMTP needs `SMTP_STARTTLS=true`. The development defaults are listed in `production.go`.

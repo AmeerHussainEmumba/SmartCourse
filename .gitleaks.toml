@@ -1,0 +1,19 @@
+# gitleaks configuration (CI job "secrets"): the default rules, minus the
+# places that hold only development defaults or test fixtures:
+# - docker-compose.yml and env.example: the [DEV ONLY] defaults every value
+#   there is documented as (production values come from the environment);
+# - *_test.go: fixed test keys, and the adversarial guard tests' deliberate
+#   fake secrets (they test that the guards catch them);
+# - two scripts that drive the local stack with its dev credentials.
+# A real secret in any other file fails the job.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "development defaults and test fixtures"
+paths = [
+  '''(^|/)docker-compose\.yml$''',
+  '''(^|/)env\.example$''',
+  '''_test\.go$''',
+  '''(^|/)scripts/(test-guards|verify-deliverables)\.sh$''',
+]
