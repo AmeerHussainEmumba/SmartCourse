@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -63,11 +64,11 @@ func TestBuildConsumers_OneGroupOnSourceTopicsAndRetryTopic(t *testing.T) {
 	}
 }
 
-// topicCarries: topics follow the event type's prefix (libs/eventbus routing),
-// so "enrollment.student_enrolled" travels on the enrollment topic.
+// topicCarries: the topic comes from libs/eventbus routing (progress.* events
+// travel on the enrollment topic).
 func topicCarries(topic, eventType string) bool {
-	prefix, _, _ := strings.Cut(eventType, ".")
-	return strings.Contains(topic, prefix)
+	want, err := eventbus.TopicFor(eventType)
+	return err == nil && topic == want
 }
 
 func TestBuildConsumers_NeedsBrokers(t *testing.T) {
