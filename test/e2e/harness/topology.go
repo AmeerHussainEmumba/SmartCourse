@@ -41,7 +41,7 @@ type spec struct {
 	redis  bool
 	jwt    bool // JWT_PUBLIC_KEYS and JWT_ISSUER (identity-api also signs)
 	argon  bool // cheap ARGON2_* so a scenario can register dozens of users
-	minio  bool // MINIO_* (course): required config, never reached by a scenario
+	minio  bool // MINIO_* (course-api and course-worker): required config; unreachable (F9 relies on it)
 	kafka  bool // KAFKA_BROKERS
 	// registry adds SCHEMA_REGISTRY_URL (the audit binaries never talk to it).
 	registry bool
@@ -68,7 +68,7 @@ var specs = map[string]spec{
 	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, internalServer: true, pgConns: 8},
 	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, smtp: true, pgConns: 20},
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
-	CourseWorker:       {schema: "course", redis: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
+	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 1, pgConns: 30},
 	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
 	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
@@ -137,8 +137,9 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = append(env, "ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1")
 	}
 	if sp.minio {
-		// Object storage is never reached by these scenarios (no lesson has an
-		// asset); the clients are lazy, so any endpoint boots.
+		// No object store runs: the clients are lazy, so any endpoint boots.
+		// A lesson with an asset (F9) fails VerifyAssets; a course delete's
+		// file step finds nothing to reach.
 		env = append(env, "MINIO_ENDPOINT=http://127.0.0.1:1", "MINIO_ACCESS_KEY_ID=e2e", "MINIO_SECRET_ACCESS_KEY=e2e-secret-key")
 	}
 	if sp.kafka {
