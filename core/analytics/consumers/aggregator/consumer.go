@@ -51,15 +51,15 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return fmt.Errorf("decode %s payload: %w", evt.EventType, err)
 	}
 	m := mirrorrepo.New(tx)
-	course := func(status string) error {
-		if p.CourseID == uuid.Nil {
-			return fmt.Errorf("%s without a course id", evt.EventType)
-		}
-		return m.ApplyCourse(ctx, p.CourseID, p.InstructorID, status, evt.Seq)
+	if p.CourseID == uuid.Nil && evt.EventType != "identity.user_activated" && evt.EventType != "identity.user_role_changed" && evt.EventType != "course.publish_failed" {
+		return fmt.Errorf("%s without a course id", evt.EventType)
 	}
 	enrollment := func(status string) error {
-		if p.EnrollmentID == uuid.Nil || p.CourseID == uuid.Nil {
-			return fmt.Errorf("%s without an enrollment or course id", evt.EventType)
+		if p.EnrollmentID == uuid.Nil {
+			return fmt.Errorf("%s without an enrollment id", evt.EventType)
+		}
+		if err := m.LockCourse(ctx, p.CourseID); err != nil {
+			return err
 		}
 		if gone, err := m.CourseDeleted(ctx, p.CourseID); err != nil || gone {
 			return err // a late event of a deleted course
@@ -75,12 +75,17 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 			return fmt.Errorf("%s without a user id", evt.EventType)
 		}
 		return m.ApplyUser(ctx, p.UserID, p.Role, p.Status, evt.Seq)
-	case "course.course_published", "course.course_unarchived":
-		return course("live")
+	case "course.course_published":
+		return m.PublishCourse(ctx, p.CourseID, p.InstructorID, evt.Seq)
+	case "course.course_unarchived":
+		return m.SetCourseStatus(ctx, p.CourseID, "live", evt.Seq)
 	case "course.course_archived":
-		return course("archived")
+		return m.SetCourseStatus(ctx, p.CourseID, "archived", evt.Seq)
 	case "course.course_deleted":
-		if err := course("deleted"); err != nil {
+		if err := m.LockCourse(ctx, p.CourseID); err != nil {
+			return err
+		}
+		if err := m.DeleteCourse(ctx, p.CourseID, evt.Seq); err != nil {
 			return err
 		}
 		return m.DeleteCourseEnrollments(ctx, p.CourseID)

@@ -139,3 +139,35 @@ func TestWorkflowFailures(t *testing.T) {
 	require.EqualValues(t, 1, out.FailuresCount["publish"])
 	require.Nil(t, out.FailedEvents, "no dead-letter store configured")
 }
+
+// Review fixes (PR 9a): out-of-order events keep every date; a course never
+// published does not count when archived and unarchived; a replayed publish
+// after a status event still names the owner.
+func TestOutOfOrderEvents(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	c, inst, s1 := uuid.New(), uuid.New(), uuid.New()
+	day := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	e.deliver(1, "course.course_published", map[string]any{"course_id": c, "instructor_id": inst})
+	en := uuid.New()
+	e.deliver(11, "progress.course_completed", map[string]any{"enrollment_id": en, "student_id": s1, "course_id": c, "completed_at": day.Add(time.Hour)})
+	e.deliver(10, "enrollment.student_enrolled", map[string]any{"enrollment_id": en, "student_id": s1, "course_id": c, "enrolled_at": day})
+	var status string
+	var enrolledAt *time.Time
+	require.NoError(t, e.db.Raw(`SELECT status, enrolled_at FROM enrollment_mirror WHERE enrollment_id = ?`, en).Row().Scan(&status, &enrolledAt))
+	require.Equal(t, "completed", status)
+	require.NotNil(t, enrolledAt, "the late enrolled event still brings the date")
+
+	draftOnly := uuid.New()
+	e.deliver(20, "course.course_archived", map[string]any{"course_id": draftOnly})
+	e.deliver(21, "course.course_unarchived", map[string]any{"course_id": draftOnly})
+	p, err := statssvc.NewService(e.db, nil).Platform(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, p.PublishedCourses, "a course never published does not count")
+
+	c2, i2 := uuid.New(), uuid.New()
+	e.deliver(30, "course.course_published", map[string]any{"course_id": c2})
+	e.deliver(32, "course.course_archived", map[string]any{"course_id": c2})
+	e.deliver(31, "course.course_published", map[string]any{"course_id": c2, "instructor_id": i2})
+	require.NoError(t, statssvc.NewService(e.db, nil).MayRead(ctx, auth.Identity{UserID: i2, Role: "instructor"}, c2))
+}

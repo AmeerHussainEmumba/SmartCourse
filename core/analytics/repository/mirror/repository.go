@@ -26,14 +26,43 @@ func (r *Repository) ApplyUser(ctx context.Context, userID uuid.UUID, role, stat
 		WHERE user_mirror.last_event_seq < EXCLUDED.last_event_seq`, userID, role, status, seq).Error
 }
 
-// ApplyCourse writes a course's status (and its instructor, kept when the
-// event does not carry one). A deleted course stays deleted.
-func (r *Repository) ApplyCourse(ctx context.Context, courseID uuid.UUID, instructorID *uuid.UUID, status string, seq int64) error {
-	return r.q(ctx).Exec(`INSERT INTO course_mirror (course_id, instructor_id, status, last_event_seq) VALUES (?, ?, ?, ?)
+// LockCourse takes the course's advisory lock for this transaction: a course
+// deletion and every enrollment write of that course take it, so a late
+// enrollment event cannot slip in after the deletion's check.
+func (r *Repository) LockCourse(ctx context.Context, courseID uuid.UUID) error {
+	return r.q(ctx).Exec(`SELECT pg_advisory_xact_lock(hashtextextended('analytics-course:' || ?::text, 0))`, courseID).Error
+}
+
+// PublishCourse writes a published course (live, with its instructor). An
+// instructor missing on the row is filled whatever the sequence (a replayed
+// publish after a later status event still names the owner).
+func (r *Repository) PublishCourse(ctx context.Context, courseID uuid.UUID, instructorID *uuid.UUID, seq int64) error {
+	if err := r.q(ctx).Exec(`INSERT INTO course_mirror (course_id, instructor_id, status, last_event_seq) VALUES (?, ?, 'live', ?)
 		ON CONFLICT (course_id) DO UPDATE SET instructor_id = coalesce(EXCLUDED.instructor_id, course_mirror.instructor_id),
 		    status = EXCLUDED.status, last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
 		WHERE course_mirror.last_event_seq < EXCLUDED.last_event_seq AND course_mirror.status <> 'deleted'`,
-		courseID, instructorID, status, seq).Error
+		courseID, instructorID, seq).Error; err != nil {
+		return err
+	}
+	if instructorID == nil {
+		return nil
+	}
+	return r.q(ctx).Exec(`UPDATE course_mirror SET instructor_id = ? WHERE course_id = ? AND instructor_id IS NULL`, *instructorID, courseID).Error
+}
+
+// SetCourseStatus changes a known course's status (archived, unarchived): a
+// course with no row was never published and does not count.
+func (r *Repository) SetCourseStatus(ctx context.Context, courseID uuid.UUID, status string, seq int64) error {
+	return r.q(ctx).Exec(`UPDATE course_mirror SET status = ?, last_event_seq = ?, updated_at = now()
+		WHERE course_id = ? AND last_event_seq < ? AND status <> 'deleted'`, status, seq, courseID, seq).Error
+}
+
+// DeleteCourse makes the course a tombstone (inserted if unknown, so a late
+// event cannot create it).
+func (r *Repository) DeleteCourse(ctx context.Context, courseID uuid.UUID, seq int64) error {
+	return r.q(ctx).Exec(`INSERT INTO course_mirror (course_id, status, last_event_seq) VALUES (?, 'deleted', ?)
+		ON CONFLICT (course_id) DO UPDATE SET status = 'deleted', last_event_seq = greatest(course_mirror.last_event_seq, EXCLUDED.last_event_seq), updated_at = now()`,
+		courseID, seq).Error
 }
 
 // DeleteCourseEnrollments removes a deleted course's enrollment rows.
@@ -59,15 +88,18 @@ type Enrollment struct {
 	CompletedAt  *time.Time
 }
 
-// ApplyEnrollment writes an enrollment.
+// ApplyEnrollment writes an enrollment. Status follows the newest event;
+// dates fill in whatever the order (a completion applied before its
+// enrollment event still gets enrolled_at when that event arrives).
 func (r *Repository) ApplyEnrollment(ctx context.Context, e Enrollment, seq int64) error {
 	return r.q(ctx).Exec(`INSERT INTO enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, completed_at, last_event_seq)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (enrollment_id) DO UPDATE SET status = EXCLUDED.status,
-		    enrolled_at = coalesce(EXCLUDED.enrolled_at, enrollment_mirror.enrolled_at),
-		    completed_at = coalesce(EXCLUDED.completed_at, enrollment_mirror.completed_at),
-		    last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
-		WHERE enrollment_mirror.last_event_seq < EXCLUDED.last_event_seq`,
+		ON CONFLICT (enrollment_id) DO UPDATE SET
+		    status = CASE WHEN enrollment_mirror.last_event_seq < EXCLUDED.last_event_seq THEN EXCLUDED.status ELSE enrollment_mirror.status END,
+		    enrolled_at = coalesce(enrollment_mirror.enrolled_at, EXCLUDED.enrolled_at),
+		    completed_at = coalesce(enrollment_mirror.completed_at, EXCLUDED.completed_at),
+		    last_event_seq = greatest(enrollment_mirror.last_event_seq, EXCLUDED.last_event_seq),
+		    updated_at = now()`,
 		e.EnrollmentID, e.CourseID, e.StudentID, e.Status, e.EnrolledAt, e.CompletedAt, seq).Error
 }
 
