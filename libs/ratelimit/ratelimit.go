@@ -15,8 +15,8 @@ package ratelimit
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
