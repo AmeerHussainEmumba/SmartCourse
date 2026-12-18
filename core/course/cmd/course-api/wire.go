@@ -13,14 +13,20 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	categorycontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/category"
+	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
+	enrollmentcontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment"
 	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi"
 	cataloguehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/catalogue"
 	categoryhandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/category"
+	certificatehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/certificate"
 	coursehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/course"
+	enrollmenthandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/enrollment"
 	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
 	categorysvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/category"
+	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -28,6 +34,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	iaserver "github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -55,7 +62,10 @@ func wire(p *runtime.Process) error {
 	// Publish starts PublishCourseWorkflow on the publish queue, with the
 	// instructor as the flow's actor.
 	starter := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.PublishFlowTaskQueue, Actor: requestActor}
-	r, err := newRouter(p, starter)
+	// Enroll, withdraw and the completion of a course run on the course queue;
+	// the request waits about 5 s for the answer (then 202 for enroll).
+	runner := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, ResultTimeout: 5 * time.Second}
+	r, err := newRouter(p, starter, runner)
 	if err != nil {
 		return err
 	}
@@ -123,7 +133,8 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	}
 	// The steps run the service's own database steps: no starter (a step never
 	// starts a workflow), the same repositories the public routes use.
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(infra.Of(p.Deps), cfg, newStore(cfg), nil))
+	deps := infra.Of(p.Deps)
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(deps, cfg, newStore(cfg), nil), newEnrollmentService(deps, cfg, nil))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
@@ -145,6 +156,12 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, store object
 	})
 }
 
+// newEnrollmentService builds the enrollment service: the runner (nil on the
+// internal listener) and the authorization entries its deciding steps re-read.
+func newEnrollmentService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *enrollmentsvc.Service {
+	return enrollmentsvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
+}
+
 func requestActor(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := auth.FromContext(ctx)
 	return id.UserID, ok
@@ -163,7 +180,7 @@ func newStore(cfg *config.Config) objectstore.Store {
 
 // newRouter builds the public router: the same middleware stack and routes as
 // before the split, with public health but no /metrics.
-func newRouter(p *runtime.Process, starter eventflow.Starter) (*gin.Engine, error) {
+func newRouter(p *runtime.Process, starter eventflow.Starter, runner eventflow.Runner) (*gin.Engine, error) {
 	cfg := p.Config
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
@@ -177,14 +194,14 @@ func newRouter(p *runtime.Process, starter eventflow.Starter) (*gin.Engine, erro
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, infra.Of(p.Deps).HealthCheckers())
-	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg), starter)
+	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg), starter, runner)
 	return r, nil
 }
 
 // registerRoutes mounts the public routes: categories, the catalogue and
 // course authoring and publishing. store may be nil (uploads then answer
 // 503), and so may starter (publish then answers 503).
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter, runner eventflow.Runner) {
 	api := r.Group("/api/v1")
 	// Every protected route reads the caller's authorization entries in the auth
 	// Redis; a missing one answers 401 auth_entry_missing.
@@ -204,6 +221,13 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		cataloguehandler.NewHandler(catalogue),
 		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter), store),
 		authn, idem)
+
+	// Enrollments, progress and certificates; the public verification has a
+	// per-IP limit (kept in the cache Redis).
+	limiter := ratelimit.New(deps.Cache)
+	enrollmentcontroller.RegisterRoutes(api, enrollmenthandler.NewHandler(newEnrollmentService(deps, cfg, runner)), authn)
+	certificatecontroller.RegisterRoutes(api, certificatehandler.NewHandler(certificatesvc.NewService(deps.DB)), authn,
+		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
 }
 
 // requestActor is the authenticated user of the request, which the flows' events

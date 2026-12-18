@@ -8,18 +8,13 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 )
 
-// Course is the activities of the course service's request-driven flows (enroll,
-// withdraw, complete lesson, archive, issue certificate). Like Publish, each is an
-// HTTP call to a step the course service owns (ADR-0039): none touches a database.
-// The names, inputs and results are those of the activities these flows have always
-// had, so the workflows are unchanged. A refusal comes back as the step's 4xx and is
-// a non-retryable rejection with the original status and code (libs/internalapi
-// maps it); a 5xx or a network error is retried by the workflow's retry policy.
+// Course holds the course flows' activities: each is one HTTP call to a step
+// on course's internal API.
 type Course struct {
 	course *internalapi.Client
 }
 
-// NewCourse returns the course flow activities calling the course service through c.
+// NewCourse returns the activities over course's internal API client.
 func NewCourse(c *internalapi.Client) *Course { return &Course{course: c} }
 
 func (a *Course) call(ctx context.Context, path string, in any) (eventflow.Outcome, error) {
@@ -30,22 +25,22 @@ func (a *Course) call(ctx context.Context, path string, in any) (eventflow.Outco
 	return out, nil
 }
 
+// Enroll is the enroll step.
 func (a *Course) Enroll(ctx context.Context, in courseflow.EnrollInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathEnroll, in)
 }
 
+// Withdraw is the withdraw step.
 func (a *Course) Withdraw(ctx context.Context, in courseflow.WithdrawInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathWithdraw, in)
 }
 
-func (a *Course) CompleteLesson(ctx context.Context, in courseflow.CompleteLessonInput) (eventflow.Outcome, error) {
-	return a.call(ctx, courseflow.PathCompleteLesson, in)
+// CompleteCourse is the completion step.
+func (a *Course) CompleteCourse(ctx context.Context, in courseflow.CompleteInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathCompleteCourse, in)
 }
 
-func (a *Course) ArchiveCourse(ctx context.Context, in courseflow.ArchiveInput) (eventflow.Outcome, error) {
-	return a.call(ctx, courseflow.PathArchiveCourse, in)
-}
-
-func (a *Course) IssueCertificate(ctx context.Context, in courseflow.IssueCertificateInput) (eventflow.Outcome, error) {
-	return a.call(ctx, courseflow.PathIssueCertificate, in)
+// Recheck is one batch of the recheck.
+func (a *Course) Recheck(ctx context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathRecheck, in)
 }

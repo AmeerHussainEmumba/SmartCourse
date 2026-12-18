@@ -362,3 +362,21 @@ func unavailableIf(err error) error {
 	}
 	return unavailable(err)
 }
+
+// SetEnrollmentOpen is PUT /courses/{id}/enrollment: the owner opens or
+// closes enrollment (a closed course shows as full). Direct: only the course
+// schema changes.
+func (s *Service) SetEnrollmentOpen(ctx context.Context, caller Caller, id uuid.UUID, open bool) (domain.Course, error) {
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := s.repo.WithTx(tx)
+		if _, err := s.owned(ctx, repo, caller, id, true); err != nil {
+			return err
+		}
+		return repo.SetEnrollmentOpen(ctx, id, open)
+	})
+	if err != nil {
+		return domain.Course{}, mapErr(err)
+	}
+	c, err := s.repo.Course(ctx, id)
+	return c, unavailableIf(err)
+}

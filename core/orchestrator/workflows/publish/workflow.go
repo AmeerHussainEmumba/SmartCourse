@@ -10,9 +10,11 @@ import (
 	"errors"
 	"time"
 
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
+	courseflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	publishflow "github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
@@ -80,6 +82,18 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 	if len(out.Result) > 0 {
 		if err := json.Unmarshal(out.Result, &res); err != nil {
 			return publishflow.Promoted{}, err
+		}
+	}
+	if res.RemovedLessons {
+		// Students who had done every lesson but the removed ones are now done:
+		// a detached recheck completes them in batches.
+		cctx := workflow.WithChildOptions(pctx, workflow.ChildWorkflowOptions{
+			WorkflowID:        courseflow.RecheckWorkflowID(workflow.GetInfo(ctx).WorkflowExecution.ID),
+			ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
+		})
+		f := workflow.ExecuteChildWorkflow(cctx, courseflow.RecheckWorkflowName, courseflow.RecheckInput{CourseID: in.CourseID})
+		if err := f.GetChildWorkflowExecution().Get(pctx, nil); err != nil {
+			return res, err
 		}
 	}
 	return res, nil

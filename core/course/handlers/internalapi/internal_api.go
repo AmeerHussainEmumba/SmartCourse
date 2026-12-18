@@ -5,8 +5,9 @@
 // change data store their result (flow_results), so a retried call returns the
 // first answer.
 //
-// The publish steps are here (sequence doc, flows 7 and 8); enrollment (PR 5)
-// and archive, unarchive and delete (PR 6) follow.
+// The publish steps (sequence doc, flows 7 and 8) and the enrollment steps
+// (flows 11, 12 and 14, and the recheck after a publish) are here; archive,
+// unarchive and delete follow (redesign PR 6).
 package internalapi
 
 import (
@@ -16,6 +17,8 @@ import (
 	"github.com/gin-gonic/gin"
 
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
@@ -23,7 +26,7 @@ import (
 )
 
 // Register mounts every internal route on r, which already has the token check.
-func Register(r gin.IRoutes, svc *coursesvc.Service) {
+func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Service) {
 	plain := func(fn func(context.Context, step.Flow, publishflow.Input) error) gin.HandlerFunc {
 		return server.Handle(func(ctx context.Context, f step.Flow, in publishflow.Input) (eventflow.Outcome, error) {
 			if err := fn(ctx, f, in); err != nil {
@@ -52,6 +55,42 @@ func Register(r gin.IRoutes, svc *coursesvc.Service) {
 		}
 		return eventflow.NewOutcome(res, ev)
 	}))
+
+	r.POST(courseflow.PathEnroll, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.EnrollInput) (eventflow.Outcome, error) {
+		res, ev, err := enroll.StepEnroll(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, ev)
+	}))
+	r.POST(courseflow.PathWithdraw, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.WithdrawInput) (eventflow.Outcome, error) {
+		res, ev, err := enroll.StepWithdraw(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, ev)
+	}))
+	r.POST(courseflow.PathCompleteCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CompleteInput) (eventflow.Outcome, error) {
+		res, evs, err := enroll.StepComplete(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
+	}))
+	r.POST(courseflow.PathRecheck, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		res, evs, err := enroll.StepRecheck(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
+	}))
+}
+
+// events is an outcome with several events, in order.
+func events(result any, evs []eventflow.EventInput) (eventflow.Outcome, error) {
+	o, err := eventflow.NewOutcome(result, nil)
+	o.Events = evs
+	return o, err
 }
 
 // stepErr turns a recordable step failure into the 422 the client maps to the

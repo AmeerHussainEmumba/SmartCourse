@@ -2,7 +2,7 @@
 
 The course service: categories, courses and their versions, the public catalogue, enrollment, progress and certificates. One Go module, two binaries, one Postgres schema.
 
-> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3) and publishing (PR 4) are back. Enrollment, progress and certificates return in PR 5, archive, unarchive and delete in PR 6. Until then those routes and workflows do not exist.
+> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3), publishing (PR 4), enrollment, progress and certificates (PR 5) are back. Archive, unarchive and delete return in PR 6. Until then those routes and workflows do not exist.
 
 | Binary | What it is |
 |---|---|
@@ -28,6 +28,14 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | `GET /courses/{id}/draft/changes` | owner | lessons the draft adds and removes (by `lesson_key`) and the active students affected |
 | `POST /courses/{id}/publish[?confirm_removals=true]` | owner | 202 with the run; a second click gets the running one; 409 `removals_not_confirmed` with the counts when lessons are removed unconfirmed |
 | `GET /courses/{id}/publish-status` | owner | `draft` (never published), `publishing`, `live`, or `failed` with the step and reason |
+| `PUT /courses/{id}/enrollment` | owner | open or close enrollment (a closed course shows as full) |
+| `DELETE /courses/{id}/students/{studentId}` | owner | withdraws the student (reason `removed`) |
+| `POST /enrollments` (Idempotency-Key required) | student | the enroll workflow, waited on for 5 s: 201, 409 (`course_full`, `enrollment_closed`, `course_unavailable`, `already_enrolled`, `prerequisite_not_met`), or 202 `pending` (retry with the same key) |
+| `GET /enrollments`, `GET /enrollments/{id}`, `GET /enrollments/{id}/progress` | student (own) | newest first with title and lesson counts; progress is completed lesson keys of the live version and a percent (100 once completed) |
+| `POST /enrollments/{id}/withdraw` | student (own) | the withdraw workflow (reason `self`) |
+| `POST /enrollments/{id}/lessons/{lessonKey}/complete` | student (own, active) | an ordinary lesson is one transaction; the last one runs the completion workflow and returns the certificate |
+| `GET /certificates`, `GET /certificates/{id}` | student (own) | |
+| `GET /certificates/verify/{code}` | anyone (30 per minute per IP) | the name, title and date, for a third party |
 | `POST /assets/upload-url` | owner | a presigned PUT for `courses/{id}/assets/{uuid}.{ext}` |
 
 Not the owner answers 404; admins may read the owner's view but never change it.
@@ -50,11 +58,19 @@ Locking: lock in its own statement, then read; one order everywhere (advisory co
 
 course-worker's stale-publish job (`JOBS_RECONCILE_PUBLISHES_INTERVAL`, 1 m) starts `ReleasePublishWorkflow` for drafts still locked 17 minutes after their publish started.
 
+## Enrollment (sequence doc, flows 11, 12 and 14)
+
+- **Enroll** (`EnrollWorkflow`, id `enroll-<student>-<course>-<hash of the key>`): the step re-reads the student's authorization entry (before any lock), then under the course's shared advisory lock (and the course row lock when there is a seat limit) refuses an unpublished or archived course, a closed one, a student holding the course's certificate, missing prerequisites (a certificate of each prerequisite), and a full course; the partial unique index refuses a second live enrollment. Seats are active enrollments only.
+- **Withdraw / remove** (`WithdrawWorkflow`, `withdraw-<enrollment>`): the step re-reads the actor's entry and ends the active enrollment; the row stays and the student may enroll again.
+- **Lessons:** an ordinary lesson is one transaction (shared advisory lock, enrollment row lock, the key must be in the live version; no event). The lesson that finishes the course rolls back and runs `CompleteCourseWorkflow` (`complete-<enrollment>-<lesson>`), whose step records it, counts again (a publish may have added a lesson) and completes the enrollment with its certificate (name and title copies, a 12 character code).
+- **Recheck:** after a publish that removed lessons, `RecheckCompletionsWorkflow` completes, 500 enrollments a step, every active student who has now done every live lesson.
+
 ## Events
 
 | Direction | Event | Where |
 |---|---|---|
 | produces | `course.course_published` (course, version, title, instructor), `course.publish_failed` (also the step and reason) | described by the Promote and Release steps, published by the orchestrator |
+| produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) and writes no `processed_events` marker; the course schema has no `processed_events` table. A suspended or deleted user's row stays (certificates still need the name). |
 
 The course events come back with their workflows (PRs 4 to 6). Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
@@ -74,11 +90,11 @@ Folders are by role first, then by subject.
 ```
 core/course/
 ├── cmd/course-api/, cmd/course-worker/   entry points: main.go, wiring and the Dockerfile
-├── controllers/v1/<subject>/             routes (category, course)
-├── handlers/v1/<subject>/                HTTP handlers (category, catalogue, course); handlers/v1/request.go holds the shared helpers
-├── handlers/internalapi/                 the publish steps the orchestrator calls
-├── services/<subject>/                   business logic (category, catalogue, course)
-├── repository/<subject>/                 database access (category, catalogue, course, directory)
+├── controllers/v1/<subject>/             routes (category, course, enrollment with certificates)
+├── handlers/v1/<subject>/                HTTP handlers (category, catalogue, course, enrollment, certificate); handlers/v1/request.go holds the shared helpers
+├── handlers/internalapi/                 the publish and enrollment steps the orchestrator calls
+├── services/<subject>/                   business logic (category, catalogue, course, enrollment, certificate)
+├── repository/<subject>/                 database access (category, catalogue, course, directory, enrollment, certificate)
 ├── consumers/directory/                  the user-directory consumer
 ├── jobs/                                 scheduled jobs
 ├── clients/objectstore/                  S3/MinIO client for upload URLs and VerifyAssets

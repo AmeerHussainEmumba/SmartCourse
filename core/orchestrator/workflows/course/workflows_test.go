@@ -36,11 +36,9 @@ type flowCase struct {
 }
 
 var cases = []flowCase{
-	{"enroll", course.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{StudentID: uuid.New(), CourseID: uuid.New()}},
-	{"withdraw", course.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
-	{"complete lesson", course.CompleteLessonWorkflow, courseflow.ActivityCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
-	{"archive", course.ArchiveCourseWorkflow, courseflow.ActivityArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
-	{"issue certificate", course.IssueCertificateWorkflow, courseflow.ActivityIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+	{"enroll", course.EnrollWorkflow, courseflow.ActivityEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
+	{"withdraw", course.WithdrawWorkflow, courseflow.ActivityWithdraw, courseflow.WithdrawInput{EnrollmentID: uuid.New(), Reason: courseflow.ReasonSelf}},
+	{"complete course", course.CompleteCourseWorkflow, courseflow.ActivityCompleteCourse, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
 }
 
 // recorder is the publisher behind the real PublishEvent activity.
@@ -146,15 +144,9 @@ func TestWorkflows_AnInfrastructureErrorIsRetriedUntilTheActivityAnswers(t *test
 }
 
 func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
-	// An enroll run is named for the enrollment id the API generated for the
-	// request: one id, one run. A later request (even for the same student and
-	// course, such as a re-enrollment after a withdrawal) has a new enrollment id
-	// and so a new run.
-	a, b := uuid.New(), uuid.New()
-	require.Equal(t, "enroll-"+a.String(), courseflow.EnrollWorkflowID(a))
-	require.Equal(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(a), "the same enrollment id is the same run")
-	require.NotEqual(t, courseflow.EnrollWorkflowID(a), courseflow.EnrollWorkflowID(b))
-
-	ev := uuid.New()
-	require.Equal(t, courseflow.IssueCertificateWorkflowID(ev), courseflow.IssueCertificateWorkflowID(ev), "a redelivered course_completed event names the same workflow")
+	// An enroll run is named by the student, the course and the client's
+	// Idempotency-Key: a retry joins the run, another key starts a new one.
+	s, c := uuid.New(), uuid.New()
+	require.Equal(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k"))
+	require.NotEqual(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k2"))
 }
