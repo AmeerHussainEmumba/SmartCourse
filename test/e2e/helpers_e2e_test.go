@@ -5,9 +5,11 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -129,4 +131,59 @@ func containsID(ids []uuid.UUID, s string) bool {
 		}
 	}
 	return false
+}
+
+// poisonCompletion is a progress.course_completed that analytics-aggregator
+// fails on every attempt, for a reason the test can remove (see
+// producePoisonCompletion).
+type poisonCompletion struct {
+	EventID    string
+	Enrollment uuid.UUID // the ghost enrollment the event is about
+	Student    uuid.UUID
+	constraint string
+}
+
+// producePoisonCompletion produces a well-formed progress.course_completed
+// (every id present, so no consumer refuses it for its payload) about a ghost
+// enrollment of courseID, keyed by key (a real enrollment, so it shares that
+// enrollment's partition), with an event_seq above any real one.
+//
+// The redesigned analytics-aggregator keeps no foreign keys and accepts a
+// completion it has never seen (ApplyEnrollment upserts), and its only
+// payload checks (a missing course or enrollment id,
+// core/analytics/consumers/aggregator/consumer.go) are failures no replay can
+// cure. So the cause is put in the database instead: a NOT VALID CHECK
+// constraint, added as the database owner, that rejects exactly the ghost
+// enrollment's row. Every attempt of the consumer's transaction fails with a
+// check violation until the budget is spent and the event is parked; every
+// other enrollment is unaffected. Fix drops the constraint (as repairing bad
+// schema or data would), and a replay then applies the event once.
+//
+// Only analytics-aggregator fails on it: the notification dispatcher queues
+// a mail for the (unknown) student and the audit-archiver archives it.
+func producePoisonCompletion(t *testing.T, s *harness.Stack, producer *harness.EventProducer, key, courseID uuid.UUID) *poisonCompletion {
+	t.Helper()
+	p := &poisonCompletion{Enrollment: uuid.New(), Student: uuid.New()}
+	p.constraint = "e2e_poison_" + strings.ReplaceAll(p.Enrollment.String(), "-", "")[:12]
+	// DDL takes no bind parameters; both values are generated here.
+	if err := s.DB().Exec(fmt.Sprintf(`ALTER TABLE analytics.enrollment_mirror ADD CONSTRAINT %s CHECK (enrollment_id <> '%s'::uuid) NOT VALID`,
+		p.constraint, p.Enrollment)).Error; err != nil {
+		t.Fatalf("add the poison constraint: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.DB().Exec(`ALTER TABLE analytics.enrollment_mirror DROP CONSTRAINT IF EXISTS ` + p.constraint).Error
+	})
+	payload := fmt.Sprintf(`{"enrollment_id":%q,"student_id":%q,"course_id":%q,"course_title":"Poison","completed_at":%q}`,
+		p.Enrollment, p.Student, courseID, time.Now().UTC().Format(time.RFC3339))
+	p.EventID = producer.Produce(t, "progress.course_completed", key, payload, 1<<40)
+	return p
+}
+
+// Fix removes the cause of the failure: the constraint is dropped, so the
+// next delivery (a replay) writes the ghost enrollment's mirror row.
+func (p *poisonCompletion) Fix(t *testing.T, s *harness.Stack) {
+	t.Helper()
+	if err := s.DB().Exec(`ALTER TABLE analytics.enrollment_mirror DROP CONSTRAINT ` + p.constraint).Error; err != nil {
+		t.Fatalf("fix the cause of the poison event (drop %s): %v", p.constraint, err)
+	}
 }

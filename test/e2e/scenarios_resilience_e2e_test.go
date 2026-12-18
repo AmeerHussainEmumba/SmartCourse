@@ -42,20 +42,21 @@ import (
 //     retry topic named, the record on the topic); the analytics consumer
 //     group applies it through its normal idempotent path: after fixing the
 //     cause the effect appears once. A second replay of the same id is a
-//     200/no-op (already_replayed) that produces nothing and has no second
+//     202/no-op (already_replayed) that produces nothing and has no second
 //     effect.
 //
 // Deviation from the spec text, which proposed a StudentEnrolled for a course
 // that does not exist: no consumer treats that as an error (analytics keeps
-// no foreign keys and records it, notification parks the mail). The poison
-// here is a progress.course_completed for an enrollment the analytics mirror
-// has never seen, which handleCourseCompleted rejects every time ("the row
-// must already exist"); the certificate issuer acknowledges it (unknown
-// enrollment) and the notification consumer parks a mail for an unknown
-// recipient, so exactly one consumer fails, as the spec expects. It is keyed
-// by a real enrollment's id, so it sits on the same partition as the real
-// completion that follows. The cause is fixed by creating the missing mirror
-// row, which is what the arrival of the StudentEnrolled event would do.
+// no foreign keys and records it, notification queues the mail). The poison
+// here is a well-formed progress.course_completed for a ghost enrollment,
+// which analytics-aggregator fails on every attempt because a CHECK
+// constraint the test adds to analytics.enrollment_mirror rejects exactly
+// that row (producePoisonCompletion): the consumer's only payload-shaped
+// failures (a missing course or enrollment id) could never be cured, so a
+// replay would fail again. Exactly one consumer fails, as the spec expects.
+// It is keyed by a real enrollment's id, so it sits on the same partition as
+// the real completion that follows. The cause is fixed by dropping the
+// constraint.
 func TestE2E_E04_PoisonMessage(t *testing.T) {
 	const budget = 3
 	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
@@ -75,11 +76,8 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	}
 
 	// Step 2: the poison, then the healthy event right behind it.
-	ghostEnrollment, ghostStudent := uuid.New(), uuid.New()
-	payload := fmt.Sprintf(`{"enrollment_id":%q,"student_id":%q,"completed_at":%q}`,
-		ghostEnrollment, ghostStudent, time.Now().UTC().Format(time.RFC3339))
-	producer := s.NewEventProducer(t)
-	poisonID := producer.Produce(t, "progress.course_completed", enrollment, payload, 1<<40)
+	poison := producePoisonCompletion(t, s, s.NewEventProducer(t), enrollment, course.ID)
+	poisonID, ghostEnrollment := poison.EventID, poison.Enrollment
 	s.CompleteAll(t, student, enrollment)
 
 	// Step 3: the budget runs out and the event is parked.
@@ -146,21 +144,18 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	if !listed {
 		t.Errorf("the admin failed-events list does not show %s", poisonID)
 	}
-	// Replay: first fix the cause (the enrollment the event is about exists,
-	// written as the database owner), then replay by id through audit-api.
+	// Replay: first fix the cause (drop the constraint that rejects the ghost
+	// enrollment's row), then replay by id through audit-api.
 	// Nothing is applied by the call itself: audit-api republishes the stored
 	// event to retry.analytics-aggregator and analytics-worker's own group
 	// applies it.
 	before := s.CourseStatsFor(t, inst, course)
 	retryTopic := harness.RetryTopic("analytics-aggregator")
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
-		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course.ID, ghostStudent).Error; err != nil {
-		t.Fatalf("fix the cause: %v", err)
-	}
+	poison.Fix(t, s)
 	code, res, raw := s.ReplayFailedEvent(t, poisonID)
-	if code != 200 || res == nil || !res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Consumer != "analytics-aggregator" ||
+	if code != 202 || res == nil || !res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Consumer != "analytics-aggregator" ||
 		res.Outcomes[0].Status != "replayed" || res.Outcomes[0].RetryTopic != retryTopic {
-		t.Fatalf("first replay: HTTP %d %s, want 200 replayed with one analytics-aggregator outcome on %s", code, raw, retryTopic)
+		t.Fatalf("first replay: HTTP %d %s, want 202 replayed with one analytics-aggregator outcome on %s", code, raw, retryTopic)
 	}
 	if recs, err := s.ReadTopic(retryTopic); err != nil || countEvent(recs, poisonID) != 1 {
 		t.Errorf("%s holds %d records of the poison event (err %v), want 1", retryTopic, countEvent(recs, poisonID), err)
@@ -182,8 +177,8 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	}
 
 	code, res, raw = s.ReplayFailedEvent(t, poisonID)
-	if code != 200 || res == nil || res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Status != "already_replayed" {
-		t.Fatalf("second replay: HTTP %d %s, want 200 with replayed=false and already_replayed", code, raw)
+	if code != 202 || res == nil || res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Status != "already_replayed" {
+		t.Fatalf("second replay: HTTP %d %s, want 202 with replayed=false and already_replayed", code, raw)
 	}
 	s.WaitSettled(t, time.Minute)
 	harness.Never(t, 3*time.Second, "no second effect after the second replay", func() error {
