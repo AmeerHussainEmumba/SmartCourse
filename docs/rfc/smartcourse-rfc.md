@@ -614,6 +614,7 @@ CREATE TABLE courses (
     enrollment_limit      INT         CHECK (enrollment_limit IS NULL OR enrollment_limit > 0),
     enrollment_open       BOOLEAN     NOT NULL DEFAULT true,
     archived_at           TIMESTAMPTZ,
+    archive_cause         TEXT,        -- 'demoted' (DR-036, migration 000002) or NULL
     lifecycle_workflow_id TEXT,
     first_published_at    TIMESTAMPTZ,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -1593,7 +1594,7 @@ These conflict, and the conflict is resolved rather than ignored.
 
 **Design:** a deletion request anonymises the user record — email replaced with a non-reversible tombstone, name cleared, credentials destroyed. The row remains, so identifiers held by other services (enrollments, audit entries; there are no cross-schema foreign keys, §5.3) stay meaningful.
 
-**Built:** an admin can set a user's status to `deleted`, which frees the email address and is refused on the next request of any session (§11.2). The role-change workflow withdraws the student's active enrollments and archives the instructor's live courses. `notification.recipients` keeps no email or name for a deleted user, and `analytics.user_mirror` holds no personal data. **Not built:** anonymisation of the identity row itself. `course.user_directory` keeps the name (certificates need it), and the MongoDB archive keeps event payloads for 90 days.
+**Built:** an admin can set a user's status to `deleted`, which frees the email address and is refused on the next request of any session (§11.2). The role-change workflow withdraws the student's active enrollments and archives the instructor's live courses (it also archives an active instructor's live courses on a demotion and unarchives those on a promotion back, DR-036). `notification.recipients` keeps no email or name for a deleted user, and `analytics.user_mirror` holds no personal data. **Not built:** anonymisation of the identity row itself. `course.user_directory` keeps the name (certificates need it), and the MongoDB archive keeps event payloads for 90 days.
 
 The audit log retains the actor's **user ID**, which, once anonymised, is an opaque identifier with no PII attached to it. This preserves the integrity of the audit trail (A10) while removing personal data.
 
