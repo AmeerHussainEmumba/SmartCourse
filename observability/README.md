@@ -86,7 +86,7 @@ Stop with `docker compose stop <service>`. Avoid `down -v`: it deletes the local
 | Redis Commander | http://localhost:8096 (read-only key browser) |
 | Mongo Express | http://localhost:8097 (read-only; the `smartcourse` database holds `failed_events` and the audit data) |
 
-Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events`, `progress.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
+Kafka, the Schema Registry and MongoDB are in the `core` profile. Topics (`identity.events`, `course.events`, `enrollment.events` and one `retry.<consumer>` topic per consumer) are created by the one-shot `kafka-init` service (idempotent). Override with `KAFKA_TOPIC_PARTITIONS` (default 3) and `KAFKA_TOPIC_REPLICATION_FACTOR` (default 1). These apply only when a topic is first created; to grow an existing topic use `kafka-topics.sh --alter`.
 
 ## Adding a dashboard
 

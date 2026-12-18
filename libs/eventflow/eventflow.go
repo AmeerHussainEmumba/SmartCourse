@@ -4,10 +4,10 @@
 //
 // A flow has two halves. The first is a workflow activity that changes the
 // database in one transaction (the service method it wraps is unchanged) and
-// returns an EventInput describing what happened. The second is HandOff, which
-// the workflow calls next: it starts PublishEventWorkflow, a child that
-// publishes the event with unlimited, capped-backoff retries and outlives its
-// parent. The parent therefore finishes as soon as the database step has, so a
+// returns the EventInputs describing what happened. The second is HandOffAll,
+// which the workflow calls next: it starts ONE PublishEventWorkflow for those
+// events, a child that publishes them in order, each with unlimited,
+// capped-backoff retries before the next, and outlives its parent. The parent therefore finishes as soon as the database step has, so a
 // request waiting on it is never held up by Kafka, and the event is still
 // guaranteed: the child's start is committed in the parent's history before the
 // parent closes.

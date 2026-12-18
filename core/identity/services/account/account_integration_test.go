@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -160,7 +161,72 @@ func TestRestartStuckActivations(t *testing.T) {
 	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'E'`, hash).Error)
 	n, err := f.kit.Users.RestartStuckActivations(ctx, 10)
 	require.NoError(t, err)
+	require.Zero(t, n, "inside the grace the click's own request still owns the start")
+	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '3 minutes'`).Error)
+	n, err = f.kit.Users.RestartStuckActivations(ctx, 10)
+	require.NoError(t, err)
 	require.Equal(t, 1, n)
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+}
+
+// Every identity flow locks the user row before a link row. A click on the
+// link (Verify) waits on the user lock without holding the link, so a
+// transaction that holds the user and then takes the link, as a signup, a
+// resend or the activation step does, gets it at once: no deadlock.
+func TestVerify_LocksTheUserBeforeTheLink(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "order@example.com"))
+	l := f.lastLink(t)
+
+	tx := f.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`SELECT 1 FROM users WHERE email = 'order@example.com' FOR UPDATE`).Error)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Order")
+		done <- err
+	}()
+	// Wait until Verify is blocked on a lock.
+	require.Eventually(t, func() bool {
+		var n int
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE NOT granted`).Row().Scan(&n))
+		return n > 0
+	}, 10*time.Second, 20*time.Millisecond)
+
+	require.NoError(t, tx.Exec(`SET LOCAL lock_timeout = '2s'`).Error)
+	require.NoError(t, tx.Exec(`SELECT 1 FROM email_verification_tokens t JOIN users u ON u.id = t.user_id
+		WHERE u.email = 'order@example.com' FOR UPDATE OF t`).Error, "the link is free while Verify waits for the user")
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+}
+
+// The reset confirmation takes the same order: user, then link.
+func TestConfirmReset_LocksTheUserBeforeTheLink(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "rorder@example.com"))
+	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+	require.NoError(t, err)
+	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "rorder@example.com"))
+	reset := f.lastLink(t)
+
+	tx := f.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`SELECT 1 FROM users WHERE email = 'rorder@example.com' FOR UPDATE`).Error)
+	done := make(chan error, 1)
+	go func() { done <- f.kit.Accounts.ConfirmReset(ctx, reset.Token, "new-password") }()
+	require.Eventually(t, func() bool {
+		var n int
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE NOT granted`).Row().Scan(&n))
+		return n > 0
+	}, 10*time.Second, 20*time.Millisecond)
+	require.NoError(t, tx.Exec(`SET LOCAL lock_timeout = '2s'`).Error)
+	require.NoError(t, tx.Exec(`SELECT 1 FROM password_reset_tokens FOR UPDATE`).Error, "the link is free while the confirmation waits for the user")
+	require.NoError(t, tx.Commit().Error)
+	require.NoError(t, <-done)
 }
 
 func TestPasswordReset_SetsThePasswordAndEndsEverySession(t *testing.T) {
