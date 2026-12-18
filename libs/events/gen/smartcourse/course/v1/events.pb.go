@@ -339,6 +339,55 @@ func (x *CoursePublishFailed) GetFailedAt() *timestamppb.Timestamp {
 	return nil
 }
 
+// course.category_deleted: an admin deleted a category; its courses moved to
+// the fallback category (Misc). Keyed by the category id. Only the id: the
+// actor is the envelope's actor_id, and audit entries keep no names. Declared
+// last, so the message indexes of the earlier messages (in every framed
+// record) do not change.
+type CategoryDeleted struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CategoryId    string                 `protobuf:"bytes,1,opt,name=category_id,json=categoryId,proto3" json:"category_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CategoryDeleted) Reset() {
+	*x = CategoryDeleted{}
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CategoryDeleted) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CategoryDeleted) ProtoMessage() {}
+
+func (x *CategoryDeleted) ProtoReflect() protoreflect.Message {
+	mi := &file_smartcourse_course_v1_events_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CategoryDeleted.ProtoReflect.Descriptor instead.
+func (*CategoryDeleted) Descriptor() ([]byte, []int) {
+	return file_smartcourse_course_v1_events_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *CategoryDeleted) GetCategoryId() string {
+	if x != nil {
+		return x.CategoryId
+	}
+	return ""
+}
+
 var File_smartcourse_course_v1_events_proto protoreflect.FileDescriptor
 
 const file_smartcourse_course_v1_events_proto_rawDesc = "" +
@@ -365,7 +414,10 @@ const file_smartcourse_course_v1_events_proto_rawDesc = "" +
 	"\rinstructor_id\x18\x05 \x01(\tR\finstructorId\x12'\n" +
 	"\x0ffailed_activity\x18\x06 \x01(\tR\x0efailedActivity\x12\x16\n" +
 	"\x06reason\x18\a \x01(\tR\x06reason\x127\n" +
-	"\tfailed_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bfailedAtBZZXgithub.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/course/v1;coursev1b\x06proto3"
+	"\tfailed_at\x18\b \x01(\v2\x1a.google.protobuf.TimestampR\bfailedAt\"2\n" +
+	"\x0fCategoryDeleted\x12\x1f\n" +
+	"\vcategory_id\x18\x01 \x01(\tR\n" +
+	"categoryIdBZZXgithub.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/course/v1;coursev1b\x06proto3"
 
 var (
 	file_smartcourse_course_v1_events_proto_rawDescOnce sync.Once
@@ -379,17 +431,18 @@ func file_smartcourse_course_v1_events_proto_rawDescGZIP() []byte {
 	return file_smartcourse_course_v1_events_proto_rawDescData
 }
 
-var file_smartcourse_course_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_smartcourse_course_v1_events_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
 var file_smartcourse_course_v1_events_proto_goTypes = []any{
 	(*CoursePublished)(nil),       // 0: smartcourse.course.v1.CoursePublished
 	(*CourseArchived)(nil),        // 1: smartcourse.course.v1.CourseArchived
 	(*CourseUnarchived)(nil),      // 2: smartcourse.course.v1.CourseUnarchived
 	(*CourseDeleted)(nil),         // 3: smartcourse.course.v1.CourseDeleted
 	(*CoursePublishFailed)(nil),   // 4: smartcourse.course.v1.CoursePublishFailed
-	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
+	(*CategoryDeleted)(nil),       // 5: smartcourse.course.v1.CategoryDeleted
+	(*timestamppb.Timestamp)(nil), // 6: google.protobuf.Timestamp
 }
 var file_smartcourse_course_v1_events_proto_depIdxs = []int32{
-	5, // 0: smartcourse.course.v1.CoursePublishFailed.failed_at:type_name -> google.protobuf.Timestamp
+	6, // 0: smartcourse.course.v1.CoursePublishFailed.failed_at:type_name -> google.protobuf.Timestamp
 	1, // [1:1] is the sub-list for method output_type
 	1, // [1:1] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name
@@ -408,7 +461,7 @@ func file_smartcourse_course_v1_events_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_smartcourse_course_v1_events_proto_rawDesc), len(file_smartcourse_course_v1_events_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   6,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
