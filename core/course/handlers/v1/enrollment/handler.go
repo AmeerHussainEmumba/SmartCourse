@@ -22,7 +22,7 @@ type Handler struct{ svc *enrollmentsvc.Service }
 func NewHandler(svc *enrollmentsvc.Service) *Handler { return &Handler{svc: svc} }
 
 // Enroll is POST /enrollments: 201, a refusal (409), or 202 while still being
-// decided (retry with the same Idempotency-Key).
+// decided (retry with the same Idempotency-Key, or read GET /enrollments).
 func (h *Handler) Enroll(c *gin.Context) {
 	var req apiv1.EnrollRequest
 	if !httpx.BindJSON(c, &req) {
@@ -31,7 +31,7 @@ func (h *Handler) Enroll(c *gin.Context) {
 	student := handlersv1.Caller(c).UserID
 	out, err := h.svc.Enroll(c.Request.Context(), student, req.CourseID, c.GetHeader("Idempotency-Key"))
 	if errors.Is(err, enrollmentsvc.ErrPending) {
-		c.JSON(http.StatusAccepted, apiv1.PendingResponse{Status: "pending", Message: "Still being decided. Send the same request with the same Idempotency-Key to get the answer."})
+		c.JSON(http.StatusAccepted, apiv1.PendingResponse{Status: "pending", Message: "Still being decided. Send the same request with the same Idempotency-Key to get the answer, or read GET /enrollments until the enrollment appears."})
 		return
 	}
 	if err != nil {
