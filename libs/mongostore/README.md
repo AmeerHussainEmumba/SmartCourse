@@ -14,7 +14,7 @@ Driver: `go.mongodb.org/mongo-driver/v2` v2.10.0 (Apache-2.0, pure Go, no cgo). 
 | `ArchiveEvent`, `GetEvent` | `events`: 90-day archive (TTL on `occurred_at`), keyed by `event_id` (stored as `_id`), with `schema_id` so old events stay interpretable (RFC §6.8) |
 | `ListAudit` | `audit_log` read for `GET /admin/audit-log`: filter by actor, resource, time range; newest first, keyset-paged |
 | `AppendAudit` | `audit_log`: append-only, 120-day TTL on `at`; there is no update or delete in this package |
-| `ParkFailedEvent` | `failed_events`: give up on an event without blocking the stream. An Asynq job that used its retries is parked the same way with `JobParkInput` (consumer `job:<task type>`; not replayable) |
+| `ParkFailedEvent` | `failed_events`: give up on an event without blocking the stream. An Asynq job that used its retries is parked the same way with `JobParkInput` (consumer `job:<task type>`; not replayable); a Temporal workflow that parked itself with `WorkflowParkInput` (consumer `workflow:<workflow type>`; audit-api replays it by starting the workflow again) |
 | `ListFailedEvents`, `GetFailedEvent` | Operator views; the list omits payloads, `GetFailedEvent` returns them |
 | `MarkReplayed` | `parked -> replayed`, exactly once |
 | `CountFailedSince` | Feeds the "Failed Events / Workflow Issues" metric (RFC §9.1) |
