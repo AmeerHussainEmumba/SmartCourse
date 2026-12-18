@@ -8,7 +8,7 @@ import (
 
 // The workflow runs in course-worker beside the database code, so nothing but this
 // test keeps it deterministic and free of data access: the package may import no
-// other package of this repository except libs/eventflow (which brings the
+// other package of this repository except libs/eventflow (the publish step)
 // publish step and the database-free parts of a flow) and no database, cache or
 // messaging client (ADR-0036, ADR-0037; the old services/publishing module
 // enforced this with its own go.mod). It checks the package's own imports: the
