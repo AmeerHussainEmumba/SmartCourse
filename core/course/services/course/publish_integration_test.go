@@ -1,0 +1,331 @@
+//go:build integration
+
+package course_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/outlinecache"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
+)
+
+// starter records the workflows the service starts; err fails the start.
+type starter struct {
+	mu      sync.Mutex
+	started []startCall
+	err     error
+}
+
+type startCall struct {
+	Name, ID string
+	In       any
+	Settings eventflow.StartSettings
+}
+
+func (s *starter) Start(_ context.Context, name, id string, in any, opts ...eventflow.StartOption) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	s.started = append(s.started, startCall{name, id, in, eventflow.ResolveStartOptions(opts...)})
+	return nil
+}
+
+// store is an object store holding keys.
+type store map[string]bool
+
+func (s store) PresignUpload(context.Context, string, string, int64, time.Duration) (objectstore.PresignedUpload, error) {
+	return objectstore.PresignedUpload{}, nil
+}
+
+func (s store) Stat(_ context.Context, key string) (objectstore.AssetInfo, error) {
+	if !s[key] {
+		return objectstore.AssetInfo{}, fmt.Errorf("stat %s: %w", key, objectstore.ErrNotFound)
+	}
+	return objectstore.AssetInfo{Size: 1}, nil
+}
+
+type pubEnv struct {
+	coursetest.Env
+	svc     *coursesvc.Service
+	starter *starter
+	store   store
+}
+
+func setupPublish(t *testing.T) pubEnv {
+	env := coursetest.Setup(t)
+	st := &starter{}
+	objects := store{}
+	svc := coursesvc.NewService(env.DB).WithPublishing(coursesvc.Publishing{
+		Starter: st, Entries: authtest.Entries(env.RDB), Cache: env.RDB, Store: objects,
+	})
+	return pubEnv{Env: env, svc: svc, starter: st, store: objects}
+}
+
+func flowOf(wf, name string) step.Flow {
+	return step.Flow{Key: wf + "/" + name + "/1", WorkflowID: wf, Step: name}
+}
+
+// run drives every step of the started run, as the orchestrator would.
+func (e pubEnv) run(t *testing.T, call startCall) (publishflow.Promoted, *eventflow.EventInput, error) {
+	t.Helper()
+	ctx := context.Background()
+	in := call.In.(publishflow.Input)
+	for _, s := range []struct {
+		name string
+		fn   func(context.Context, step.Flow, publishflow.Input) error
+	}{
+		{publishflow.ActivityStart, e.svc.StepStart},
+		{publishflow.ActivityValidate, e.svc.StepValidate},
+		{publishflow.ActivityVerifyAssets, e.svc.StepVerifyAssets},
+		{publishflow.ActivityBuildOutline, e.svc.StepBuildOutline},
+	} {
+		if err := s.fn(ctx, flowOf(call.ID, s.name), in); err != nil {
+			return publishflow.Promoted{}, nil, fmt.Errorf("%s: %w", s.name, err)
+		}
+	}
+	return e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
+}
+
+func (e pubEnv) last() startCall {
+	e.starter.mu.Lock()
+	defer e.starter.mu.Unlock()
+	return e.starter.started[len(e.starter.started)-1]
+}
+
+func TestPublish_FirstPublishGoesLiveAndIsCached(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "First")
+
+	st, err := e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusNeverPublished, st.Status)
+
+	started, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	require.Equal(t, publishflow.WorkflowName, call.Name)
+	require.Equal(t, started.WorkflowID, call.ID)
+	require.Equal(t, publishflow.Timeout, call.Settings.ExecutionTimeout)
+
+	// A second click joins the run; edits answer 409 meanwhile.
+	again, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	require.True(t, again.AlreadyRunning)
+	require.Equal(t, started.WorkflowID, again.WorkflowID)
+	_, err = e.svc.AddModule(ctx, owner, c.ID, "x", 0)
+	require.ErrorIs(t, err, domain.ErrPublishRunning)
+	st, err = e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusPublishing, st.Status)
+
+	res, ev, err := e.run(t, call)
+	require.NoError(t, err)
+	require.False(t, res.RemovedLessons)
+	require.Equal(t, coursesvc.EventCoursePublished, ev.EventType)
+
+	// Promote again (a retried activity) returns the stored answer.
+	_, ev2, err := e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), call.In.(publishflow.Input))
+	require.NoError(t, err)
+	require.Equal(t, ev.EventID, ev2.EventID)
+
+	st, err = e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusLive, st.Status)
+	live, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.NotNil(t, live.Live)
+	require.Nil(t, live.Draft)
+	_, ok, err := outlinecache.Get(ctx, e.RDB, live.Live.Version.ID)
+	require.NoError(t, err)
+	require.True(t, ok, "the outline was warmed under the version's key")
+
+	d, err := cataloguesvc.NewService(e.DB).WithCache(e.RDB).Outline(ctx, c.Slug, cataloguesvc.Viewer{})
+	require.NoError(t, err)
+	require.Len(t, d.Outline.Modules, 1)
+}
+
+// A republish that removes lessons needs confirmation; the counts are given;
+// lesson keys carry over; the old live outline key is dropped.
+func TestPublish_RepublishRemovingLessonsNeedsConfirmation(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, l := coursetest.Course(t, e.DB, owner.UserID, "Republish")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	require.NoError(t, err)
+	oldLive, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	coursetest.Enroll(t, e.DB, c.ID, uuid.New())
+
+	_, err = e.svc.CreateDraft(ctx, owner, c.ID)
+	require.NoError(t, err)
+	view, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	draftLesson := view.Draft.Modules[0].Lessons[0]
+	added, err := e.svc.AddLesson(ctx, owner, draftLesson.ModuleID, coursesvc.NewLesson{Title: "New", ContentType: domain.ContentText})
+	require.NoError(t, err)
+	require.NoError(t, e.svc.DeleteLesson(ctx, owner, draftLesson.ID))
+
+	ch, err := e.svc.Changes(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Len(t, ch.Added, 1)
+	require.Equal(t, added.LessonKey, ch.Added[0].LessonKey)
+	require.Len(t, ch.Removed, 1)
+	require.Equal(t, l.LessonKey, ch.Removed[0].LessonKey)
+	require.EqualValues(t, 1, ch.ActiveStudents)
+
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	ae, ok := apperrors.As(err)
+	require.True(t, ok)
+	require.Equal(t, "removals_not_confirmed", ae.Code)
+	require.Equal(t, map[string]any{"lessons_removed": 1, "active_students_affected": int64(1)}, ae.Details)
+
+	_, err = e.svc.Publish(ctx, owner, c.ID, true)
+	require.NoError(t, err)
+	res, _, err := e.run(t, e.last())
+	require.NoError(t, err)
+	require.True(t, res.RemovedLessons)
+	_, ok, err = outlinecache.Get(ctx, e.RDB, oldLive.Live.Version.ID)
+	require.NoError(t, err)
+	require.False(t, ok, "the old live outline was dropped")
+	var versions int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM course_versions WHERE course_id = ?`, c.ID).Scan(&versions).Error)
+	require.EqualValues(t, 1, versions, "the old live version is gone")
+}
+
+// Validation and asset failures; a failure is released with its step and
+// reason, the draft unlocked and the live version untouched.
+func TestPublish_FailuresAreReleased(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, l := coursetest.Course(t, e.DB, owner.UserID, "Assets")
+	key := "courses/" + c.ID.String() + "/assets/" + uuid.NewString() + ".mp4"
+	_, err := e.svc.UpdateLesson(ctx, owner, l.ID, coursesvc.LessonChange{AssetKey: &key})
+	require.NoError(t, err)
+
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	in := call.In.(publishflow.Input)
+	err = e.svc.StepVerifyAssets(ctx, flowOf(call.ID, publishflow.ActivityVerifyAssets), in)
+	var sf *coursesvc.StepFailure
+	require.ErrorAs(t, err, &sf)
+	require.Contains(t, sf.Reason, "an asset is missing")
+
+	rel := publishflow.ReleaseInput{CourseID: c.ID, VersionID: in.VersionID, WorkflowID: call.ID, Step: publishflow.ActivityVerifyAssets, Reason: sf.Reason}
+	res, ev, err := e.svc.StepRelease(ctx, flowOf(call.ID, publishflow.ActivityRelease), rel)
+	require.NoError(t, err)
+	require.True(t, res.Released)
+	require.Equal(t, coursesvc.EventPublishFailed, ev.EventType)
+	st, err := e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusFailed, st.Status)
+	require.Equal(t, publishflow.ActivityVerifyAssets, st.Step)
+	require.Contains(t, st.Reason, "an asset is missing")
+
+	// A late step of the released run is refused; a second release changes nothing.
+	require.Error(t, e.svc.StepStart(ctx, flowOf(call.ID, "late"), in))
+	res, ev, err = e.svc.StepRelease(ctx, flowOf("release-"+call.ID, publishflow.ActivityRelease), rel)
+	require.NoError(t, err)
+	require.False(t, res.Released)
+	require.Nil(t, ev)
+
+	// Upload the asset, publish again: it goes live.
+	e.store[key] = true
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	require.NoError(t, err)
+
+	// Validation: a draft without lessons is refused for good.
+	empty, _, err := e.svc.Create(ctx, owner.UserID, coursesvc.NewCourse{Title: "Empty", Level: domain.LevelBeginner, CategoryID: coursetest.Engineering})
+	require.NoError(t, err)
+	_, err = e.svc.Publish(ctx, owner, empty.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "publish_invalid", ae.Code)
+	require.Equal(t, 422, ae.HTTPStatus)
+}
+
+// Promote re-checks the instructor: a suspended (or signed-out) instructor's
+// course does not go live.
+func TestPublish_PromoteRefusesAnInstructorNoLongerAuthorized(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.TokenWithStatus(t, e.RDB, owner.UserID, "instructor", "suspended")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Suspended")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "instructor_not_authorized", ae.Code)
+	view, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Nil(t, view.Live)
+}
+
+// A failed start drops the claim and answers 503; a stale lock is listed for
+// the release job.
+func TestPublish_StartFailureAndStaleLocks(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Start")
+	e.starter.err = errors.New("temporal down")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	ae, ok := apperrors.As(err)
+	require.True(t, ok)
+	require.Equal(t, 503, ae.HTTPStatus)
+	st, err := e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusNeverPublished, st.Status, "the claim was dropped")
+
+	e.starter.err = nil
+	started, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	stale, err := e.svc.StalePublishes(ctx, 10)
+	require.NoError(t, err)
+	require.Empty(t, stale)
+	require.NoError(t, e.DB.Exec(`UPDATE course_versions SET publish_started_at = now() - interval '1 hour' WHERE course_id = ?`, c.ID).Error)
+	stale, err = e.svc.StalePublishes(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, stale, 1)
+	require.Equal(t, started.WorkflowID, stale[0].WorkflowID)
+
+	_, err = e.svc.Publish(ctx, coursesvc.Caller{UserID: uuid.New()}, c.ID, false)
+	require.ErrorIs(t, err, domain.ErrCourseNotFound)
+	require.NoError(t, e.DB.Exec(`UPDATE courses SET archived_at = now() WHERE id = ?`, c.ID).Error)
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.ErrorIs(t, err, domain.ErrCourseArchived)
+}

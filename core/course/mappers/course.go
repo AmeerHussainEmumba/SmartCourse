@@ -80,3 +80,15 @@ func Card(c cataloguerepo.Card) apiv1.CardResponse {
 func Student(s coursesvc.Student) apiv1.StudentResponse {
 	return apiv1.StudentResponse{StudentID: s.StudentID, EnrollmentID: s.EnrollmentID, FullName: s.FullName, EnrolledAt: s.EnrolledAt}
 }
+
+// Changes maps a draft's changes.
+func Changes(c coursesvc.DraftChanges) apiv1.ChangesResponse {
+	out := apiv1.ChangesResponse{Added: []apiv1.LessonDiffResponse{}, Removed: []apiv1.LessonDiffResponse{}, ActiveStudentsAffected: c.ActiveStudents}
+	for _, d := range c.Added {
+		out.Added = append(out.Added, apiv1.LessonDiffResponse{LessonKey: d.LessonKey, Title: d.Title})
+	}
+	for _, d := range c.Removed {
+		out.Removed = append(out.Removed, apiv1.LessonDiffResponse{LessonKey: d.LessonKey, Title: d.Title})
+	}
+	return out
+}

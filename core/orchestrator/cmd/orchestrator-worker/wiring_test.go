@@ -43,11 +43,11 @@ func (r *recorder) RegisterActivityWithOptions(a any, o activity.RegisterOptions
 func TestRegisterPublishFlow_WorkflowsAndEveryStepOnTheFlowWorker(t *testing.T) {
 	rec := &recorder{}
 	registerPublishFlow(rec, activities.NewPublish(nil))
-	wantWorkflows := []string{publishflow.WorkflowName, publishflow.ReleaseStaleWorkflowName, eventflow.PublishEventWorkflowName}
+	wantWorkflows := []string{publishflow.WorkflowName, publishflow.ReleaseWorkflowName, eventflow.PublishEventWorkflowName}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
-	wantActivities := append(publishflow.ActivityNames(), publishflow.ActivityReleaseStalePublish)
+	wantActivities := publishflow.ActivityNames()
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
 		t.Fatalf("activities = %v, want the contract's %v", rec.activities, wantActivities)
 	}

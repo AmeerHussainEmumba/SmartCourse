@@ -103,6 +103,21 @@ func (e *Entries) Read(ctx context.Context, userID, sessionID uuid.UUID) (Lookup
 	return Lookup{User: u, Found: true}, nil
 }
 
+// ReadUser reads the user's entry alone, for a workflow's deciding step that
+// re-checks the user who started it. found is false when there is no entry
+// (signed out everywhere, or revoked).
+func (e *Entries) ReadUser(ctx context.Context, userID uuid.UUID) (u UserEntry, found bool, err error) {
+	s, err := e.rdb.Get(ctx, UserKey(userID)).Result()
+	if errors.Is(err, redis.Nil) {
+		return UserEntry{}, false, nil
+	}
+	if err != nil {
+		return UserEntry{}, false, fmt.Errorf("read auth entry: %w", err)
+	}
+	u, ok := decodeUserEntry(s)
+	return u, ok, nil
+}
+
 // DeleteUser deletes the user's entry and waits for the standby.
 func (e *Entries) DeleteUser(ctx context.Context, userID uuid.UUID) error {
 	return e.del(ctx, UserKey(userID))

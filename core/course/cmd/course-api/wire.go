@@ -23,6 +23,7 @@ import (
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
@@ -51,7 +52,10 @@ func wire(p *runtime.Process) error {
 	}
 	p.OnShutdown("temporal", func(context.Context) error { tc.Close(); return nil })
 
-	r, err := newRouter(p)
+	// Publish starts PublishCourseWorkflow on the publish queue, with the
+	// instructor as the flow's actor.
+	starter := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.PublishFlowTaskQueue, Actor: requestActor}
+	r, err := newRouter(p, starter)
 	if err != nil {
 		return err
 	}
@@ -117,9 +121,9 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid internal router configuration: %w", err)
 	}
-	// The steps run the services' own database steps: no runner (a step never starts
-	// a workflow), the same repositories the public routes use.
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)))
+	// The steps run the service's own database steps: no starter (a step never
+	// starts a workflow), the same repositories the public routes use.
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(infra.Of(p.Deps), cfg, newStore(cfg), nil))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
@@ -127,10 +131,25 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	}), nil
 }
 
-// newCourseService builds the course service with object storage attached, the way
-// the public routes and the internal steps both use it. If storage cannot be
-// built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
-// publish whose lessons reference an asset (fail closed).
+// newCourseService builds the course service the public routes and the
+// internal steps share: the publish starter (nil on the internal listener),
+// the authorization entries Promote re-checks, the outline cache and the asset
+// store. Without a store, uploads answer 503 and a publish whose lessons name
+// an asset fails VerifyAssets (fail closed).
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter) *coursesvc.Service {
+	return coursesvc.NewService(deps.DB).WithPublishing(coursesvc.Publishing{
+		Starter: starter,
+		Entries: auth.NewEntries(deps.Auth, cfg.AuthRedis),
+		Cache:   deps.Cache,
+		Store:   store,
+	})
+}
+
+func requestActor(ctx context.Context) (uuid.UUID, bool) {
+	id, ok := auth.FromContext(ctx)
+	return id.UserID, ok
+}
+
 // newStore is the asset store, or nil when MinIO cannot be configured (uploads
 // then answer 503).
 func newStore(cfg *config.Config) objectstore.Store {
@@ -144,7 +163,7 @@ func newStore(cfg *config.Config) objectstore.Store {
 
 // newRouter builds the public router: the same middleware stack and routes as
 // before the split, with public health but no /metrics.
-func newRouter(p *runtime.Process) (*gin.Engine, error) {
+func newRouter(p *runtime.Process, starter eventflow.Starter) (*gin.Engine, error) {
 	cfg := p.Config
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
@@ -158,13 +177,14 @@ func newRouter(p *runtime.Process) (*gin.Engine, error) {
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, infra.Of(p.Deps).HealthCheckers())
-	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg))
+	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg), starter)
 	return r, nil
 }
 
 // registerRoutes mounts the public routes: categories, the catalogue and
-// course authoring. store may be nil (uploads then answer 503).
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store) {
+// course authoring and publishing. store may be nil (uploads then answer
+// 503), and so may starter (publish then answers 503).
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter) {
 	api := r.Group("/api/v1")
 	// Every protected route reads the caller's authorization entries in the auth
 	// Redis; a missing one answers 401 auth_entry_missing.
@@ -179,9 +199,10 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	})
 
 	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(categorysvc.NewService(deps.DB)), authn)
+	catalogue := cataloguesvc.NewService(deps.DB).WithCache(deps.Cache)
 	coursecontroller.RegisterRoutes(api,
-		cataloguehandler.NewHandler(cataloguesvc.NewService(deps.DB)),
-		coursehandler.NewHandler(coursesvc.NewService(deps.DB), store),
+		cataloguehandler.NewHandler(catalogue),
+		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter), store),
 		authn, idem)
 }
 

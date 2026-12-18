@@ -198,3 +198,32 @@ type StudentPageResponse struct {
 	Items      []StudentResponse `json:"items"`
 	NextCursor string            `json:"next_cursor,omitempty"`
 }
+
+// LessonDiffResponse is a lesson a draft adds or removes.
+type LessonDiffResponse struct {
+	LessonKey uuid.UUID `json:"lesson_key"`
+	Title     string    `json:"title"`
+}
+
+// ChangesResponse is GET /courses/{id}/draft/changes.
+type ChangesResponse struct {
+	Added                  []LessonDiffResponse `json:"lessons_added"`
+	Removed                []LessonDiffResponse `json:"lessons_removed"`
+	ActiveStudentsAffected int64                `json:"active_students_affected"`
+}
+
+// PublishResponse is POST /courses/{id}/publish's 202.
+type PublishResponse struct {
+	Status         string `json:"status"`
+	WorkflowID     string `json:"workflow_id"`
+	AlreadyRunning bool   `json:"already_running,omitempty"`
+}
+
+// PublishStatusResponse is GET /courses/{id}/publish-status: draft (never
+// published), publishing, live, or failed with the step and reason.
+type PublishStatusResponse struct {
+	Status     string     `json:"status"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FailedStep string     `json:"failed_step,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+}
