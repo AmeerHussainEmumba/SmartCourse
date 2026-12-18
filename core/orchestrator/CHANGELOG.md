@@ -6,7 +6,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 - Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.
 
-- `ChangeRoleWorkflow` starts the detached `RoleChangeCourseStepsWorkflow` for a user suspended or deleted (withdrawals, then system archives of an instructor's live courses on the course queue); the identity worker registers the two course steps (schema redesign PR 7).
+- `ChangeRoleWorkflow` starts the detached `RoleChangeCourseStepsWorkflow` for a user suspended or deleted (withdrawals, then system archives of an instructor's live courses on the course queue); the identity worker registers the two course steps (schema redesign PR 7). Review fix (2026-12-18): later role changes reach a running course side as a signal ordered by the user's event seq instead of a cancel (reactivation) or being dropped (a suspension finding the run already started), so suspend, reactivate, suspend always gets a course side for the last suspension and suspend then delete withdraws the rest as user_deleted.
 
 - `ArchiveCourseWorkflow`, `DeleteCourseWorkflow` (phases, batches, continue-as-new, events published in the workflow) and `UnarchiveCourseWorkflow` on the course queue (schema redesign PR 6).
 
