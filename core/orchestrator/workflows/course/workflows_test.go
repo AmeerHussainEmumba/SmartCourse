@@ -90,6 +90,7 @@ func TestWorkflows_ReturnTheResultAndHandOffEveryEvent(t *testing.T) {
 			require.NoError(t, e.GetWorkflowResult(&out))
 			require.JSONEq(t, `{"ok":"yes"}`, string(out))
 			require.Len(t, rec.seen, 2, "both events must be published")
+			require.Equal(t, []string{"x.first", "x.second"}, []string{rec.seen[0].EventType, rec.seen[1].EventType}, "in the order the step returned them")
 		})
 	}
 }
