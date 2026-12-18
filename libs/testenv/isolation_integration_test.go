@@ -22,7 +22,7 @@ import (
 var probeTables = map[string][]string{
 	"identity":     {"users", "sessions", "flow_results"},
 	"course":       {"courses", "enrollments", "flow_results", "idempotency_keys"},
-	"analytics":    {"course_mirror", "course_stats", "processed_events"},
+	"analytics":    {"course_mirror", "enrollment_mirror", "workflow_failures"},
 	"notification": {"recipients", "deliveries"},
 }
 
@@ -155,7 +155,7 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 	env := testenv.Setup(t)
 
 	hasFlows := map[string]bool{"identity": true, "course": true}
-	hasInbox := map[string]bool{"analytics": true}
+	hasInbox := map[string]bool{}
 
 	for _, role := range testenv.Services {
 		t.Run(role, func(t *testing.T) {
