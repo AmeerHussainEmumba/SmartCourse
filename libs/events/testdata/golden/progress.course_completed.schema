@@ -1,4 +1,6 @@
 smartcourse.progress.v1.CourseCompleted
 completed_at 3 message optional
+course_id 4 string optional
+course_title 5 string optional
 enrollment_id 1 string optional
 student_id 2 string optional
