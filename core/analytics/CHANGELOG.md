@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- **Breaking, schema redesign PR 9a:** fresh schema (user, course and enrollment mirrors by `last_event_seq`, `workflow_failures`; no aggregates, no `processed_events`); figures counted on read with a 10 s cache; code in role folders; the per-minute reconciler is gone (the twice-daily check comes as an orchestrator workflow); course figures are the owner's or an admin's (students no longer); issues answer without MongoDB (dead-letter part null).
+- **Breaking, schema redesign PR 9a:** fresh schema (user, course and enrollment mirrors by `last_event_seq`, `workflow_failures`; no aggregates, no `processed_events`); figures counted on read with a 10 s cache; code in role folders; the per-minute reconciler is gone (the twice-daily check comes as an orchestrator workflow); course figures are the owner's or an admin's (students no longer); issues answer without MongoDB (dead-letter part null). Date ranges: `to` defaults to today and `from` to the 30 days before `to`.
 
 - Doc (ADR-0037): READMEs follow `libs/relay` becoming `libs/eventing`, the ordering header `event_seq` (was `outbox_id`) and the removal of the outbox everywhere. No behaviour change in this entry; the tests were updated with the rename.
 - Changed (`analytics-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
