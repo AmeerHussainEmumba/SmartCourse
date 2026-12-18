@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,4 +318,107 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 	a.call("malformed certificate id", "GET", CT+"/x", stu.Token, nil, 400, "")
 	a.call("verify a certificate", "GET", CT+"/verify/"+certs.Items[0].Code, "", nil, 200, "")
 	a.call("verify an unknown code", "GET", CT+"/verify/AAAAAAAAAAAA", "", nil, 404, "")
+}
+
+// TestE2E_S03_StateRefusals: the refusals that depend on a flow being in
+// progress, and the validation the binding cannot do.
+//
+// Steps and assertions:
+//  1. Session cap (SESSION_MAX_PER_USER=3): a fourth login ends the oldest
+//     session (its refresh is 401); the newest three still refresh.
+//  2. Validation in the services: a blank course title, a blank draft title,
+//     a blank lesson title, lesson content over 64 KB (400 each); a module
+//     position past the end is clamped (201).
+//  3. A course with no lessons publishes and fails at the Validate step
+//     (publish-status failed, step and reason given).
+//  4. While a publish waits in Promote (the course's advisory lock held by the
+//     test): a draft edit is 409 publish_running, a second publish answers
+//     202 with the same run (already running), an archive waits its turn.
+//  5. While a delete is in its withdraw batch (an enrollment row held): an
+//     archive is 409 lifecycle_running, a second delete answers 202 with the
+//     same run, an unarchive is 409; after the release the course is gone.
+func TestE2E_S03_StateRefusals(t *testing.T) {
+	s := harness.Start(t, harness.Options{BinaryEnv: map[string]map[string]string{
+		harness.IdentityAPI: {"SESSION_MAX_PER_USER": "3"},
+	}})
+	a := api{t}
+	C := s.CourseURL + "/api/v1"
+	inst := s.NewInstructor(t)
+	stu := s.NewStudent(t)
+
+	// 1. Session cap.
+	var sessions []tokens
+	for i := 0; i < 4; i++ {
+		code, tk := loginRaw(s, stu.Email)
+		if code != 200 {
+			t.Fatalf("login %d: %d", i, code)
+		}
+		sessions = append(sessions, tk)
+	}
+	if code, _, _ := refreshRaw(s, stu.RefreshToken); code != 401 {
+		t.Errorf("the oldest session (beyond the cap of 3) refreshed: %d, want 401", code)
+	}
+	for i, tk := range sessions[1:] {
+		if code, _, raw := refreshRaw(s, tk.Refresh); code != 200 {
+			t.Errorf("session %d of the newest three: refresh %d %s, want 200", i+2, code, raw)
+		}
+	}
+	stu = s.Login(t, stu.Email)
+
+	// 2. Validation.
+	a.call("blank course title", "POST", C+"/courses", inst.Token, map[string]any{"title": "   ", "level": "beginner", "category_id": harness.EngineeringCategory}, 400, "")
+	course := s.NewCourse(t, inst, 1, 0)
+	cid := course.ID.String()
+	a.call("blank lesson title", "POST", C+"/modules/"+course.Module.String()+"/lessons", inst.Token, map[string]any{"title": "  ", "content_type": "text", "content": map[string]string{"body": "x"}}, 400, "")
+	big := map[string]string{"body": strings.Repeat("x", 70<<10)}
+	a.call("lesson content over 64 KB", "POST", C+"/modules/"+course.Module.String()+"/lessons", inst.Token, map[string]any{"title": "Big", "content_type": "text", "content": big}, 400, "")
+	a.call("module far past the end", "POST", C+"/courses/"+cid+"/modules", inst.Token, map[string]any{"title": "Last", "position": 999}, 201, "")
+	a.call("lesson far past the end", "POST", C+"/modules/"+course.Module.String()+"/lessons", inst.Token, map[string]any{"title": "Tail", "position": 999, "content_type": "text", "content": map[string]string{"body": "x"}}, 201, "")
+
+	// 3. Nothing to publish.
+	empty := s.NewCourse(t, inst, 0, 0)
+	s.StartPublish(t, inst, empty)
+	harness.Eventually(t, 2*time.Minute, "the empty course's publish to fail", func() error {
+		st := s.PublishState(t, inst, empty)
+		if !strings.HasPrefix(st, "failed") || !strings.Contains(st, "no lessons") {
+			return harness.Errf("publish-status %q", st)
+		}
+		return nil
+	})
+
+	// 4. A publish waiting in Promote.
+	s.StartPublish(t, inst, course)
+	s.WaitPublished(t, inst, course)
+	draft := newDraft(t, s, inst, course, "Edited")
+	a.call("blank draft title", "PATCH", C+"/courses/"+cid+"/draft", inst.Token, map[string]any{"title": " ", "level": "beginner"}, 400, "")
+	lock := s.HoldRowLock(t, courseLockShared, course.ID)
+	first := publishRaw(t, s, inst, course)
+	s.WaitBlockedOn(t, exclusiveCourseLock, time.Minute)
+	a.call("draft edit during a publish", "PATCH", C+"/courses/"+cid+"/draft", inst.Token, map[string]any{"title": "Again", "level": "beginner"}, 409, "publish_running")
+	a.call("lesson added during a publish", "POST", C+"/modules/"+draft.Module.String()+"/lessons", inst.Token, map[string]any{"title": "x", "content_type": "text", "content": map[string]string{"body": "x"}}, 409, "")
+	if again := publishRaw(t, s, inst, course); again != first {
+		t.Errorf("second publish click: run %s, want the running %s", again, first)
+	}
+	lock.Release()
+	s.WaitPublished(t, inst, course)
+
+	// 5. A delete in its withdraw batch.
+	victim := s.PublishedCourse(t, inst, 1)
+	enr := s.Enroll(t, stu, victim)
+	vid := victim.ID.String()
+	held := s.HoldRowLock(t, `SELECT 1 FROM course.enrollments WHERE id = ? FOR UPDATE`, enr)
+	a.call("delete", "DELETE", C+"/courses/"+vid, inst.Token, nil, 202, "")
+	s.WaitBlockedOn(t, "FROM enrollments WHERE id", time.Minute)
+	a.call("archive during a delete", "POST", C+"/courses/"+vid+"/archive", inst.Token, nil, 409, "lifecycle_running")
+	a.call("delete again", "DELETE", C+"/courses/"+vid, inst.Token, nil, 202, "")
+	a.call("unarchive during a delete", "POST", C+"/courses/"+vid+"/unarchive", inst.Token, nil, 409, "lifecycle_running")
+	a.call("publish during a delete", "POST", C+"/courses/"+vid+"/publish", inst.Token, nil, 409, "")
+	held.Release()
+	harness.Eventually(t, 2*time.Minute, "the deleted course to be gone", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ?`, victim.ID); n != 0 {
+			return harness.Errf("still there")
+		}
+		return nil
+	})
+	a.call("delete a deleted course", "DELETE", C+"/courses/"+vid, inst.Token, nil, 404, "")
 }
