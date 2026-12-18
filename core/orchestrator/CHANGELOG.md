@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- `StatsCheckWorkflow` and its schedule (07:00 and 19:00 Asia/Karachi, overlap skip) on the course queue, with steps on the analytics, course, identity and notification internal APIs; clients for `analytics` and `notification` (`INTERNAL_API_ANALYTICS_*`, `INTERNAL_API_NOTIFICATION_*`) (schema redesign PR 9b).
+- `StatsCheckWorkflow` and its schedule (07:00 and 19:00 Asia/Karachi, overlap skip) on the course queue, with steps on the analytics, course, identity and notification internal APIs; clients for `analytics` and `notification` (`INTERNAL_API_ANALYTICS_*`, `INTERNAL_API_NOTIFICATION_*`) (schema redesign PR 9b). Analytics' user counts are compared on every run; only the user_directory and recipients compare is limited to the 07:00 run (`copies_checked` in the result).
 
 - `ChangeRoleWorkflow` starts the detached `RoleChangeCourseStepsWorkflow` for a user suspended or deleted (withdrawals, then system archives of an instructor's live courses on the course queue); the identity worker registers the two course steps (schema redesign PR 7).
 
