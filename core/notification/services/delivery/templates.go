@@ -71,7 +71,7 @@ var templates = map[string]tmpl{
 		"<p>Hi {{.Name}},</p><p>Your course <strong>{{.CourseTitle}}</strong> is now published and open for enrollment.</p>",
 	),
 	domain.KindWithdrawn: newTmpl(
-		"You are no longer enrolled in {{SUBJECT_COURSE}}",
+		"Your enrollment in {{SUBJECT_COURSE}} has ended",
 		"Hi {{.Name}},\n\n{{if eq .WithdrawReason \"removed\"}}The instructor removed you from {{.CourseTitle}}.{{else if eq .WithdrawReason \"archived\"}}{{.CourseTitle}} was archived, so your enrollment has ended.{{else if eq .WithdrawReason \"deleted\"}}{{.CourseTitle}} was deleted, so your enrollment has ended. Certificates you earned are kept.{{else}}You withdrew from {{.CourseTitle}}.{{end}} You may enroll again when the course is open.\n",
 		"<p>Hi {{.Name}},</p><p>{{if eq .WithdrawReason \"removed\"}}The instructor removed you from <strong>{{.CourseTitle}}</strong>.{{else if eq .WithdrawReason \"archived\"}}<strong>{{.CourseTitle}}</strong> was archived, so your enrollment has ended.{{else if eq .WithdrawReason \"deleted\"}}<strong>{{.CourseTitle}}</strong> was deleted, so your enrollment has ended. Certificates you earned are kept.{{else}}You withdrew from <strong>{{.CourseTitle}}</strong>.{{end}} You may enroll again when the course is open.</p>",
 	),

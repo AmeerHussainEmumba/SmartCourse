@@ -65,11 +65,14 @@ func (r *Repository) Due(ctx context.Context, lease time.Duration, limit int) ([
 	return out, rows.Err()
 }
 
-// Claimed is a delivery a sender holds.
+// Claimed is a delivery a sender holds; ClaimedAt is its claim, which the
+// later writes must still match (a sender stalled past its lease writes
+// nothing).
 type Claimed struct {
 	domain.Key
-	Params   map[string]string
-	Attempts int
+	Params    map[string]string
+	Attempts  int
+	ClaimedAt time.Time
 }
 
 // Claim takes a pending delivery for one send (claimed_at, one more attempt);
@@ -79,7 +82,7 @@ func (r *Repository) Claim(ctx context.Context, k domain.Key, lease time.Duratio
 	err = r.db.WithContext(ctx).Raw(`UPDATE deliveries SET claimed_at = clock_timestamp(), attempts = attempts + 1
 		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND status = 'pending'
 		  AND (claimed_at IS NULL OR claimed_at < now() - make_interval(secs => ?))
-		RETURNING params, attempts`, k.EventID, k.Kind, k.RecipientID, lease.Seconds()).Row().Scan(&params, &c.Attempts)
+		RETURNING params, attempts, claimed_at`, k.EventID, k.Kind, k.RecipientID, lease.Seconds()).Row().Scan(&params, &c.Attempts, &c.ClaimedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Claimed{}, false, nil
@@ -95,34 +98,37 @@ func (r *Repository) Claim(ctx context.Context, k domain.Key, lease time.Duratio
 	return c, true, nil
 }
 
-// MarkSent marks the delivery sent and clears what a sent row must not keep.
-func (r *Repository) MarkSent(ctx context.Context, k domain.Key) error {
+// MarkSent marks the claimed delivery sent and clears what it must not keep.
+func (r *Repository) MarkSent(ctx context.Context, c Claimed) error {
 	return r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'sent', params = NULL, traceparent = NULL
-		WHERE event_id = ? AND kind = ? AND recipient_id = ?`, k.EventID, k.Kind, k.RecipientID).Error
+		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND claimed_at = ?`, c.EventID, c.Kind, c.RecipientID, c.ClaimedAt).Error
 }
 
-// MarkFailed marks the delivery failed for good.
-func (r *Repository) MarkFailed(ctx context.Context, k domain.Key) error {
-	return r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'failed', claimed_at = NULL
-		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND status = 'pending'`, k.EventID, k.Kind, k.RecipientID).Error
+// MarkFailed marks the claimed delivery failed for good.
+func (r *Repository) MarkFailed(ctx context.Context, c Claimed) error {
+	return r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'failed', params = NULL, traceparent = NULL
+		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND status = 'pending' AND claimed_at = ?`,
+		c.EventID, c.Kind, c.RecipientID, c.ClaimedAt).Error
 }
 
-// Release gives the delivery back for a later attempt.
-func (r *Repository) Release(ctx context.Context, k domain.Key) error {
+// Release gives the claimed delivery back at once (its recipient has not
+// arrived yet).
+func (r *Repository) Release(ctx context.Context, c Claimed) error {
 	return r.db.WithContext(ctx).Exec(`UPDATE deliveries SET claimed_at = NULL
-		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND status = 'pending'`, k.EventID, k.Kind, k.RecipientID).Error
+		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND status = 'pending' AND claimed_at = ?`,
+		c.EventID, c.Kind, c.RecipientID, c.ClaimedAt).Error
 }
 
-// Delete removes a delivery (its recipient is no longer active).
-func (r *Repository) Delete(ctx context.Context, k domain.Key) error {
-	return r.db.WithContext(ctx).Exec(`DELETE FROM deliveries WHERE event_id = ? AND kind = ? AND recipient_id = ?`,
-		k.EventID, k.Kind, k.RecipientID).Error
+// Delete removes the claimed delivery (its recipient is no longer active).
+func (r *Repository) Delete(ctx context.Context, c Claimed) error {
+	return r.db.WithContext(ctx).Exec(`DELETE FROM deliveries WHERE event_id = ? AND kind = ? AND recipient_id = ? AND claimed_at = ?`,
+		c.EventID, c.Kind, c.RecipientID, c.ClaimedAt).Error
 }
 
 // FailExhausted marks failed every pending delivery that used its attempts
 // and no sender holds.
 func (r *Repository) FailExhausted(ctx context.Context, maxAttempts int, lease time.Duration) (int64, error) {
-	res := r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'failed', claimed_at = NULL
+	res := r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'failed', claimed_at = NULL, params = NULL, traceparent = NULL
 		WHERE status = 'pending' AND attempts >= ? AND (claimed_at IS NULL OR claimed_at < now() - make_interval(secs => ?))`,
 		maxAttempts, lease.Seconds())
 	return res.RowsAffected, res.Error
@@ -131,7 +137,8 @@ func (r *Repository) FailExhausted(ctx context.Context, maxAttempts int, lease t
 // Prune deletes up to limit deliveries created more than age ago, whatever
 // their status.
 func (r *Repository) Prune(ctx context.Context, age time.Duration, limit int) (int64, error) {
-	res := r.db.WithContext(ctx).Exec(`DELETE FROM deliveries WHERE ctid IN (
-		SELECT ctid FROM deliveries WHERE created_at < now() - make_interval(secs => ?) LIMIT ?)`, age.Seconds(), limit)
+	res := r.db.WithContext(ctx).Exec(`DELETE FROM deliveries WHERE (event_id, kind, recipient_id) IN (
+		SELECT event_id, kind, recipient_id FROM deliveries WHERE created_at < now() - make_interval(secs => ?) ORDER BY created_at LIMIT ?)`,
+		age.Seconds(), limit)
 	return res.RowsAffected, res.Error
 }
