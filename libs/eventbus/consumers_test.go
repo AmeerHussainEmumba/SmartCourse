@@ -18,7 +18,7 @@ func TestNewStreamConsumers_Validation(t *testing.T) {
 	h := func(name string, types ...string) delivery.Handler { return delivery.NewHandler(name, types, nil) }
 
 	c, err := consume.NewStreamConsumers(cfg, []delivery.Handler{
-		h("analytics-aggregator", "identity.user_registered"),
+		h("analytics-aggregator", "identity.user_activated"),
 		h("analytics-aggregator", "enrollment.student_enrolled"),
 		h("other", "course.course_published"),
 	})
@@ -47,7 +47,7 @@ func TestNewConsumers_Validation(t *testing.T) {
 	// The relay allows several handlers under one consumer name (analytics does);
 	// they become one consumer group.
 	if _, err := consume.NewConsumers(cfg, []delivery.Handler{
-		h("analytics-aggregator", "identity.user_registered"),
+		h("analytics-aggregator", "identity.user_activated"),
 		h("analytics-aggregator", "enrollment.student_enrolled"),
 		h("other", "course.course_published"),
 	}, db); err != nil {
