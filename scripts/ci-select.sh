@@ -9,7 +9,7 @@
 # Policy:
 #   - a shared file (go.work, Makefile, scripts/, .github/, compose files,
 #     .golangci.yml, a Dockerfile that is not one service's, migrations of the
-#     platform or cutover sets, any path nothing else claims) selects EVERYTHING;
+#     platform set, any path nothing else claims) selects EVERYTHING;
 #   - docs (docs/, *.md, LICENSE, ...) select nothing but the cheap guards;
 #   - a file of core/<svc>/ (its Dockerfiles are in cmd/<binary>/), migrations/<svc>/ selects
 #     that service's module; a file of a libs/ or tools/ module or of test/e2e

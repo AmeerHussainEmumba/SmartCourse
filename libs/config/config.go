@@ -421,7 +421,7 @@ func LoadWith(need Requirements) (*Config, error) {
 	var jwtErrs, sessErrs, authRedisErrs []string
 	cfg.JWT, jwtErrs = loadJWT(cfg.Env, need.JWT, need.JWTSigner)
 	cfg.Session, sessErrs = loadSession(cfg.Env, need.JWTSigner, optInt)
-	cfg.AuthRedis, authRedisErrs = loadAuthRedis(optInt)
+	cfg.AuthRedis, authRedisErrs = loadAuthRedis(cfg.Env, optInt)
 	errs = append(errs, jwtErrs...)
 	errs = append(errs, sessErrs...)
 	errs = append(errs, authRedisErrs...)
