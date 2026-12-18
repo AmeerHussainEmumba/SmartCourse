@@ -1,7 +1,6 @@
 // Package jobs holds course-worker's scheduled jobs: housekeeping
-// (flow_results and Idempotency-Key pruning) and the stale-publish release.
-// The archive and delete restarts and the unused-file cleanup come with their
-// workflows (PR 6).
+// (flow_results and Idempotency-Key pruning), the stale-publish release, the
+// restart of stopped archives and deletes, and the unused-file cleanup.
 package jobs
 
 import (
@@ -16,7 +15,9 @@ import (
 )
 
 // Build returns course-worker's scheduled jobs from cfg.
-func Build(db *gorm.DB, cfg *config.Config, svc *coursesvc.Service, starter eventflow.Starter) ([]libjobs.Job, error) {
+// releaser starts ReleasePublishWorkflow (publish queue); lifecycle starts the
+// archive and delete runs (course queue).
+func Build(db *gorm.DB, cfg *config.Config, svc *coursesvc.Service, releaser, lifecycle eventflow.Starter) ([]libjobs.Job, error) {
 	release, err := config.CronSpec(cfg.Jobs.ReconcilePublishesInterval)
 	if err != nil {
 		return nil, fmt.Errorf("stale-publish interval: %w", err)
@@ -33,5 +34,10 @@ func Build(db *gorm.DB, cfg *config.Config, svc *coursesvc.Service, starter even
 	if err != nil {
 		return nil, err
 	}
-	return []libjobs.Job{flows, libjobs.PruneIdempotencyKeys(db, idem), ReleaseStalePublishes(svc, starter, release)}, nil
+	return []libjobs.Job{
+		flows, libjobs.PruneIdempotencyKeys(db, idem),
+		ReleaseStalePublishes(svc, releaser, release),
+		RestartLifecycles(svc, lifecycle, release),
+		CleanUnusedFiles(svc, prune),
+	}, nil
 }
