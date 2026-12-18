@@ -68,6 +68,7 @@ func (p *Proc) Start() error {
 	// A clean environment: only what the service reads, so nothing from the
 	// developer's shell (POSTGRES_DSN, EVENT_TRANSPORT) leaks into a scenario.
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}, p.env...)
+	cmd.Env = append(cmd.Env, coverEnv()...)
 	cmd.Stdout, cmd.Stderr = p.logs, p.logs
 	// Own process group, so a kill reaches everything the binary started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

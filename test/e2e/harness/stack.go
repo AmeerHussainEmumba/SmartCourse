@@ -41,6 +41,11 @@ type Options struct {
 	// OTEL_EXPORTER_OTLP_ENDPOINT at it with sampling 1 (E02). Off by
 	// default: a scenario that does not read traces does not pay for it.
 	Tracing bool
+	// AuthRedisAddr, when set, is REDIS_AUTH_ADDR of every binary (and of the
+	// first-admin CLI) instead of the one test Redis, and the APIs wait for one
+	// standby on every entry delete (AUTH_REDIS_WAIT_REPLICAS=1): an
+	// AuthRedisPair's proxy address, for a failover scenario.
+	AuthRedisAddr string
 }
 
 // Stack is a running system: containers, the ten binaries, and the handles a
@@ -256,7 +261,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"POSTGRES_DSN="+s.serviceDSN["identity"],
 		"POSTGRES_SEARCH_PATH=identity,public",
 		"POSTGRES_MAX_OPEN_CONNS=10",
-		"REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr, "AUTH_REDIS_WAIT_REPLICAS=0",
+		"REDIS_AUTH_ADDR="+s.authRedisAddr(), "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr, "AUTH_REDIS_WAIT_REPLICAS="+s.authWaitReplicas(),
 		"ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1",
 		"IDENTITY_ADMIN_EMAIL="+s.adminEmail,
 		"IDENTITY_ADMIN_PASSWORD="+Password,
@@ -266,6 +271,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"TEMPORAL_COURSE_TASK_QUEUE="+s.courseQueue, "TEMPORAL_IDENTITY_TASK_QUEUE="+s.identityQueue,
 		"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue,
 	)
+	cmd.Env = append(cmd.Env, coverEnv()...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("identity-admin: %v\n%s", err, out)
 	}
