@@ -61,6 +61,15 @@ func SystemArchiveWorkflowID(courseID, requestID uuid.UUID) string {
 	return "archive-" + courseID.String() + "-system-" + requestID.String()
 }
 
+// DemotionArchiveWorkflowID names an archive a demotion started (an active
+// instructor whose role changed to another): a system archive that also marks
+// the course archived by the demotion (courses.archive_cause), so a later
+// promotion back to instructor unarchives it. The id says it, for the restart
+// job.
+func DemotionArchiveWorkflowID(courseID, requestID uuid.UUID) string {
+	return "archive-" + courseID.String() + "-demoted-" + requestID.String()
+}
+
 // InputFromWorkflowID rebuilds a lifecycle run's input from its id, for the
 // job that restarts stopped runs. ok is false for an id of another kind.
 func InputFromWorkflowID(courseID uuid.UUID, workflowID string) (name string, in LifecycleInput, ok bool) {
@@ -72,6 +81,9 @@ func InputFromWorkflowID(courseID uuid.UUID, workflowID string) (name string, in
 	case strings.HasPrefix(workflowID, "archive-"+courseID.String()+"-system-"):
 		in.BySystem = true
 		return ArchiveWorkflowName, in, true
+	case strings.HasPrefix(workflowID, "archive-"+courseID.String()+"-demoted-"):
+		in.BySystem, in.Demoted = true, true
+		return ArchiveWorkflowName, in, true
 	case strings.HasPrefix(workflowID, "archive-"+courseID.String()+"-"):
 		return ArchiveWorkflowName, in, true
 	}
@@ -81,11 +93,13 @@ func InputFromWorkflowID(courseID uuid.UUID, workflowID string) (name string, in
 // LifecycleInput is the input of the archive and delete workflows and of
 // their archive step. Delete archives first, refusing a course another course
 // lists as a prerequisite. BySystem marks a run started by a role change
-// (flow 3), whose first step does not re-check the instructor.
+// (flow 3), whose first step does not re-check the instructor; Demoted (with
+// BySystem) one started by a demotion, which records archive_cause demoted.
 type LifecycleInput struct {
 	CourseID uuid.UUID `json:"course_id" binding:"required"`
 	Delete   bool      `json:"delete"`
 	BySystem bool      `json:"by_system"`
+	Demoted  bool      `json:"demoted,omitempty"`
 	// Phase and the cursor survive a continue-as-new.
 	Phase int `json:"phase"`
 }
@@ -111,13 +125,22 @@ type CourseInput struct {
 
 // The course steps of identity's role change (sequence doc, flow 3): a user
 // suspended or deleted has their active enrollments withdrawn, and an
-// instructor's live courses are archived by the system.
+// instructor's live courses are archived by the system. An active instructor
+// whose role changes to another has their live courses archived the same way
+// (marked archived by the demotion, DR-036), and a user who becomes an active
+// instructor again has those courses unarchived.
 const (
 	ActivityWithdrawStudent         = "WithdrawStudentBatch"
 	ActivityClaimInstructorArchives = "ClaimInstructorArchives"
+	ActivityUnarchiveDemoted        = "UnarchiveDemotedCourses"
 
 	PathWithdrawStudent         = "/internal/v1/users/withdraw-batch"
 	PathClaimInstructorArchives = "/internal/v1/users/claim-archives"
+	PathUnarchiveDemoted        = "/internal/v1/users/unarchive-demoted"
+
+	// ArchiveCauseDemoted is courses.archive_cause of a course a demotion
+	// archived (NULL for every other archive).
+	ArchiveCauseDemoted = "demoted"
 
 	// Withdrawal reasons of a role change.
 	ReasonSuspended   = "suspended"
@@ -132,9 +155,13 @@ type StudentBatchInput struct {
 
 // ClaimArchivesInput claims the user's live courses for system archives
 // named by the role change's workflow (so a retried claim names the same runs).
+// Demoted claims for a demotion: the archives are DemotionArchiveWorkflowID
+// runs, and the step stops only when the user is an active instructor again
+// (a suspension's claim stops when the user is active again).
 type ClaimArchivesInput struct {
 	InstructorID       uuid.UUID `json:"instructor_id" binding:"required"`
 	RoleChangeWorkflow string    `json:"role_change_workflow" binding:"required"`
+	Demoted            bool      `json:"demoted,omitempty"`
 }
 
 // ClaimedArchive is a course the step claimed and the archive run to start.
@@ -151,6 +178,23 @@ type ClaimedArchives struct {
 	Courses []ClaimedArchive `json:"courses"`
 	Waiting int              `json:"waiting"`
 	// Stopped: the user is active again (reactivated); nothing was claimed.
+	Stopped bool `json:"stopped"`
+}
+
+// UnarchiveDemotedInput unarchives the courses of a user who is an active
+// instructor again that a demotion archived.
+type UnarchiveDemotedInput struct {
+	InstructorID uuid.UUID `json:"instructor_id" binding:"required"`
+}
+
+// UnarchivedDemoted is that step's result (one course_unarchived event per
+// course, in the outcome's events). Waiting counts such courses an archive or
+// delete still holds (the demotion's own archive, still withdrawing): the
+// workflow tries again later. Stopped: the user's entry says they are not an
+// active instructor (demoted or suspended again); nothing was unarchived.
+type UnarchivedDemoted struct {
+	Done    int  `json:"done"`
+	Waiting int  `json:"waiting"`
 	Stopped bool `json:"stopped"`
 }
 

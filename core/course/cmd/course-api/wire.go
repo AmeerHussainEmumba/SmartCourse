@@ -135,6 +135,7 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	// starts a workflow), the same repositories the public routes use.
 	deps := infra.Of(p.Deps)
 	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(deps, cfg, newStore(cfg), nil, nil), newEnrollmentService(deps, cfg, nil))
+	courseia.RegisterCategory(r.Group("/", iaserver.RequireToken(v)), newCategoryService(deps, cfg, nil))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
@@ -161,6 +162,13 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, store object
 // internal listener) and the authorization entries its deciding steps re-read.
 func newEnrollmentService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *enrollmentsvc.Service {
 	return enrollmentsvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
+}
+
+// newCategoryService builds the category service: the runner its delete waits
+// on (nil on the internal listener) and the authorization entries the delete
+// step re-reads.
+func newCategoryService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *categorysvc.Service {
+	return categorysvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
 }
 
 func requestActor(ctx context.Context) (uuid.UUID, bool) {
@@ -216,7 +224,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(categorysvc.NewService(deps.DB)), authn)
+	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(newCategoryService(deps, cfg, runner)), authn)
 	catalogue := cataloguesvc.NewService(deps.DB).WithCache(deps.Cache)
 	coursecontroller.RegisterRoutes(api,
 		cataloguehandler.NewHandler(catalogue),

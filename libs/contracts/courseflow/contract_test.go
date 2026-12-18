@@ -25,20 +25,32 @@ func TestWorkflowIDs(t *testing.T) {
 func TestLifecycleIDsRoundTrip(t *testing.T) {
 	c, r := uuid.New(), uuid.New()
 	for _, tc := range []struct {
-		id       string
-		name     string
-		del, sys bool
+		id                string
+		name              string
+		del, sys, demoted bool
 	}{
-		{ArchiveWorkflowID(c, r), ArchiveWorkflowName, false, false},
-		{SystemArchiveWorkflowID(c, r), ArchiveWorkflowName, false, true},
-		{DeleteWorkflowID(c, r), DeleteWorkflowName, true, false},
+		{ArchiveWorkflowID(c, r), ArchiveWorkflowName, false, false, false},
+		{SystemArchiveWorkflowID(c, r), ArchiveWorkflowName, false, true, false},
+		{DemotionArchiveWorkflowID(c, r), ArchiveWorkflowName, false, true, true},
+		{DeleteWorkflowID(c, r), DeleteWorkflowName, true, false, false},
 	} {
 		name, in, ok := InputFromWorkflowID(c, tc.id)
-		if !ok || name != tc.name || in.Delete != tc.del || in.BySystem != tc.sys || in.CourseID != c {
+		if !ok || name != tc.name || in.Delete != tc.del || in.BySystem != tc.sys || in.Demoted != tc.demoted || in.CourseID != c {
 			t.Errorf("%s: %v %+v %v", tc.id, name, in, ok)
 		}
 	}
 	if _, _, ok := InputFromWorkflowID(uuid.New(), ArchiveWorkflowID(c, r)); ok {
 		t.Error("another course's id")
+	}
+}
+
+func TestDeleteCategoryWorkflowID(t *testing.T) {
+	c, r := uuid.New(), uuid.New()
+	id := DeleteCategoryWorkflowID(c, r)
+	if id != "category-delete-"+c.String()+"-"+r.String() || id == DeleteCategoryWorkflowID(c, uuid.New()) {
+		t.Errorf("category delete id %q", id)
+	}
+	if _, _, ok := InputFromWorkflowID(c, id); ok {
+		t.Error("a category delete id is not a course lifecycle id")
 	}
 }
