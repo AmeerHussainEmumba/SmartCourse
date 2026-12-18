@@ -2,6 +2,7 @@ package identity
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,24 +54,42 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
-	if !res.Changed || (res.Status != "suspended" && res.Status != "deleted") {
+	if !res.Changed {
 		return raw, nil
 	}
-	// The course side runs in a detached child, so the admin's request is
-	// answered once the role is committed, not after every batch.
+	stepsID := CourseStepsWorkflowID(in.TargetUserID)
+	if res.Status == "active" && res.PreviousStatus != "" && res.PreviousStatus != "active" {
+		// Reactivated: stop the course side of an earlier suspension, so it
+		// withdraws no new enrollment and archives no course of an active user.
+		if err := workflow.RequestCancelExternalWorkflow(ctx, stepsID, "").Get(ctx, nil); err != nil {
+			workflow.GetLogger(ctx).Debug("no course steps to cancel", "error", err)
+		}
+		return raw, nil
+	}
+	if res.Status != "suspended" && res.Status != "deleted" {
+		return raw, nil
+	}
+	// The course side runs in a detached child (one per user), so the admin's
+	// request is answered once the role is committed, not after every batch.
 	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
-		WorkflowID:        "role-change-courses-" + workflow.GetInfo(ctx).WorkflowExecution.ID,
+		WorkflowID:        stepsID,
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
-	steps := CourseStepsInput{
-		UserID: in.TargetUserID, Status: res.Status, Instructor: res.PreviousRole == "instructor" || res.Role == "instructor",
-		RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID,
-	}
+	steps := CourseStepsInput{UserID: in.TargetUserID, Status: res.Status, RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID}
 	if err := workflow.ExecuteChildWorkflow(cctx, CourseStepsWorkflowName, steps).GetChildWorkflowExecution().Get(ctx, nil); err != nil {
-		return nil, err
+		var already *temporal.ChildWorkflowExecutionAlreadyStartedError
+		if !errors.As(err, &already) {
+			return nil, err
+		}
+		// A suspension's course side is still running (suspend, then delete):
+		// it covers this change too.
 	}
 	return raw, nil
 }
+
+// CourseStepsWorkflowID names the course side of a user's suspension or
+// deletion: one per user, so a reactivation can cancel it.
+func CourseStepsWorkflowID(userID uuid.UUID) string { return "role-change-courses-" + userID.String() }
 
 // CourseStepsWorkflowName is the course side of a role change that suspends or
 // deletes a user.
@@ -80,13 +99,18 @@ const CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
 // workers'); the worker sets it at start-up from its configuration.
 var CourseTaskQueue = "course-flows"
 
-// CourseStepsInput is the course side's input.
+// CourseStepsInput is the course side's input. Pass counts the passes done
+// (a second pass catches an enroll or a first publish that raced the first).
 type CourseStepsInput struct {
 	UserID             uuid.UUID
 	Status             string
-	Instructor         bool
 	RoleChangeWorkflow string
+	Pass               int
 }
+
+// secondPassAfter is the wait before the second pass: longer than any step
+// that read the user's entry before the suspension could still be running.
+const secondPassAfter = 2 * time.Minute
 
 // CourseStepsWorkflow withdraws the user's active enrollments in batches
 // (freeing their seats; events published here, in order) and, for an
@@ -101,6 +125,23 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
 		},
 	})
+	for ; in.Pass < 2; in.Pass++ {
+		if in.Pass == 1 {
+			if err := workflow.Sleep(ctx, secondPassAfter); err != nil {
+				return err
+			}
+		}
+		if err := coursePass(ctx, actx, &in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// coursePass withdraws the user's enrollments, then claims and archives any
+// live course they own (whatever their role: an owner demoted earlier still
+// owns courses). A step that finds the user active again stops the pass.
+func coursePass(ctx, actx workflow.Context, in *CourseStepsInput) error {
 	reason := courseflow.ReasonSuspended
 	if in.Status == "deleted" {
 		reason = courseflow.ReasonUserDeleted
@@ -121,15 +162,15 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 				return err
 			}
 		}
+		if b.Stopped {
+			return nil
+		}
 		if !b.More {
 			break
 		}
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
-			return workflow.NewContinueAsNewError(ctx, CourseStepsWorkflow, in)
+			return workflow.NewContinueAsNewError(ctx, CourseStepsWorkflow, *in)
 		}
-	}
-	if !in.Instructor {
-		return nil
 	}
 	// Claim the live courses; a course another run holds (the instructor's own
 	// archive or delete, which may yet be refused) is claimed again a minute
@@ -146,6 +187,9 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 				return err
 			}
 		}
+		if claimed.Stopped {
+			return nil
+		}
 		startArchives(ctx, claimed.Courses)
 		if claimed.Waiting == 0 {
 			return nil
@@ -154,8 +198,7 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 			return err
 		}
 	}
-	workflow.GetLogger(ctx).Error("live courses of a suspended or deleted instructor are still held by another run", "instructor", in.UserID.String())
-	return nil
+	return temporal.NewApplicationError("live courses of a suspended or deleted user are still held by another run after an hour", "CourseStepsIncomplete")
 }
 
 // claimAttempts bounds the re-claims of held courses (one a minute).

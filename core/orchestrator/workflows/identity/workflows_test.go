@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
@@ -233,4 +234,18 @@ func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	require.NotEqual(t, identityflow.RoleChangeWorkflowID("a"), identityflow.RoleChangeWorkflowID("b"))
 	require.Equal(t, "activate-"+u.String(), identityflow.ActivateWorkflowID(u))
 	require.Equal(t, "bootstrap-admin-"+u.String(), identityflow.BootstrapWorkflowID(u))
+}
+
+// Reactivating a suspended user cancels the course side of the suspension.
+func TestChangeRole_ReactivationCancelsTheCourseSteps(t *testing.T) {
+	s := newStubs(t)
+	target := uuid.New()
+	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "suspended", Role: "student", Status: "active"},
+			event("identity.user_role_changed", in.TargetUserID))
+	})
+	s.env.OnRequestCancelExternalWorkflow(mock.Anything, identity.CourseStepsWorkflowID(target), "").Return(nil).Once()
+	s.env.ExecuteWorkflow(identity.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: "active"})
+	require.NoError(t, s.env.GetWorkflowError())
+	s.env.AssertExpectations(t)
 }

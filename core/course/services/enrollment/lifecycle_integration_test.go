@@ -361,6 +361,7 @@ func TestRoleChangeCourseSteps(t *testing.T) {
 	_, err = l.svc.Enroll(ctx, ann, b.ID, "k")
 	require.NoError(t, err)
 
+	authtest.TokenWithStatus(t, l.RDB, ann, "student", "suspended") // the role change
 	f := step.Flow{Key: "rc/1", WorkflowID: "role-change-x", Step: courseflow.ActivityWithdrawStudent}
 	res, evs, err := l.svc.StepWithdrawStudentBatch(ctx, f, courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended})
 	require.NoError(t, err)
@@ -398,4 +399,28 @@ func TestRoleChangeCourseSteps(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, again.Courses, "already claimed by this role change")
 	require.Equal(t, 1, again.Waiting)
+}
+
+// Review fixes (PR 7): a user active again stops both steps; a course that
+// was archived or handed on since the list is not claimed.
+func TestRoleChangeStepsStopForAnActiveUser(t *testing.T) {
+	l := setupLifecycle(t)
+	ctx := context.Background()
+	ann := l.student(t, "Ann") // l.student writes an active entry
+	a, _ := liveCourse(t, l.env, "A")
+	_, err := l.svc.Enroll(ctx, ann, a.ID, "k")
+	require.NoError(t, err)
+	res, evs, err := l.svc.StepWithdrawStudentBatch(ctx, step.Flow{Key: "s/1", WorkflowID: "w", Step: "s"}, courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended})
+	require.NoError(t, err)
+	require.True(t, res.Stopped)
+	require.Empty(t, evs)
+
+	inst := uuid.New()
+	authtest.Token(t, l.RDB, inst, "instructor")
+	c, _ := coursetest.Course(t, l.DB, inst, "Mine")
+	coursetest.GoLive(t, l.DB, c.ID)
+	claimed, err := l.course.StepClaimInstructorArchives(ctx, step.Flow{Key: "c/1", WorkflowID: "w2", Step: "c"}, courseflow.ClaimArchivesInput{InstructorID: inst, RoleChangeWorkflow: "rc"})
+	require.NoError(t, err)
+	require.True(t, claimed.Stopped)
+	require.Empty(t, claimed.Courses)
 }
