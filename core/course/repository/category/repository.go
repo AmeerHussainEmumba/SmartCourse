@@ -88,8 +88,17 @@ func (r *Repository) LockForDelete(ctx context.Context, id uuid.UUID) (domain.Ca
 	return c, err
 }
 
-// MoveCourses moves every course of from to the fallback category.
+// MoveCourses moves every course of from to the fallback category. The course
+// rows are locked first, in id order and in their own statement, so this path
+// takes course locks in the same order as every other multi-course path.
 func (r *Repository) MoveCourses(ctx context.Context, from uuid.UUID) error {
+	var ids []uuid.UUID
+	if err := r.db.WithContext(ctx).Raw(`SELECT id FROM courses WHERE category_id = ? ORDER BY id FOR UPDATE`, from).Scan(&ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
 	return r.db.WithContext(ctx).Exec(`UPDATE courses SET category_id = (SELECT id FROM categories WHERE is_fallback), updated_at = now()
 		WHERE category_id = ?`, from).Error
 }

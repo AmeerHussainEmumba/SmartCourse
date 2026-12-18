@@ -21,6 +21,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/rolechange"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -720,9 +721,17 @@ func (s *Service) StepDeleteEnrollments(ctx context.Context, f step.Flow, in cou
 // suspended or deleted (flow 3): it withdraws up to courseflow.LifecycleBatch
 // of their active enrollments, freeing the seats, one student_withdrawn each
 // (reason suspended or user_deleted). The courses' advisory locks are taken
-// shared in id order, then the enrollment rows in id order.
+// shared in id order, then the enrollment rows in id order. A newer role
+// change of the user recorded already (in.Seq older) stops the step.
 func (s *Service) StepWithdrawStudentBatch(ctx context.Context, f step.Flow, in courseflow.StudentBatchInput) (courseflow.Batch, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (batchResult, error) {
+		cur, err := rolechange.Current(ctx, tx, in.StudentID, in.Seq)
+		if err != nil {
+			return batchResult{}, err
+		}
+		if !cur {
+			return batchResult{Result: courseflow.Batch{Stopped: true}}, nil
+		}
 		// A user active again (reactivated, and has made a request since) is
 		// left alone: a late retry must not withdraw their new enrollments.
 		if s.entries != nil {
