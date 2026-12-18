@@ -254,8 +254,10 @@ func (r *Repository) ReplaceLink(ctx context.Context, t LinkTable, userID uuid.U
 		ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, created_at = EXCLUDED.created_at`, userID, hash).Error
 }
 
-// FindLink finds a link without locking it (a cheap check before expensive
-// work; the transaction looks it up again with LinkByHash).
+// FindLink finds a link without locking it: the user it belongs to, so the
+// caller can lock that user first and then the link (LockLink). Every identity
+// flow locks the user row before a link row, one order, so two flows never
+// wait on each other in a cycle.
 func (r *Repository) FindLink(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
 	var l Link
 	err := r.db.WithContext(ctx).Raw(`SELECT user_id, created_at FROM `+string(t)+` WHERE token_hash = ?`, hash).Row().Scan(&l.UserID, &l.CreatedAt)
@@ -273,10 +275,21 @@ func (r *Repository) EmailTakenByOther(ctx context.Context, id uuid.UUID, email 
 	return n > 0, err
 }
 
-// LinkByHash finds a link and locks it.
-func (r *Repository) LinkByHash(ctx context.Context, t LinkTable, hash []byte) (Link, error) {
-	var l Link
-	err := r.db.WithContext(ctx).Raw(`SELECT user_id, created_at FROM `+string(t)+` WHERE token_hash = ? FOR UPDATE`, hash).Row().Scan(&l.UserID, &l.CreatedAt)
+// LockLink locks the user's link of that kind if it is still the one with
+// hash, then reads it. Call it while holding the user's row lock (user first,
+// then link). The lock is a statement of its own; a link replaced or deleted
+// since FindLink is ErrNotFound.
+func (r *Repository) LockLink(ctx context.Context, t LinkTable, userID uuid.UUID, hash []byte) (Link, error) {
+	var one int
+	err := r.db.WithContext(ctx).Raw(`SELECT 1 FROM `+string(t)+` WHERE user_id = ? AND token_hash = ? FOR UPDATE`, userID, hash).Row().Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Link{}, ErrNotFound
+	}
+	if err != nil {
+		return Link{}, err
+	}
+	l := Link{UserID: userID}
+	err = r.db.WithContext(ctx).Raw(`SELECT created_at FROM `+string(t)+` WHERE user_id = ?`, userID).Row().Scan(&l.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Link{}, ErrNotFound
 	}

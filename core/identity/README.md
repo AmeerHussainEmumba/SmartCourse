@@ -48,6 +48,7 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
   - It waits about 5 s: 200 if active, 202 "being activated" otherwise.
   - The `ActivateUser` step sets the user active, deletes the link and describes `identity.user_activated` with the full row.
   - A second click joins the running activation. The restart job starts activation again for a verified user who is still pending.
+  - Every flow that touches a link (signup, resend, click, reset request, reset confirmation, activation) locks the user row first and the link row after it, one order.
 - **Login, refresh, logout** (direct):
   - Login checks the password on its own argon2 pool. It opens a session (at most `SESSION_MAX_PER_USER`; the oldest ends) and writes the authorization entries while the user row is share-locked. It returns an EdDSA access token (user and session, 15 min) and a signed refresh token.
   - Refresh locks the session and the user:
