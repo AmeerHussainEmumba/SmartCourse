@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 2 review fix (2026-12-18): `AUTH_REDIS_WAIT_REPLICAS=0` is refused at startup when `APP_ENV` is `staging` or `production` (a revoked authorization entry must reach a standby before its delete is reported done); development and test still accept 0 for a single local Redis.
 - Redesign (2026-12-17): `RedisConfig` has three instances (`Auth`, `Queues`, `Cache`; `REDIS_<ROLE>_ADDR`, `_PASSWORD`, `_DB`) and `REDIS_ADDR` is gone; the internal API has a key per service (`INTERNAL_API_<NAME>_SIGNING_KEY` on the orchestrator, `Targets`) and `INTERNAL_API_ISSUERS` on the services.
 
 - `INTERNAL_API_IDENTITY_URL` is required by the orchestrator (`InternalAPIClient`), `Requirements.InternalAPIAddr` gives each service its own default `INTERNAL_API_ADDR` (`:8191` course-api, `:8190` identity-api). `identity-worker` no longer requires Kafka or the Schema Registry.
