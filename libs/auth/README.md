@@ -13,7 +13,7 @@ Access tokens, refresh tokens, the authorization entries in the auth Redis, the 
   - `auth:session:<id>` holds the user id.
 
   Both expire with the session. Identity writes them only while it holds the user row lock (login and refresh share-lock it, a role change locks it exclusively), so an old role is never written back. It deletes an entry before the database change it reflects and then runs `WAIT` (`AUTH_REDIS_WAIT_REPLICAS`, default 1) on the same connection. A delete the standby does not confirm returns `ErrNotConfirmed`: the caller refuses its change (503) and alerts, because a failover could otherwise bring the entry back.
-- **Middleware** (`middleware.go`): `Authenticator.Require()` runs on every protected route.
+- **Middleware** (`middleware.go`): `Authenticator.Require()` runs on every protected route. `Authenticator.Optional()` is for public routes that show more to a signed-in caller: no `Authorization` header passes through as a visitor; a header that is present is checked exactly as `Require` checks it (a bad or revoked token is refused, never downgraded to a visitor).
   1. It verifies the token.
   2. It reads both entries in one `MGET`.
   3. It requires the session to belong to the user and the user to be `active`.

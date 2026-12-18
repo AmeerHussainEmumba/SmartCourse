@@ -15,12 +15,11 @@ testenv.Qualify("course", "flow_results") // "course"."flow_results", for owner-
 env.OpenWithSearchPath(t, "course,public") // an owner pool with an explicit search_path
 ```
 
-`Setup` does what `make migrate-up` does: starts `postgres:16-alpine`, runs the real `scripts/db-roles.sh` inside the container (creating `svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`), applies `platform identity course analytics notification cutover` from `migrations/`, runs the roles script again (proving it is idempotent), and returns the clients. Each call gets its own containers.
+`Setup` does what `make migrate-up` does: starts `postgres:16-alpine`, runs the real `scripts/db-roles.sh` inside the container (creating `svc_identity`, `svc_course`, `svc_analytics`, `svc_notification`), applies `platform identity course analytics notification` from `migrations/` (each service schema starts from a fresh `000001` since the schema redesign), runs the roles script again (proving it is idempotent), and returns the clients. Each call gets its own containers.
 
 - **`ServiceDB(t, "identity"|"course"|"analytics"|"notification")`** is what service tests should use. It is the connection a real binary will have: its own role, its own schema first on the path, `permission denied` anywhere else, no DDL. `libs/eventflow` (`flow_results`, `event_seq`) and `libs/idempotency` (`idempotency_keys`) use unqualified names, and `processed_events` is used unqualified by the consumers; with this connection those resolve to the service's own tables.
 - **`env.DB`** (also `env.Owner`) is the owner. Use it for DDL fixtures and cross-schema assertions, always with qualified names. A test that wants its code under test to run as a service can replace `env.DB` with `ServiceDB(...)` and keep `env.Owner` (the `setupCourse` helpers in `libs/eventflow` and `libs/idempotency` do this).
 - Test role passwords are `pw-<service>`; they exist only in the throwaway container.
-- The `platform` schema no longer exists after `Setup` (the `cutover` set drops it). To test against the old layout or the cutover itself, see `cutover_integration_test.go`, which stops before `cutover`, seeds `platform`, and runs it.
 
 ## Name-collision hazard (read this)
 
@@ -40,7 +39,6 @@ Existing tests that used `env.DB` with unqualified service tables will fail with
 - `TestRolesCannotReachOtherSchemasByName`: the owner cannot resolve the three colliding names unqualified, and a role with another service's schema on its path still cannot read it.
 - `TestEachRoleCanDoItsOwnWork`: each role writes and reads back its own `flow_results` / `processed_events` inside a transaction, uses `citext` and `pg_trgm`, runs DML, cannot run DDL, and can use a table the owner creates after the grants (default privileges) while the other roles cannot.
 
-`cutover_integration_test.go`: the `platform` to per-service move (ids, order, event ids, payloads and routing by consumer), the fresh-database case, the cutover's down path and full teardown, and the down path of each new per-service migration.
 
 These tests live here because this is the only module that owns the container, the migrations directory and the roles script together; a separate tests-only module would need its own copy of that wiring and another entry in the module graph.
 
