@@ -210,6 +210,11 @@ func TestArchiver_EndToEnd_CompletenessIdempotencyAndRestart(t *testing.T) {
 	}
 	s.publish(pub, evts...)
 	s.publish(pub, evts[0]) // the same event again: a duplicate delivery
+	for _, e := range evts {
+		if e.EventType == "course.category_deleted" {
+			s.publish(pub, e) // an audited admin action delivered twice: still one audit entry
+		}
+	}
 
 	for _, e := range evts {
 		s.eventually(60*time.Second, "archive of "+e.EventType, func() bool { return s.archived(e.EventID) != nil })

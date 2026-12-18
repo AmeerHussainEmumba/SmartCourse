@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -289,10 +290,28 @@ func checkG(cf *composeFile) []Finding {
 }
 
 // internalListenerPorts are the container ports of the services' internal API
-// listeners (ADR-0039: identity-api 8190, course-api 8191). The orchestrator
-// reaches them over the compose network; nothing else may, so they are never
-// published to the host.
-var internalListenerPorts = []int{8190, 8191}
+// listeners (ADR-0039: identity-api 8190, course-api 8191, analytics-api 8192,
+// notification-worker 8193; the defaults of Requirements.InternalAPIAddr). The
+// orchestrator reaches them over the compose network; nothing else may, so they
+// are never published to the host. checkH adds any other port a service's
+// INTERNAL_API_ADDR names, so a moved listener stays covered.
+var internalListenerPorts = []int{8190, 8191, 8192, 8193}
+
+// internalPorts is internalListenerPorts plus the port of every service's
+// INTERNAL_API_ADDR (":8194", "0.0.0.0:8194"), sorted.
+func internalPorts(cf *composeFile) []int {
+	out := slices.Clone(internalListenerPorts)
+	for _, s := range cf.services {
+		addr := s.env["INTERNAL_API_ADDR"]
+		if i := strings.LastIndexByte(addr, ':'); i >= 0 {
+			if n, err := strconv.Atoi(addr[i+1:]); err == nil && !slices.Contains(out, n) {
+				out = append(out, n)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 // containerPorts returns the container port(s) one compose port entry exposes.
 func containerPorts(p any) []int {
@@ -337,11 +356,12 @@ func containerPorts(p any) []int {
 // checkH: the internal API listeners must not be published to the host in any
 // syntax (short, long, with or without a host address).
 func checkH(cf *composeFile) Finding {
+	internalSet := internalPorts(cf)
 	var lines []string
 	for _, s := range cf.services {
 		for _, p := range s.ports {
 			for _, cp := range containerPorts(p) {
-				for _, internal := range internalListenerPorts {
+				for _, internal := range internalSet {
 					if cp == internal {
 						lines = append(lines, fmt.Sprintf("%s: %v publishes the internal listener port %d", s.name, p, internal))
 					}
@@ -350,7 +370,7 @@ func checkH(cf *composeFile) Finding {
 		}
 	}
 	if len(lines) == 0 {
-		return ok("H", "no internal API listener port (8190, 8191) is published to the host")
+		return ok("H", "no internal API listener port %v is published to the host", internalSet)
 	}
 	return Finding{"FAIL", "H", "docker-compose publishes an internal API listener; the orchestrator reaches it over the compose network only (ADR-0039):\n" + indent(lines)}
 }
