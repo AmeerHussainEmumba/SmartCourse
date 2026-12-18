@@ -150,6 +150,13 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 		}
 		return events(res, evs)
 	}))
+	r.POST(courseflow.PathRecordRoleChange, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.RoleChangeSeqInput) (eventflow.Outcome, error) {
+		res, err := svc.StepRecordRoleChange(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, nil)
+	}))
 	r.POST(courseflow.PathUnarchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
 		ev, err := svc.StepUnarchive(ctx, f, in)
 		if err != nil {
