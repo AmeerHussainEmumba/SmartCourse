@@ -27,11 +27,13 @@ const (
 
 // enrollment.student_enrolled
 type StudentEnrolled struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EnrollmentId  string                 `protobuf:"bytes,1,opt,name=enrollment_id,json=enrollmentId,proto3" json:"enrollment_id,omitempty"`
-	StudentId     string                 `protobuf:"bytes,2,opt,name=student_id,json=studentId,proto3" json:"student_id,omitempty"`
-	CourseId      string                 `protobuf:"bytes,3,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
-	EnrolledAt    *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=enrolled_at,json=enrolledAt,proto3" json:"enrolled_at,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	EnrollmentId string                 `protobuf:"bytes,1,opt,name=enrollment_id,json=enrollmentId,proto3" json:"enrollment_id,omitempty"`
+	StudentId    string                 `protobuf:"bytes,2,opt,name=student_id,json=studentId,proto3" json:"student_id,omitempty"`
+	CourseId     string                 `protobuf:"bytes,3,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
+	EnrolledAt   *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=enrolled_at,json=enrolledAt,proto3" json:"enrolled_at,omitempty"`
+	// course_title is the live title when the student enrolled (the mail says it).
+	CourseTitle   string `protobuf:"bytes,5,opt,name=course_title,json=courseTitle,proto3" json:"course_title,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -94,12 +96,23 @@ func (x *StudentEnrolled) GetEnrolledAt() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *StudentEnrolled) GetCourseTitle() string {
+	if x != nil {
+		return x.CourseTitle
+	}
+	return ""
+}
+
 // enrollment.student_withdrawn
 type StudentWithdrawn struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	EnrollmentId  string                 `protobuf:"bytes,1,opt,name=enrollment_id,json=enrollmentId,proto3" json:"enrollment_id,omitempty"`
-	StudentId     string                 `protobuf:"bytes,2,opt,name=student_id,json=studentId,proto3" json:"student_id,omitempty"`
-	CourseId      string                 `protobuf:"bytes,3,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	EnrollmentId string                 `protobuf:"bytes,1,opt,name=enrollment_id,json=enrollmentId,proto3" json:"enrollment_id,omitempty"`
+	StudentId    string                 `protobuf:"bytes,2,opt,name=student_id,json=studentId,proto3" json:"student_id,omitempty"`
+	CourseId     string                 `protobuf:"bytes,3,opt,name=course_id,json=courseId,proto3" json:"course_id,omitempty"`
+	CourseTitle  string                 `protobuf:"bytes,4,opt,name=course_title,json=courseTitle,proto3" json:"course_title,omitempty"`
+	// reason is "self" (the student withdrew) or "removed" (the instructor).
+	Reason        string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
+	WithdrawnAt   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=withdrawn_at,json=withdrawnAt,proto3" json:"withdrawn_at,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -155,23 +168,48 @@ func (x *StudentWithdrawn) GetCourseId() string {
 	return ""
 }
 
+func (x *StudentWithdrawn) GetCourseTitle() string {
+	if x != nil {
+		return x.CourseTitle
+	}
+	return ""
+}
+
+func (x *StudentWithdrawn) GetReason() string {
+	if x != nil {
+		return x.Reason
+	}
+	return ""
+}
+
+func (x *StudentWithdrawn) GetWithdrawnAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.WithdrawnAt
+	}
+	return nil
+}
+
 var File_smartcourse_enrollment_v1_events_proto protoreflect.FileDescriptor
 
 const file_smartcourse_enrollment_v1_events_proto_rawDesc = "" +
 	"\n" +
-	"&smartcourse/enrollment/v1/events.proto\x12\x19smartcourse.enrollment.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xaf\x01\n" +
+	"&smartcourse/enrollment/v1/events.proto\x12\x19smartcourse.enrollment.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xd2\x01\n" +
 	"\x0fStudentEnrolled\x12#\n" +
 	"\renrollment_id\x18\x01 \x01(\tR\fenrollmentId\x12\x1d\n" +
 	"\n" +
 	"student_id\x18\x02 \x01(\tR\tstudentId\x12\x1b\n" +
 	"\tcourse_id\x18\x03 \x01(\tR\bcourseId\x12;\n" +
 	"\venrolled_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"enrolledAt\"s\n" +
+	"enrolledAt\x12!\n" +
+	"\fcourse_title\x18\x05 \x01(\tR\vcourseTitle\"\xed\x01\n" +
 	"\x10StudentWithdrawn\x12#\n" +
 	"\renrollment_id\x18\x01 \x01(\tR\fenrollmentId\x12\x1d\n" +
 	"\n" +
 	"student_id\x18\x02 \x01(\tR\tstudentId\x12\x1b\n" +
-	"\tcourse_id\x18\x03 \x01(\tR\bcourseIdBbZ`github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/enrollment/v1;enrollmentv1b\x06proto3"
+	"\tcourse_id\x18\x03 \x01(\tR\bcourseId\x12!\n" +
+	"\fcourse_title\x18\x04 \x01(\tR\vcourseTitle\x12\x16\n" +
+	"\x06reason\x18\x05 \x01(\tR\x06reason\x12=\n" +
+	"\fwithdrawn_at\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\vwithdrawnAtBbZ`github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/enrollment/v1;enrollmentv1b\x06proto3"
 
 var (
 	file_smartcourse_enrollment_v1_events_proto_rawDescOnce sync.Once
@@ -193,11 +231,12 @@ var file_smartcourse_enrollment_v1_events_proto_goTypes = []any{
 }
 var file_smartcourse_enrollment_v1_events_proto_depIdxs = []int32{
 	2, // 0: smartcourse.enrollment.v1.StudentEnrolled.enrolled_at:type_name -> google.protobuf.Timestamp
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 1: smartcourse.enrollment.v1.StudentWithdrawn.withdrawn_at:type_name -> google.protobuf.Timestamp
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_smartcourse_enrollment_v1_events_proto_init() }

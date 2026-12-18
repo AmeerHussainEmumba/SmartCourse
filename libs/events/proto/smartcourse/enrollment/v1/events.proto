@@ -14,6 +14,8 @@ message StudentEnrolled {
   string student_id = 2;
   string course_id = 3;
   google.protobuf.Timestamp enrolled_at = 4;
+  // course_title is the live title when the student enrolled (the mail says it).
+  string course_title = 5;
 }
 
 // enrollment.student_withdrawn
@@ -21,4 +23,8 @@ message StudentWithdrawn {
   string enrollment_id = 1;
   string student_id = 2;
   string course_id = 3;
+  string course_title = 4;
+  // reason is "self" (the student withdrew) or "removed" (the instructor).
+  string reason = 5;
+  google.protobuf.Timestamp withdrawn_at = 6;
 }
