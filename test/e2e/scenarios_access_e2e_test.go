@@ -92,10 +92,11 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //   - Per-course analytics: the owning instructor 200, an instructor who does
 //     not own it 404, an enrolled student 200, another student 404, the admin
 //     200, a malformed id 400.
-//   - Certificates: the owner 200 on its list and by id, a non-owner 404 on the
-//     id, no token 401; the public verification returns 200 with only the
-//     course title, the student name and the issue date, 400 for a malformed
-//     code, 404 for an unknown one, and answers 429 (rate_limited) after 30
+//   - Certificates (student routes): the owner 200 on its list and by id,
+//     another student 404 on the id, an instructor or admin 403, no token 401;
+//     the public verification returns 200 with only valid, the course title,
+//     the student name and the issue date, reads the code case-insensitively,
+//     404 for an unknown or over-long code, and answers 429 (rate_limited) after 30
 //     requests a minute from one address while another address is unaffected.
 //   - Idempotency-Key: the same key and body replays the stored 201 with
 //     Idempotent-Replayed: true; the same key with another body is 422
@@ -299,12 +300,13 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			{"by id, no token", "GET", C + "/certificates/" + cert.ID, "", nil, 401, "unauthorized"},
 			{"by id, owner", "GET", C + "/certificates/" + cert.ID, enrolled.Token, nil, 200, ""},
 			{"by id, other student", "GET", C + "/certificates/" + cert.ID, outsider.Token, nil, 404, "not_found"},
-			{"by id, instructor", "GET", C + "/certificates/" + cert.ID, owner.Token, nil, 404, "not_found"},
-			{"by id, admin", "GET", C + "/certificates/" + cert.ID, admin.Token, nil, 404, "not_found"},
+			{"by id, instructor", "GET", C + "/certificates/" + cert.ID, owner.Token, nil, 403, "forbidden"},
+			{"by id, admin", "GET", C + "/certificates/" + cert.ID, admin.Token, nil, 403, "forbidden"},
 			{"by id, unknown", "GET", C + "/certificates/" + unknown, enrolled.Token, nil, 404, "not_found"},
 			{"by id, malformed", "GET", C + "/certificates/not-a-uuid", enrolled.Token, nil, 400, "validation_failed"},
 			{"verify, no token", "GET", C + "/certificates/verify/" + cert.Code, "", nil, 200, ""},
-			{"verify, malformed code", "GET", C + "/certificates/verify/" + strings.ToLower(cert.Code), "", nil, 400, "validation_failed"},
+			{"verify, lower-case code", "GET", C + "/certificates/verify/" + strings.ToLower(cert.Code), "", nil, 200, ""},
+			{"verify, over-long code", "GET", C + "/certificates/verify/" + strings.Repeat("A", 40), "", nil, 404, "not_found"},
 			{"verify, unknown code", "GET", C + "/certificates/verify/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "", nil, 404, "not_found"},
 		}
 		failures += runMatrix(t, rows)
@@ -317,8 +319,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		_ = json.Unmarshal(resp.Body, &fields)
 		keys := keysOf(fields)
 		sort.Strings(keys)
-		if strings.Join(keys, ",") != "course_title,issued_at,student_name" {
-			t.Errorf("the public verification returns fields %v, want exactly course_title, issued_at and student_name", keys)
+		if strings.Join(keys, ",") != "course_title,issued_at,student_name,valid" {
+			t.Errorf("the public verification returns fields %v, want exactly course_title, issued_at, student_name and valid", keys)
 		}
 
 		// 30 a minute per address: the 31st from one address is refused, another
