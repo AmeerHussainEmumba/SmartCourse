@@ -78,7 +78,7 @@ func wire(p *runtime.Process) error {
 	if err != nil {
 		return err
 	}
-	sender := newSender(p.Logger, cfg)
+	sender := newSender(p, cfg)
 	p.Go("jobs", func(ctx context.Context) error {
 		return runJobs(ctx, p.Logger, deps, cfg, p.Obs, park, sender, scheduled...)
 	})
@@ -86,8 +86,10 @@ func wire(p *runtime.Process) error {
 }
 
 // newSender is the link mailer over SMTP, or nil without SMTP_HOST (the link
-// jobs then wait in the queue, and a warning says so).
-func newSender(logger *slog.Logger, cfg *config.Config) mail.Sender {
+// jobs then wait in the queue, and a warning says so). Its one pooled SMTP
+// client is closed on shutdown, after the jobs have stopped.
+func newSender(proc *runtime.Process, cfg *config.Config) mail.Sender {
+	logger := proc.Logger
 	if !cfg.SMTP.Configured() {
 		logger.Warn("SMTP_HOST is not set: verification and reset mails stay queued")
 		return nil
@@ -97,6 +99,7 @@ func newSender(logger *slog.Logger, cfg *config.Config) mail.Sender {
 		logger.Error("smtp provider not built; verification and reset mails stay queued", slog.Any("error", err))
 		return nil
 	}
+	proc.OnShutdown("smtp", func(context.Context) error { return p.Close() })
 	return mail.NewSMTPSender(p, cfg.AppPublicURL)
 }
 

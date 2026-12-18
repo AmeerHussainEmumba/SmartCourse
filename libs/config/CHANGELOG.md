@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- Redesign (2026-12-17): `RedisConfig` has three instances (`Auth`, `Queues`, `Cache`; `REDIS_<ROLE>_ADDR`, `_PASSWORD`, `_DB`) and `REDIS_ADDR` is gone; the internal API has a key per service (`INTERNAL_API_<NAME>_SIGNING_KEY` on the orchestrator, `Targets`) and `INTERNAL_API_ISSUERS` on the services.
+- Redesign (2026-12-17): `RedisConfig` has three instances (`Auth`, `Queues`, `Cache`; `REDIS_<ROLE>_ADDR`, `_PASSWORD`, `_DB`) and `REDIS_ADDR` is gone; the internal API has a key per service (`INTERNAL_API_<NAME>_SIGNING_KEY` on the orchestrator, `Targets`) and `INTERNAL_API_ISSUERS` on the services. `SMTPConfig.PoolSize` (`SMTP_POOL_SIZE`, default 4, 1 to 64) and `PoolIdleTimeout` (`SMTP_POOL_IDLE_TIMEOUT`, default 30s) size the pooled SMTP client (redesign PR 8).
 
 - `INTERNAL_API_IDENTITY_URL` is required by the orchestrator (`InternalAPIClient`), `Requirements.InternalAPIAddr` gives each service its own default `INTERNAL_API_ADDR` (`:8191` course-api, `:8190` identity-api). `identity-worker` no longer requires Kafka or the Schema Registry.
 

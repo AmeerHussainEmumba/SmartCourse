@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -83,6 +84,11 @@ func wire(p *runtime.Process) error {
 
 	// Asynq: pools, housekeeping jobs and the delivery task.
 	provider := newProvider(logger, cfg)
+	if c, ok := provider.(io.Closer); ok {
+		// One pooled SMTP client for every delivery; its idle connections
+		// are QUIT once the Asynq servers have stopped.
+		p.OnShutdown("smtp", func(context.Context) error { return c.Close() })
+	}
 	svc := deliverysvc.NewService(db, provider)
 	js, err := notificationjobs.Build(cfg, svc)
 	if err != nil {
