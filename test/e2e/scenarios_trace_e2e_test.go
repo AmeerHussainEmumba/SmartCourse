@@ -28,8 +28,8 @@ import (
 //   - GET Jaeger /api/traces/T returns one trace whose spans include, by
 //     operation and kind: the HTTP server span for POST /enrollments (exported
 //     by course-api), the Temporal client span that starts EnrollWorkflow, the
-//     workflow and its Enroll activity (exported by course-worker) with the
-//     transaction's database spans under the activity, the detached
+//     workflow and its Enroll activity (exported by orchestrator-worker) with
+//     course-api's internal enroll span and its database spans under the activity, the detached
 //     PublishEventWorkflow and its PublishEvent activity, the Kafka produce
 //     span (under the activity), a Kafka consume span for each consumer
 //     group that handled StudentEnrolled (analytics, notification, audit) with
@@ -228,10 +228,23 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	if !ok {
 		return append(bad, "no RunActivity:Enroll span under the workflow")
 	}
+	// The activity is a call to course-api's internal API (ADR-0039): the
+	// internal handler's server span is under the activity, and so are the
+	// step's database spans (course-api parents them on the propagated
+	// activity context). The insert is a raw statement (INSERT ... RETURNING),
+	// which the GORM tracing plugin names "RAW".
+	internal, ok := find(func(sp harness.Span) bool {
+		return sp.Kind() == "server" && sp.Operation == "POST /internal/v1/enrollments/enroll" && descends(sp, enrollAct.SpanID)
+	})
+	if !ok {
+		bad = append(bad, "no course-api internal POST /internal/v1/enrollments/enroll span under the Enroll activity")
+	} else if internal.Service != harness.CourseAPI {
+		bad = append(bad, "the internal enroll span is exported by "+internal.Service+", want course-api")
+	}
 	if _, ok := find(func(sp harness.Span) bool {
-		return strings.HasPrefix(sp.Operation, "INSERT enrollments") && sp.ParentID == enrollAct.SpanID
+		return (sp.Operation == "RAW" || strings.HasPrefix(sp.Operation, "INSERT")) && sp.Service == harness.CourseAPI && sp.ParentID == enrollAct.SpanID
 	}); !ok {
-		bad = append(bad, "no INSERT enrollments span under the Enroll activity")
+		bad = append(bad, "no course-api database write span under the Enroll activity")
 	}
 
 	// The event is published by a detached child workflow: workflow -> child ->

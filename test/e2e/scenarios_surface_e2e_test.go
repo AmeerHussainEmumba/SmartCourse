@@ -422,3 +422,62 @@ func TestE2E_S03_StateRefusals(t *testing.T) {
 	})
 	a.call("delete a deleted course", "DELETE", C+"/courses/"+vid, inst.Token, nil, 404, "")
 }
+
+// TestE2E_S04_AuditAdminRefusals walks audit-api's operator routes (the
+// failed-events list, detail and replay, and the audit log) with every query
+// parameter refusal and the paging of the audit log.
+//
+// Assertions: each malformed filter, limit, cursor, id or time range is 400;
+// an unknown event is 404 on the detail and on a replay; a student is 403;
+// the audit log pages by cursor (limit 1) and filters by actor "system".
+func TestE2E_S04_AuditAdminRefusals(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	a := api{t}
+	admin := s.Login(t, s.AdminEmail())
+	inst := s.NewInstructor(t) // a role change: one audit_log entry
+	s.PublishedCourse(t, inst, 1)
+	stu := s.NewStudent(t)
+	s.WaitSettled(t, time.Minute)
+	F := s.AuditURL + "/api/v1/admin/failed-events"
+	L := s.AuditURL + "/api/v1/admin/audit-log"
+	long := strings.Repeat("c", 129)
+
+	a.call("failed events", "GET", F, admin.Token, nil, 200, "")
+	a.call("parked", "GET", F+"?status=parked&consumer=analytics-aggregator&limit=5", admin.Token, nil, 200, "")
+	a.call("replayed", "GET", F+"?status=replayed", admin.Token, nil, 200, "")
+	a.call("bad status", "GET", F+"?status=lost", admin.Token, nil, 400, "")
+	a.call("consumer too long", "GET", F+"?consumer="+long, admin.Token, nil, 400, "")
+	a.call("limit 0", "GET", F+"?limit=0", admin.Token, nil, 400, "")
+	a.call("limit not a number", "GET", F+"?limit=x", admin.Token, nil, 400, "")
+	a.call("bad cursor", "GET", F+"?cursor=%21%21", admin.Token, nil, 400, "")
+	a.call("detail, malformed id", "GET", F+"/x", admin.Token, nil, 400, "")
+	a.call("detail, unknown event", "GET", F+"/"+uuid.NewString(), admin.Token, nil, 404, "")
+	a.call("detail, consumer too long", "GET", F+"/"+uuid.NewString()+"?consumer="+long, admin.Token, nil, 400, "")
+	a.call("replay, malformed id", "POST", F+"/x/replay", admin.Token, nil, 400, "")
+	a.call("replay, unknown event", "POST", F+"/"+uuid.NewString()+"/replay", admin.Token, nil, 404, "")
+	a.call("failed events as a student", "GET", F, stu.Token, nil, 403, "")
+	a.call("failed events without a token", "GET", F, "", nil, 401, "")
+
+	harness.Eventually(t, time.Minute, "two audit log entries", func() error {
+		if n, _ := pageOf(a.call("audit log", "GET", L, admin.Token, nil, 200, "")); n < 2 {
+			return harness.Errf("%d entries", n)
+		}
+		return nil
+	})
+	n, next := pageOf(a.call("audit log page 1", "GET", L+"?limit=1", admin.Token, nil, 200, ""))
+	if n != 1 || next == "" {
+		t.Errorf("audit log page 1: %d items, cursor %q", n, next)
+	} else {
+		a.call("audit log page 2", "GET", L+"?limit=1&cursor="+url.QueryEscape(next), admin.Token, nil, 200, "")
+	}
+	a.call("audit log by actor", "GET", L+"?actor="+admin.ID.String(), admin.Token, nil, 200, "")
+	a.call("audit log by system", "GET", L+"?actor=system", admin.Token, nil, 200, "")
+	a.call("audit log by resource", "GET", L+"?resource="+inst.ID.String(), admin.Token, nil, 200, "")
+	a.call("audit log bad actor", "GET", L+"?actor=someone", admin.Token, nil, 400, "")
+	a.call("audit log bad resource", "GET", L+"?resource=%00", admin.Token, nil, 400, "")
+	a.call("audit log bad to", "GET", L+"?to=tomorrow", admin.Token, nil, 400, "")
+	a.call("audit log to before from", "GET", L+"?from=2026-02-01&to=2026-01-01", admin.Token, nil, 400, "")
+	a.call("audit log limit 0", "GET", L+"?limit=0", admin.Token, nil, 400, "")
+	a.call("audit log bad cursor", "GET", L+"?cursor=%21%21", admin.Token, nil, 400, "")
+	a.call("audit log as an instructor", "GET", L, inst.Token, nil, 403, "")
+}
