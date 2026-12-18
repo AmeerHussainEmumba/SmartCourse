@@ -6,6 +6,7 @@ package catalogue
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 
@@ -20,13 +21,14 @@ import (
 
 // Service runs the catalogue reads.
 type Service struct {
+	db      *gorm.DB
 	repo    *cataloguerepo.Repository
 	courses *courserepo.Repository
 }
 
 // NewService returns the service on db.
 func NewService(db *gorm.DB) *Service {
-	return &Service{repo: cataloguerepo.New(db), courses: courserepo.New(db)}
+	return &Service{db: db, repo: cataloguerepo.New(db), courses: courserepo.New(db)}
 }
 
 // Page is one page of cards and the cursor of the next (nil on the last page).
@@ -97,7 +99,30 @@ type Detail struct {
 
 // Outline reads the live outline of a visible course; lesson content is
 // stripped unless the viewer may read it.
+//
+// Every read runs in one REPEATABLE READ snapshot, so an archive or a Promote
+// committing in between cannot give a mixed answer.
 func (s *Service) Outline(ctx context.Context, slug string, viewer Viewer) (Detail, error) {
+	var d Detail
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var err error
+		d, err = s.withTx(tx).outline(ctx, slug, viewer)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		if _, ok := apperrors.As(err); ok {
+			return Detail{}, err
+		}
+		return Detail{}, apperrors.ErrUnavailable.Wrap(err)
+	}
+	return d, nil
+}
+
+func (s *Service) withTx(tx *gorm.DB) *Service {
+	return &Service{db: tx, repo: s.repo.WithTx(tx), courses: s.courses.WithTx(tx)}
+}
+
+func (s *Service) outline(ctx context.Context, slug string, viewer Viewer) (Detail, error) {
 	card, ok, err := s.repo.VisibleCard(ctx, slug)
 	if err != nil {
 		return Detail{}, apperrors.ErrUnavailable.Wrap(err)

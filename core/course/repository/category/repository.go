@@ -75,11 +75,16 @@ func (r *Repository) Insert(ctx context.Context, id uuid.UUID, name string) erro
 
 // LockForDelete locks the category row and returns it.
 func (r *Repository) LockForDelete(ctx context.Context, id uuid.UUID) (domain.Category, error) {
-	var c domain.Category
-	err := r.db.WithContext(ctx).Raw(`SELECT id, name, is_fallback FROM categories WHERE id = ? FOR UPDATE`, id).Row().Scan(&c.ID, &c.Name, &c.IsFallback)
+	var one int
+	err := r.db.WithContext(ctx).Raw(`SELECT 1 FROM categories WHERE id = ? FOR UPDATE`, id).Row().Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Category{}, ErrNotFound
 	}
+	if err != nil {
+		return domain.Category{}, err
+	}
+	var c domain.Category
+	err = r.db.WithContext(ctx).Raw(`SELECT id, name, is_fallback FROM categories WHERE id = ?`, id).Row().Scan(&c.ID, &c.Name, &c.IsFallback)
 	return c, err
 }
 

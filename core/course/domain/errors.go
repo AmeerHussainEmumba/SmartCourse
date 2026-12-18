@@ -15,6 +15,8 @@ var (
 	ErrFallbackCategory   = apperrors.New(http.StatusConflict, "fallback_category", "The fallback category cannot be deleted.")
 	ErrModuleNotFound     = apperrors.New(http.StatusNotFound, "not_found", "Module not found.")
 	ErrLessonNotFound     = apperrors.New(http.StatusNotFound, "not_found", "Lesson not found.")
+	ErrTooManyModules     = apperrors.New(http.StatusConflict, "module_limit", "A course can have at most 50 modules.")
+	ErrTooManyLessons     = apperrors.New(http.StatusConflict, "lesson_limit", "A module can have at most 100 lessons.")
 	ErrNoDraft            = apperrors.New(http.StatusConflict, "no_draft", "This course has no draft. Create one from the live version first.")
 	ErrDraftExists        = apperrors.New(http.StatusConflict, "draft_exists", "This course already has a draft.")
 	ErrNotPublished       = apperrors.New(http.StatusConflict, "not_published", "This course has no live version to copy.")

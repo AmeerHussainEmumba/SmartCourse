@@ -62,6 +62,9 @@ type Repository struct{ db *gorm.DB }
 // New returns a Repository on db.
 func New(db *gorm.DB) *Repository { return &Repository{db: db} }
 
+// WithTx returns the repository on tx.
+func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx} }
+
 const cardColumns = `c.id, c.slug, v.title, v.description, v.level, c.category_id, cat.name, c.instructor_id,
 	coalesce(u.full_name, ''), c.enrollment_limit, c.enrollment_open, c.first_published_at`
 

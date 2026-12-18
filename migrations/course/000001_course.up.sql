@@ -83,7 +83,7 @@ CREATE TABLE modules (
     module_key UUID NOT NULL,
     position   INT  NOT NULL CHECK (position >= 0),
     title      TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
-    UNIQUE (version_id, position) DEFERRABLE INITIALLY IMMEDIATE,
+    CONSTRAINT modules_position_key UNIQUE (version_id, position) DEFERRABLE INITIALLY IMMEDIATE,
     UNIQUE (version_id, module_key),
     UNIQUE (id, version_id)
 );
@@ -99,10 +99,10 @@ CREATE TABLE lessons (
     position     INT  NOT NULL CHECK (position >= 0),
     title        TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
     content_type TEXT NOT NULL CHECK (content_type IN ('video', 'text', 'pdf', 'link')),
-    content      JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (pg_column_size(content) < 65536),
+    content      JSONB NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(content) = 'object' AND octet_length(content::text) < 65536),
     asset_key    TEXT,
     FOREIGN KEY (module_id, version_id) REFERENCES modules (id, version_id) ON DELETE CASCADE,
-    UNIQUE (module_id, position) DEFERRABLE INITIALLY IMMEDIATE,
+    CONSTRAINT lessons_position_key UNIQUE (module_id, position) DEFERRABLE INITIALLY IMMEDIATE,
     UNIQUE (version_id, lesson_key)
 );
 

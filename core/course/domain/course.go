@@ -35,6 +35,12 @@ type Course struct {
 // Archived reports whether the course is archived.
 func (c Course) Archived() bool { return c.ArchivedAt != nil }
 
+// Budgets of a version's content, checked under the draft lock before a change.
+const (
+	MaxModules          = 50
+	MaxLessonsPerModule = 100
+)
+
 // Slot is a version's place: live (what students study) or draft (what the
 // instructor edits).
 type Slot string

@@ -38,6 +38,9 @@ func (s *Service) AddModule(ctx context.Context, caller Caller, courseID uuid.UU
 		if err != nil {
 			return err
 		}
+		if n >= domain.MaxModules {
+			return domain.ErrTooManyModules
+		}
 		m.VersionID, m.Position = draft.ID, clamp(position, n)
 		return repo.InsertModule(ctx, m)
 	})
@@ -64,7 +67,7 @@ func (s *Service) UpdateModule(ctx context.Context, caller Caller, moduleID uuid
 		in.Title = &t
 	}
 	var out domain.Module
-	err = s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
+	err = hideCourse(domain.ErrModuleNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		cur, err := repo.Module(ctx, moduleID) // read again under the draft lock
 		if errors.Is(err, courserepo.ErrNotFound) || (err == nil && cur.VersionID != draft.ID) {
 			return domain.ErrModuleNotFound
@@ -89,7 +92,7 @@ func (s *Service) UpdateModule(ctx context.Context, caller Caller, moduleID uuid
 		updated, err := repo.Module(ctx, moduleID)
 		out = updated.Module
 		return err
-	})
+	}))
 	return out, err
 }
 
@@ -100,7 +103,7 @@ func (s *Service) DeleteModule(ctx context.Context, caller Caller, moduleID uuid
 	if err != nil {
 		return err
 	}
-	return s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
+	return hideCourse(domain.ErrModuleNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		cur, err := repo.Module(ctx, moduleID)
 		if errors.Is(err, courserepo.ErrNotFound) || (err == nil && cur.VersionID != draft.ID) {
 			return domain.ErrModuleNotFound
@@ -109,7 +112,7 @@ func (s *Service) DeleteModule(ctx context.Context, caller Caller, moduleID uuid
 			return err
 		}
 		return repo.DeleteModule(ctx, cur.Module)
-	})
+	}))
 }
 
 // NewLesson is POST /modules/{id}/lessons.
@@ -130,16 +133,11 @@ func (s *Service) AddLesson(ctx context.Context, caller Caller, moduleID uuid.UU
 	if err != nil {
 		return domain.Lesson{}, err
 	}
-	if in.AssetKey != nil {
-		if err := ValidateAssetKey(*in.AssetKey, ref.CourseID); err != nil {
-			return domain.Lesson{}, err
-		}
-	}
 	l := domain.Lesson{
 		ID: uuid.Must(uuid.NewV7()), ModuleID: moduleID, LessonKey: uuid.Must(uuid.NewV7()),
 		Title: strings.TrimSpace(in.Title), ContentType: in.ContentType, Content: in.Content, AssetKey: in.AssetKey,
 	}
-	err = s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
+	err = hideCourse(domain.ErrModuleNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		cur, err := repo.Module(ctx, moduleID)
 		if errors.Is(err, courserepo.ErrNotFound) || (err == nil && cur.VersionID != draft.ID) {
 			return domain.ErrModuleNotFound
@@ -147,13 +145,21 @@ func (s *Service) AddLesson(ctx context.Context, caller Caller, moduleID uuid.UU
 		if err != nil {
 			return err
 		}
+		if in.AssetKey != nil {
+			if err := ValidateAssetKey(*in.AssetKey, ref.CourseID); err != nil {
+				return err
+			}
+		}
 		n, err := repo.CountLessons(ctx, moduleID)
 		if err != nil {
 			return err
 		}
+		if n >= domain.MaxLessonsPerModule {
+			return domain.ErrTooManyLessons
+		}
 		l.VersionID, l.Position = draft.ID, clamp(in.Position, n)
 		return repo.InsertLesson(ctx, l)
-	})
+	}))
 	return l, err
 }
 
@@ -176,7 +182,7 @@ func (s *Service) UpdateLesson(ctx context.Context, caller Caller, lessonID uuid
 		return domain.Lesson{}, err
 	}
 	var out domain.Lesson
-	err = s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
+	err = hideCourse(domain.ErrLessonNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		cur, err := repo.Lesson(ctx, lessonID)
 		if errors.Is(err, courserepo.ErrNotFound) || (err == nil && cur.VersionID != draft.ID) {
 			return domain.ErrLessonNotFound
@@ -227,6 +233,8 @@ func (s *Service) UpdateLesson(ctx context.Context, caller Caller, lessonID uuid
 			max := n // another module: append position
 			if to == l.ModuleID {
 				max = n - 1
+			} else if n >= domain.MaxLessonsPerModule {
+				return domain.ErrTooManyLessons
 			}
 			pos := max
 			if in.Position != nil {
@@ -239,7 +247,7 @@ func (s *Service) UpdateLesson(ctx context.Context, caller Caller, lessonID uuid
 		updated, err := repo.Lesson(ctx, lessonID)
 		out = updated.Lesson
 		return err
-	})
+	}))
 	return out, err
 }
 
@@ -249,7 +257,7 @@ func (s *Service) DeleteLesson(ctx context.Context, caller Caller, lessonID uuid
 	if err != nil {
 		return err
 	}
-	return s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
+	return hideCourse(domain.ErrLessonNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		cur, err := repo.Lesson(ctx, lessonID)
 		if errors.Is(err, courserepo.ErrNotFound) || (err == nil && cur.VersionID != draft.ID) {
 			return domain.ErrLessonNotFound
@@ -258,7 +266,16 @@ func (s *Service) DeleteLesson(ctx context.Context, caller Caller, lessonID uuid
 			return err
 		}
 		return repo.DeleteLesson(ctx, cur.Lesson)
-	})
+	}))
+}
+
+// hideCourse answers a module or lesson route of someone else's course as a
+// missing module or lesson, so the answer does not tell which ids exist.
+func hideCourse(notFound, err error) error {
+	if errors.Is(err, domain.ErrCourseNotFound) {
+		return notFound
+	}
+	return err
 }
 
 // draftModule finds a module of some course's draft (a live module cannot be
@@ -294,13 +311,19 @@ func validateLesson(title string, t domain.ContentType, content json.RawMessage)
 // before the caller's course. Refused (409) for a cycle, an archived course, or
 // a pair that exists; a course the caller cannot see as a prerequisite (not
 // published) is a 404. Both courses' advisory locks are taken shared, in id
-// order, so an archive cannot interleave.
+// order, so an archive cannot interleave. Every prerequisite change first takes
+// one exclusive lock on the whole graph: two concurrent additions (A needs B,
+// B needs A, or a longer ring) could otherwise each miss the other's
+// uncommitted edge.
 func (s *Service) AddPrerequisite(ctx context.Context, caller Caller, courseID, prereqID uuid.UUID) error {
 	if courseID == prereqID {
 		return domain.ErrPrerequisiteCycle
 	}
 	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo.WithTx(tx)
+		if err := repo.TakePrerequisiteGraphLock(ctx); err != nil {
+			return err
+		}
 		for _, id := range ordered(courseID, prereqID) {
 			if err := repo.TakeCourseAdvisoryLock(ctx, id, false); err != nil {
 				return err
