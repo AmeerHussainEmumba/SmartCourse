@@ -259,7 +259,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		courseIDs[i] = c.ID
 	}
 	enrolledInAnalytics := func() (int64, error) {
-		return s.Count(`SELECT COALESCE(sum(total_enrollments), 0) FROM analytics.course_stats WHERE course_id IN ?`, courseIDs)
+		return s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id IN ?`, courseIDs)
 	}
 	if got, err := enrolledInAnalytics(); err != nil || got != 0 {
 		t.Fatalf("baseline analytics enrollments for the 20 courses: %d (err %v), want 0", got, err)
@@ -407,11 +407,11 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		}
 		harness.Eventually(t, time.Minute, "analytics' role mirror to end on the newest event of a reordered user", func() error {
 			var got int64
-			if err := s.DB().Raw(`SELECT COALESCE(MAX(last_event_id), 0) FROM analytics.user_role_mirror WHERE user_id = ?`, user).Scan(&got).Error; err != nil {
+			if err := s.DB().Raw(`SELECT COALESCE(MAX(last_event_seq), 0) FROM analytics.user_mirror WHERE user_id = ?`, user).Scan(&got).Error; err != nil {
 				return err
 			}
 			if got != want {
-				return harness.Errf("user %s: user_role_mirror.last_event_id %d, want %d (a stale event won)", user, got, want)
+				return harness.Errf("user %s: user_mirror.last_event_seq %d, want %d (a stale event won)", user, got, want)
 			}
 			return nil
 		})

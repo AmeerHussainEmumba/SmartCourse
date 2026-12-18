@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/domain"
 )
 
 // Source implements analytics.FailedEventsSource over a Store.
@@ -25,16 +25,16 @@ func NewSource(store Store) *Source {
 
 // SummarizeFailedEvents counts parked and replayed events, the parked backlog
 // by consumer and event type, and the age of the oldest parked event. Any
-// store failure is reported as analytics.ErrSourceUnavailable, never as zeros.
-func (s *Source) SummarizeFailedEvents(ctx context.Context) (*analytics.FailedEventsSummary, error) {
+// store failure is reported as domain.ErrSourceUnavailable, never as zeros.
+func (s *Source) SummarizeFailedEvents(ctx context.Context) (*domain.FailedEventsSummary, error) {
 	if s == nil || s.store == nil {
-		return nil, fmt.Errorf("%w: no store", analytics.ErrSourceUnavailable)
+		return nil, fmt.Errorf("%w: no store", domain.ErrSourceUnavailable)
 	}
 	sum, err := s.store.SummarizeFailed(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", analytics.ErrSourceUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", domain.ErrSourceUnavailable, err)
 	}
-	out := &analytics.FailedEventsSummary{
+	out := &domain.FailedEventsSummary{
 		Total:       sum.Total,
 		Unresolved:  sum.Parked,
 		Replayed:    sum.Replayed,
