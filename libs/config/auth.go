@@ -160,8 +160,10 @@ func loadSession(env string, sign bool, optInt func(string, int) int) (SessionCo
 	return c, errs
 }
 
-// loadAuthRedis reads AUTH_REDIS_WAIT_*.
-func loadAuthRedis(optInt func(string, int) int) (AuthRedisConfig, []string) {
+// loadAuthRedis reads AUTH_REDIS_WAIT_*. In staging and production an entry
+// delete must be confirmed by at least one standby: 0 (no WAIT) is a
+// single-Redis development setting and is refused there.
+func loadAuthRedis(env string, optInt func(string, int) int) (AuthRedisConfig, []string) {
 	c := AuthRedisConfig{WaitReplicas: optInt("AUTH_REDIS_WAIT_REPLICAS", 1), WaitTimeout: 500 * time.Millisecond}
 	var errs []string
 	if raw := os.Getenv("AUTH_REDIS_WAIT_TIMEOUT"); raw != "" {
@@ -175,6 +177,9 @@ func loadAuthRedis(optInt func(string, int) int) (AuthRedisConfig, []string) {
 	}
 	if c.WaitReplicas < 0 {
 		errs = append(errs, fmt.Sprintf("AUTH_REDIS_WAIT_REPLICAS must be 0 or more, got %d", c.WaitReplicas))
+	}
+	if c.WaitReplicas == 0 && (env == "staging" || env == "production") {
+		errs = append(errs, "AUTH_REDIS_WAIT_REPLICAS must be at least 1 in "+env+": a revoked entry must reach a standby before the delete is reported done")
 	}
 	return c, errs
 }
