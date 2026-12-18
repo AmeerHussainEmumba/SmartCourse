@@ -372,16 +372,22 @@ func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, 
 		request := courseflow.SystemArchiveRequest(in.RoleChangeWorkflow)
 		out := courseflow.ClaimedArchives{Courses: []courseflow.ClaimedArchive{}}
 		for _, id := range ids {
-			if _, err := repo.LockCourse(ctx, id); err != nil {
+			c, err := repo.LockCourse(ctx, id)
+			if err != nil {
 				return courseflow.ClaimedArchives{}, err
 			}
 			wf := courseflow.SystemArchiveWorkflowID(id, request)
+			if c.LifecycleWorkflowID != nil && *c.LifecycleWorkflowID == wf {
+				continue // claimed by an earlier attempt of this role change; its archive runs
+			}
 			ok, err := repo.ClaimLifecycle(ctx, id, wf)
 			if err != nil {
 				return courseflow.ClaimedArchives{}, err
 			}
 			if ok {
 				out.Courses = append(out.Courses, courseflow.ClaimedArchive{CourseID: id, WorkflowID: wf})
+			} else {
+				out.Waiting++
 			}
 		}
 		return out, nil

@@ -27,3 +27,7 @@ Temporal keeps inputs, activity arguments and results for the namespace retentio
 | email, full name | the events' payloads (`EventInput.Payload`), handed to the publish workflow |
 
 No password, hash or token is stored.
+
+## The course side of a role change (sequence doc, flow 3)
+
+When `ChangeRoleWorkflow` leaves a user suspended or deleted, it starts a detached `RoleChangeCourseStepsWorkflow` (`role-change-courses-<run>`) and answers: the admin waits only for the role. The child withdraws the user's active enrollments in batches of 500 (reason `suspended` or `user_deleted`; seats freed; events published in order) and, for an instructor, claims their live courses (`archive-<course>-system-<request>`, the request derived from the role change's id) and starts a system archive of each on the course queue (`CourseTaskQueue`, set by the worker), which skips the instructor check. A course another run holds (the instructor's own archive or delete, which may yet be refused) is claimed again every minute, up to an hour.
