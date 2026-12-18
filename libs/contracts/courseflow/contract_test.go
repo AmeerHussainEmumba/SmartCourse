@@ -21,3 +21,24 @@ func TestWorkflowIDs(t *testing.T) {
 		t.Error("recheck id")
 	}
 }
+
+func TestLifecycleIDsRoundTrip(t *testing.T) {
+	c, r := uuid.New(), uuid.New()
+	for _, tc := range []struct {
+		id       string
+		name     string
+		del, sys bool
+	}{
+		{ArchiveWorkflowID(c, r), ArchiveWorkflowName, false, false},
+		{SystemArchiveWorkflowID(c, r), ArchiveWorkflowName, false, true},
+		{DeleteWorkflowID(c, r), DeleteWorkflowName, true, false},
+	} {
+		name, in, ok := InputFromWorkflowID(c, tc.id)
+		if !ok || name != tc.name || in.Delete != tc.del || in.BySystem != tc.sys || in.CourseID != c {
+			t.Errorf("%s: %v %+v %v", tc.id, name, in, ok)
+		}
+	}
+	if _, _, ok := InputFromWorkflowID(uuid.New(), ArchiveWorkflowID(c, r)); ok {
+		t.Error("another course's id")
+	}
+}

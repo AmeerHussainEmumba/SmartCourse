@@ -38,7 +38,9 @@ type Publishing struct {
 	Starter eventflow.Starter // starts PublishCourseWorkflow (course-api)
 	Entries *auth.Entries     // Promote re-checks the instructor's entry
 	Cache   *redis.Client     // outline cache
-	Store   objectstore.Store // VerifyAssets
+	Store   objectstore.Store // VerifyAssets, delete's files and the cleanup
+	// Lifecycle starts archive and delete and runs unarchive (course queue).
+	Lifecycle FlowRunner
 }
 
 // WithPublishing sets the publish dependencies.

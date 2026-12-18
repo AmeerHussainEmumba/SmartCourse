@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -54,6 +55,24 @@ type store map[string]bool
 
 func (s store) PresignUpload(context.Context, string, string, int64, time.Duration) (objectstore.PresignedUpload, error) {
 	return objectstore.PresignedUpload{}, nil
+}
+
+func (s store) List(_ context.Context, prefix string, fn func([]objectstore.Object) (bool, error)) error {
+	var objs []objectstore.Object
+	for k := range s {
+		if strings.HasPrefix(k, prefix) {
+			objs = append(objs, objectstore.Object{Key: k, LastModified: time.Now().Add(-48 * time.Hour)})
+		}
+	}
+	_, err := fn(objs)
+	return err
+}
+
+func (s store) Delete(_ context.Context, keys []string) error {
+	for _, k := range keys {
+		delete(s, k)
+	}
+	return nil
 }
 
 func (s store) Stat(_ context.Context, key string) (objectstore.AssetInfo, error) {

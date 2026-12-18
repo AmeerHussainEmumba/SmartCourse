@@ -51,6 +51,8 @@ func samples() map[string]proto.Message {
 		"identity.user_role_changed":   &identityv1.UserRoleChanged{UserId: uid[0], Email: "a@example.com", FullName: "Ada Lovelace", Role: "instructor", Status: "active"},
 		"course.course_published":      &coursev1.CoursePublished{CourseId: uid[1], VersionId: uid[2], Title: "Go in Depth", InstructorId: uid[3]},
 		"course.course_archived":       &coursev1.CourseArchived{CourseId: uid[1]},
+		"course.course_unarchived":     &coursev1.CourseUnarchived{CourseId: uid[1]},
+		"course.course_deleted":        &coursev1.CourseDeleted{CourseId: uid[1]},
 		"course.publish_failed":        &coursev1.CoursePublishFailed{CourseId: uid[1], VersionId: uid[2], VersionNumber: 3, Title: "Go in Depth", InstructorId: uid[3], FailedActivity: "VerifyAssets", Reason: "asset not found", FailedAt: when},
 		"enrollment.student_enrolled":  &enrollmentv1.StudentEnrolled{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], EnrolledAt: when},
 		"enrollment.student_withdrawn": &enrollmentv1.StudentWithdrawn{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1]},
