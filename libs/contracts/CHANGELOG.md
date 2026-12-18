@@ -4,7 +4,7 @@
 
 - `statsflow`: the twice-daily stats check contract (names, schedule, paths, inputs and results).
 
-- `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`).
+- `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`). Review fixes (2026-12-18): `Seq` on `StudentBatchInput`, `ClaimArchivesInput` and `UnarchiveDemotedInput`; `UnarchiveDemotedInput.RoleChangeWorkflow` (required); `UnarchivedDemoted.Released`; the reactivation's step `ActivityRecordRoleChange`, `PathRecordRoleChange`, `RoleChangeSeqInput`, `RoleChangeRecorded`.
 
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs. The category delete (DR-031, option A) adds `DeleteCategoryWorkflowName`, `ActivityDeleteCategory`, `PathDeleteCategory`, `DeleteCategoryInput` (actor and category) and `DeleteCategoryWorkflowID` (`category.go`).
 

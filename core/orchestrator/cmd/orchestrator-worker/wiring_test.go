@@ -97,6 +97,7 @@ func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testi
 	}
 	wantActivities := []string{
 		courseflow.ActivityWithdrawStudent, courseflow.ActivityClaimInstructorArchives, courseflow.ActivityUnarchiveDemoted,
+		courseflow.ActivityRecordRoleChange,
 		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
