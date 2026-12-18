@@ -310,7 +310,7 @@ jobs:
       # fix (OS packages and the Go binary's modules). An accepted finding goes
       # in .trivyignore with its reason and a review date.
       - name: Trivy scan of ${{ matrix.image }}
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           image-ref: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
           severity: HIGH,CRITICAL
@@ -473,7 +473,7 @@ jobs:
             git /repo --config /repo/.gitleaks.toml --redact --no-banner
 
       - name: Trivy scan of the Go modules
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.28.0
         with:
           scan-type: fs
           scan-ref: .

@@ -208,7 +208,7 @@ func publishUntilSent(ctx context.Context, pub eventing.Publisher, evt eventing.
 // transaction, keyed (consumer, event_id): a second effect for one event is a
 // primary-key violation, so "one effect" is enforced by the schema.
 func effectHandler(consumer string, before func(ctx context.Context, evt eventing.DecodedEvent) error) delivery.Handler {
-	return delivery.NewHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+	return delivery.NewKeyedHandler(consumer, []string{effectType}, func(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		var p struct {
 			UserID   uuid.UUID `json:"user_id"`
 			FullName string    `json:"full_name"`
