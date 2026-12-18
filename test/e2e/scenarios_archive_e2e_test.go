@@ -226,6 +226,11 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 				}
 				continue
 			}
+			if strings.HasPrefix(ty.EventType, "resync.") {
+				// Repair copies sent only by the stats check (E08), and the
+				// audit-archiver does not archive them (core/audit/README.md).
+				continue
+			}
 			if types[ty.EventType] == 0 {
 				t.Errorf("the catalogue type %s was not driven or is not on a topic", ty.EventType)
 			}
