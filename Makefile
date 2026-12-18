@@ -19,7 +19,7 @@ endif
 
 DSN ?= $(POSTGRES_DSN)
 
-# Schema-per-service (ADR-0024): four independent migration sets, one per
+# Schema-per-service (ADR-0024): five independent migration sets, one per
 # Postgres schema, each tracked by its own x-migrations-table so they don't
 # collide on a single shared schema_migrations row. Order matters only for
 # `up`/`migrate-down-all` — platform first (citext/pg_trgm live in `public`,
