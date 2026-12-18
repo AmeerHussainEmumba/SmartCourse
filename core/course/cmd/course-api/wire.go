@@ -36,8 +36,9 @@ import (
 const shutdownGrace = 15 * time.Second
 
 // wire is course-api's runtime wiring: the Temporal client (lazy, so an outage
-// never blocks start-up; only a publish call needs it), the public router and
-// the HTTP server as a critical component. /metrics is not on this router: the
+// never blocks start-up; nothing starts a workflow until the publish flow
+// returns in redesign PR 4), the public router and the HTTP server as a
+// critical component. /metrics is not on this router: the
 // runtime serves it on the internal listener.
 func wire(p *runtime.Process) error {
 	cfg := p.Config
@@ -161,20 +162,8 @@ func newRouter(p *runtime.Process) (*gin.Engine, error) {
 	return r, nil
 }
 
-// registerRoutes wires core/course/services/course, core/course/services/enrollment, and
-// core/course/services/progress's HTTP routes onto r. The three stay together, not split
-// into three more binaries, because enrollment locks the `courses` row in
-// the SAME database transaction it writes an enrollment row in (ADR-0012's
-// seat-limit guarantee) — that requires both to run in one process against
-// one connection; splitting them would force that lock into a network call.
-// See ADR-0023.
-// temporal is passed in explicitly, not read off deps — see
-// libs/temporal for why identity-api/analytics-api never
-// acquire one.
-// registerRoutes mounts the public routes. conv is the Temporal client's data
-// converter (libtemporal.DataConverter): the enrollment status read decodes the
-// memo of a run the same client wrote, so it needs the payload codec when a key is
-// configured.
+// registerRoutes mounts the public routes: categories, the catalogue and
+// course authoring. store may be nil (uploads then answer 503).
 func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store) {
 	api := r.Group("/api/v1")
 	// Every protected route reads the caller's authorization entries in the auth

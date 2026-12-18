@@ -14,7 +14,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	handlersv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/mappers"
-	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 )
@@ -288,12 +287,12 @@ func (h *Handler) Students(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var cur enrollmentrepo.Cursor
+	var cur coursesvc.StudentCursor
 	present, ok := handlersv1.DecodeCursor(c, &cur)
 	if !ok {
 		return
 	}
-	var after *enrollmentrepo.Cursor
+	var after *coursesvc.StudentCursor
 	if present {
 		after = &cur
 	}
@@ -309,7 +308,7 @@ func (h *Handler) Students(c *gin.Context) {
 	}
 	if len(list) == limit {
 		last := list[len(list)-1]
-		out.NextCursor = handlersv1.EncodeCursor(enrollmentrepo.Cursor{EnrolledAt: last.EnrolledAt, ID: last.EnrollmentID})
+		out.NextCursor = handlersv1.EncodeCursor(coursesvc.StudentCursor{EnrolledAt: last.EnrolledAt, ID: last.EnrollmentID})
 	}
 	c.JSON(http.StatusOK, out)
 }

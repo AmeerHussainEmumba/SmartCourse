@@ -5,7 +5,7 @@ import (
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	cataloguerepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/catalogue"
-	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 )
 
 // Category maps a category.
@@ -77,6 +77,6 @@ func Card(c cataloguerepo.Card) apiv1.CardResponse {
 }
 
 // Student maps one active student.
-func Student(s enrollmentrepo.Student) apiv1.StudentResponse {
+func Student(s coursesvc.Student) apiv1.StudentResponse {
 	return apiv1.StudentResponse{StudentID: s.StudentID, EnrollmentID: s.EnrollmentID, FullName: s.FullName, EnrolledAt: s.EnrolledAt}
 }

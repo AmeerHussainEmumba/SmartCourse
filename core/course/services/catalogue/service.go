@@ -73,6 +73,13 @@ func (s *Service) Search(ctx context.Context, q string, f cataloguerepo.Filter, 
 	return p, nil
 }
 
+// The filter and cursors of the catalogue, for the handlers.
+type (
+	Filter       = cataloguerepo.Filter
+	ListCursor   = cataloguerepo.ListCursor
+	SearchCursor = cataloguerepo.SearchCursor
+)
+
 // Viewer is who reads an outline: nobody (a visitor), or a signed-in user.
 type Viewer struct {
 	UserID *uuid.UUID

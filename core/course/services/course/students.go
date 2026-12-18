@@ -5,15 +5,21 @@ import (
 
 	"github.com/google/uuid"
 
-	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
+	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
+)
+
+// Student is one row of the student list; StudentCursor pages it.
+type (
+	Student       = courserepo.Student
+	StudentCursor = courserepo.StudentCursor
 )
 
 // Students is GET /courses/{id}/students: the active students of the caller's
 // course, newest first, so the instructor can choose whom to remove.
-func (s *Service) Students(ctx context.Context, caller Caller, courseID uuid.UUID, after *enrollmentrepo.Cursor, limit int) ([]enrollmentrepo.Student, error) {
+func (s *Service) Students(ctx context.Context, caller Caller, courseID uuid.UUID, after *StudentCursor, limit int) ([]Student, error) {
 	if _, err := s.owned(ctx, s.repo, caller, courseID, false); err != nil {
 		return nil, mapErr(err)
 	}
-	list, err := enrollmentrepo.New(s.repo.DB()).ActiveStudents(ctx, courseID, after, limit)
+	list, err := s.repo.ActiveStudents(ctx, courseID, after, limit)
 	return list, unavailableIf(err)
 }

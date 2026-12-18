@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `Authenticator.Optional()`: public routes with a caller-dependent answer (the course outline). A missing token passes as a visitor; a present one must pass `Require`.
+
 - Redesign (2026-12-18): EdDSA access tokens carrying only user and session (`kid`, `aud`); signed refresh tokens (`NewRefreshToken`, `ParseRefreshToken`); authorization entries in the auth Redis with confirmed deletes (`Entries`, `WAIT`, `ErrNotConfirmed`); `Authenticator.Require` replaces `RequireAuth` and the token-version middlewares (`RequireFreshPrivilege*`, `TokenVersionRedisKey` are gone). `Identity` has `SessionID` instead of `TokenVersion`.
 
 - Doc (ADR-0037): README no longer says `libs/infra` installs an outbox actor resolver; the API runners pass the authenticated user to `libs/eventflow`. No code change.

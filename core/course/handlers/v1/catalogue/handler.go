@@ -12,7 +12,6 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	handlersv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/mappers"
-	cataloguerepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/catalogue"
 	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -26,8 +25,8 @@ type Handler struct{ svc *cataloguesvc.Service }
 func NewHandler(svc *cataloguesvc.Service) *Handler { return &Handler{svc: svc} }
 
 // filter reads ?category_id, ?level and ?limit.
-func filter(c *gin.Context) (cataloguerepo.Filter, bool) {
-	f := cataloguerepo.Filter{Limit: handlersv1.Limit(c)}
+func filter(c *gin.Context) (cataloguesvc.Filter, bool) {
+	f := cataloguesvc.Filter{Limit: handlersv1.Limit(c)}
 	if raw := c.Query("category_id"); raw != "" {
 		id, err := uuid.Parse(raw)
 		if err != nil {
@@ -64,12 +63,12 @@ func (h *Handler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var cur cataloguerepo.ListCursor
+	var cur cataloguesvc.ListCursor
 	present, ok := handlersv1.DecodeCursor(c, &cur)
 	if !ok {
 		return
 	}
-	var after *cataloguerepo.ListCursor
+	var after *cataloguesvc.ListCursor
 	if present {
 		after = &cur
 	}
@@ -87,12 +86,12 @@ func (h *Handler) Search(c *gin.Context) {
 	if !ok {
 		return
 	}
-	var cur cataloguerepo.SearchCursor
+	var cur cataloguesvc.SearchCursor
 	present, ok := handlersv1.DecodeCursor(c, &cur)
 	if !ok {
 		return
 	}
-	var after *cataloguerepo.SearchCursor
+	var after *cataloguesvc.SearchCursor
 	if present {
 		after = &cur
 	}

@@ -406,7 +406,7 @@ func (s *stack) park(consumer string, evt eventing.DecodedEvent) {
 // still applies once (processed_events absorbs the extra records).
 func TestReplay_RepublishesToTheConsumersRetryTopic_AppliedOnce(t *testing.T) {
 	s := newStack(t)
-	owner, bystander := topics.ConsumerCourseInstructorMirror, topics.ConsumerAnalyticsAggregator
+	owner, bystander := topics.ConsumerCourseUserDirectory, topics.ConsumerAnalyticsAggregator
 	s.startConsumers(effectHandler(owner), effectHandler(bystander))
 	pub := s.publisher(15 * time.Second)
 	r := replay.New(s.wiring, pub)
@@ -476,7 +476,7 @@ func TestReplay_ProduceFailureLeavesTheRecordParked(t *testing.T) {
 	s := newStack(t)
 	evt := profileEvent(uuid.New(), "Ada")
 	evt.SchemaVersion = int(s.schemas.PayloadVersions[evt.EventType])
-	s.park(topics.ConsumerCourseInstructorMirror, evt)
+	s.park(topics.ConsumerCourseUserDirectory, evt)
 
 	dead, err := eventbus.NewPublisher(eventbus.PublisherConfig{Brokers: []string{"127.0.0.1:1"}, ProduceTimeout: 2 * time.Second, Schemas: s.schemas})
 	if err != nil {
@@ -487,7 +487,7 @@ func TestReplay_ProduceFailureLeavesTheRecordParked(t *testing.T) {
 	if !errors.Is(err, replay.ErrUnavailable) || res.Outcomes[0].Status != replay.StatusProduceFailed {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
-	rec, _ := s.store.GetFailedEvent(context.Background(), evt.EventID.String(), topics.ConsumerCourseInstructorMirror)
+	rec, _ := s.store.GetFailedEvent(context.Background(), evt.EventID.String(), topics.ConsumerCourseUserDirectory)
 	if rec.Status != mongostore.StatusParked {
 		t.Fatalf("status %s after a failed produce, want parked", rec.Status)
 	}
