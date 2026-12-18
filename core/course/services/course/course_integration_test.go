@@ -172,7 +172,8 @@ func TestCreateDraft_CopiesLiveKeepingKeys(t *testing.T) {
 
 	draft, err := svc.CreateDraft(ctx, owner, c.ID)
 	require.NoError(t, err)
-	require.Equal(t, domain.SlotDraft, draft.Slot)
+	require.Equal(t, domain.SlotDraft, draft.Version.Slot)
+	require.Len(t, draft.Modules, 1, "the copied content comes back")
 	_, err = svc.CreateDraft(ctx, owner, c.ID)
 	require.ErrorIs(t, err, domain.ErrDraftExists)
 	view, err := svc.View(ctx, owner, c.ID)

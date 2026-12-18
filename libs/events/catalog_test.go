@@ -15,7 +15,6 @@ func TestTypes_Catalogue(t *testing.T) {
 		"course.publish_failed":        TopicCourse,
 		"enrollment.student_enrolled":  TopicEnrollment,
 		"enrollment.student_withdrawn": TopicEnrollment,
-		"progress.lesson_completed":    TopicProgress,
 		"progress.course_completed":    TopicProgress,
 		"progress.certificate_issued":  TopicProgress,
 	}

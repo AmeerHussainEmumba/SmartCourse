@@ -58,7 +58,6 @@ func Types() []Type {
 		{"course.publish_failed", TopicCourse, func() proto.Message { return new(coursev1.CoursePublishFailed) }},
 		{"enrollment.student_enrolled", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentEnrolled) }},
 		{"enrollment.student_withdrawn", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentWithdrawn) }},
-		{"progress.lesson_completed", TopicProgress, func() proto.Message { return new(progressv1.LessonCompleted) }},
 		{"progress.course_completed", TopicProgress, func() proto.Message { return new(progressv1.CourseCompleted) }},
 		{"progress.certificate_issued", TopicProgress, func() proto.Message { return new(progressv1.CertificateIssued) }},
 	}

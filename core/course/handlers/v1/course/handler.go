@@ -93,12 +93,12 @@ func (h *Handler) CreateDraft(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, err := h.svc.CreateDraft(c.Request.Context(), handlersv1.Caller(c), id)
+	o, err := h.svc.CreateDraft(c.Request.Context(), handlersv1.Caller(c), id)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, mappers.Version(v))
+	c.JSON(http.StatusCreated, mappers.Outline(o, true))
 }
 
 // UpdateDraft is PATCH /courses/{id}/draft.

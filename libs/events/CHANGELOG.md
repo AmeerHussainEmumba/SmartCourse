@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `progress.lesson_completed` leaves the catalogue (lesson completion is a direct transaction with no event since the redesign); the `LessonCompleted` message stays in the proto for history.
+
 - New events `course.course_unarchived` and `course.course_deleted` (schema redesign PR 6).
 
 - Additive: `StudentEnrolled.course_title`, `StudentWithdrawn.course_title/reason/withdrawn_at`, `CourseCompleted.course_id/course_title` (the mails need the title; schema redesign PR 5). Goldens updated.
