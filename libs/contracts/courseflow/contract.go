@@ -37,10 +37,10 @@ const (
 	PathRecheck        = "/internal/v1/enrollments/recheck"
 )
 
-// RecheckBatch is how many active enrollments one Recheck step handles: up to
-// two events each, so a batch's result stays well under Temporal's payload
-// limits.
-const RecheckBatch = 100
+// RecheckBatch is how many active enrollments one Recheck step handles (the
+// design's 500, todo N12): up to two events each, about 1 MB at most when every
+// student of a batch completes, under Temporal's 2 MB payload limit.
+const RecheckBatch = 500
 
 // EnrollInput is the enroll workflow's and step's input. The enrollment id is
 // made by course-api; a retry with the same Idempotency-Key joins the first
