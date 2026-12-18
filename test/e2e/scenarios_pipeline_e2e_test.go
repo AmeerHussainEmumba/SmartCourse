@@ -38,22 +38,22 @@ func topicOf(eventType string) string {
 //  2. Register an admin-promoted instructor and two students through the API
 //     (register 202, login 200, admin PATCH /admin/users/{id}/role, re-login).
 //  3. Instructor creates a course with one module and two lessons and
-//     POST /courses/{id}/publish (202); poll publish-status until "ready".
-//  4. Student A POST /enrollments (201), then PUT the completion of both
-//     lessons (204; the spec said 200, the service answers 204 No Content).
-//  5. Student B enrolls then DELETE /enrollments/{id} (withdraw).
+//     POST /courses/{id}/publish (202); poll publish-status until "live".
+//  4. Student A POST /enrollments (201), then POST the completion of both
+//     lessons (200; the second answers course_completed with the certificate).
+//  5. Student B enrolls then POST /enrollments/{id}/withdraw (200).
 //
 // Assertions (each polled with a deadline):
-//   - publish-status is "ready"; course.published_version_id is set.
-//   - course.enrollments, course.lesson_progress rows exist for A; a
-//     certificate row exists for A exactly once (RFC 8.4) after the final lesson.
+//   - publish-status is "live"; the course has a live version and
+//     first_published_at.
+//   - course.enrollments (completed), course.lesson_progress rows exist for A;
+//     a certificate row exists for A exactly once (RFC 8.4) after the final
+//     lesson.
 //   - Kafka: one message per event on identity.events, course.events,
 //     enrollment.events (StudentEnrolled, StudentWithdrawn) and
-//     progress.events (CourseCompleted), each keyed as RFC 6.5 says (the
-//     aggregate id), each carrying a schema id. LessonCompleted and
-//     CertificateIssued are in the spec but no service emits them yet (they
-//     are not in libs/events' catalogue): the subtest "lesson and certificate
-//     events" skips with that reason and starts asserting the day they exist.
+//     progress.events (CourseCompleted, CertificateIssued), each keyed as RFC
+//     6.5 says (the aggregate id), each carrying a schema id. An ordinary
+//     lesson emits no event in the redesign: no LessonCompleted.
 //   - analytics: the platform counters and the course's stats moved by the
 //     deltas this run caused (the baseline of each is read first); the
 //     popular-courses ranking, the daily enrollments and the issues report
@@ -74,17 +74,14 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 	b := s.NewStudentNamed(t, "Bob")
 
 	course := s.PublishedCourse(t, inst, 2)
-	if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND published_version_id IS NOT NULL`, course.ID); n != 1 {
-		t.Fatalf("course %s has no published_version_id after publish-status ready", course.ID)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.courses c JOIN course.course_versions v ON v.course_id = c.id AND v.slot = 'live'
+		WHERE c.id = ? AND c.first_published_at IS NOT NULL`, course.ID); n != 1 {
+		t.Fatalf("course %s has no live version or no first_published_at after publish-status live", course.ID)
 	}
 
 	// Let the identity events reach every consumer before the student acts:
-	// the certificate issuer needs the student's name from the instructor
-	// mirror (a different consumer group), and its retry budget (5 attempts,
-	// about 3 s with the default backoff) is shorter than a freshly started
-	// group's first assignment. A completion that outruns the mirror is
-	// dead-lettered and no certificate is issued (reported as a finding;
-	// docs/plans/week-3.md, E1 run notes).
+	// the certificate copies the student's name from course.user_directory,
+	// which course-worker fills from identity's events.
 	s.WaitSettled(t, time.Minute)
 
 	enrA := s.Enroll(t, a, course)
@@ -94,7 +91,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 
 	// Rows in course.
 	harness.Eventually(t, 30*time.Second, "A's enrollment, progress and the certificate rows", func() error {
-		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND status = 'completed'`, enrA); n != 1 {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND completed_at IS NOT NULL`, enrA); n != 1 {
 			return harness.Errf("enrollment rows (completed) for A: %d, want 1", n)
 		}
 		if n := s.MustCount(t, `SELECT count(*) FROM course.lesson_progress WHERE enrollment_id = ? AND completed_at IS NOT NULL`, enrA); n != 2 {
@@ -102,7 +99,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 		}
 		return nil
 	})
-	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND status = 'withdrawn'`, enrB); n != 1 {
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND withdrawn_at IS NOT NULL`, enrB); n != 1 {
 		t.Errorf("B's enrollment is not withdrawn (%d rows)", n)
 	}
 	harness.Eventually(t, time.Minute, "exactly one certificate for A", func() error {
@@ -177,7 +174,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			return n
 		}
 		for eventType, want := range map[string]int{
-			"identity.user_activated":     4, // admin, instructor, A, B
+			"identity.user_activated":      4, // admin, instructor, A, B
 			"identity.user_role_changed":   2, // the admin created by identity-admin, the instructor promoted over the API
 			"course.course_published":      1,
 			"enrollment.student_enrolled":  2,
@@ -204,8 +201,8 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 				cert++
 			}
 		}
-		if lesson != 2 || cert != 1 {
-			t.Errorf("progress events: %d lesson_completed, %d certificate_issued, want 2 and 1", lesson, cert)
+		if lesson != 0 || cert != 1 {
+			t.Errorf("progress events: %d lesson_completed, %d certificate_issued, want 0 (an ordinary lesson emits no event) and 1", lesson, cert)
 		}
 	})
 

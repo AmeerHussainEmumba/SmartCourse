@@ -154,7 +154,7 @@ func TestAdversarial_TwoWorkerReplicas_KilledInTurn_KeepEveryInvariant(t *testin
 	})
 	t.Run("processed_events has one row per consumer and event", func(t *testing.T) {
 		var n int64
-		for _, schema := range []string{"course", "analytics", "notification"} {
+		for _, schema := range []string{"analytics", "notification"} { // course keeps no markers (keyed by last_event_seq)
 			n += s.MustCount(t, `SELECT count(*) FROM (SELECT consumer_name, event_id FROM `+schema+`.processed_events GROUP BY 1,2 HAVING count(*) > 1) d`)
 		}
 		if n != 0 {
