@@ -1242,18 +1242,7 @@ Go's concurrency primitives are applied where the workload demands them. Concurr
 
 The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow` (`VerifyAssets` with `BuildOutline`): the workflow starts both futures, and the first failure of either fails the publish: the other is cancelled and the workflow waits for it to end before it runs `Release` (`WaitForCancellation`), so a cancelled step can never write after the release. Activities are cancelled at their next heartbeat and these do not heartbeat, so a sibling already running ends when it finishes (at most its 30 s `StartToCloseTimeout`); one that has not started is cancelled at once. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
 
-Within the `VerifyAssets` activity, per-asset object-store checks run through `errgroup.WithContext`, which propagates the first error and cancels siblings, bounded by `g.SetLimit(8)` (`core/course/services/course/assets.go`):
-
-```go
-g, gctx := errgroup.WithContext(ctx)
-g.SetLimit(verifyAssetConcurrency) // 8
-for key, lesson := range refs {
-    g.Go(func() error { return s.verifyAsset(gctx, key, lesson) })
-}
-if err := g.Wait(); err != nil { return err }
-```
-
-Unbounded fan-out over an unbounded asset list is the failure mode the limit prevents. `errgroup` is preferred to raw `sync.WaitGroup` because a `WaitGroup` alone loses errors and does not cancel siblings, which is the whole point here.
+Within the `VerifyAssets` activity the asset checks run one after the other: `StepVerifyAssets` (`core/course/services/course/publish.go`) reads the draft's asset keys and stats each in the object store, stopping at the first missing one (a `StepFailure` that Temporal retries, then records). The concurrency of the publish comes from the two activity futures above, not from a pool inside the activity: a course has few assets, and each check is one `HEAD` request. *(2026-12-18: earlier text here described an `errgroup` with `SetLimit(8)` in `assets.go`; that code does not exist in the redesigned build.)*
 
 ### 10.2 Worker pools
 
@@ -1265,7 +1254,7 @@ Fixed-size pools. Each worker process sizes its own pools (`ASYNQ_*`, `TEMPORAL_
 | Asynq `default` | 5 (`ASYNQ_DEFAULT_CONCURRENCY`) | the same three workers | — |
 | Asynq `low` | 3 (`ASYNQ_LOW_CONCURRENCY`) | the same three workers, and `course-worker`, which runs only this pool (scheduled jobs) | Database connection budget |
 | Kafka consumers | One goroutine per assigned partition, in order; at most `KAFKA_CONSUMER_MAX_IN_FLIGHT` (default 4 in the binaries; `libs/kafka`'s own library default is 10, see its README) handlers at once per consumer group | every worker with a consumer | Partition count, in-flight cap |
-| Temporal activities | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16), one activity slot each: a database step holds a connection of the owning service (a call to its internal API), a publish step a Kafka produce on its own queue and pool (`TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES`) | `identity-worker`, `orchestrator-worker` | Postgres connections and the Kafka producer. The default stays below `POSTGRES_MAX_OPEN_CONNS` (default 20) by convention; it is **not** checked at startup. It also bounds the burst when a backlog of publishes retries at once after an outage |
+| Temporal activities | `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16), one activity slot each: a database step holds a connection of the owning service (a call to its internal API), a publish step a Kafka produce on its own queue and pool (`TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES`) | `orchestrator-worker` only (ADR-0039; `scripts/check-orchestrator-only.sh`) | Postgres connections and the Kafka producer. The default stays below `POSTGRES_MAX_OPEN_CONNS` (default 20) by convention; it is **not** checked at startup. It also bounds the burst when a backlog of publishes retries at once after an outage |
 
 Pool sizes are bounded by the **database connection pool**, not by CPU. Total concurrent workers across all pools must stay below `MaxOpenConns`, or workers block waiting for connections and queue depth grows while CPU sits idle — a failure that looks like a Postgres problem and is not. No pool's share of that rule is checked at startup; the pools are sized by convention (§20 D4).
 
@@ -1276,7 +1265,7 @@ Every pool drains on `SIGTERM`: stop accepting new jobs, wait for in-flight work
 | State | Primitive | Rationale |
 |---|---|---|
 | Enrollment seat count | PostgreSQL row lock (`SELECT … FOR UPDATE`, §8.1) | Shared across replicas — a process-local mutex would be wrong, not merely slower |
-| Read-heavy, write-rare process state (the Kafka producer handle in `libs/kafka`, the observability settings in `libs/temporal`, the connected-client state in `course-worker`) | `sync.RWMutex` | Many readers, rare writes (DR-016) |
+| Read-heavy, write-rare process state (the Kafka producer handle in `libs/kafka`, the observability settings in `libs/temporal`, the connected-Temporal-client state in `orchestrator-worker`, `temporal.go`) | `sync.RWMutex` | Many readers, rare writes (DR-016) |
 | Consumer and pool counters | `sync/atomic` | Single machine word, no critical section |
 | Rate limiter state, authorization entries | Redis | Must be shared across replicas |
 
@@ -1293,7 +1282,7 @@ Channels are used where bounded capacity or a one-shot signal is the point, not 
 | Shutdown coordination | `done` / `stop` channels closed once, observed by all workers | Broadcast cancellation with no shared mutable state |
 | Server error reporting | One-slot error channel per HTTP server (`libs/runtime`, the API `wire.go` files) | Hand the serve error to the supervising goroutine |
 
-Temporal activity workers have no job channel of ours: the worker's concurrency cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) bounds what runs at once and Temporal holds everything else in its task queue, so nothing queues in this process's memory. **Not built:** a multi-stage channel pipeline with fan-out and fan-in at independent rates; asset verification uses an `errgroup` (§10.1), and the analytics path recomputes under row locks rather than fanning partition workers into a single writer.
+Temporal activity workers have no job channel of ours: the worker's concurrency cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) bounds what runs at once and Temporal holds everything else in its task queue, so nothing queues in this process's memory. **Not built:** a multi-stage channel pipeline with fan-out and fan-in at independent rates; asset verification checks assets one after the other inside one activity, running beside `BuildOutline` as parallel activity futures (§10.1), and analytics counts its figures on read (ADR-0044) rather than fanning partition workers into a single writer.
 
 Two rules that prevent the common defects: **the sender closes the channel, never the receiver** (closing from the receive side panics a concurrent sender), and **every receive is paired with a `select` on `ctx.Done()`** so a stalled consumer cannot block a worker forever. The second is what turns a potential deadlock into a timeout.
 
@@ -1416,7 +1405,7 @@ Prometheus, scraped from `/metrics` on every binary's internal listener (`METRIC
 
 | Metric | Why it matters |
 |---|---|
-| `event_publish_total{event_type,outcome}` | One count per attempt of the workflow step that publishes an event: `sent`, `retry` (Kafka unreachable; Temporal retries with no limit), `parked` (permanent failure stored for replay) or `failed` (permanent and not parked). A steady `retry` rate is the earliest signal that events are being delayed; unlimited retries hide an outage unless this is watched. Reported by `identity-worker` and `course-worker` |
+| `event_publish_total{event_type,outcome}` | One count per attempt of the workflow step that publishes an event: `sent`, `retry` (Kafka unreachable; Temporal retries with no limit), `parked` (permanent failure stored for replay) or `failed` (permanent and not parked). A steady `retry` rate is the earliest signal that events are being delayed; unlimited retries hide an outage unless this is watched. Reported by `orchestrator-worker` (the only binary that runs the publish step, ADR-0039) |
 | `kafka_consumer_lag{group,topic}` | Rising means a consumer cannot keep up |
 | `event_processed_total{consumer,outcome}` | Outcomes `processed`, `duplicate`, `failed`, `dead_lettered` per consumer |
 | `asynq_queue_depth{queue}`, `asynq_retry_count{queue}` | Provider trouble surfaces here first |
@@ -1478,7 +1467,7 @@ These are hard rules, each cheap now and expensive to retrofit.
 
 **Context deadline on every external call.** No unbounded wait, anywhere.
 
-**Bounded concurrency everywhere.** Every goroutine is inside a worker pool or an `errgroup` with a limit.
+**Bounded concurrency everywhere.** Every goroutine is inside a worker pool or bounded by a semaphore or a fixed count (one per consumed partition).
 
 **`TIMESTAMPTZ`, stored UTC.** "Average time to complete" is wrong forever if timestamps are naive.
 
@@ -1790,14 +1779,14 @@ The design is one system. The milestones below are review checkpoints, not archi
 
 **M2 is implemented: course publishing runs as a real Temporal workflow.** `PublishCourseWorkflow` (`libs/contracts/publishflow`; originally `core/course/workflows`, then `services/publishing/publish` under ADR-0035, back in the course service under ADR-0036) implements §7.4's graph — `ValidateMetadata` → `{VerifyAssets, ComputeMetadata}` → `BuildOutline` → `{IndexSearch, WarmCache}` → `PromoteAndPublish`, with `MarkPublishFailed` on the failure path — with per-activity attempts, failure handling that records a bounded error message without compensation (nothing before `PromoteAndPublish` touches the live version), and `POST /courses/{id}/publish` returning `202` with a workflow ID that `GET /courses/{id}/publish-status` polls. It was exercised against a live Temporal server by the end-to-end scenarios (E01, E12 in the matrix). See ADR-0025 for the implementation record, including a deliberate departure from a literal reading of this section: `IndexSearch` and `WarmCache`, nominally M3-scoped, were pulled forward as real working pieces (a real `course_search_index` upsert and `GET /courses/search`; a real version-scoped Redis cache read through by `GET /courses/{slug}`). `InitAnalytics` is not a separate step (§7.4).
 
-**Concurrency primitives in running production code** (not test harnesses), against SmartCourse.md §7 / Tech Stack: `context.Context`; goroutines (one per consumed partition, plus the Temporal worker's activity slots); channels (semaphores for Kafka handler concurrency and the argon2 gate, shutdown signals; **not** a multi-stage fan-out/fan-in pipeline); `sync.WaitGroup` (consumer drain); `sync/atomic` (counters); `sync.RWMutex` (the Kafka producer handle, Temporal observability settings and the connected-client state of `course-worker` and `identity-worker`, added 2026-11-26, DR-016); `errgroup` (`VerifyAssets`); bounded worker pools; backpressure; retry with attempt tracking; graceful shutdown.
+**Concurrency primitives in running production code** (not test harnesses), against SmartCourse.md §7 / Tech Stack: `context.Context`; goroutines (one per consumed partition, plus the Temporal worker's activity slots); channels (semaphores for Kafka handler concurrency and the argon2 gate, shutdown signals; **not** a multi-stage fan-out/fan-in pipeline); `sync.WaitGroup` (consumer drain); `sync/atomic` (counters); `sync.RWMutex` (the Kafka producer handle, Temporal observability settings and the connected-Temporal-client state of `orchestrator-worker`, DR-016); Temporal activity futures run `VerifyAssets` beside `BuildOutline` (no `errgroup` in production code, §10.1); bounded worker pools; backpressure; retry with attempt tracking; graceful shutdown.
 
 **Built since, by area:**
 
 - **Kafka and the consumers** — the Kafka library (`libs/kafka`), the Protobuf contracts and registry codec (`libs/events`), the publisher and consumer runner (`libs/eventbus`) and the MongoDB store (`libs/mongostore`) are used by every service; four consumers run (`analytics-aggregator`, `course-user-directory`, `notification-dispatcher`, `audit-archiver`; §6.5). The audit archiver runs in `audit-worker` (ADR-0034).
 - **Notification** — `notification-worker`: the dispatcher's handlers write delivery rows, a sweeper is the single enqueue path, delivery goes to a local SMTP sink (Mailpit) with no real mail provider by decision, and per-service Asynq pools run it.
 - **Certificates** — `core/course/services/certificate` issues one certificate per completed enrollment from `progress.course_completed` (the `certificate-issuer` consumer, `UNIQUE(enrollment_id)`), with `GET /certificates`, `GET /certificates/{id}` (owner only) and the public `GET /certificates/verify/{code}`; it writes `progress.certificate_issued` in the same transaction. An issued certificate is never revoked (§8.3, §8.4). *(Since 2026-12-18 certificates are issued by the course-completion workflow, not a consumer, §8.4.)*
-- **Event catalogue** — 15 events (twelve domain events and the stats check's three `resync.*` events) are published by the orchestrator's workflows and have messages in `libs/events` (§6.5). The audit archiver writes `audit_log` entries for the five audited types, including `course.publish_failed` and `progress.certificate_issued`.
+- **Event catalogue** — 15 events (twelve domain events and the stats check's three `resync.*` events) are published by the orchestrator's workflows and have messages in `libs/events` (§6.5). The audit archiver writes `audit_log` entries for the nine audited types (`auditSpec` in `core/audit/archive/archive.go`): `identity.user_role_changed`, `course.course_published`, `course.course_archived`, `course.course_unarchived`, `course.course_deleted`, `course.publish_failed`, `course.category_deleted`, `progress.certificate_issued`, and `enrollment.student_withdrawn` when an instructor removed the student.
 - **Scheduled reconciliation** — *(superseded 2026-12-18 by ADR-0043 and ADR-0044: figures are counted on read, and the stats check runs at 07:00 and 19:00 Asia/Karachi; `course-worker` keeps the stuck-publish release job.)*
 - **Dead letters** — an event whose consumer retries are spent is parked in MongoDB `failed_events` by the worker that ran it and replayed through `audit-api` by republish to `retry.<consumer>` (ADR-0031, ADR-0034); a refused park holds the partition and raises an alert (§6.9). Without `MONGO_URI` the event is logged in full and dropped, which is the remaining gap.
 - **Observability (ADR-0032)** — trace context through the workflow and the event envelope, 15 metric families, 16 alert rules and one dashboard (§12; `observability/README.md`).
@@ -1807,7 +1796,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 **Not built / not verified, each with its reason:**
 
 - *(Superseded 2026-12-18 by ADR-0040: `course_search_index` and its repair job are removed; search reads the generated column of the live version.)*
-- **Not built (API):** asset download URLs (§11.7). *(Delivery of password-reset and email-verification mail, once only logged, is built: `identity-worker` sends the queued link mail to the SMTP sink, §5.3.1.)* A new draft of an already-published course is created by `POST /courses/{id}/draft` (2026-12-01, DR-029); the end-to-end scenario for the blue-green swap of §7.2 (E12) still creates its second draft through SQL, and the route itself is proven by integration tests.
+- **Not built (API):** asset download URLs (§11.7). *(Delivery of password-reset and email-verification mail, once only logged, is built: `identity-worker` sends the queued link mail to the SMTP sink, §5.3.1.)* A new draft of an already-published course is created by `POST /courses/{id}/draft` (2026-12-01, DR-029); the end-to-end scenario for the blue-green swap of §7.2 (E12) creates its second draft through that route too (and retitles it with `PATCH /courses/{id}/draft`), besides the integration tests.
 - **Not built (data lifecycle):** user anonymisation and version pruning (§16, §20 D10).
 - **Not built (observability):** tail sampling (errors are exported as fragments, §12.2), Alertmanager, Prometheus business metrics, spans for outbound HTTP and object-store calls.
 - **Not verified:** any alert firing; a real MongoDB outage against a live Prometheus (the end-to-end scenarios stopped MongoDB and observed the behaviour, §13.4); a Redis wipe against a live stack with the workers watching the recovery (ADR-0013 amendment); behaviour on a multi-broker Kafka cluster or under load; a Confluent client reading the produced bytes (§6.8); a Temporal workflow span inside the publish request's trace.

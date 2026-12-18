@@ -24,10 +24,13 @@
 # that `make seed` creates with identity-admin (SEED_ADMIN_EMAIL /
 # SEED_ADMIN_PASSWORD, env.example defaults unless you set them):
 #   VERIFY_ADMIN_EMAIL=admin@smartcourse.local  VERIFY_ADMIN_PASSWORD=change-me-admin-password
-# Other: VERIFY_PUBLISH_TIMEOUT_S=90 (wait for a publish to reach ready).
+# Other: VERIFY_PUBLISH_TIMEOUT_S=90 (wait for a publish to reach live).
+# Signup takes the email only and the account is activated through the emailed
+# link, which the stack delivers to Mailpit: MAILPIT_URL=http://localhost:8025.
 #
 # What it creates: three users (all with fresh random emails) and one published
-# course per run, through the public API only. identity-api rate-limits
+# course per run, through the public API only (plus Mailpit's API, to read the
+# verification links). identity-api rate-limits
 # register to 5 per minute per IP; the script waits and retries once on 429.
 # It never touches the database, volumes or containers directly.
 #
@@ -40,6 +43,9 @@ ANALYTICS_URL=${ANALYTICS_URL:-http://localhost:8092}
 ADMIN_EMAIL=${VERIFY_ADMIN_EMAIL:-${SEED_ADMIN_EMAIL:-admin@smartcourse.local}}
 ADMIN_PASSWORD=${VERIFY_ADMIN_PASSWORD:-${SEED_ADMIN_PASSWORD:-change-me-admin-password}}
 PUBLISH_TIMEOUT_S=${VERIFY_PUBLISH_TIMEOUT_S:-90}
+MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
+# The course migration seeds this category (migrations/course/000001).
+CATEGORY_ID=${VERIFY_CATEGORY_ID:-01937000-0000-7000-8000-000000000001}
 USER_PASSWORD='Verify-Pass-1234'
 RUN_ID="$(date +%s)${RANDOM}"
 
@@ -82,25 +88,50 @@ STUDENT_TOKEN=""; STUDENT_ID=""; STUDENT_EMAIL=""
 OUTSIDER_TOKEN=""; OUTSIDER_ID=""
 INSTR_TOKEN=""; INSTR_ID=""
 COURSE_ID=""; COURSE_SLUG=""; COURSE_TITLE_WORD=""; COURSE_ATTEMPT=0
-PUBLISH_CODE1=""; PUBLISH_CODE2=""; PUBLISH_CODE2_BODY=""; PUBLISH_FINAL_STATE=""
+PUBLISH_CODE1=""; PUBLISH_CODE2=""; PUBLISH_CODE2_BODY=""; PUBLISH_FINAL_STATE=""; PUBLISH_REASON=""
 ENROLL_ID=""
 FIX_ERR=""
 
-register_user() { # email -> 0 ok; sets FIX_ERR on failure
-  local email=$1 body
-  body=$(jq -nc --arg e "$email" --arg p "$USER_PASSWORD" '{email:$e,password:$p,full_name:"Verify Script"}')
+# signup EMAIL: POST /auth/register with the email only (202, the same answer
+# for a new or a used address). Waits out one 429.
+signup() {
+  local body; body=$(jq -nc --arg e "$1" '{email:$e}')
   req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"
   if [ "$HTTP_CODE" = 429 ]; then
     sleep 62
     req POST "$IDENTITY_URL/api/v1/auth/register" "" "$body"
   fi
+}
+
+# mail_token EMAIL: waits up to 60 s for the newest verification mail to EMAIL in
+# Mailpit and prints its link's token.
+mail_token() {
+  local deadline=$((SECONDS + 60)) id text tok
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    id=$(curl -sS --max-time 10 -G "$MAILPIT_URL/api/v1/search" --data-urlencode "query=to:$1 subject:Confirm" 2>/dev/null | jq -r '.messages[0].ID // empty' 2>/dev/null)
+    if [ -n "$id" ]; then
+      text=$(curl -sS --max-time 10 "$MAILPIT_URL/api/v1/message/$id" 2>/dev/null | jq -r '.Text // ""' 2>/dev/null)
+      tok=$(grep -oE 'token=[A-Za-z0-9_%-]+' <<<"$text" | head -1 | cut -d= -f2)
+      [ -n "$tok" ] && { printf '%b' "${tok//%/\\x}"; return 0; }
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+register_user() { # email -> 0 ok; sets FIX_ERR on failure
+  local email=$1 tok
+  signup "$email"
   [ "$HTTP_CODE" = 202 ] || { FIX_ERR="register $email: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  tok=$(mail_token "$email") || { FIX_ERR="no verification mail to $email in Mailpit ($MAILPIT_URL) within 60 s"; return 1; }
+  req POST "$IDENTITY_URL/api/v1/auth/verify-email/confirm" "" \
+    "$(jq -nc --arg t "$tok" --arg p "$USER_PASSWORD" '{token:$t,password:$p,full_name:"Verify Script"}')"
+  case "$HTTP_CODE" in 200|202) ;; *) FIX_ERR="verify $email: HTTP $HTTP_CODE $HTTP_BODY"; return 1 ;; esac
   wait_active "$email" "$USER_PASSWORD" || { FIX_ERR="register $email: account not active: $FIX_ERR"; return 1; }
 }
 
-# wait_active email password: the API answers 202 when the user is saved as pending
-# and a workflow activates it a moment later (ADR-0038); a pending account cannot log
-# in. Polls the login with a backoff (each refusal counts against the login budget,
+# wait_active email password: the confirm can answer 202 while the activation
+# workflow finishes; a pending account cannot log in. Polls the login with a backoff (each refusal counts against the login budget,
 # so a 429 waits it out) until it answers 200, for up to 60 s.
 wait_active() {
   local body pause=1 waited=0
@@ -121,8 +152,12 @@ login_user() { # email password -> sets LOGIN_TOKEN, LOGIN_ID
   body=$(jq -nc --arg e "$1" --arg p "$2" '{email:$e,password:$p}')
   req POST "$IDENTITY_URL/api/v1/auth/login" "" "$body"
   [ "$HTTP_CODE" = 200 ] || { FIX_ERR="login $1: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
-  LOGIN_TOKEN=$(jqr .access_token); LOGIN_ID=$(jqr .user.id)
+  LOGIN_TOKEN=$(jqr .access_token)
   [ -n "$LOGIN_TOKEN" ] && [ "$LOGIN_TOKEN" != null ] || { FIX_ERR="login $1: no access_token"; return 1; }
+  # The token carries the user and the session only: the id comes from /me.
+  req GET "$IDENTITY_URL/api/v1/me" "$LOGIN_TOKEN" ''
+  LOGIN_ID=$(jqr .id)
+  [ "$HTTP_CODE" = 200 ] && [ -n "$LOGIN_ID" ] && [ "$LOGIN_ID" != null ] || { FIX_ERR="GET /me for $1: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
 }
 
 ensure_student() {
@@ -152,8 +187,22 @@ ensure_instructor() {
   fi
   req PATCH "$IDENTITY_URL/api/v1/admin/users/$uid/role" "$LOGIN_TOKEN" '{"role":"instructor","status":"active"}'
   [ "$HTTP_CODE" = 200 ] || { FIX_ERR="promote to instructor: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
-  login_user "$email" "$USER_PASSWORD" || return 1 # a fresh token carries the new role and version
+  login_user "$email" "$USER_PASSWORD" || return 1 # the role is read from the auth Redis; a fresh login keeps it simple
   INSTR_TOKEN=$LOGIN_TOKEN; INSTR_ID=$LOGIN_ID
+}
+
+# create_course TITLE DESCRIPTION LIMIT: POST /courses (category_id, level and an
+# Idempotency-Key are required). Sets CREATED_ID and CREATED_SLUG (the API makes
+# the slug from the title).
+CREATED_ID=""; CREATED_SLUG=""
+create_course() {
+  local body
+  body=$(jq -nc --arg t "$1" --arg d "$2" --arg c "$CATEGORY_ID" --argjson n "$3" \
+    '{title:$t,description:$d,level:"beginner",category_id:$c,enrollment_limit:$n}')
+  req POST "$COURSE_URL/api/v1/courses" "$INSTR_TOKEN" "$body" -H "Idempotency-Key: verify-course-$RUN_ID-$RANDOM$RANDOM"
+  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create course: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  CREATED_ID=$(jqr .course.id); CREATED_SLUG=$(jqr .course.slug)
+  [ -n "$CREATED_ID" ] && [ "$CREATED_ID" != null ] || { FIX_ERR="create course: no course.id in $HTTP_BODY"; CREATED_ID=""; return 1; }
 }
 
 # create_course_tree: course + module + lesson (draft). Sets COURSE_ID.
@@ -162,22 +211,18 @@ create_course_tree() {
   ensure_instructor || return 1
   COURSE_TITLE_WORD="verifyrun$RUN_ID"
   COURSE_ATTEMPT=$((COURSE_ATTEMPT + 1))
-  COURSE_SLUG="verify-$RUN_ID-$COURSE_ATTEMPT"
-  local body
-  body=$(jq -nc --arg t "Course $COURSE_TITLE_WORD" --arg s "$COURSE_SLUG" '{title:$t,slug:$s,description:"created by verify-deliverables.sh",enrollment_limit:100}')
-  req POST "$COURSE_URL/api/v1/courses" "$INSTR_TOKEN" "$body"
-  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create course: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
-  COURSE_ID=$(jqr .course.id)
-  [ -n "$COURSE_ID" ] && [ "$COURSE_ID" != null ] || { FIX_ERR="create course: no course.id in $HTTP_BODY"; COURSE_ID=""; return 1; }
-  req POST "$COURSE_URL/api/v1/courses/$COURSE_ID/modules" "$INSTR_TOKEN" '{"title":"Module 1","position":1}'
+  create_course "Course $COURSE_TITLE_WORD $COURSE_ATTEMPT" "created by verify-deliverables.sh" 100 || return 1
+  COURSE_ID=$CREATED_ID; COURSE_SLUG=$CREATED_SLUG
+  req POST "$COURSE_URL/api/v1/courses/$COURSE_ID/modules" "$INSTR_TOKEN" '{"title":"Module 1","position":0}'
   [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create module: HTTP $HTTP_CODE $HTTP_BODY"; COURSE_ID=""; return 1; }
   local mod; mod=$(jqr .id)
-  req POST "$COURSE_URL/api/v1/modules/$mod/lessons" "$INSTR_TOKEN" '{"title":"Lesson 1","position":1,"content_type":"text","content":{"body":"hello"},"duration_s":60}'
+  req POST "$COURSE_URL/api/v1/modules/$mod/lessons" "$INSTR_TOKEN" '{"title":"Lesson 1","position":0,"content_type":"text","content":{"body":"hello"}}'
   [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create lesson: HTTP $HTTP_CODE $HTTP_BODY"; COURSE_ID=""; return 1; }
 }
 
 PUBLISHED=0
-# publish_course: publish twice back to back, wait for the final state.
+# publish_course: publish twice back to back (the second click joins the run),
+# wait for the final status (live or failed).
 publish_course() {
   [ "$PUBLISHED" = 1 ] && return 0
   create_course_tree || return 1
@@ -190,8 +235,8 @@ publish_course() {
   PUBLISH_FINAL_STATE=""
   while [ "$SECONDS" -lt "$deadline" ]; do
     req GET "$COURSE_URL/api/v1/courses/$COURSE_ID/publish-status" "$INSTR_TOKEN" ''
-    PUBLISH_FINAL_STATE=$(jqr .state)
-    case "$PUBLISH_FINAL_STATE" in ready|publish_failed) break ;; esac
+    PUBLISH_FINAL_STATE=$(jqr .status); PUBLISH_REASON="$(jqr '.failed_step // ""'): $(jqr '.reason // ""')"
+    case "$PUBLISH_FINAL_STATE" in live|failed) break ;; esac
     sleep 2
   done
   PUBLISHED=1
@@ -243,31 +288,36 @@ check_B_1_3() {
 check_B_1_1() {
   create_course_tree || { fixture_fail; return; }
   # Same title (the search check later looks for it); only the description changes.
-  req PATCH "$COURSE_URL/api/v1/courses/$COURSE_ID" "$INSTR_TOKEN" \
-    "$(jq -nc --arg t "Course $COURSE_TITLE_WORD" '{title:$t,description:"updated by verify-deliverables.sh",tags:[]}')"
-  [ "$HTTP_CODE" = 200 ] || { fail "PATCH /courses/{id}: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
+  req PATCH "$COURSE_URL/api/v1/courses/$COURSE_ID/draft" "$INSTR_TOKEN" \
+    "$(jq -nc --arg t "Course $COURSE_TITLE_WORD $COURSE_ATTEMPT" '{title:$t,description:"updated by verify-deliverables.sh",level:"beginner"}')"
+  [ "$HTTP_CODE" = 200 ] || { fail "PATCH /courses/{id}/draft: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
   pass "course 201, module 201, lesson 201, draft update 200"
 }
 
 check_SR_F37() {
   publish_course || { fixture_fail; return; }
   [ "$PUBLISH_CODE1" = 202 ] || { fail "first publish: want 202, got $PUBLISH_CODE1"; return; }
-  [ "$PUBLISH_CODE2" = 409 ] || { fail "second publish: want 409, got $PUBLISH_CODE2 $PUBLISH_CODE2_BODY"; return; }
-  pass "publish 202, immediate second publish 409 ($(jq -r .code <<<"$PUBLISH_CODE2_BODY" 2>/dev/null))"
+  # A second click joins the running publish (202, already_running), or, if the
+  # first run already finished, starts nothing new (409 no_draft).
+  case "$PUBLISH_CODE2:$(jq -r '.already_running // .code' <<<"$PUBLISH_CODE2_BODY" 2>/dev/null)" in
+    202:true|409:no_draft) pass "publish 202, immediate second publish $PUBLISH_CODE2 ($(jq -r '.code // "already_running"' <<<"$PUBLISH_CODE2_BODY" 2>/dev/null)): one run" ;;
+    *) fail "second publish: want 202 already_running (or 409 no_draft), got $PUBLISH_CODE2 $PUBLISH_CODE2_BODY" ;;
+  esac
 }
 
 check_B_2_6() {
   publish_course || { fixture_fail; return; }
   case "$PUBLISH_FINAL_STATE" in
-    ready) pass "publish-status reached ready" ;;
+    live)  pass "publish-status reached live" ;;
     "")    fail "publish-status never answered within ${PUBLISH_TIMEOUT_S}s" ;;
-    *)     fail "publish-status ended '$PUBLISH_FINAL_STATE' (want ready) after ${PUBLISH_TIMEOUT_S}s; is the worker up with Temporal (make dev-workflow)?" ;;
+    failed) fail "publish failed at $PUBLISH_REASON" ;;
+    *)     fail "publish-status ended '$PUBLISH_FINAL_STATE' (want live) after ${PUBLISH_TIMEOUT_S}s; is orchestrator-worker up with Temporal (make dev-workflow)?" ;;
   esac
 }
 
 check_B_2_3() {
   publish_course || { fixture_fail; return; }
-  [ "$PUBLISH_FINAL_STATE" = ready ] || { fail "course did not reach ready (state '$PUBLISH_FINAL_STATE'), cannot check search"; return; }
+  [ "$PUBLISH_FINAL_STATE" = live ] || { fail "course did not go live (status '$PUBLISH_FINAL_STATE'), cannot check search"; return; }
   req GET "$COURSE_URL/api/v1/courses/search?q=$COURSE_TITLE_WORD" "" ''
   [ "$HTTP_CODE" = 200 ] || { fail "GET /courses/search: want 200, got $HTTP_CODE"; return; }
   if jq -e --arg id "$COURSE_ID" '.items | map(.course_id // .id) | index($id) != null' <<<"$HTTP_BODY" >/dev/null 2>&1; then
@@ -277,42 +327,37 @@ check_B_2_3() {
   fi
 }
 
-# wait_enrollment <id> <token>: polls GET /enrollments/<id> until it is no longer
-# pending (enrolling answers 202; the workflow takes the seat in the background).
-# Sets ENROLL_STATUS and returns 0 when it settled within 60 s.
-wait_enrollment() {
+# enroll_once TOKEN COURSE_ID KEY: POST /enrollments with the Idempotency-Key,
+# repeating a 202 (still being decided, DR-037) with the same key for up to 60 s.
+# Leaves the final answer in HTTP_CODE / HTTP_BODY.
+enroll_once() {
   local deadline=$((SECONDS + 60))
-  ENROLL_STATUS=""
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    req GET "$COURSE_URL/api/v1/enrollments/$1" "$2" ''
-    if [ "$HTTP_CODE" = 200 ]; then
-      ENROLL_STATUS=$(jqr .status)
-      [ "$ENROLL_STATUS" != pending ] && return 0
-    fi
+  while :; do
+    req POST "$COURSE_URL/api/v1/enrollments" "$1" "$(jq -nc --arg c "$2" '{course_id:$c}')" -H "Idempotency-Key: $3"
+    case "$HTTP_CODE" in 202|503) ;; *) return 0 ;; esac
+    [ "$SECONDS" -ge "$deadline" ] && return 0
     sleep 1
   done
-  return 1
 }
 
 enroll_student() {
   [ -n "$ENROLL_ID" ] && return 0
   publish_course || return 1
-  [ "$PUBLISH_FINAL_STATE" = ready ] || { FIX_ERR="course not ready (state '$PUBLISH_FINAL_STATE')"; return 1; }
+  [ "$PUBLISH_FINAL_STATE" = live ] || { FIX_ERR="course not live (status '$PUBLISH_FINAL_STATE')"; return 1; }
   ensure_student || return 1
-  req POST "$COURSE_URL/api/v1/enrollments" "$STUDENT_TOKEN" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
-  [ "$HTTP_CODE" = 202 ] || { FIX_ERR="enroll: want 202, got $HTTP_CODE $HTTP_BODY"; return 1; }
+  enroll_once "$STUDENT_TOKEN" "$COURSE_ID" "verify-enroll-$RUN_ID"
+  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="enroll: want 201, got $HTTP_CODE $HTTP_BODY"; return 1; }
   ENROLL_ID=$(jqr .id)
-  wait_enrollment "$ENROLL_ID" "$STUDENT_TOKEN" && [ "$ENROLL_STATUS" = active ] \
-    || { FIX_ERR="enrollment $ENROLL_ID did not become active (status '$ENROLL_STATUS')"; ENROLL_ID=""; return 1; }
+  [ "$(jqr .status)" = active ] || { FIX_ERR="enrollment $ENROLL_ID is '$(jqr .status)', want active"; ENROLL_ID=""; return 1; }
 }
 
 check_B_1_4() {
   enroll_student || { fixture_fail; return; }
-  req POST "$COURSE_URL/api/v1/enrollments" "$STUDENT_TOKEN" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
-  [ "$HTTP_CODE" = 409 ] || { fail "duplicate enrollment: want 409, got $HTTP_CODE $HTTP_BODY"; return; }
-  req POST "$COURSE_URL/api/v1/enrollments" "$STUDENT_TOKEN" '{"course_id":"00000000-0000-4000-8000-000000000000"}'
+  enroll_once "$STUDENT_TOKEN" "$COURSE_ID" "verify-enroll-dup-$RUN_ID"
+  [ "$HTTP_CODE" = 409 ] || { fail "duplicate enrollment (a new key): want 409, got $HTTP_CODE $HTTP_BODY"; return; }
+  enroll_once "$STUDENT_TOKEN" "00000000-0000-4000-8000-000000000000" "verify-enroll-unknown-$RUN_ID"
   case "$HTTP_CODE" in
-    404|409|422) pass "first enroll 202 then active, duplicate 409, unknown course $HTTP_CODE" ;;
+    404|409|422) pass "first enroll 201 active, duplicate 409, unknown course $HTTP_CODE" ;;
     *) fail "unknown course: want a 4xx refusal (404), got $HTTP_CODE $HTTP_BODY" ;;
   esac
 }
@@ -321,7 +366,7 @@ check_B_3_1() {
   enroll_student || { fixture_fail; return; }
   req GET "$COURSE_URL/api/v1/enrollments/$ENROLL_ID/progress" "$STUDENT_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] || { fail "GET progress: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
-  pass "enrollment accepted (202), active, and progress initialised (200)"
+  pass "enrollment 201 active, and progress initialised (200)"
 }
 
 check_B_5a() {
@@ -391,7 +436,6 @@ check_X_6_ERRSHAPE() {
 # stack's own containers through `docker compose` (project from
 # COMPOSE_PROJECT_NAME, as for every other make target) and to the published
 # ports, never to the database.
-MAILPIT_URL=${MAILPIT_URL:-http://localhost:8025}
 REGISTRY_URL=${SCHEMA_REGISTRY_URL:-http://localhost:8081}
 MINIO_URL=${MINIO_URL:-http://localhost:9002}
 MINIO_KEY=${MINIO_ACCESS_KEY_ID:-smartcourse}
@@ -414,12 +458,10 @@ need_docker() {
 check_B_1_2() {
   ensure_instructor || { fixture_fail; return; }
   # A course of its own: the shared one is already published and has no draft.
-  local cid body size=64
-  body=$(jq -nc --arg t "Assets $RUN_ID" --arg s "assets-$RUN_ID" '{title:$t,slug:$s,description:"asset upload check",enrollment_limit:10}')
-  req POST "$COURSE_URL/api/v1/courses" "$INSTR_TOKEN" "$body"
-  [ "$HTTP_CODE" = 201 ] || { fail "create course: HTTP $HTTP_CODE $HTTP_BODY"; return; }
-  cid=$(jqr .course.id)
-  req POST "$COURSE_URL/api/v1/assets/upload-url" "$INSTR_TOKEN" "$(jq -nc --arg c "$cid" --argjson n "$size" '{course_id:$c,content_type:"image/png",size_bytes:$n}')"
+  local cid size=64
+  create_course "Assets $RUN_ID" "asset upload check" 10 || { fail "$FIX_ERR"; return; }
+  cid=$CREATED_ID
+  req POST "$COURSE_URL/api/v1/assets/upload-url" "$INSTR_TOKEN" "$(jq -nc --arg c "$cid" --argjson n "$size" '{course_id:$c,file_name:"pixel.png",content_type:"image/png",size:$n}')"
   [ "$HTTP_CODE" = 200 ] || { fail "upload-url: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
   local url key; url=$(jqr .upload_url); key=$(jqr .asset_key)
   { [ -n "$url" ] && [ "$url" != null ] && [ -n "$key" ] && [ "$key" != null ]; } || { fail "upload-url answered without upload_url or asset_key"; return; }
@@ -438,24 +480,22 @@ check_B_1_2() {
 AC_ID=""; AC_SLUG=""; AC_KEY=""; AC_URL=""; AC_HDRS=()
 asset_course() {
   local label=$1 body mod h
-  AC_SLUG="assets-$label-$RUN_ID"
-  body=$(jq -nc --arg t "Assets $label $RUN_ID" --arg s "$AC_SLUG" '{title:$t,slug:$s,description:"VerifyAssets check",enrollment_limit:10}')
-  req POST "$COURSE_URL/api/v1/courses" "$INSTR_TOKEN" "$body"
-  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create course: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
-  AC_ID=$(jqr .course.id)
-  req POST "$COURSE_URL/api/v1/assets/upload-url" "$INSTR_TOKEN" "$(jq -nc --arg c "$AC_ID" '{course_id:$c,content_type:"application/pdf",size_bytes:64}')"
+  create_course "Assets $label $RUN_ID" "VerifyAssets check" 10 || return 1
+  AC_ID=$CREATED_ID; AC_SLUG=$CREATED_SLUG
+  req POST "$COURSE_URL/api/v1/assets/upload-url" "$INSTR_TOKEN" "$(jq -nc --arg c "$AC_ID" '{course_id:$c,file_name:"doc.pdf",content_type:"application/pdf",size:64}')"
   [ "$HTTP_CODE" = 200 ] || { FIX_ERR="upload-url: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
   AC_URL=$(jqr .upload_url); AC_KEY=$(jqr .asset_key); AC_HDRS=()
   while IFS= read -r h; do AC_HDRS+=(-H "$h"); done < <(jq -r '.headers // {} | to_entries[] | "\(.key): \(.value)"' <<<"$HTTP_BODY")
-  req POST "$COURSE_URL/api/v1/courses/$AC_ID/modules" "$INSTR_TOKEN" '{"title":"Module 1","position":1}'
+  req POST "$COURSE_URL/api/v1/courses/$AC_ID/modules" "$INSTR_TOKEN" '{"title":"Module 1","position":0}'
   [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create module: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
   mod=$(jqr .id)
-  body=$(jq -nc --arg k "$AC_KEY" '{title:"Lesson 1",position:1,content_type:"pdf",asset_key:$k,duration_s:60}')
+  body=$(jq -nc --arg k "$AC_KEY" '{title:"Lesson 1",position:0,content_type:"pdf",asset_key:$k}')
   req POST "$COURSE_URL/api/v1/modules/$mod/lessons" "$INSTR_TOKEN" "$body"
   [ "$HTTP_CODE" = 201 ] || { FIX_ERR="create lesson with asset_key: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
 }
 
-# publish_and_wait COURSE_ID: publish, poll to ready|publish_failed. Sets PW_STATE, PW_ERROR.
+# publish_and_wait COURSE_ID: publish, poll publish-status to live|failed. Sets
+# PW_STATE and PW_ERROR (the failed step and reason).
 PW_STATE=""; PW_ERROR=""
 publish_and_wait() {
   PW_STATE=""; PW_ERROR=""
@@ -464,8 +504,8 @@ publish_and_wait() {
   local deadline=$((SECONDS + PUBLISH_TIMEOUT_S))
   while [ "$SECONDS" -lt "$deadline" ]; do
     req GET "$COURSE_URL/api/v1/courses/$1/publish-status" "$INSTR_TOKEN" ''
-    PW_STATE=$(jqr .state); PW_ERROR=$(jqr '.error // ""')
-    case "$PW_STATE" in ready|publish_failed) return 0 ;; esac
+    PW_STATE=$(jqr .status); PW_ERROR="$(jqr '.failed_step // ""'): $(jqr '.reason // ""')"
+    case "$PW_STATE" in live|failed) return 0 ;; esac
     sleep 2
   done
   FIX_ERR="publish-status still '$PW_STATE' after ${PUBLISH_TIMEOUT_S}s"; return 1
@@ -482,38 +522,28 @@ check_B_2_2() {
   ensure_instructor || { fixture_fail; return; }
   local put
 
-  # 1. An asset really uploaded through the pre-signed URL: publish reaches ready.
+  # 1. An asset really uploaded through the pre-signed URL: publish goes live.
   asset_course good || { fail "$FIX_ERR"; return; }
   head -c 64 /dev/zero >"$TMPDIR_V/asset-good.bin"
   put=$(curl -sS --max-time 20 -X PUT "${AC_HDRS[@]}" --data-binary "@$TMPDIR_V/asset-good.bin" -o /dev/null -w '%{http_code}' "$AC_URL" 2>/dev/null) || put=000
   [ "$put" = 200 ] || { fail "PUT to the pre-signed URL: want 200, got $put"; return; }
   publish_and_wait "$AC_ID" || { fail "$FIX_ERR"; return; }
-  [ "$PW_STATE" = ready ] || { fail "uploaded asset: publish ended '$PW_STATE' ($PW_ERROR), want ready"; return; }
+  [ "$PW_STATE" = live ] || { fail "uploaded asset: publish ended '$PW_STATE' ($PW_ERROR), want live"; return; }
   req GET "$COURSE_URL/api/v1/courses/$AC_SLUG" "" ''
-  [ "$HTTP_CODE" = 200 ] || { fail "uploaded asset: ready, but GET /courses/$AC_SLUG gave $HTTP_CODE"; return; }
-  local detail="uploaded asset: publish ready, course live"
+  [ "$HTTP_CODE" = 200 ] || { fail "uploaded asset: live, but GET /courses/$AC_SLUG gave $HTTP_CODE"; return; }
+  local detail="uploaded asset: publish live, course in the catalogue"
 
-  # 2. Assets that fail verification: issued but never uploaded; a wrong content
-  # type; an empty object. Each is a course of its own. The publish must end
-  # publish_failed with a readable reason, and nothing may go live (these
-  # courses have no earlier version, so "untouched" means still not public).
-  local kind reason
-  for kind in never-uploaded:"asset not found" wrong-type:"wrong content type" empty:"asset is empty"; do
-    reason=${kind#*:}; kind=${kind%%:*}
-    asset_course "$kind" || { fail "$kind: $FIX_ERR"; return; }
-    case $kind in
-      wrong-type) printf 'plain text, not a pdf' >"$TMPDIR_V/asset-bad.bin"
-        put=$(minio_put "$AC_KEY" text/plain "$TMPDIR_V/asset-bad.bin"); [ "$put" = 200 ] || { fail "$kind: planting the object in MinIO: HTTP $put"; return; } ;;
-      empty) : >"$TMPDIR_V/asset-empty.bin"
-        put=$(minio_put "$AC_KEY" application/pdf "$TMPDIR_V/asset-empty.bin"); [ "$put" = 200 ] || { fail "$kind: planting the object in MinIO: HTTP $put"; return; } ;;
-    esac
-    publish_and_wait "$AC_ID" || { fail "$kind: $FIX_ERR"; return; }
-    [ "$PW_STATE" = publish_failed ] || { fail "$kind: publish ended '$PW_STATE', want publish_failed"; return; }
-    case $PW_ERROR in *"$reason"*) ;; *) fail "$kind: publish error '$PW_ERROR' does not say '$reason'"; return ;; esac
-    req GET "$COURSE_URL/api/v1/courses/$AC_SLUG" "" ''
-    [ "$HTTP_CODE" = 404 ] || { fail "$kind: publish failed but GET /courses/$AC_SLUG gave $HTTP_CODE (want 404, nothing live)"; return; }
-    detail="$detail; $kind: publish_failed '$PW_ERROR', not live"
-  done
+  # 2. An asset issued but never uploaded: VerifyAssets checks that every asset
+  # exists (StepVerifyAssets), so the publish must end failed with the reason
+  # "an asset is missing" after the step's retries, and nothing may go live (the
+  # course has no earlier version, so "untouched" means still not public).
+  asset_course never-uploaded || { fail "never-uploaded: $FIX_ERR"; return; }
+  publish_and_wait "$AC_ID" || { fail "never-uploaded: $FIX_ERR"; return; }
+  [ "$PW_STATE" = failed ] || { fail "never-uploaded: publish ended '$PW_STATE', want failed"; return; }
+  case $PW_ERROR in *"asset is missing"*) ;; *) fail "never-uploaded: publish error '$PW_ERROR' does not say 'asset is missing'"; return ;; esac
+  req GET "$COURSE_URL/api/v1/courses/$AC_SLUG" "" ''
+  [ "$HTTP_CODE" = 404 ] || { fail "never-uploaded: publish failed but GET /courses/$AC_SLUG gave $HTTP_CODE (want 404, nothing live)"; return; }
+  detail="$detail; never-uploaded: failed '$PW_ERROR', not live"
   pass "$detail"
 }
 
@@ -539,10 +569,10 @@ probe_enrollment() {
   local tok
   register_user "$PROBE_EMAIL" && login_user "$PROBE_EMAIL" "$USER_PASSWORD" || { PROBE_ERR=$FIX_ERR; return 1; }
   tok=$LOGIN_TOKEN
-  req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')"
-  [ "$HTTP_CODE" = 202 ] || { PROBE_ERR="probe enrollment: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  enroll_once "$tok" "$COURSE_ID" "verify-probe-$RUN_ID"
+  [ "$HTTP_CODE" = 201 ] || { PROBE_ERR="probe enrollment: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
   PROBE_ENROLL=$(jqr .id)
-  [ -n "$PROBE_ENROLL" ] && [ "$PROBE_ENROLL" != null ] || { PROBE_ERR="probe enrollment: 202 without an id: $HTTP_BODY"; return 1; }
+  [ -n "$PROBE_ENROLL" ] && [ "$PROBE_ENROLL" != null ] || { PROBE_ERR="probe enrollment: 201 without an id: $HTTP_BODY"; return 1; }
   local deadline=$((SECONDS + 90))
   while [ "$SECONDS" -lt "$deadline" ]; do
     PROBE_OFF_AFTER=$(kafka_end_offsets enrollment.events); PROBE_MONGO_AFTER=$(mongo_events)
@@ -574,8 +604,7 @@ check_B_4_4() {
   [ -z "$missing" ] || { fail "topics missing:$missing"; return; }
   [ "$PROBE_OFF_AFTER" -gt "$PROBE_OFF_BEFORE" ] || { fail "enrollment.events end offsets did not grow ($PROBE_OFF_BEFORE)"; return; }
   local keys; keys=$(dc exec -T kafka /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --topic enrollment.events --from-beginning --timeout-ms 15000 --property print.key=true --property key.separator='|' 2>/dev/null | LC_ALL=C cut -d'|' -f1)
-  # Records are keyed by the aggregate id; for student_enrolled that is the
-  # enrollment id the 202 answered with.
+  # enrollment.events records are keyed by the enrollment id the 201 answered with.
   if grep -qax "$PROBE_ENROLL" <<<"$keys"; then pass "three event topics exist; enrollment.events end offsets $PROBE_OFF_BEFORE -> $PROBE_OFF_AFTER; a record is keyed by the probe's enrollment id"
   else fail "no record on enrollment.events is keyed by the probe's enrollment id $PROBE_ENROLL"; fi
 }
@@ -698,20 +727,19 @@ check_P1_3() {
   # A fresh student, so no other check's enrollment state is disturbed.
   local email="verify-idem-$RUN_ID@example.test" tok key="idem-$RUN_ID" body i n
   publish_course || { fixture_fail; return; }
-  [ "$PUBLISH_FINAL_STATE" = ready ] || { fail "course did not reach ready (state=$PUBLISH_FINAL_STATE)"; return; }
+  [ "$PUBLISH_FINAL_STATE" = live ] || { fail "course did not go live (status=$PUBLISH_FINAL_STATE)"; return; }
   register_user "$email" && login_user "$email" "$USER_PASSWORD" || { fixture_fail; return; }
   tok=$LOGIN_TOKEN
   body=$(jq -nc --arg c "$COURSE_ID" '{course_id:$c}')
-  req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1"
-  local c1=$HTTP_CODE b1=$HTTP_BODY
-  req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1"
-  [ "$c1" = 202 ] || { fail "first enroll: HTTP $c1 $b1"; return; }
-  [ "$HTTP_CODE" = 202 ] && [ "$(jq -S . <<<"$HTTP_BODY")" = "$(jq -S . <<<"$b1")" ] \
-    || { fail "retry with the same key: HTTP $HTTP_CODE, expected the stored 202 and body (the same enrollment id)"; return; }
-  case "$HTTP_HDRS" in *"idempotent-replayed: true"*) ;; *) fail "retry not marked Idempotent-Replayed"; return ;; esac
-  wait_enrollment "$(jq -r .id <<<"$b1")" "$tok" && [ "$ENROLL_STATUS" = active ] \
-    || { fail "the accepted enrollment did not become active (status '$ENROLL_STATUS')"; return; }
-  req POST "$COURSE_URL/api/v1/enrollments" "$tok" "$body" -H "Idempotency-Key: $key-1-other"
+  # The enrollment's key names its workflow: a repeat reaches the same run and
+  # answers the same enrollment (ADR-0040, DR-037).
+  enroll_once "$tok" "$COURSE_ID" "$key-1"
+  local c1=$HTTP_CODE id1; id1=$(jqr .id)
+  [ "$c1" = 201 ] || { fail "first enroll: HTTP $c1 $HTTP_BODY"; return; }
+  enroll_once "$tok" "$COURSE_ID" "$key-1"
+  [ "$HTTP_CODE" = 201 ] && [ "$(jqr .id)" = "$id1" ] \
+    || { fail "retry with the same key: HTTP $HTTP_CODE $HTTP_BODY, expected 201 with the same enrollment $id1"; return; }
+  enroll_once "$tok" "$COURSE_ID" "$key-1-other"
   [ "$HTTP_CODE" = 409 ] || { fail "a new key for the same course should be a genuine duplicate (409), got $HTTP_CODE"; return; }
   # Ten concurrent requests, one key, a second fresh student: exactly one enrollment.
   email="verify-idem2-$RUN_ID@example.test"
@@ -722,10 +750,10 @@ check_P1_3() {
       -H "Idempotency-Key: $key-race" --data-binary "$body" "$COURSE_URL/api/v1/enrollments" >"$TMPDIR_V/race.$i" 2>/dev/null &
   done
   wait
-  n=$(cat "$TMPDIR_V"/race.* | grep -c '^202$' || true)
-  [ "$n" -ge 1 ] || { fail "no concurrent request was accepted (202)"; return; }
-  if cat "$TMPDIR_V"/race.* | grep -qvE '^(202|409)$'; then fail "unexpected status among concurrent requests: $(sort "$TMPDIR_V"/race.* | uniq -c | tr '\n' ' ')"; return; fi
-  # The accepted request is an enrollment in progress: wait until it shows up.
+  n=$(cat "$TMPDIR_V"/race.* | grep -cE '^20[12]$' || true)
+  [ "$n" -ge 1 ] || { fail "no concurrent request was accepted (201 or 202)"; return; }
+  if cat "$TMPDIR_V"/race.* | grep -qvE '^(201|202|409)$'; then fail "unexpected status among concurrent requests: $(sort "$TMPDIR_V"/race.* | uniq -c | tr '\n' ' ')"; return; fi
+  # A 202 is an enrollment still being decided: wait until it shows up.
   local deadline=$((SECONDS + 60))
   while :; do
     req GET "$COURSE_URL/api/v1/enrollments" "$tok" ''
@@ -734,7 +762,7 @@ check_P1_3() {
     [ "$SECONDS" -ge "$deadline" ] && break
     sleep 1
   done
-  [ "$n" = 1 ] && pass "replay returns the stored response; 10 concurrent requests with one key left $n enrollment" \
+  [ "$n" = 1 ] && pass "a repeat of the key answers the same enrollment; a new key 409; 10 concurrent requests with one key left $n enrollment" \
     || fail "10 concurrent requests with one key left $n enrollments, want 1"
 }
 # run_e2e <test name>: the container-tier scenario of test/e2e (build tag e2e).
@@ -775,14 +803,14 @@ ROWS=(
   "X-6-ERRSHAPE|bad-input-gives-error-shape-no-5xx|check_X_6_ERRSHAPE"
   "B-1.3|register-202-uniform-login-roles|check_B_1_3"
   "B-1.1|course-module-lesson-crud|check_B_1_1"
-  "SR-F37|publish-202-then-409|check_SR_F37"
-  "B-2.6|publish-reaches-ready|check_B_2_6"
+  "SR-F37|publish-202-second-click-joins|check_SR_F37"
+  "B-2.6|publish-reaches-live|check_B_2_6"
   "B-2.3|published-course-in-search|check_B_2_3"
   "B-1.4|duplicate-enrollment-409|check_B_1_4"
   "B-3.1|enrollment-and-progress-initialised|check_B_3_1"
   "B-5a|analytics-seven-metrics-routes-and-access-rules|check_B_5a"
   "B-1.2|asset-upload-url-and-object-exists|check_B_1_2"
-  "B-2.2|verifyassets-real-upload-ready-and-bad-assets-fail|check_B_2_2"
+  "B-2.2|verifyassets-real-upload-live-and-missing-asset-fails|check_B_2_2"
   "B-3.2|enrollment-notification-in-mailpit|check_B_3_2"
   "B-4.2|notification-delivery-as-asynq-job|check_B_4_2"
   "B-4.4|kafka-topics-carry-events|check_B_4_4"
@@ -797,7 +825,7 @@ ROWS=(
   "TS-JAEGER|jaeger-has-service-traces|check_TS_JAEGER"
   "TS-OTEL|opentelemetry-instrumentation|check_TS_OTEL"
   "AD-3|analytics-reconciliation-scheduled-60s|check_AD_3"
-  "P1-3|idempotency-key-middleware|check_P1_3"
+  "P1-3|enroll-idempotency-key|check_P1_3"
   "E01|e2e-happy-path|check_E01"
   "E02|e2e-one-trace-across-pipeline|check_E02"
   "E03|e2e-duplicate-delivery|check_E03"

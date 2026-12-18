@@ -577,7 +577,7 @@ paths:
                 title: { type: string, maxLength: 200 }
                 content_type: { type: string, enum: [video, text, pdf, link] }
                 content: { type: object, description: Must be a JSON object }
-                asset_key: { type: string, maxLength: 200, nullable: true, description: "A key from POST /assets/upload-url for this course; anything else is 400 invalid_asset_key. Existence, type and size are checked at publish." }
+                asset_key: { type: string, maxLength: 200, nullable: true, description: "A key from POST /assets/upload-url for this course; anything else is 400 invalid_asset_key. Its existence in the object store is checked at publish (VerifyAssets); type and size are capped when the upload URL is issued." }
                 position: { type: integer, minimum: 0 }
       responses:
         '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Lesson' } } } }
@@ -1360,7 +1360,7 @@ paths:
                         id: { type: string }
                         actor_id: { type: string }
                         action: { type: string, description: "The event type (e.g. identity.user_role_changed) or failed_event_replayed" }
-                        resource_type: { type: string, enum: [user, course, enrollment, certificate, failed_event] }
+                        resource_type: { type: string, enum: [user, course, category, enrollment, certificate, failed_event] }
                         resource_id: { type: string }
                         at: { type: string, format: date-time }
                         after: { type: object }

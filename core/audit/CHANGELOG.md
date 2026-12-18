@@ -4,6 +4,7 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Docs (schema redesign PR 12 wrap-up, 2026-12-18): README says a replay is refused past 89 days (`mongostore.ReplayLimit`), and that audit-api reads Redis for authorization entries (no token versions). No code change.
 - Schema redesign PR 6: `course.course_unarchived` and `course.course_deleted` are audited. An admin's category delete (`course.category_deleted`, resource `category`, the admin as actor) is audited too, now that it is a workflow with an event (owner's decision on DR-031).
 
 - Review fixes: `audit_log` records keep only ids, times, role, status, reason and titles (no email or name); the replay limit is 89 days; an event without a usable time is archived and audited as of now.
