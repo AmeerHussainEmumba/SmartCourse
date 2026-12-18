@@ -4,7 +4,7 @@ The background half of the course service, built on `libs/runtime` (`main.go` is
 
 | Component | Does | Critical |
 |---|---|---|
-| `consumers` | one `eventbus.Consumers` over `directory.Handlers()` (consumer `course-user-directory`, keyed by `last_event_seq`, no `processed_events`); the group also reads `retry.course-user-directory`; exports `kafka_consumer_lag` | no |
+| `consumers` | one `eventbus.Consumers` over `directory.Handlers()` (consumer `course-user-directory`, keyed by `last_event_seq`); the group also reads `retry.course-user-directory`; exports `kafka_consumer_lag` | no |
 | `jobs` | Asynq pool (low queue, `ASYNQ_LOW_CONCURRENCY`) and scheduler for the housekeeping jobs listed in `core/course/README.md`; exports the Asynq queue gauges | no |
 | `mongo` (only with `MONGO_URI`) | connects MongoDB in the background, retrying | no |
 

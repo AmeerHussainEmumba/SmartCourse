@@ -147,3 +147,11 @@ func (m *Wiring) MarkReplayed(ctx context.Context, eventID, consumer string, at 
 	}
 	return s.MarkReplayed(ctx, eventID, consumer, at)
 }
+
+func (m *Wiring) ListAudit(ctx context.Context, f mongostore.AuditFilter, cursor string, limit int) (*mongostore.AuditPage, error) {
+	s, err := m.get()
+	if err != nil {
+		return nil, err
+	}
+	return s.ListAudit(ctx, f, cursor, limit)
+}

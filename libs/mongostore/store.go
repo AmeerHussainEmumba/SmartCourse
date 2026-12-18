@@ -201,6 +201,7 @@ func (s *Store) ensureIndexes(ctx context.Context) error {
 			{Keys: bson.D{{Key: "resource_type", Value: 1}, {Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}},
 			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "at", Value: 1}}},
 			{Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(AuditRetention.Seconds()))},
+			{Keys: bson.D{{Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}}, // GET /admin/audit-log by resource
 			// One audit record per source event (AppendAuditOnce); records
 			// written by AppendAudit carry no event_id and are not indexed.
 			{Keys: bson.D{{Key: "event_id", Value: 1}}, Options: options.Index().SetUnique(true).

@@ -31,7 +31,7 @@ func consumerHandlers() []delivery.Handler {
 }
 
 // buildConsumers builds the consumer set over db, which must be the svc_course
-// connection: each handler and its processed_events marker commit in one
+// connection: each handler commits in one
 // transaction in the course schema. sink is optional (nil logs and drops an
 // event whose budget is spent). Nothing starts until Run.
 func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterSink, logger *slog.Logger, obs *infra.Observability) (*consume.Consumers, error) {

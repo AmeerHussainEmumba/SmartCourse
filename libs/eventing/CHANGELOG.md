@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `processed_events` is gone: `delivery` runs every handler in one transaction with no marker, and every consumer is idempotent by its own keys (mirrors skip an event whose `event_seq` is not newer than the row's `last_event_seq`; inserts are `ON CONFLICT DO NOTHING`). `DeliverEvent`'s `duplicate` is always false; `NewKeyedHandler` equals `NewHandler`.
+
 - `delivery.NewKeyedHandler` and `Handler.Keyed`: a handler that is idempotent by its own key skips the `processed_events` marker (schema redesign: course's user directory).
 
 - ADR-0039 (O4): `Handler`, `NewHandler`, `HandlerFunc`, `Deliver` and `DeliverEvent` moved to the package `libs/eventing/delivery`; the root package no longer imports gorm, so a binary that only publishes links no database library.

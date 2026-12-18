@@ -6,7 +6,7 @@
 // (the stored JSON payload, event type, aggregate id, schema id and version,
 // outbox id and trace fields) and produces it to `retry.<consumer>`. The
 // consuming service's own consumer group handles that topic through its normal
-// idempotent path (handler plus processed_events in one transaction), so this
+// idempotent path (the handler in one transaction, idempotent by its own keys), so this
 // package knows no handler and imports no other service.
 //
 // # Ordering: produce, then mark
@@ -19,7 +19,7 @@
 //     gets a 503 and may try again. Nothing is lost.
 //   - the process dies, or Mongo fails, after the produce and before the mark:
 //     the record stays parked although the event was sent. A second replay
-//     produces it again and the consumer's processed_events marker absorbs the
+//     produces it again and the consumer's own keys absorb the
 //     duplicate. Nothing is lost and nothing is applied twice.
 //   - the reverse order (mark, then produce) would turn the same crash into a
 //     record that says replayed for an event that was never sent: a silent

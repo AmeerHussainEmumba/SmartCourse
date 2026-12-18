@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Removed `PROCESSED_EVENTS_RETENTION` and `JobsConfig.ProcessedEventsRetention` with the `processed_events` table.
+
 - `InternalAPITargets` adds `analytics` and `notification`.
 
 - Redesign (2026-12-17): `RedisConfig` has three instances (`Auth`, `Queues`, `Cache`; `REDIS_<ROLE>_ADDR`, `_PASSWORD`, `_DB`) and `REDIS_ADDR` is gone; the internal API has a key per service (`INTERNAL_API_<NAME>_SIGNING_KEY` on the orchestrator, `Targets`) and `INTERNAL_API_ISSUERS` on the services.

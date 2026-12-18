@@ -14,6 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
@@ -139,7 +140,7 @@ func TestSystemEventsAuditedAsSystem_AndOthersNotAudited(t *testing.T) {
 		audited[ty] = true
 	}
 	for _, ty := range events.Types() {
-		if audited[ty.EventType] {
+		if audited[ty.EventType] || ty.Topic == topics.Resync {
 			continue
 		}
 		s := &fakeStore{}
@@ -182,5 +183,16 @@ func TestArchive_InProcessStoresNoSource(t *testing.T) {
 		archive.WithSchemaResolver(func(string, int) int32 { return 5 }))
 	if d := store.events[1]; d.SchemaID != 5 || d.Headers["schema_id_source"] != "resolver" {
 		t.Errorf("with a resolver: schema id %d (%s), want 5 (resolver)", d.SchemaID, d.Headers["schema_id_source"])
+	}
+}
+
+// Resync events (the stats check's repair copies) are not archived: the
+// handler is not registered for them.
+func TestHandlers_LeaveResyncOut(t *testing.T) {
+	h := archive.Handlers(&fakeStore{})[0]
+	for _, ty := range events.Types() {
+		if got, want := h.Handles(ty.EventType), ty.Topic != topics.Resync; got != want {
+			t.Errorf("%s: handled %v, want %v", ty.EventType, got, want)
+		}
 	}
 }

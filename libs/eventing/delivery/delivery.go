@@ -2,7 +2,7 @@
 // consumer group runs for an event type, and Deliver, which applies one event in
 // one transaction. Every handler is idempotent by its own keys (a mirror's
 // last_event_seq guard, an insert ON CONFLICT DO NOTHING, an archive keyed by
-// event id): there is no processed_events table (schema redesign). It is the only part of
+// event id): there is no processed_events table. It is the only part of
 // libs/eventing that uses a database library (gorm), so the producer side
 // (libs/eventing, libs/eventbus) can be linked by a binary that has no database,
 // the orchestrator (ADR-0039 guardrail 1).

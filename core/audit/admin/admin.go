@@ -63,6 +63,11 @@ type Auditor interface {
 	AppendAudit(ctx context.Context, a mongostore.AuditEntry) (string, error)
 }
 
+// AuditLog reads audit_log (*mongostore.Store).
+type AuditLog interface {
+	ListAudit(ctx context.Context, f mongostore.AuditFilter, cursor string, limit int) (*mongostore.AuditPage, error)
+}
+
 // ActionReplayed is the audit_log action of an admin replay of a failed event.
 const ActionReplayed = "failed_event_replayed"
 
@@ -82,6 +87,8 @@ type Deps struct {
 	// Auditor records each replay in audit_log. Nil means replays are not
 	// audited (logged and counted as audit failures), never that they fail.
 	Auditor Auditor
+	// AuditLog backs GET /admin/audit-log; nil answers 503.
+	AuditLog AuditLog
 	// Required are the dependencies whose failure makes /health/ready 503
 	// (Redis: without it no admin token can be checked); Optional ones only
 	// mark it degraded (MongoDB, Kafka).
@@ -105,7 +112,7 @@ func Handler(d Deps) (*gin.Engine, error) {
 	if err != nil {
 		return nil, err
 	}
-	h := &handler{failed: d.Failed, replayer: d.Replayer, auditor: d.Auditor}
+	h := &handler{failed: d.Failed, replayer: d.Replayer, auditor: d.Auditor, log: d.AuditLog}
 	registerHealth(r, d.Required, d.Optional)
 
 	g := r.Group("/api/v1/admin/failed-events")
@@ -114,6 +121,7 @@ func Handler(d Deps) (*gin.Engine, error) {
 	g.GET("", h.list)
 	g.GET("/:event_id", h.get)
 	g.POST("/:event_id/replay", h.replay)
+	r.GET("/api/v1/admin/audit-log", authn.Require(), auth.RequireRole("admin"), h.auditLog)
 	return r, nil
 }
 
@@ -172,6 +180,7 @@ func registerHealth(r *gin.Engine, required, optional map[string]router.Checker)
 }
 
 type handler struct {
+	log      AuditLog
 	failed   FailedStore
 	replayer Replayer
 	auditor  Auditor
@@ -503,4 +512,93 @@ func decodeCursor(s string) (string, bool) {
 		return "", false
 	}
 	return string(b), true
+}
+
+// auditLog backs GET /api/v1/admin/audit-log: who did what (role changes,
+// publishes, archives, deletes, removals, certificates, replays), newest
+// first, kept 120 days. Filters: actor (a user id or "system"), resource (an
+// id), from and to (RFC 3339 times or dates; from inclusive, to exclusive),
+// cursor and limit.
+func (h *handler) auditLog(c *gin.Context) {
+	if h.log == nil {
+		unavailable(c, errNoStore)
+		return
+	}
+	var f mongostore.AuditFilter
+	if v := c.Query("actor"); v != "" {
+		if _, err := uuid.Parse(v); err != nil && v != "system" {
+			invalid(c, "actor must be a user id or system")
+			return
+		}
+		f.ActorID = v
+	}
+	if v := c.Query("resource"); v != "" {
+		id, err := uuid.Parse(v)
+		if err != nil {
+			invalid(c, "resource must be an id")
+			return
+		}
+		f.ResourceID = id.String()
+	}
+	var ok bool
+	if f.From, ok = parseWhen(c.Query("from")); !ok {
+		invalid(c, "from must be an RFC 3339 time or a date")
+		return
+	}
+	if f.To, ok = parseWhen(c.Query("to")); !ok {
+		invalid(c, "to must be an RFC 3339 time or a date")
+		return
+	}
+	if !f.From.IsZero() && !f.To.IsZero() && !f.To.After(f.From) {
+		invalid(c, "to must be after from")
+		return
+	}
+	limit := 0
+	if raw := c.Query("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			invalid(c, "limit must be a positive integer")
+			return
+		}
+		limit = n
+	}
+	cursor, ok := decodeCursor(c.Query("cursor"))
+	if !ok {
+		invalid(c, "cursor is not valid")
+		return
+	}
+	page, err := h.log.ListAudit(c.Request.Context(), f, cursor, httpx.ClampLimit(limit))
+	if errors.Is(err, mongostore.ErrInvalid) {
+		invalid(c, "cursor is not valid")
+		return
+	}
+	if err != nil {
+		unavailable(c, err)
+		return
+	}
+	items := make([]gin.H, 0, len(page.Items))
+	for _, a := range page.Items {
+		it := gin.H{"id": a.ID, "actor_id": a.ActorID, "action": a.Action, "resource_type": a.ResourceType,
+			"resource_id": a.ResourceID, "at": a.At.UTC().Format(time.RFC3339Nano)}
+		if a.After != nil {
+			it["after"] = a.After
+		}
+		if a.EventID != "" {
+			it["event_id"] = a.EventID
+		}
+		items = append(items, it)
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items, "next_cursor": encodeCursor(page.NextCursor)})
+}
+
+// parseWhen reads an RFC 3339 time or a date (midnight UTC); "" is zero.
+func parseWhen(s string) (time.Time, bool) {
+	if s == "" {
+		return time.Time{}, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	t, err := time.Parse(time.DateOnly, s)
+	return t, err == nil
 }
