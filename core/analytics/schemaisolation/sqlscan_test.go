@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -189,7 +190,11 @@ func TestScannerDetectsViolations(t *testing.T) {
 	if !qualifiedName.MatchString("SELECT 1 FROM identity.users") {
 		t.Fatal("qualified-name regexp missed identity.users")
 	}
-	if own := "SELECT 1 FROM " + map[string]string{"course": "courses", "identity": "users", "analytics": "course_stats"}[ownSchema]; use.MatchString(own) {
+	ownTable := map[string]string{"course": "courses", "identity": "users", "analytics": "course_mirror"}[ownSchema]
+	if !slices.Contains(tablesBySchema(t)[ownSchema], ownTable) {
+		t.Fatalf("%s is not a %s table in the migrations: the own-table check below would prove nothing", ownTable, ownSchema)
+	}
+	if own := "SELECT 1 FROM " + ownTable; use.MatchString(own) {
 		t.Fatalf("scanner flagged the service's own table: %s", own)
 	}
 }
