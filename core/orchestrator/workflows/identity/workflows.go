@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/temporal"
 
 	"go.temporal.io/sdk/workflow"
@@ -50,10 +51,15 @@ func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (
 // CourseStepsWorkflow; reactivating the user cancels a course side still
 // running.
 func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (json.RawMessage, error) {
-	raw, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, in)
+	// eventflow.Change, kept open to read the event's seq (same commands).
+	out, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, in)
 	if err != nil {
 		return nil, err
 	}
+	if err := eventflow.HandOffOutcomes(ctx, out); err != nil {
+		return nil, err
+	}
+	raw := out.Result
 	var res identityflow.RoleChanged
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
@@ -62,11 +68,16 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 		return raw, nil
 	}
 	stepsID := CourseStepsWorkflowID(in.TargetUserID)
+	change := CourseStepsChange{Status: res.Status, RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID}
+	if out.Event != nil {
+		change.Seq = out.Event.Seq
+	}
 	if res.Status == "active" && res.PreviousStatus != "" && res.PreviousStatus != "active" {
-		// Reactivated: stop the course side of an earlier suspension, so it
-		// withdraws no new enrollment and archives no course of an active user.
-		if err := workflow.RequestCancelExternalWorkflow(ctx, stepsID, "").Get(ctx, nil); err != nil {
-			workflow.GetLogger(ctx).Debug("no course steps to cancel", "error", err)
+		// Reactivated: tell the course side of an earlier suspension, so it
+		// stops and withdraws no new enrollment and archives no course of an
+		// active user. Nothing running is nothing to stop.
+		if err := signalCourseSteps(ctx, stepsID, change); err != nil {
+			workflow.GetLogger(ctx).Debug("no course steps to stop", "error", err)
 		}
 		return raw, nil
 	}
@@ -75,20 +86,65 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	}
 	// The course side runs in a detached child (one per user), so the admin's
 	// request is answered once the role is committed, not after every batch.
+	// When one is already running (an earlier suspension, perhaps told to stop
+	// by a reactivation since), this change is signalled to it and it starts
+	// its passes again for the newest change; when it closed between the start
+	// and the signal, the start is tried again. Either way the latest change
+	// gets a course-side run.
 	cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{
 		WorkflowID:        stepsID,
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
-	steps := CourseStepsInput{UserID: in.TargetUserID, Status: res.Status, RoleChangeWorkflow: workflow.GetInfo(ctx).WorkflowExecution.ID}
-	if err := workflow.ExecuteChildWorkflow(cctx, CourseStepsWorkflowName, steps).GetChildWorkflowExecution().Get(ctx, nil); err != nil {
-		var already *temporal.ChildWorkflowExecutionAlreadyStartedError
-		if !errors.As(err, &already) {
+	steps := CourseStepsInput{UserID: in.TargetUserID, Status: res.Status, RoleChangeWorkflow: change.RoleChangeWorkflow, Seq: change.Seq}
+	for attempt := 1; ; attempt++ {
+		err := workflow.ExecuteChildWorkflow(cctx, CourseStepsWorkflowName, steps).GetChildWorkflowExecution().Get(ctx, nil)
+		if err == nil {
+			return raw, nil
+		}
+		if !alreadyStarted(err) {
 			return nil, err
 		}
-		// A suspension's course side is still running (suspend, then delete):
-		// it covers this change too.
+		serr := signalCourseSteps(ctx, stepsID, change)
+		if serr == nil {
+			return raw, nil
+		}
+		if attempt == courseStepsStartAttempts {
+			return nil, serr
+		}
+		workflow.GetLogger(ctx).Info("course steps closed before the signal; starting them again", "error", serr)
 	}
-	return raw, nil
+}
+
+// alreadyStarted reports a child start refused because a run with its id is
+// open: the server's error, or the one Temporal's test environment returns.
+func alreadyStarted(err error) bool {
+	var child *temporal.ChildWorkflowExecutionAlreadyStartedError
+	var svc *serviceerror.WorkflowExecutionAlreadyStarted
+	return errors.As(err, &child) || errors.As(err, &svc)
+}
+
+// courseStepsStartAttempts bounds the start-or-signal round of a role change:
+// each failed round means a course-side run closed in between, which a new
+// start then finds closed.
+const courseStepsStartAttempts = 5
+
+// signalCourseSteps sends change to the user's running course-side run.
+func signalCourseSteps(ctx workflow.Context, stepsID string, change CourseStepsChange) error {
+	return workflow.SignalExternalWorkflow(ctx, stepsID, "", CourseStepsSignal, change).Get(ctx, nil)
+}
+
+// CourseStepsSignal tells a running course side of a newer role change of its
+// user (CourseStepsChange).
+const CourseStepsSignal = "role-changed"
+
+// CourseStepsChange is a role change told to a running course side: the new
+// status, the user's event seq of the change (identity's event_seq, which
+// orders the changes whatever order their signals arrive in) and the role
+// change's workflow id (which names the system archives it starts).
+type CourseStepsChange struct {
+	Status             string
+	Seq                int64
+	RoleChangeWorkflow string
 }
 
 // CourseStepsWorkflowID names the course side of a user's suspension or
@@ -103,12 +159,14 @@ const CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
 // workers'); the worker sets it at start-up from its configuration.
 var CourseTaskQueue = "course-flows"
 
-// CourseStepsInput is the course side's input. Pass counts the passes done
-// (a second pass catches an enroll or a first publish that raced the first).
+// CourseStepsInput is the course side's input. Seq is the user's event seq of
+// the change Status comes from; Pass counts the passes done (a second pass
+// catches an enroll or a first publish that raced the first).
 type CourseStepsInput struct {
 	UserID             uuid.UUID
 	Status             string
 	RoleChangeWorkflow string
+	Seq                int64
 	Pass               int
 }
 
@@ -121,6 +179,13 @@ const secondPassAfter = 2 * time.Minute
 // instructor, claims their live courses and starts a system archive of each
 // (the role change was the deciding step, so the archive skips the instructor
 // check). Every step is retried without limit.
+//
+// Before every step, and before it ends, it reads the role changes signalled
+// to it (CourseStepsSignal) and keeps the newest by seq. A newer reactivation
+// ends it; a newer suspension or deletion starts the passes again for that
+// change (reason and archive names from it), so a suspend, reactivate,
+// suspend sequence never leaves the last suspension without a course side,
+// and a deletion after a suspension withdraws what is left as user_deleted.
 func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -129,13 +194,76 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
 		},
 	})
-	for ; in.Pass < 2; in.Pass++ {
-		if in.Pass == 1 {
+	st := &courseSteps{in: &in, signals: workflow.GetSignalChannel(ctx, CourseStepsSignal)}
+	for {
+		err := st.passes(ctx, actx)
+		if errors.Is(err, errNewerChange) {
+			if in.Status == "active" {
+				return nil
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		// A change signalled during the last step is read before the run closes.
+		if !st.newer() {
+			return nil
+		}
+		if in.Status == "active" {
+			return nil
+		}
+	}
+}
+
+// errNewerChange stops a pass when a newer role change was signalled.
+var errNewerChange = errors.New("a newer role change was signalled")
+
+// courseSteps is the course side's state: its input, updated by signals.
+type courseSteps struct {
+	in      *CourseStepsInput
+	signals workflow.ReceiveChannel
+}
+
+// newer reads every pending signal and keeps the newest change by seq; when
+// it is newer than the current one, it becomes the input, the passes start
+// again from the first, and newer reports true.
+func (st *courseSteps) newer() bool {
+	changed := false
+	var c CourseStepsChange
+	for st.signals.ReceiveAsync(&c) {
+		if c.Seq <= st.in.Seq {
+			continue
+		}
+		st.in.Status, st.in.Seq, st.in.RoleChangeWorkflow, st.in.Pass = c.Status, c.Seq, c.RoleChangeWorkflow, 0
+		changed = true
+	}
+	return changed
+}
+
+// check is newer as an error, for a pass to stop on.
+func (st *courseSteps) check() error {
+	if st.newer() {
+		return errNewerChange
+	}
+	return nil
+}
+
+// passes runs the passes from in.Pass on.
+func (st *courseSteps) passes(ctx, actx workflow.Context) error {
+	for ; st.in.Pass < 2; st.in.Pass++ {
+		if st.in.Pass == 1 {
 			if err := workflow.Sleep(ctx, secondPassAfter); err != nil {
 				return err
 			}
 		}
-		if err := coursePass(ctx, actx, &in); err != nil {
+		if err := st.check(); err != nil {
+			return err
+		}
+		if st.in.Status == "active" {
+			return nil
+		}
+		if err := coursePass(ctx, actx, st); err != nil {
 			return err
 		}
 	}
@@ -144,21 +272,22 @@ func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
 
 // coursePass withdraws the user's enrollments, then claims and archives any
 // live course they own (whatever their role: an owner demoted earlier still
-// owns courses). A step that finds the user active again stops the pass.
-func coursePass(ctx, actx workflow.Context, in *CourseStepsInput) error {
-	reason := courseflow.ReasonSuspended
-	if in.Status == "deleted" {
-		reason = courseflow.ReasonUserDeleted
-	}
+// owns courses). A step that finds the user active again stops the pass; a
+// newer change signalled between steps stops it with errNewerChange.
+func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
+	in := st.in
 	for {
+		reason := courseflow.ReasonSuspended
+		if in.Status == "deleted" {
+			reason = courseflow.ReasonUserDeleted
+		}
 		var out eventflow.Outcome
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityWithdrawStudent, courseflow.StudentBatchInput{StudentID: in.UserID, Reason: reason}).Get(ctx, &out); err != nil {
 			return err
 		}
-		for _, ev := range out.All() {
-			if err := eventflow.Publish(ctx, ev); err != nil {
-				return err
-			}
+		// The batch's events go, in order, to one detached publish.
+		if err := eventflow.HandOffAll(ctx, out.All()); err != nil {
+			return err
 		}
 		var b courseflow.Batch
 		if len(out.Result) > 0 {
@@ -168,6 +297,9 @@ func coursePass(ctx, actx workflow.Context, in *CourseStepsInput) error {
 		}
 		if b.Stopped {
 			return nil
+		}
+		if err := st.check(); err != nil {
+			return err
 		}
 		if !b.More {
 			break
@@ -201,6 +333,9 @@ func coursePass(ctx, actx workflow.Context, in *CourseStepsInput) error {
 		if err := workflow.Sleep(ctx, time.Minute); err != nil {
 			return err
 		}
+		if err := st.check(); err != nil {
+			return err
+		}
 	}
 	return temporal.NewApplicationError("live courses of a suspended or deleted user are still held by another run after an hour", "CourseStepsIncomplete")
 }
@@ -228,7 +363,8 @@ func startArchives(ctx workflow.Context, courses []courseflow.ClaimedArchive) {
 // (identity.user_role_changed). The identity-admin CLI saved the user, pending
 // and with the password it was given. Both events go to one detached publish,
 // in that order: a consumer never sees the role change of a user it has not
-// yet seen activated.
+// yet seen activated. If the promotion fails after the activation committed,
+// user_activated is still handed off before the workflow returns the error.
 func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
 	activated, err := eventflow.RunStep(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
@@ -237,6 +373,13 @@ func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput
 	}
 	promoted, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	if err != nil {
+		// The activation is committed even though the promotion was refused
+		// (an active admin already exists) or the workflow was cancelled: its
+		// event still goes out, on a context a cancellation does not stop.
+		dctx, _ := workflow.NewDisconnectedContext(ctx)
+		if hErr := eventflow.HandOffOutcomes(dctx, activated); hErr != nil {
+			workflow.GetLogger(ctx).Error("hand off user_activated after the promotion failed", "error", hErr)
+		}
 		return nil, err
 	}
 	if err := eventflow.HandOffOutcomes(ctx, activated, promoted); err != nil {
