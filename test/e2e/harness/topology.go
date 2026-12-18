@@ -74,7 +74,7 @@ var specs = map[string]spec{
 	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, internalServer: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
 	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, internalServer: true, groups: 1, pgConns: 20},
-	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true},
+	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true, temporal: true}, // temporal: a replay of a parked course side starts it again
 	AuditWorker:        {kafka: true, mongo: true, groups: 1},
 }
 

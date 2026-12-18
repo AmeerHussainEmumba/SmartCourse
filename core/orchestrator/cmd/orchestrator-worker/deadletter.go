@@ -62,6 +62,16 @@ func (m *mongoConn) ParkFailedEvent(ctx context.Context, in mongostore.ParkInput
 	return s.ParkFailedEvent(ctx, in)
 }
 
+// AppendAuditOnce writes an audit_log entry through the live store (the
+// course side's park activity, identitywf.Parker).
+func (m *mongoConn) AppendAuditOnce(ctx context.Context, a mongostore.AuditEntry) (bool, error) {
+	s, err := m.get()
+	if err != nil {
+		return false, err
+	}
+	return s.AppendAuditOnce(ctx, a)
+}
+
 // Ping is the optional readiness probe.
 func (m *mongoConn) Ping(ctx context.Context) error {
 	s, err := m.get()
