@@ -35,10 +35,24 @@
 //
 // A record that cannot be decoded or encoded for a retry is never produced:
 // it is refused with a clear reason and stays parked (finding B-01).
+//
+// # Parked workflows
+//
+// A record whose consumer is "workflow:<type>" is a Temporal workflow that
+// parked itself after its retry budget (the course side of a role change, owner
+// decision 2026-12-19). It has no retry topic: a replay starts the workflow
+// again (Starter) under the id its WorkflowReplay names, on the task queue the
+// record keeps as its topic, with the stored input. The same order holds:
+// start, then mark. A start that finds the workflow already running counts as
+// started (the running one does the work; for the course side it is a newer
+// change's, which supersedes the parked one), and concurrent replays share the
+// one id, so they start one run. Only the workflow types given to
+// WithWorkflows are replayed; any other is refused.
 package replay
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -46,6 +60,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
@@ -87,6 +102,14 @@ const (
 	// near the consumers' tombstone age, so it is not replayed. It stays
 	// parked.
 	StatusTooOld = "too_old"
+	// StatusStartFailed: a parked workflow could not be started again
+	// (Temporal unreachable). The record stays parked.
+	StatusStartFailed = "start_failed"
+	// StatusStartedNotMarked: the workflow was started but the record could
+	// not be marked replayed. It stays parked; replaying again is safe (the
+	// start joins the running workflow, or runs it again, and its steps are
+	// idempotent).
+	StatusStartedNotMarked = "started_not_marked"
 )
 
 // Outcome is the result for one (event, consumer) record.
@@ -96,6 +119,9 @@ type Outcome struct {
 	// Topic is the retry topic the record was produced to (empty when nothing
 	// was produced).
 	Topic string
+	// WorkflowID is the workflow a parked workflow's replay started (empty
+	// otherwise).
+	WorkflowID string
 	// Error is a short, fixed-vocabulary reason for a refusal; never a driver
 	// message.
 	Error string
@@ -138,6 +164,18 @@ type Producer interface {
 	PublishRetry(ctx context.Context, consumer string, schemaID uint32, evt eventing.DecodedEvent) error
 }
 
+// Starter starts a parked workflow again: audit-api's Temporal client. It
+// returns nil when the workflow started, or was already running under id.
+type Starter interface {
+	StartWorkflow(ctx context.Context, id, workflowType, taskQueue string, input json.RawMessage) error
+}
+
+// WorkflowReplay says how one parked workflow type is started again: ID names
+// the run from the record, or says why it cannot.
+type WorkflowReplay struct {
+	ID func(rec *mongostore.FailedEvent) (string, error)
+}
+
 // DefaultProduceTimeout bounds one produce; keep it below the HTTP write timeout.
 const DefaultProduceTimeout = 20 * time.Second
 
@@ -154,6 +192,8 @@ type Replayer struct {
 	now     func() time.Time
 	log     *slog.Logger
 	known   map[string]bool
+	starter Starter
+	flows   map[string]WorkflowReplay
 }
 
 // Option configures New.
@@ -179,6 +219,15 @@ func WithConsumers(names ...string) Option {
 		for _, n := range names {
 			r.known[n] = true
 		}
+	}
+}
+
+// WithWorkflows lets the Replayer start parked workflows of the given types
+// again through s. Without it (or with a nil s) every workflow record is
+// refused.
+func WithWorkflows(s Starter, flows map[string]WorkflowReplay) Option {
+	return func(r *Replayer) {
+		r.starter, r.flows = s, flows
 	}
 }
 
@@ -274,6 +323,9 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 		o.Status, o.Error = StatusTooOld, "the event is older than 89 days, near what the consumers keep to judge it, so it is not replayed"
 		return o, nil
 	}
+	if mongostore.IsWorkflowConsumer(rec.Consumer) {
+		return r.replayWorkflow(ctx, o, rec)
+	}
 	if mongostore.IsJobConsumer(rec.Consumer) {
 		return r.refuse(o, rec, "this record is a background job that used its retries, not a Kafka event: there is no retry topic, and the job runs again on its next schedule", nil), nil
 	}
@@ -304,12 +356,48 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 	o.Topic = topics.Retry(rec.Consumer)
 
 	// Only now, with the broker's ack in hand, is the record marked replayed.
+	return r.mark(ctx, o, rec, StatusProducedNotMarked)
+}
+
+// replayWorkflow starts a parked workflow again, then marks its record.
+func (r *Replayer) replayWorkflow(ctx context.Context, o Outcome, rec *mongostore.FailedEvent) (Outcome, error) {
+	typ := mongostore.WorkflowType(rec.Consumer)
+	spec, ok := r.flows[typ]
+	switch {
+	case r.starter == nil:
+		return r.refuse(o, rec, "this record is a parked workflow and audit-api has no Temporal client to start it again", nil), nil
+	case !ok || spec.ID == nil:
+		return r.refuse(o, rec, "the record names a workflow type audit-api does not replay", nil), nil
+	case rec.Topic == "":
+		return r.refuse(o, rec, "the stored record has no task queue", nil), nil
+	case len(rec.Payload) == 0 || !json.Valid(rec.Payload):
+		return r.refuse(o, rec, "the stored record has no workflow input", nil), nil
+	}
+	id, err := spec.ID(rec)
+	if err != nil {
+		return r.refuse(o, rec, "the stored record does not name the workflow to start", err), nil
+	}
+	sctx, cancel := context.WithTimeout(ctx, r.timeout)
+	err = r.starter.StartWorkflow(sctx, id, typ, rec.Topic, json.RawMessage(rec.Payload))
+	cancel()
+	if err != nil {
+		o.Status = StatusStartFailed
+		return o, fmt.Errorf("start workflow: %w", err)
+	}
+	o.WorkflowID = id
+	// Only now, with the workflow started, is the record marked replayed.
+	return r.mark(ctx, o, rec, StatusStartedNotMarked)
+}
+
+// mark moves the record to replayed after its event was produced or its
+// workflow started; notMarked is the status when the mark fails.
+func (r *Replayer) mark(ctx context.Context, o Outcome, rec *mongostore.FailedEvent, notMarked string) (Outcome, error) {
 	mctx, mcancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
 	defer mcancel()
 	transitioned, err := r.store.MarkReplayed(mctx, rec.EventID, rec.Consumer, r.now())
 	switch {
 	case err != nil:
-		o.Status = StatusProducedNotMarked
+		o.Status = notMarked
 		return o, fmt.Errorf("mark replayed: %w", err)
 	case transitioned:
 		o.Status = StatusReplayed
@@ -318,6 +406,24 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 		o.Status = StatusAlreadyReplayed
 	}
 	return o, nil
+}
+
+// CourseStepsReplay is the WorkflowReplay of the course side of a role change
+// (identityflow.CourseStepsWorkflowName): the run is the user's course side,
+// named from the record's aggregate (the user).
+func CourseStepsReplay() map[string]WorkflowReplay {
+	return map[string]WorkflowReplay{
+		identityflow.CourseStepsWorkflowName: {ID: func(rec *mongostore.FailedEvent) (string, error) {
+			if rec.AggregateType != "user" {
+				return "", fmt.Errorf("aggregate type %q, want user", rec.AggregateType)
+			}
+			user, err := uuid.Parse(rec.AggregateID)
+			if err != nil {
+				return "", err
+			}
+			return identityflow.CourseStepsWorkflowID(user), nil
+		}},
+	}
 }
 
 func (r *Replayer) refuse(o Outcome, rec *mongostore.FailedEvent, reason string, cause error) Outcome {

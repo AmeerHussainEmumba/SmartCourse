@@ -43,6 +43,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/replay"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
@@ -91,7 +92,24 @@ type env struct {
 	sink  *deadletter.Sink
 	cfg   *config.Config
 	prod  *recProducer
+	start *recStarter
 	r     *gin.Engine
+}
+
+// recStarter stands in for audit-api's Temporal client: it records the
+// workflows a replay starts.
+type recStarter struct {
+	mu     sync.Mutex
+	starts []string // workflow id, type and queue
+	inputs []string
+}
+
+func (s *recStarter) StartWorkflow(_ context.Context, id, typ, queue string, input json.RawMessage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.starts = append(s.starts, id+" "+typ+" "+queue)
+	s.inputs = append(s.inputs, string(input))
+	return nil
 }
 
 func testConfig() *config.Config {
@@ -108,7 +126,7 @@ func newEnv(t *testing.T, sh *shared, aud admin.Auditor) *env {
 
 func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 	t.Helper()
-	e := &env{t: t, sh: sh, uri: uri, db: "t" + strings.ReplaceAll(uuid.NewString(), "-", ""), cfg: testConfig(), prod: &recProducer{}}
+	e := &env{t: t, sh: sh, uri: uri, db: "t" + strings.ReplaceAll(uuid.NewString(), "-", ""), cfg: testConfig(), prod: &recProducer{}, start: &recStarter{}}
 	s, err := mongostore.Open(context.Background(), mongostore.Config{URI: uri, Database: e.db, ServerSelectionTimeout: time.Second, OpTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +137,7 @@ func newEnvOn(t *testing.T, sh *shared, uri string, aud admin.Auditor) *env {
 		aud = s
 	}
 	e.r, err = admin.Handler(admin.Deps{
-		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod), Auditor: aud, AuditLog: s,
+		Config: e.cfg, RDB: sh.pg.RDB, Failed: s, Replayer: replay.New(s, e.prod, replay.WithWorkflows(e.start, replay.CourseStepsReplay())), Auditor: aud, AuditLog: s,
 		Required: map[string]router.Checker{"redis": func(ctx context.Context) error { return sh.pg.RDB.Ping(ctx).Err() }},
 		Optional: map[string]router.Checker{"mongodb": s.Ping},
 	})
@@ -273,6 +291,55 @@ func TestAdmin(t *testing.T) {
 			t.Error("an unauthorised call replayed or produced something")
 		}
 		wantStatus(t, e.do("GET", base, e.admin(), nil), 200, "")
+	})
+
+	// Owner decision 2026-12-19: a course side parked after an hour of held
+	// courses is replayed by starting it again (the user's course-side id,
+	// the stored queue and input), audited with the workflow id; parked again
+	// by the rerun, the same record is back to parked and replays again.
+	run("a parked course side is replayed by starting it again", func(t *testing.T, e *env) {
+		user := uuid.New()
+		in := mongostore.WorkflowParkInput(identityflow.CourseStepsWorkflowName, identityflow.CourseStepsWorkflowID(user)+"/rc-5",
+			"identity-flows", "user", user.String(), []byte(`{"UserID":"`+user.String()+`","Kind":"demoted","Seq":5}`), 5, 60, "1 live course(s) still live")
+		in.OccurredAt = time.Now().UTC()
+		if _, err := e.store.ParkFailedEvent(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		id := uuid.MustParse(in.EventID)
+		rec := e.do("POST", base+"/"+in.EventID+"/replay", e.admin(), nil)
+		wantStatus(t, rec, 202, "")
+		body := decode[struct {
+			Replayed bool             `json:"replayed"`
+			Outcomes []map[string]any `json:"outcomes"`
+		}](t, rec)
+		wantID := identityflow.CourseStepsWorkflowID(user)
+		if !body.Replayed || len(body.Outcomes) != 1 || body.Outcomes[0]["workflow_id"] != wantID || body.Outcomes[0]["retry_topic"] != nil {
+			t.Fatalf("body = %+v", body)
+		}
+		if e.status(id, in.Consumer) != mongostore.StatusReplayed || e.prod.count() != 0 {
+			t.Error("not marked replayed, or produced to Kafka")
+		}
+		e.start.mu.Lock()
+		if len(e.start.starts) != 1 || e.start.starts[0] != wantID+" "+identityflow.CourseStepsWorkflowName+" identity-flows" || e.start.inputs[0] != string(in.Payload) {
+			t.Errorf("starts = %v %v", e.start.starts, e.start.inputs)
+		}
+		e.start.mu.Unlock()
+		docs := e.auditDocs(bson.D{{Key: "action", Value: admin.ActionReplayed}, {Key: "resource_id", Value: in.EventID},
+			{Key: "after.workflow_id", Value: wantID}, {Key: "after.outcome", Value: replay.StatusReplayed}})
+		if len(docs) != 1 {
+			t.Errorf("replay audit entries with the workflow id = %d, want 1", len(docs))
+		}
+		// The rerun parks again: the same record, back to parked, replays again.
+		if _, err := e.store.ParkFailedEvent(context.Background(), in); err != nil {
+			t.Fatal(err)
+		}
+		if e.status(id, in.Consumer) != mongostore.StatusParked {
+			t.Fatal("parking again did not re-park the record")
+		}
+		wantStatus(t, e.do("POST", base+"/"+in.EventID+"/replay", e.admin(), nil), 202, "")
+		if e.status(id, in.Consumer) != mongostore.StatusReplayed {
+			t.Error("second replay not marked")
+		}
 	})
 
 	// A demotion or suspension rewrites the user entry; the admin's existing

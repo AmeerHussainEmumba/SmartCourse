@@ -41,6 +41,8 @@ It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The 
 
 **Job records.** An Asynq job that used its retries is also parked in `failed_events` by the worker that ran it (consumer `job:<task type>`, event type `asynq.job_failed`, the task id as aggregate id; RFC §6.9, ADR-0031 amendment 2026-12-01). The list and show routes return it like any record; a replay is refused (`422 replay_refused`, record stays parked), because it is not an event and the job runs again on its next schedule.
 
+**Workflow records** (owner decision 2026-12-19). The course side of a role change (`RoleChangeCourseStepsWorkflow`, run by the orchestrator) parks itself when a course stays held for an hour (60 tries, one a minute): the orchestrator worker writes a record with consumer `workflow:RoleChangeCourseStepsWorkflow`, event type `temporal.workflow_parked`, the task queue as topic, the user as aggregate and the workflow input as payload, plus an `audit_log` entry `course_steps_parked` (actor `system`, resource the user) that says how many courses are still live, or still archived. A replay of such a record is not a republish: audit-api starts the workflow again (`replay.WithWorkflows`, the lazy Temporal client of `libs/temporal`, payloads encrypted like every other) under the user's course-side id `role-change-courses-<user>`, on the stored queue, with the stored input; then marks the record (start, then mark; outcome `workflow_id`; Temporal unreachable is `503` with status `start_failed`, record parked; a mark failure after the start is `started_not_marked`). A course side already running under that id (a newer change's) counts as started, and concurrent replays share the id, so one run does the work. The rerun is safe: every course step stops on a seq older than the user's newest, so it never undoes a newer change. If the rerun parks again, the same record goes back to `parked`. Any other workflow type is refused (`422`).
+
 The consuming service's own consumer group reads `retry.<consumer>` through its normal idempotent path (the handler in one transaction, idempotent by its own keys), in `libs/eventbus`.
 
 ### The ordering argument (produce, then mark)
@@ -61,7 +63,7 @@ Admin role only, through `libs/auth`: the role and status are read from the auth
 
 ## Readiness (judgement, unverified against any orchestrator)
 
-- `audit-api`: Redis fatal (without it no token can be checked); MongoDB and Kafka non-fatal (`degraded`, 200): the routes answer 503 while MongoDB is down, replay answers 503 while Kafka is down, nothing crashes.
+- `audit-api`: Redis fatal (without it no token can be checked); MongoDB and Kafka non-fatal (`degraded`, 200): the routes answer 503 while MongoDB is down, replay answers 503 while Kafka is down (or, for a parked workflow, while Temporal is down: the client is lazy and is not a readiness check), nothing crashes.
 - `audit-worker`: Kafka fatal (without it the service does nothing); MongoDB non-fatal (events wait in Kafka, the archiver retries then parks).
 - MongoDB connects in the background with capped backoff (`store.Wiring`); neither process waits for it or exits because of it.
 
