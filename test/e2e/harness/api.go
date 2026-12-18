@@ -659,11 +659,11 @@ type Platform struct {
 
 // CourseStats is GET /analytics/courses/{id}.
 type CourseStats struct {
-	TotalEnrollments  int64   `json:"total_enrollments"`
-	ActiveEnrollments int64   `json:"active_enrollments"`
-	Completions       int64   `json:"completions"`
-	CompletionRate    float64 `json:"completion_rate"`
-	AvgCompletionS    *int64  `json:"avg_completion_s"`
+	TotalEnrollments  int64    `json:"enrollments"`
+	ActiveEnrollments int64    `json:"active"`
+	Completions       int64    `json:"completed"`
+	CompletionRate    float64  `json:"completion_rate"`
+	AvgCompletionS    *float64 `json:"avg_seconds_to_complete"`
 }
 
 // Same compares two readings by value (AvgCompletionS is a pointer, so ==
@@ -721,7 +721,7 @@ func (s *Stack) DailyEnrollments(t testing.TB, user *User, c *Course) int64 {
 	raw := call(t, http.StatusOK, "GET", s.AnalyticsURL+"/api/v1/analytics/courses/"+c.ID.String()+"/daily-enrollments", user.Token, nil)
 	var r struct {
 		Items []struct {
-			Count int64 `json:"count"`
+			Count int64 `json:"enrollments"`
 		} `json:"items"`
 	}
 	decode(t, raw, &r)

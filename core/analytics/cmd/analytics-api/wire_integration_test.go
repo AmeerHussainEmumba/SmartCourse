@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -75,7 +76,7 @@ type issuesBody struct {
 		ByEventType map[string]int64 `json:"by_event_type"`
 		OldestAge   *int64           `json:"oldest_unresolved_age_seconds"`
 	} `json:"failed_events"`
-	WorkflowIssues json.RawMessage `json:"workflow_issues"`
+	WorkflowIssues json.RawMessage `json:"workflow_failures_by_workflow"`
 }
 
 func TestAnalyticsAPI_Issues_ServedFromRealFailedEvents(t *testing.T) {
@@ -106,7 +107,7 @@ func TestAnalyticsAPI_Issues_ServedFromRealFailedEvents(t *testing.T) {
 	}
 
 	b := read()
-	if b.FailedEvents.Total != 0 || b.FailedEvents.OldestAge != nil || string(b.WorkflowIssues) != `{"by_workflow":{},"failed":0}` {
+	if b.FailedEvents.Total != 0 || b.FailedEvents.OldestAge != nil || string(b.WorkflowIssues) != `{}` {
 		t.Errorf("empty store: %+v workflow=%s", b.FailedEvents, b.WorkflowIssues)
 	}
 
@@ -150,11 +151,13 @@ func TestAnalyticsAPI_Issues_ServedFromRealFailedEvents(t *testing.T) {
 	}
 }
 
-func TestAnalyticsAPI_Issues_MongoNotConfigured_Is503AndOtherRoutesWork(t *testing.T) {
+// Without MONGO_URI the issues report still lists the failed workflows; its
+// dead-letter part is null.
+func TestAnalyticsAPI_Issues_MongoNotConfiguredShowsWorkflowFailuresOnly(t *testing.T) {
 	pg := setup(t)
 	h := newHarness(t, pg, "")
-	if rec := h.get(issuesPath, "admin"); rec.Code != 503 {
-		t.Errorf("issues without MONGO_URI: want 503, got %d", rec.Code)
+	if rec := h.get(issuesPath, "admin"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"failed_events":null`) {
+		t.Errorf("issues without MONGO_URI: want 200 with failed_events null, got %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := h.get("/api/v1/analytics/platform", "student"); rec.Code != 200 {
 		t.Errorf("platform: want 200, got %d", rec.Code)
