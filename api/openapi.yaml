@@ -254,7 +254,10 @@ paths:
         keeps it reserved, and a deleted user can be restored with active
         unless a new account took the email (409 email_taken). Suspending or
         deleting a student withdraws their active enrollments; suspending or
-        deleting an instructor archives their live courses; both run in the
+        deleting an instructor archives their live courses; demoting an active
+        instructor to another role archives their live courses too (DR-036), and
+        making that user an active instructor again unarchives the courses the
+        demotion archived (withdrawn students stay withdrawn); these run in the
         background after the change commits. Rate limited per admin (30 a
         minute). A pending user is 404 not_found, like an unknown id.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
