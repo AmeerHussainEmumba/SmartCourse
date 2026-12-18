@@ -39,12 +39,10 @@ const RetryPrefix = "retry."
 // adds its name here, which creates its retry topic; a test fails when the
 // compose file's list differs.
 const (
-	ConsumerCertificateIssuer        = "certificate-issuer"
-	ConsumerAnalyticsAggregator      = "analytics-aggregator"
-	ConsumerCourseInstructorMirror   = "course-instructor-mirror"
-	ConsumerEnrollmentCourseArchival = "enrollment-course-archival"
-	ConsumerNotificationDispatcher   = "notification-dispatcher"
-	ConsumerAuditArchiver            = "audit-archiver"
+	ConsumerAnalyticsAggregator    = "analytics-aggregator"
+	ConsumerCourseUserDirectory    = "course-user-directory"
+	ConsumerNotificationDispatcher = "notification-dispatcher"
+	ConsumerAuditArchiver          = "audit-archiver"
 )
 
 // Retry returns the retry topic of a consumer.
@@ -56,8 +54,8 @@ func IsRetry(name string) bool { return strings.HasPrefix(name, RetryPrefix) }
 // Consumers returns every known consumer name.
 func Consumers() []string {
 	return []string{
-		ConsumerCertificateIssuer, ConsumerAnalyticsAggregator, ConsumerCourseInstructorMirror,
-		ConsumerEnrollmentCourseArchival, ConsumerNotificationDispatcher, ConsumerAuditArchiver,
+		ConsumerAnalyticsAggregator, ConsumerCourseUserDirectory,
+		ConsumerNotificationDispatcher, ConsumerAuditArchiver,
 	}
 }
 

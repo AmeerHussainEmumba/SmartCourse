@@ -1,178 +1,60 @@
+// Package enrollment stores enrollments. Redesign PR 3 holds the owner's
+// student list; enroll, withdraw and completion come with their workflows.
 package enrollment
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
-
-	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 )
 
-type Repository struct {
-	db *gorm.DB
+// Student is one active student of a course.
+type Student struct {
+	EnrollmentID uuid.UUID
+	StudentID    uuid.UUID
+	FullName     string
+	EnrolledAt   time.Time
 }
 
-func NewRepository(db *gorm.DB) *Repository { return &Repository{db: db} }
-
-var ErrNotFound = errors.New("enrollment: not found")
-var ErrCourseNotFound = errors.New("enrollment: course not found")
-var ErrCourseNotPublished = errors.New("enrollment: course is not published")
-var ErrCourseFull = errors.New("enrollment: course is full")
-var ErrPrerequisiteNotMet = errors.New("enrollment: a prerequisite course has not been completed")
-var ErrAlreadyEnrolled = errors.New("enrollment: student is already enrolled")
-
-// courseLockRow is the minimal projection enrollment needs from `courses`
-// — not course.Course, so this file has no dependency on core/course/course.
-type courseLockRow struct {
-	ID                 uuid.UUID
-	InstructorID       uuid.UUID
-	PublishedVersionID *uuid.UUID
-	ArchivedAt         *time.Time
-	EnrollmentLimit    *int
-	EnrollmentCount    int
+// Cursor is the keyset position after the last student of a page.
+type Cursor struct {
+	EnrolledAt time.Time
+	ID         uuid.UUID
 }
 
-// lockCourseForEnrollment is ADR-0012 and RFC §8.5's rule made concrete:
-// every transaction that touches both `courses` and `enrollments` locks
-// `courses` FIRST. Called by both Enroll and Withdraw.
-func LockCourseForEnrollment(ctx context.Context, tx *gorm.DB, courseID uuid.UUID) (*courseLockRow, error) {
-	var row courseLockRow
-	err := tx.WithContext(ctx).Raw(
-		`SELECT id, instructor_id, published_version_id, archived_at, enrollment_limit, enrollment_count
-		 FROM courses WHERE id = ? FOR UPDATE`, courseID,
-	).Row().Scan(&row.ID, &row.InstructorID, &row.PublishedVersionID, &row.ArchivedAt, &row.EnrollmentLimit, &row.EnrollmentCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrCourseNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("lock course row: %w", err)
-	}
-	return &row, nil
-}
+// Repository reads enrollments.
+type Repository struct{ db *gorm.DB }
 
-// ReadCourse reads the course row without locking it, for the cheap checks the API
-// makes before it starts an enrollment. The authoritative read is the locked one
-// in the workflow's database step.
-func (r *Repository) ReadCourse(ctx context.Context, courseID uuid.UUID) (*courseLockRow, error) {
-	var row courseLockRow
-	err := r.db.WithContext(ctx).Raw(
-		`SELECT id, instructor_id, published_version_id, archived_at, enrollment_limit, enrollment_count
-		 FROM courses WHERE id = ?`, courseID,
-	).Row().Scan(&row.ID, &row.InstructorID, &row.PublishedVersionID, &row.ArchivedAt, &row.EnrollmentLimit, &row.EnrollmentCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrCourseNotFound
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read course: %w", err)
-	}
-	return &row, nil
-}
+// New returns a Repository on db.
+func New(db *gorm.DB) *Repository { return &Repository{db: db} }
 
-// HasEnrollment reports whether studentID holds an active or completed enrollment
-// in courseID (the rows idx_one_active_enrollment covers).
-func (r *Repository) HasEnrollment(ctx context.Context, studentID, courseID uuid.UUID) (bool, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Raw(
-		`SELECT count(*) FROM enrollments WHERE student_id = ? AND course_id = ? AND status IN ('active','completed')`,
-		studentID, courseID).Row().Scan(&n)
-	return n > 0, err
-}
-
-func PrerequisitesSatisfied(ctx context.Context, tx *gorm.DB, studentID, courseID uuid.UUID) (bool, error) {
-	var unmetCount int64
-	err := tx.WithContext(ctx).Raw(`
-		SELECT count(*) FROM course_prerequisites cp
-		WHERE cp.course_id = ?
-		AND NOT EXISTS (
-			SELECT 1 FROM enrollments e
-			WHERE e.student_id = ? AND e.course_id = cp.prerequisite_id AND e.status = 'completed'
-		)`, courseID, studentID).Row().Scan(&unmetCount)
-	if err != nil {
-		return false, fmt.Errorf("check prerequisites: %w", err)
+// ActiveStudents is GET /courses/{id}/students: the course's active students,
+// newest first, with their names from the user directory.
+func (r *Repository) ActiveStudents(ctx context.Context, courseID uuid.UUID, after *Cursor, limit int) ([]Student, error) {
+	q := `SELECT e.id, e.student_id, coalesce(u.full_name, ''), e.enrolled_at FROM enrollments e
+		LEFT JOIN user_directory u ON u.user_id = e.student_id
+		WHERE e.course_id = ? AND e.completed_at IS NULL AND e.withdrawn_at IS NULL`
+	args := []any{courseID}
+	if after != nil {
+		q += ` AND (e.enrolled_at, e.id) < (?, ?)`
+		args = append(args, after.EnrolledAt, after.ID)
 	}
-	return unmetCount == 0, nil
-}
-
-func IncrementEnrollmentCount(ctx context.Context, tx *gorm.DB, courseID uuid.UUID, delta int) error {
-	return tx.WithContext(ctx).Exec(
-		`UPDATE courses SET enrollment_count = enrollment_count + ?, updated_at = now() WHERE id = ?`,
-		delta, courseID,
-	).Error
-}
-
-// initializeProgress pre-creates a `lesson_progress` row for every lesson
-// in the published version being enrolled into (RFC §8.1 step 9) — a
-// deliberate trade of a few extra inserts now for progress reads that
-// never handle a missing row later. UUIDv7 is generated here in Go, one per
-// row, rather than DB-side, per ADR-0005.
-func InitializeProgress(ctx context.Context, tx *gorm.DB, enrollmentID, publishedVersionID uuid.UUID) error {
-	rows, err := tx.WithContext(ctx).Raw(`
-		SELECT l.lesson_key FROM lessons l
-		JOIN modules m ON m.id = l.module_id
-		WHERE m.course_version_id = ?`, publishedVersionID).Rows()
-	if err != nil {
-		return fmt.Errorf("list lesson keys: %w", err)
-	}
-	var lessonKeys []uuid.UUID
-	for rows.Next() {
-		var key uuid.UUID
-		if err := rows.Scan(&key); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan lesson key: %w", err)
-		}
-		lessonKeys = append(lessonKeys, key)
-	}
-	_ = rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for _, key := range lessonKeys {
-		if err := tx.WithContext(ctx).Exec(
-			`INSERT INTO lesson_progress (id, enrollment_id, lesson_key) VALUES (?, ?, ?)`,
-			uuid.Must(uuid.NewV7()), enrollmentID, key,
-		).Error; err != nil {
-			return fmt.Errorf("insert lesson_progress row: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *Repository) CreateEnrollment(ctx context.Context, tx *gorm.DB, e *domain.Enrollment) error {
-	return tx.WithContext(ctx).Create(e).Error
-}
-
-func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (*domain.Enrollment, error) {
-	var e domain.Enrollment
-	err := r.db.WithContext(ctx).Where("id = ?", id).First(&e).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, ErrNotFound
-	}
+	q += ` ORDER BY e.enrolled_at DESC, e.id DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.WithContext(ctx).Raw(q, args...).Rows()
 	if err != nil {
 		return nil, err
 	}
-	return &e, nil
+	defer func() { _ = rows.Close() }()
+	var out []Student
+	for rows.Next() {
+		var s Student
+		if err := rows.Scan(&s.EnrollmentID, &s.StudentID, &s.FullName, &s.EnrolledAt); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
-
-func (r *Repository) ListForStudent(ctx context.Context, studentID uuid.UUID) ([]domain.Enrollment, error) {
-	var out []domain.Enrollment
-	err := r.db.WithContext(ctx).Where("student_id = ?", studentID).Order("enrolled_at DESC").Find(&out).Error
-	return out, err
-}
-
-// UpdateStatusWithdrawn flips an active enrollment to withdrawn and reports
-// whether a row actually changed. Callers must only decrement the seat
-// counter / emit an event when it did (F-01).
-func (r *Repository) UpdateStatusWithdrawn(ctx context.Context, tx *gorm.DB, id uuid.UUID) (bool, error) {
-	now := time.Now().UTC()
-	res := tx.WithContext(ctx).Model(&domain.Enrollment{}).Where("id = ? AND status = 'active'", id).
-		Updates(map[string]any{"status": domain.StatusWithdrawn, "withdrawn_at": now})
-	return res.RowsAffected > 0, res.Error
-}
-
-func (r *Repository) DB() *gorm.DB { return r.db }

@@ -86,8 +86,8 @@ func TestEnsure_RejectsBadInput(t *testing.T) {
 
 func TestRetryTopics_OnePerKnownConsumer(t *testing.T) {
 	want := []string{
-		"retry.certificate-issuer", "retry.analytics-aggregator", "retry.course-instructor-mirror",
-		"retry.enrollment-course-archival", "retry.notification-dispatcher", "retry.audit-archiver",
+		"retry.analytics-aggregator", "retry.course-user-directory",
+		"retry.notification-dispatcher", "retry.audit-archiver",
 	}
 	var got []string
 	for _, tp := range RetryTopics() {

@@ -10,31 +10,23 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	temporalclient "go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/converter"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
-	certificatecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/certificate"
+	categorycontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/category"
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
-	enrollmentcontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/enrollment"
-	progresscontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/progress"
 	courseia "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/internalapi"
-	certificaterepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/certificate"
-	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
-	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
-	progressrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/progress"
-	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
+	cataloguehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/catalogue"
+	categoryhandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/category"
+	coursehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/course"
+	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
+	categorysvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/category"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
-	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
-	progresssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/progress"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 	iaserver "github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
@@ -58,7 +50,7 @@ func wire(p *runtime.Process) error {
 	}
 	p.OnShutdown("temporal", func(context.Context) error { tc.Close(); return nil })
 
-	r, err := newRouter(p, tc)
+	r, err := newRouter(p)
 	if err != nil {
 		return err
 	}
@@ -72,7 +64,7 @@ func wire(p *runtime.Process) error {
 	// The internal listener: the steps the orchestrator calls to run the publish
 	// flow (ADR-0039). A separate address, never published to the host, behind the
 	// service token; a bind failure is a configuration error, so it is critical.
-	isrv, err := newInternalServer(p, newCourseService(infra.Of(p.Deps), cfg, tc))
+	isrv, err := newInternalServer(p)
 	if err != nil {
 		return err
 	}
@@ -109,8 +101,7 @@ const internalMaxBody = 4 << 20
 // newInternalServer builds the internal listener: the same hardened router as the
 // public one, with the service token required on every route, and only the
 // service's internal routes on it.
-func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server, error) {
-	db := infra.Of(p.Deps).DB
+func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
 	v, err := internalapi.NewVerifier("course", ring, cfg.InternalAPI.Issuers...)
@@ -127,12 +118,7 @@ func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server
 	}
 	// The steps run the services' own database steps: no runner (a step never starts
 	// a workflow), the same repositories the public routes use.
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)), courseia.Services{
-		Course:       svc,
-		Enrollment:   enrollmentsvc.NewService(enrollmentrepo.NewRepository(db)),
-		Progress:     progresssvc.NewService(progressrepo.NewRepository(db)),
-		Certificates: certificatesvc.NewService(certificaterepo.NewRepository(db)),
-	})
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
@@ -144,19 +130,20 @@ func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server
 // the public routes and the internal steps both use it. If storage cannot be
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
-func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
-	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.Cache, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
-	if store, err := objectstore.New(cfg.MinIO); err != nil {
-		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
-	} else {
-		svc.WithAssetStore(store)
+// newStore is the asset store, or nil when MinIO cannot be configured (uploads
+// then answer 503).
+func newStore(cfg *config.Config) objectstore.Store {
+	store, err := objectstore.New(cfg.MinIO)
+	if err != nil {
+		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503", slog.Any("error", err))
+		return nil
 	}
-	return svc
+	return store
 }
 
 // newRouter builds the public router: the same middleware stack and routes as
 // before the split, with public health but no /metrics.
-func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error) {
+func newRouter(p *runtime.Process) (*gin.Engine, error) {
 	cfg := p.Config
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
@@ -170,11 +157,7 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, infra.Of(p.Deps).HealthCheckers())
-	conv, err := libtemporal.DataConverter(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("temporal data converter: %w", err)
-	}
-	registerRoutes(r, infra.Of(p.Deps), cfg, tc, conv)
+	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg))
 	return r, nil
 }
 
@@ -192,13 +175,13 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 // converter (libtemporal.DataConverter): the enrollment status read decodes the
 // memo of a run the same client wrote, so it needs the payload codec when a key is
 // configured.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, temporal temporalclient.Client, conv converter.DataConverter) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store) {
 	api := r.Group("/api/v1")
 	// Every protected route reads the caller's authorization entries in the auth
 	// Redis; a missing one answers 401 auth_entry_missing.
 	authn := auth.NewAuthenticator(cfg.JWT, auth.NewEntries(deps.Auth, cfg.AuthRedis))
 
-	// Idempotency-Key (RFC §15.1) on the non-idempotent POST routes.
+	// Idempotency-Key (RFC §15.1) on POST /courses.
 	idem := idempotency.Middleware(deps.DB, idempotency.Options{
 		UserID: func(c *gin.Context) (uuid.UUID, bool) {
 			id, ok := auth.FromContext(c.Request.Context())
@@ -206,27 +189,12 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, Converter: conv}
-	courseSvc := newCourseService(deps, cfg, temporal)
-	coursecontroller.RegisterRoutes(api, courseSvc, authn, idem)
-
-	enrollmentSvc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
-	enrollmentcontroller.RegisterRoutes(api, enrollmentSvc, authn, idem)
-
-	progressSvc := progresssvc.NewService(progressrepo.NewRepository(deps.DB)).WithRunner(runner)
-	progresscontroller.RegisterRoutes(api, progressSvc, authn)
-
-	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a
-	// minute like the identity module's other token-guessing surfaces.
-	certificateSvc := certificatesvc.NewService(certificaterepo.NewRepository(deps.DB))
-	limiter := ratelimit.New(deps.Auth)
-	certificatecontroller.RegisterRoutes(api, certificateSvc, authn,
-		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
+	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(categorysvc.NewService(deps.DB)), authn)
+	coursecontroller.RegisterRoutes(api,
+		cataloguehandler.NewHandler(cataloguesvc.NewService(deps.DB)),
+		coursehandler.NewHandler(coursesvc.NewService(deps.DB), store),
+		authn, idem)
 }
 
 // requestActor is the authenticated user of the request, which the flows' events
 // carry as actor_id (eventflow.ActorPropagator).
-func requestActor(ctx context.Context) (uuid.UUID, bool) {
-	id, ok := auth.FromContext(ctx)
-	return id.UserID, ok
-}

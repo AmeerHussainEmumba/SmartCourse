@@ -126,12 +126,16 @@ func Register(sc Scheduler, reg Registry, maxRetry int, js ...Job) error {
 	return nil
 }
 
+// pruneBatch bounds the rows one prune statement deletes, so a backlog is
+// worked off over several ticks instead of one long lock.
+const pruneBatch = 5000
+
 // PruneIdempotencyKeys deletes the service's expired Idempotency-Key rows
 // (RFC §9.5). db must be the service's own connection: the table it prunes is
 // the one in the service's schema.
 func PruneIdempotencyKeys(db *gorm.DB, spec string) Job {
 	return Job{Name: TypeIdempotencyPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := idempotency.PruneExpired(ctx, db)
+		n, err := idempotency.PruneExpired(ctx, db, pruneBatch)
 		if err == nil && n > 0 {
 			slog.Info("expired idempotency keys pruned", slog.Int64("rows", n))
 		}

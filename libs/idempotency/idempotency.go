@@ -148,23 +148,21 @@ func Middleware(db *gorm.DB, opts Options) gin.HandlerFunc {
 	}
 }
 
-// PruneExpired deletes rows past expires_at (RFC §9.5 scheduled job; the
-// worker calls it, see docs/plans/week-3.md). It returns the rows removed.
-func PruneExpired(ctx context.Context, db *gorm.DB) (int64, error) {
-	res := db.WithContext(ctx).Exec(`DELETE FROM idempotency_keys WHERE expires_at < now()`)
+// PruneExpired deletes, up to limit, keys older than TTL (a key lives 24 hours
+// from created_at; the worker's scheduled job). Batched so one tick never holds
+// a long lock. It returns the rows removed.
+func PruneExpired(ctx context.Context, db *gorm.DB, limit int) (int64, error) {
+	res := db.WithContext(ctx).Exec(`DELETE FROM idempotency_keys WHERE ctid IN (
+		SELECT ctid FROM idempotency_keys WHERE created_at < now() - make_interval(secs => ?) LIMIT ?)`, TTL.Seconds(), limit)
 	return res.RowsAffected, res.Error
 }
 
 // replayedHeaders are the response headers stored and replayed with the body.
 var replayedHeaders = []string{"Content-Type", "Location"}
 
-// replay writes the stored response. Rows written before response_raw
-// existed have only the JSONB response_body and no headers.
+// replay writes the stored response.
 func replay(c *gin.Context, rec record) {
 	body := rec.ResponseRaw
-	if body == nil {
-		body = rec.ResponseBody
-	}
 	var hdr map[string]string
 	if len(rec.ResponseHeaders) > 0 {
 		_ = json.Unmarshal(rec.ResponseHeaders, &hdr)
@@ -225,14 +223,13 @@ type claim struct {
 func (s *store) claim(ctx context.Context, key string, userID uuid.UUID, endpoint string, hash []byte) (claim, error) {
 	var created []time.Time
 	err := s.db.WithContext(ctx).Raw(`
-		INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at, expires_at)
-		VALUES (?, ?, ?, ?, 'in_progress', now(), now() + make_interval(secs => ?))
+		INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at)
+		VALUES (?, ?, ?, ?, 'in_progress', now())
 		ON CONFLICT (key, user_id, endpoint) DO UPDATE
 		   SET request_hash = EXCLUDED.request_hash, state = 'in_progress',
-		       response_status = NULL, response_body = NULL,
-		       response_raw = NULL, response_headers = NULL,
-		       created_at = now(), expires_at = EXCLUDED.expires_at
-		 WHERE idempotency_keys.expires_at < now()
+		       response_status = NULL, response_raw = NULL, response_headers = NULL,
+		       created_at = now()
+		 WHERE idempotency_keys.created_at < now() - make_interval(secs => ?)
 		    OR (idempotency_keys.state = 'in_progress'
 		        AND idempotency_keys.created_at < now() - make_interval(secs => ?))
 		RETURNING created_at`,
@@ -250,9 +247,6 @@ type record struct {
 	RequestHash    []byte
 	State          string
 	ResponseStatus *int
-	ResponseBody   []byte
-	// ResponseRaw and ResponseHeaders are NULL on rows from before
-	// migration course/000009.
 	ResponseRaw     []byte
 	ResponseHeaders []byte
 }
@@ -260,7 +254,7 @@ type record struct {
 func (s *store) load(ctx context.Context, key string, userID uuid.UUID, endpoint string) (record, bool, error) {
 	var recs []record
 	err := s.db.WithContext(ctx).Raw(`
-		SELECT request_hash, state, response_status, response_body, response_raw, response_headers
+		SELECT request_hash, state, response_status, response_raw, response_headers
 		  FROM idempotency_keys WHERE key = ? AND user_id = ? AND endpoint = ?`,
 		key, userID, endpoint).Scan(&recs).Error
 	if err != nil {
