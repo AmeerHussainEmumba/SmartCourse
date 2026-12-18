@@ -187,7 +187,7 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		if u.Status == domain.StatusPending {
 			return RoleStep{}, domain.ErrNotPending
 		}
-		res := identityflow.RoleChanged{PreviousRole: string(u.Role), Role: string(role), Status: string(status)}
+		res := identityflow.RoleChanged{PreviousRole: string(u.Role), PreviousStatus: string(u.Status), Role: string(role), Status: string(status)}
 		if u.Role == role && u.Status == status {
 			return RoleStep{Result: res}, nil
 		}

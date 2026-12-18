@@ -88,7 +88,7 @@ func TestDoChangeRole_DeletesTheEntryAndDescribesTheFullRow(t *testing.T) {
 	in := identityflow.RoleChangeInput{ActorID: f.actor, TargetUserID: id, Role: "instructor", Status: "active"}
 	res, err := f.kit.Users.DoChangeRole(ctx, fl, in)
 	require.NoError(t, err)
-	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "instructor", Status: "active"}, res.Result)
+	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "active", Role: "instructor", Status: "active"}, res.Result)
 	look, _ := f.kit.Entries.Read(ctx, id, sid)
 	require.False(t, look.Found, "the entry is deleted, and nothing writes it back")
 	var st domain.UserState

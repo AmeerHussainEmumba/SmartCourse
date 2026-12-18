@@ -41,12 +41,12 @@ func (r *Repository) q(ctx context.Context) *gorm.DB { return r.db.WithContext(c
 // ---- courses ----
 
 const courseColumns = `id, instructor_id, slug, category_id, enrollment_limit, enrollment_open, archived_at,
-	lifecycle_workflow_id, first_published_at, created_at, updated_at`
+	archive_cause, lifecycle_workflow_id, first_published_at, created_at, updated_at`
 
 func scanCourse(row interface{ Scan(...any) error }) (domain.Course, error) {
 	var c domain.Course
 	err := row.Scan(&c.ID, &c.InstructorID, &c.Slug, &c.CategoryID, &c.EnrollmentLimit, &c.EnrollmentOpen, &c.ArchivedAt,
-		&c.LifecycleWorkflowID, &c.FirstPublishedAt, &c.CreatedAt, &c.UpdatedAt)
+		&c.ArchiveCause, &c.LifecycleWorkflowID, &c.FirstPublishedAt, &c.CreatedAt, &c.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.Course{}, ErrNotFound
 	}

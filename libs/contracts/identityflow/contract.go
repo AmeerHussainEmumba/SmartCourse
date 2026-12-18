@@ -50,10 +50,11 @@ type RoleChangeInput struct {
 // new status let the workflow decide what follows: a student who is suspended or
 // deleted has their seats freed, an instructor has their live courses archived.
 type RoleChanged struct {
-	Changed      bool
-	PreviousRole string
-	Role         string
-	Status       string
+	Changed        bool
+	PreviousRole   string
+	PreviousStatus string
+	Role           string
+	Status         string
 }
 
 // BootstrapInput is the first-admin bootstrap: the user is already saved (pending,

@@ -19,13 +19,16 @@ type Category struct {
 
 // Course is what does not change between versions.
 type Course struct {
-	ID                  uuid.UUID
-	InstructorID        uuid.UUID
-	Slug                string
-	CategoryID          uuid.UUID
-	EnrollmentLimit     *int
-	EnrollmentOpen      bool
-	ArchivedAt          *time.Time
+	ID              uuid.UUID
+	InstructorID    uuid.UUID
+	Slug            string
+	CategoryID      uuid.UUID
+	EnrollmentLimit *int
+	EnrollmentOpen  bool
+	ArchivedAt      *time.Time
+	// ArchiveCause is "demoted" for a course a demotion archived (a promotion
+	// back to instructor unarchives it), nil otherwise.
+	ArchiveCause        *string
 	LifecycleWorkflowID *string
 	FirstPublishedAt    *time.Time
 	CreatedAt           time.Time

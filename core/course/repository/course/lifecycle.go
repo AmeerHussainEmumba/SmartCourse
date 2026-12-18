@@ -19,12 +19,13 @@ func (r *Repository) EndLifecycle(ctx context.Context, courseID uuid.UUID, workf
 	return r.q(ctx).Exec(`UPDATE courses SET lifecycle_workflow_id = NULL, updated_at = now() WHERE id = ? AND lifecycle_workflow_id = ?`, courseID, workflowID).Error
 }
 
-// SetArchived sets or clears archived_at.
-func (r *Repository) SetArchived(ctx context.Context, courseID uuid.UUID, archived bool) error {
+// SetArchived sets or clears archived_at. cause is archive_cause when
+// archiving ("" stores NULL); unarchiving always clears it.
+func (r *Repository) SetArchived(ctx context.Context, courseID uuid.UUID, archived bool, cause string) error {
 	if archived {
-		return r.q(ctx).Exec(`UPDATE courses SET archived_at = clock_timestamp(), updated_at = now() WHERE id = ?`, courseID).Error
+		return r.q(ctx).Exec(`UPDATE courses SET archived_at = clock_timestamp(), archive_cause = NULLIF(?, ''), updated_at = now() WHERE id = ?`, cause, courseID).Error
 	}
-	return r.q(ctx).Exec(`UPDATE courses SET archived_at = NULL, updated_at = now() WHERE id = ?`, courseID).Error
+	return r.q(ctx).Exec(`UPDATE courses SET archived_at = NULL, archive_cause = NULL, updated_at = now() WHERE id = ?`, courseID).Error
 }
 
 // IsPrerequisite reports whether another course lists courseID as a
@@ -82,4 +83,36 @@ func (r *Repository) ReferencedAssets(ctx context.Context, keys []string) (map[s
 		out[k] = true
 	}
 	return out, nil
+}
+
+// LiveCoursesOf lists the instructor's published, unarchived courses, by id.
+func (r *Repository) LiveCoursesOf(ctx context.Context, instructorID uuid.UUID) ([]uuid.UUID, error) {
+	return r.courseIDs(ctx, `SELECT id FROM courses WHERE instructor_id = ? AND first_published_at IS NOT NULL AND archived_at IS NULL ORDER BY id`, instructorID)
+}
+
+// courseIDs runs a query that selects course ids.
+func (r *Repository) courseIDs(ctx context.Context, query string, args ...any) ([]uuid.UUID, error) {
+	rows, err := r.q(ctx).Raw(query, args...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []uuid.UUID
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// DemotionArchivedOf lists the instructor's courses a demotion archived
+// (archive_cause demoted) or holds (a demotion's archive run, whose first step
+// may not have archived the course yet), in id order (the order they are
+// locked in).
+func (r *Repository) DemotionArchivedOf(ctx context.Context, instructorID uuid.UUID) ([]uuid.UUID, error) {
+	return r.courseIDs(ctx, `SELECT id FROM courses WHERE instructor_id = ?
+		AND (archive_cause = 'demoted' OR lifecycle_workflow_id LIKE 'archive-' || id::text || '-demoted-%') ORDER BY id`, instructorID)
 }
