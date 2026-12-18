@@ -169,6 +169,10 @@
     "TestE2E_S03_StateRefusals": {
       "services": ["identity", "course", "orchestrator"],
       "note": "session cap, service-side validation, a failed Validate step, edits and lifecycle requests refused while a publish or delete runs"
+    },
+    "TestE2E_S04_AuditAdminRefusals": {
+      "services": ["identity", "course", "audit", "orchestrator"],
+      "note": "audit-api failed-events and audit-log query refusals, unknown events, paging"
     }
   }
 }
