@@ -22,8 +22,14 @@ import (
 // box, real dependencies, no fixed sleeps).
 
 // topicOf is RFC 6.5: the topic follows the event type's prefix.
+// topicOf follows libs/eventbus routing: the prefix names the topic, except
+// that progress.* events travel on enrollment.events with the enrollment's
+// other events.
 func topicOf(eventType string) string {
 	prefix, _, _ := strings.Cut(eventType, ".")
+	if prefix == "progress" {
+		prefix = "enrollment"
+	}
 	return prefix + ".events"
 }
 
