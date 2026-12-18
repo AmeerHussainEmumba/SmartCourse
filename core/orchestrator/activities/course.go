@@ -97,6 +97,12 @@ func (a *Course) ClaimInstructorArchives(ctx context.Context, in courseflow.Clai
 	return a.call(ctx, courseflow.PathClaimInstructorArchives, in)
 }
 
+// RecordRoleChange records a role change that asks no course work of its own
+// (a reactivation of a user who is not an instructor) as the user's newest.
+func (a *Course) RecordRoleChange(ctx context.Context, in courseflow.RoleChangeSeqInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathRecordRoleChange, in)
+}
+
 // UnarchiveDemoted unarchives the courses a demotion archived, for a user who
 // is an active instructor again.
 func (a *Course) UnarchiveDemoted(ctx context.Context, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
