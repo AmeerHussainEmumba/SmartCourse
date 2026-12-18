@@ -7,6 +7,7 @@ package course
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"go.temporal.io/sdk/temporal"
@@ -51,11 +52,22 @@ func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (
 	return eventflow.Change(ctx, courseflow.ActivityCompleteCourse, in)
 }
 
+// RecheckGaveUpType is the error type of a recheck that stopped after
+// courseflow.RecheckMaxPasses with students still waiting.
+const RecheckGaveUpType = "RecheckGaveUp"
+
 // RecheckWorkflow pages through the course's active enrollments, one Recheck
 // step per batch of courseflow.RecheckBatch (each step's result is stored, so
 // a retried batch changes nothing twice), hands each batch's events off in
 // order, and continues as new when Temporal suggests it, carrying only the
 // cursor and the pass's count of waiting students.
+//
+// Each batch's events (course_completed then certificate_issued, per student)
+// go to ONE detached publish child (eventflow.HandOffAll), in the order the
+// step returned them, rather than being published inline: a completion is
+// committed once its step answers, so its events must survive a Kafka outage
+// longer than courseflow.RecheckRunTimeout, which would otherwise time the run
+// out with them unsent. The child retries without limit and outlives the run.
 //
 // A student the step skipped because their name has not reached
 // user_directory yet is counted as waiting. When a pass ends with any, the
@@ -65,6 +77,13 @@ func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (
 // waiting. Each pass is a new run, so its steps get new flow_results keys (the
 // key holds the run id) and never replay an older pass's answer; the history
 // stays bounded.
+//
+// The passes stop after courseflow.RecheckMaxPasses (about 41 hours): a name
+// that never arrives must not keep the scan going for ever. That span always
+// holds one 07:00 stats check, whose user_directory repair restores a missing
+// name, so a student still waiting after it points at a fault; the last pass
+// logs an error naming the course and the count and fails the run, so it shows
+// as a failed workflow.
 func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
@@ -84,12 +103,8 @@ func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 		if err := workflow.ExecuteActivity(actx, courseflow.ActivityRecheck, batch).Get(ctx, &out); err != nil {
 			return err
 		}
-		// Nobody waits on the recheck, so its events are published here, in
-		// order, rather than handed to a detached child each.
-		for _, ev := range out.All() {
-			if err := eventflow.Publish(ctx, ev); err != nil {
-				return err
-			}
+		if err := eventflow.HandOffAll(ctx, out.All()); err != nil {
+			return err
 		}
 		var res courseflow.Rechecked
 		if len(out.Result) > 0 {
@@ -101,6 +116,13 @@ func RecheckWorkflow(ctx workflow.Context, in courseflow.RecheckInput) error {
 		if res.Next == nil {
 			if in.Waiting == 0 {
 				return nil
+			}
+			if in.Pass+1 >= courseflow.RecheckMaxPasses {
+				workflow.GetLogger(ctx).Error("recheck gave up: students still wait for their name after the last pass",
+					"course_id", in.CourseID, "waiting", in.Waiting, "passes", in.Pass+1)
+				return temporal.NewNonRetryableApplicationError(
+					fmt.Sprintf("recheck of course %s gave up after %d passes with %d students waiting for their name",
+						in.CourseID, in.Pass+1, in.Waiting), RecheckGaveUpType, nil)
 			}
 			workflow.GetLogger(ctx).Info("recheck pass left students waiting for their name; another pass follows",
 				"pass", in.Pass, "waiting", in.Waiting)

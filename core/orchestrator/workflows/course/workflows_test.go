@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -223,6 +224,82 @@ func TestRecheck_StillWaitingRunsAnotherPass(t *testing.T) {
 	})
 	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, After: &mid, Pass: 3, Waiting: 1})
 	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: 4}, continuedWith(t, e.GetWorkflowError()))
+}
+
+// Each batch's events go to one detached publish child, in the step's order,
+// so the recheck does not wait on Kafka: with every publish failing, the run
+// still ends and the child goes on retrying.
+func TestRecheck_HandsEachBatchsEventsToOneDetachedPublish(t *testing.T) {
+	courseID := uuid.New()
+	completed, issued := event("progress.course_completed"), event("progress.certificate_issued")
+	e, rec := recheckEnv(func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		o, err := eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &completed)
+		o.Events = []eventflow.EventInput{issued}
+		return o, err
+	})
+	var children []string
+	e.SetOnChildWorkflowStartedListener(func(wi *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+		children = append(children, wi.WorkflowType.Name+"/"+wi.WorkflowExecution.ID)
+	})
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID})
+	require.NoError(t, e.GetWorkflowError())
+	require.Equal(t, []string{eventflow.PublishEventWorkflowName + "/event-" + completed.EventID.String()}, children,
+		"one publish child per batch, named after its first event")
+	require.Equal(t, []string{"progress.course_completed", "progress.certificate_issued"},
+		[]string{rec.seen[0].EventType, rec.seen[1].EventType}, "in the order the step returned them")
+}
+
+func TestRecheck_DoesNotWaitForKafka(t *testing.T) {
+	ev := event("progress.course_completed")
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: failing{}})
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Completed: 1}, &ev)
+	}, activity.RegisterOptions{Name: courseflow.ActivityRecheck})
+	e.SetTestTimeout(10 * time.Second)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: uuid.New()})
+	require.True(t, e.IsWorkflowCompleted())
+	require.NoError(t, e.GetWorkflowError(), "the run ends while the detached publish retries")
+}
+
+// failing is a publisher whose broker is down.
+type failing struct{}
+
+func (failing) Publish(context.Context, eventing.DecodedEvent) error {
+	return errors.New("kafka: broker not available")
+}
+
+// The last allowed pass that still has students waiting fails the run instead
+// of starting another; the pass before it still continues.
+func TestRecheck_GivesUpAfterTheLastPass(t *testing.T) {
+	courseID := uuid.New()
+	step := func(context.Context, courseflow.RecheckInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(courseflow.Rechecked{Waiting: 3}, nil)
+	}
+	e, _ := recheckEnv(step)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 2})
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 1}, continuedWith(t, e.GetWorkflowError()))
+
+	e, _ = recheckEnv(step)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, Pass: courseflow.RecheckMaxPasses - 1})
+	err := e.GetWorkflowError()
+	var can *workflow.ContinueAsNewError
+	require.False(t, errors.As(err, &can), "no pass after the last")
+	var ae *temporal.ApplicationError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, course.RecheckGaveUpType, ae.Type())
+	require.Contains(t, ae.Error(), courseID.String())
+	require.Contains(t, ae.Error(), "3 students waiting")
+}
+
+func TestRecheckMaxPasses_SpanAStatsCheck(t *testing.T) {
+	var total time.Duration
+	for p := 1; p < courseflow.RecheckMaxPasses; p++ {
+		total += courseflow.RecheckRetryDelay(p)
+	}
+	require.Greater(t, total, 24*time.Hour+time.Hour, "the passes must outlast one daily 07:00 directory repair")
 }
 
 func TestRecheckRetryDelay_DoublesUpToAnHour(t *testing.T) {
