@@ -1,309 +1,315 @@
+// Package course holds the HTTP handlers of course authoring: the course and
+// its settings, the draft, modules, lessons, prerequisites, uploads and the
+// owner's student list.
 package course
 
 import (
-	"fmt"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
 	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	handlersv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/mappers"
+	enrollmentrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/enrollment"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
-	identityauth "github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 )
 
-type Handler struct{ svc *coursesvc.Service }
+// Handler serves the authoring routes.
+type Handler struct {
+	svc   *coursesvc.Service
+	store objectstore.Store // nil: uploads answer 503
+}
 
-// NewHandler builds the HTTP handlers over svc.
-func NewHandler(svc *coursesvc.Service) *Handler { return &Handler{svc: svc} }
+// NewHandler returns the handlers; store may be nil.
+func NewHandler(svc *coursesvc.Service, store objectstore.Store) *Handler {
+	return &Handler{svc: svc, store: store}
+}
 
-func (h *Handler) CreateCourse(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
+// Create is POST /courses.
+func (h *Handler) Create(c *gin.Context) {
 	var req apiv1.CreateCourseRequest
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	course, version, err := h.svc.CreateCourse(c.Request.Context(), id.UserID, req)
+	course, draft, err := h.svc.Create(c.Request.Context(), handlersv1.Caller(c).UserID, coursesvc.NewCourse{
+		Title: req.Title, Description: req.Description, Level: domain.Level(req.Level), CategoryID: req.CategoryID, EnrollmentLimit: req.EnrollmentLimit,
+	})
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, gin.H{"course": course, "version": version})
+	c.JSON(http.StatusCreated, apiv1.CreateCourseResponse{Course: mappers.Course(course), Draft: mappers.Version(draft)})
 }
 
-func (h *Handler) UpdateDraft(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+// UpdateSettings is PATCH /courses/{id}.
+func (h *Handler) UpdateSettings(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	var req apiv1.UpdateDraftRequest
+	var req apiv1.SettingsRequest
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	resp, err := h.svc.UpdateDraft(c.Request.Context(), courseID, id.UserID, req)
+	course, err := h.svc.UpdateSettings(c.Request.Context(), handlersv1.Caller(c), id, coursesvc.Settings{CategoryID: req.CategoryID, EnrollmentLimit: req.EnrollmentLimit})
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, mappers.Course(course))
 }
 
-// createDraft backs POST /courses/{id}/draft: start a new draft of a published
-// course (DR-029).
+// View is GET /courses/{id} (owner or admin). It shares its path with the
+// public outline (GET /courses/{slug}); the controller sends a UUID from a
+// signed-in caller here.
+func (h *Handler) View(c *gin.Context, id uuid.UUID) {
+	v, err := h.svc.View(c.Request.Context(), handlersv1.Caller(c), id)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	out := apiv1.OwnerViewResponse{Course: mappers.Course(v.Course), Prerequisites: v.Prerequisites}
+	if v.Live != nil {
+		live := mappers.Outline(*v.Live, true)
+		out.Live = &live
+	}
+	if v.Draft != nil {
+		draft := mappers.Outline(*v.Draft, true)
+		out.Draft = &draft
+	}
+	if out.Prerequisites == nil {
+		out.Prerequisites = []uuid.UUID{}
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+// CreateDraft is POST /courses/{id}/draft.
 func (h *Handler) CreateDraft(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	resp, err := h.svc.CreateDraft(c.Request.Context(), courseID, id.UserID)
+	v, err := h.svc.CreateDraft(c.Request.Context(), handlersv1.Caller(c), id)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, resp)
+	c.JSON(http.StatusCreated, mappers.Version(v))
 }
 
+// UpdateDraft is PATCH /courses/{id}/draft.
+func (h *Handler) UpdateDraft(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	var req apiv1.DraftRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	v, err := h.svc.UpdateDraft(c.Request.Context(), handlersv1.Caller(c), id, coursesvc.DraftMeta{Title: req.Title, Description: req.Description, Level: domain.Level(req.Level)})
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, mappers.Version(v))
+}
+
+// AddModule is POST /courses/{id}/modules.
 func (h *Handler) AddModule(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	var req apiv1.CreateModuleRequest
+	var req apiv1.ModuleRequest
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	resp, err := h.svc.AddModule(c.Request.Context(), courseID, id.UserID, req)
+	m, err := h.svc.AddModule(c.Request.Context(), handlersv1.Caller(c), id, req.Title, req.Position)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, resp)
+	c.JSON(http.StatusCreated, mappers.Module(m))
 }
 
+// UpdateModule is PATCH /modules/{id}.
 func (h *Handler) UpdateModule(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	moduleID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	courseID, err := h.svc.ResolveModuleCourseID(c.Request.Context(), moduleID)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	var req apiv1.UpdateModuleRequest
+	var req apiv1.ModulePatch
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	resp, err := h.svc.UpdateModule(c.Request.Context(), courseID, id.UserID, moduleID, req)
+	m, err := h.svc.UpdateModule(c.Request.Context(), handlersv1.Caller(c), id, coursesvc.ModuleChange{Title: req.Title, Position: req.Position})
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, mappers.Module(m))
 }
 
+// DeleteModule is DELETE /modules/{id}.
 func (h *Handler) DeleteModule(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	moduleID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	courseID, err := h.svc.ResolveModuleCourseID(c.Request.Context(), moduleID)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	if err := h.svc.DeleteModule(c.Request.Context(), courseID, id.UserID, moduleID); err != nil {
+	if err := h.svc.DeleteModule(c.Request.Context(), handlersv1.Caller(c), id); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
 }
 
-func (h *Handler) CreateUploadURL(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
+// AddLesson is POST /modules/{id}/lessons.
+func (h *Handler) AddLesson(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	var req apiv1.LessonRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	l, err := h.svc.AddLesson(c.Request.Context(), handlersv1.Caller(c), id, coursesvc.NewLesson{
+		Title: req.Title, ContentType: domain.ContentType(req.ContentType), Content: req.Content, AssetKey: req.AssetKey, Position: req.Position,
+	})
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, mappers.Lesson(l))
+}
+
+// UpdateLesson is PATCH /lessons/{id}.
+func (h *Handler) UpdateLesson(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	var req apiv1.LessonPatch
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	in := coursesvc.LessonChange{Title: req.Title, Content: req.Content, ModuleID: req.ModuleID, Position: req.Position}
+	if req.ContentType != nil {
+		t := domain.ContentType(*req.ContentType)
+		in.ContentType = &t
+	}
+	if req.AssetKey != nil {
+		if *req.AssetKey == "" {
+			in.ClearAsset = true
+		} else {
+			in.AssetKey = req.AssetKey
+		}
+	}
+	l, err := h.svc.UpdateLesson(c.Request.Context(), handlersv1.Caller(c), id, in)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, mappers.Lesson(l))
+}
+
+// DeleteLesson is DELETE /lessons/{id}.
+func (h *Handler) DeleteLesson(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.DeleteLesson(c.Request.Context(), handlersv1.Caller(c), id); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// AddPrerequisite is POST /courses/{id}/prerequisites.
+func (h *Handler) AddPrerequisite(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	var req apiv1.PrerequisiteRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	if err := h.svc.AddPrerequisite(c.Request.Context(), handlersv1.Caller(c), id, req.PrerequisiteID); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"course_id": id, "prerequisite_id": req.PrerequisiteID})
+}
+
+// RemovePrerequisite is DELETE /courses/{id}/prerequisites/{prerequisiteId}.
+func (h *Handler) RemovePrerequisite(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	pid, ok := handlersv1.PathID(c, "prerequisiteId")
+	if !ok {
+		return
+	}
+	if err := h.svc.RemovePrerequisite(c.Request.Context(), handlersv1.Caller(c), id, pid); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+// UploadURL is POST /assets/upload-url.
+func (h *Handler) UploadURL(c *gin.Context) {
 	var req apiv1.UploadURLRequest
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	resp, err := h.svc.CreateUploadURL(c.Request.Context(), id.UserID, req)
+	up, err := h.svc.CreateUploadURL(c.Request.Context(), h.store, handlersv1.Caller(c), coursesvc.UploadRequest{
+		CourseID: req.CourseID, FileName: req.FileName, ContentType: req.ContentType, SizeBytes: req.Size,
+	})
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, resp)
+	c.JSON(http.StatusOK, apiv1.UploadURLResponse{UploadURL: up.URL, Method: up.Method, Headers: up.Headers, AssetKey: up.AssetKey, ExpiresAt: up.ExpiresAt, MaxSizeBytes: up.MaxSizeBytes})
 }
 
-func (h *Handler) AddLesson(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	moduleID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+// Students is GET /courses/{id}/students.
+func (h *Handler) Students(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
 		return
 	}
-	courseID, err := h.svc.ResolveModuleCourseID(c.Request.Context(), moduleID)
-	if err != nil {
-		httpx.Fail(c, err)
+	var cur enrollmentrepo.Cursor
+	present, ok := handlersv1.DecodeCursor(c, &cur)
+	if !ok {
 		return
 	}
-	var req apiv1.CreateLessonRequest
-	if !httpx.BindJSON(c, &req) {
-		return
+	var after *enrollmentrepo.Cursor
+	if present {
+		after = &cur
 	}
-	resp, err := h.svc.AddLesson(c.Request.Context(), courseID, id.UserID, moduleID, req)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusCreated, resp)
-}
-
-func (h *Handler) UpdateLesson(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	lessonID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
-		return
-	}
-	courseID, err := h.svc.ResolveLessonCourseID(c.Request.Context(), lessonID)
+	limit := handlersv1.Limit(c)
+	list, err := h.svc.Students(c.Request.Context(), handlersv1.Caller(c), id, after, limit)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	var req apiv1.UpdateLessonRequest
-	if !httpx.BindJSON(c, &req) {
-		return
+	out := apiv1.StudentPageResponse{Items: make([]apiv1.StudentResponse, 0, len(list))}
+	for _, s := range list {
+		out.Items = append(out.Items, mappers.Student(s))
 	}
-	resp, err := h.svc.UpdateLesson(c.Request.Context(), courseID, id.UserID, lessonID, req)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
+	if len(list) == limit {
+		last := list[len(list)-1]
+		out.NextCursor = handlersv1.EncodeCursor(enrollmentrepo.Cursor{EnrolledAt: last.EnrolledAt, ID: last.EnrollmentID})
 	}
-	c.JSON(http.StatusOK, resp)
-}
-
-func (h *Handler) DeleteLesson(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	lessonID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
-		return
-	}
-	courseID, err := h.svc.ResolveLessonCourseID(c.Request.Context(), lessonID)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	if err := h.svc.DeleteLesson(c.Request.Context(), courseID, id.UserID, lessonID); err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
-// publish starts the publish workflow and returns 202, not 200 — M2's
-// publish is asynchronous (RFC §7.5). The client polls publishStatus below
-// with the same course ID until the workflow reaches a terminal state.
-func (h *Handler) Publish(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
-		return
-	}
-	resp, err := h.svc.Publish(c.Request.Context(), courseID, id.UserID)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusAccepted, resp)
-}
-
-func (h *Handler) PublishStatus(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("slug")) // route registered as :slug — see RegisterRoutes' comment
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
-		return
-	}
-	resp, err := h.svc.GetPublishStatus(c.Request.Context(), courseID, id.UserID)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-func (h *Handler) ArchiveCourse(c *gin.Context) {
-	id, _ := identityauth.FromContext(c.Request.Context())
-	courseID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
-		return
-	}
-	if err := h.svc.ArchiveCourse(c.Request.Context(), courseID, id.UserID); err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.Status(http.StatusNoContent)
-}
-
-func (h *Handler) ListCatalogue(c *gin.Context) {
-	limit := httpx.ClampLimit(atoiOr(c.Query("limit"), 0))
-	resp, err := h.svc.ListCatalogue(c.Request.Context(), limit, c.Query("cursor"), c.Query("category"), c.Query("level"), c.Query("q"))
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-// searchCourses backs GET /courses/search?q= — full-text ranked search
-// (RFC §7.4's IndexSearch, read side), distinct from listCatalogue's plain
-// substring filter.
-func (h *Handler) SearchCourses(c *gin.Context) {
-	q := c.Query("q")
-	if q == "" {
-		httpx.Fail(c, apperrors.ErrValidation.Wrap(fmt.Errorf("q is required")))
-		return
-	}
-	limit := httpx.ClampLimit(atoiOr(c.Query("limit"), 0))
-	resp, err := h.svc.SearchCourses(c.Request.Context(), q, limit)
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"items": resp})
-}
-
-func (h *Handler) GetDetail(c *gin.Context) {
-	resp, err := h.svc.GetPublishedDetail(c.Request.Context(), c.Param("slug"))
-	if err != nil {
-		httpx.Fail(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, resp)
-}
-
-func atoiOr(s string, def int) int {
-	if s == "" {
-		return def
-	}
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return def
-	}
-	return n
+	c.JSON(http.StatusOK, out)
 }

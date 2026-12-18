@@ -8,11 +8,7 @@ import (
 
 	temporalclient "go.temporal.io/sdk/client"
 
-	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
-	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -64,10 +60,9 @@ func wire(p *runtime.Process) error {
 	}
 	p.OnShutdown("temporal-jobs-client", func(context.Context) error { tc.Close(); return nil })
 	p.Ready("temporal", temporalReachable(tc), runtime.NonFatal())
-	runner := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue}
 
 	// (b) the consumers: one set for every handler this service owns.
-	consumers, err := buildConsumers(k, deps.DB, sink, runner, logger, obs)
+	consumers, err := buildConsumers(k, deps.DB, sink, logger, obs)
 	if err != nil {
 		return fmt.Errorf("kafka consumers: %w", err)
 	}
@@ -80,7 +75,7 @@ func wire(p *runtime.Process) error {
 	// workflows and starts the release workflow, so the jobs share the lazy
 	// client built above: a Temporal outage fails that job's tick, never the
 	// process.
-	js, err := coursejobs.Build(deps.DB, cfg, newCourseService(deps, cfg, tc))
+	js, err := coursejobs.Build(deps.DB, cfg)
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
@@ -108,6 +103,3 @@ func temporalReachable(tc temporalclient.Client) func(context.Context) error {
 // repository and Redis for its reads, and the Temporal client that starts the
 // release workflow. It needs no object storage (the publish steps that read it run
 // behind course-api's internal API, ADR-0039).
-func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
-	return coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.Cache, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
-}

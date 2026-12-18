@@ -23,13 +23,11 @@ DSN ?= $(POSTGRES_DSN)
 # Postgres schema, each tracked by its own x-migrations-table so they don't
 # collide on a single shared schema_migrations row. Order matters only for
 # `up`/`migrate-down-all` — platform first (citext/pg_trgm live in `public`,
-# needed before identity/course's tables that use them), `cutover` last (it
-# moves the old platform tables' rows into the per-service tables and drops
-# `platform`, so every service set must exist first) — not for
+# needed before the service tables that use them) — not for
 # individual-service migrate-down, where cross-schema ordering doesn't apply
 # (ADR-0024: no cross-schema FKs).
-MIGRATION_SERVICES := platform identity course analytics notification cutover
-MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity platform
+MIGRATION_SERVICES := platform identity course analytics notification
+MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \

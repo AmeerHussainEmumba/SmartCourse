@@ -1,90 +1,128 @@
+// Package domain holds course's business types: categories, courses, their live
+// and draft versions, modules and lessons (schema doc, "Schema course").
 package domain
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/lib/pq"
 )
 
-type VersionState string
+// Category is a course category. Exactly one is the fallback (Misc): it cannot
+// be deleted, and the courses of a deleted category move to it.
+type Category struct {
+	ID         uuid.UUID
+	Name       string
+	IsFallback bool
+}
+
+// Course is what does not change between versions.
+type Course struct {
+	ID                  uuid.UUID
+	InstructorID        uuid.UUID
+	Slug                string
+	CategoryID          uuid.UUID
+	EnrollmentLimit     *int
+	EnrollmentOpen      bool
+	ArchivedAt          *time.Time
+	LifecycleWorkflowID *string
+	FirstPublishedAt    *time.Time
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}
+
+// Archived reports whether the course is archived.
+func (c Course) Archived() bool { return c.ArchivedAt != nil }
+
+// Slot is a version's place: live (what students study) or draft (what the
+// instructor edits).
+type Slot string
 
 const (
-	StateDraft         VersionState = "draft"
-	StatePublishing    VersionState = "publishing"
-	StateReady         VersionState = "ready"
-	StatePublishFailed VersionState = "publish_failed"
-	StateSuperseded    VersionState = "superseded"
+	SlotLive  Slot = "live"
+	SlotDraft Slot = "draft"
 )
 
-// Course mirrors `courses` (migrations/course/000001_courses.up.sql).
-type Course struct {
-	ID                 uuid.UUID `gorm:"primaryKey"`
-	InstructorID       uuid.UUID
-	Slug               string
-	PublishedVersionID *uuid.UUID
-	DraftVersionID     *uuid.UUID
-	EnrollmentLimit    *int
-	EnrollmentCount    int
-	ArchivedAt         *time.Time
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+// Level is a course level.
+type Level string
+
+const (
+	LevelBeginner     Level = "beginner"
+	LevelIntermediate Level = "intermediate"
+	LevelAdvanced     Level = "advanced"
+)
+
+// Valid reports whether l is one of the three levels.
+func (l Level) Valid() bool {
+	return l == LevelBeginner || l == LevelIntermediate || l == LevelAdvanced
 }
 
-func (Course) TableName() string { return "courses" }
-
-// CourseVersion mirrors `course_versions`.
-type CourseVersion struct {
-	ID            uuid.UUID `gorm:"primaryKey"`
-	CourseID      uuid.UUID
-	VersionNumber int
-	State         VersionState
-	Title         string
-	Description   string
-	Category      *string
-	Level         *string
-	// pq.StringArray, not []string: GORM has no built-in Valuer/Scanner for
-	// a plain Go slice against a Postgres text[] column, so a bare []string
-	// silently serializes as SQL NULL against a NOT NULL column — caught by
-	// this package's own integration test, not by inspection.
-	Tags           pq.StringArray `gorm:"type:text[]"`
-	Language       string
-	TotalLessons   int
-	TotalDurationS int
-	WorkflowID     *string
-	PublishError   *string
-	PublishedAt    *time.Time
-	CreatedAt      time.Time
+// Version is a course version (live or draft).
+type Version struct {
+	ID               uuid.UUID
+	CourseID         uuid.UUID
+	Slot             Slot
+	Title            string
+	Description      string
+	Level            Level
+	PublishStartedAt *time.Time
+	PublishError     *string
+	WorkflowID       *string
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
-func (CourseVersion) TableName() string { return "course_versions" }
+// Publishing reports whether a publish runs on this draft (its edits are
+// refused while one does).
+func (v Version) Publishing() bool { return v.WorkflowID != nil }
 
-// Module mirrors `modules`. Named Module (not CourseModule) because it's
-// always referenced package-qualified (course.Module) outside this package.
+// Module is a version's module.
 type Module struct {
-	ID              uuid.UUID `gorm:"primaryKey"`
-	CourseVersionID uuid.UUID
-	ModuleKey       uuid.UUID
-	Position        int
-	Title           string
+	ID        uuid.UUID
+	VersionID uuid.UUID
+	ModuleKey uuid.UUID
+	Position  int
+	Title     string
 }
 
-func (Module) TableName() string { return "modules" }
+// ContentType is a lesson's content type.
+type ContentType string
 
-// Lesson mirrors `lessons`. lesson_key is stable across versions
-// (ADR-0011) — id is not, so progress joins on lesson_key, never id.
+const (
+	ContentVideo ContentType = "video"
+	ContentText  ContentType = "text"
+	ContentPDF   ContentType = "pdf"
+	ContentLink  ContentType = "link"
+)
+
+// Valid reports whether t is one of the four content types.
+func (t ContentType) Valid() bool {
+	return t == ContentVideo || t == ContentText || t == ContentPDF || t == ContentLink
+}
+
+// Lesson is a module's lesson. LessonKey stays the same across publishes and
+// moves between modules; only a delete ends it.
 type Lesson struct {
-	ID          uuid.UUID `gorm:"primaryKey"`
+	ID          uuid.UUID
 	ModuleID    uuid.UUID
+	VersionID   uuid.UUID
 	LessonKey   uuid.UUID
 	Position    int
 	Title       string
-	ContentType string
-	Content     []byte `gorm:"type:jsonb"`
+	ContentType ContentType
+	Content     json.RawMessage
 	AssetKey    *string
-	DurationS   int
 }
 
-func (Lesson) TableName() string { return "lessons" }
+// Outline is a version with its modules and lessons, in order.
+type Outline struct {
+	Version Version
+	Modules []OutlineModule
+}
 
-const MaxLessonContentBytes = 65536
+// OutlineModule is a module with its lessons.
+type OutlineModule struct {
+	Module
+	Lessons []Lesson
+}

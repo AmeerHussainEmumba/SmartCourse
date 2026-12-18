@@ -111,6 +111,22 @@ func (a *Authenticator) Require() gin.HandlerFunc {
 	}
 }
 
+// Optional is Require for a public route that shows more to a signed-in caller
+// (the course outline's lesson content): with no Authorization header the
+// request goes on as a visitor, with no Redis lookup; with one, the token and
+// entries are checked exactly as Require does, and a bad token is refused
+// rather than silently treated as a visitor.
+func (a *Authenticator) Optional() gin.HandlerFunc {
+	require := a.Require()
+	return func(c *gin.Context) {
+		if c.GetHeader("Authorization") == "" {
+			c.Next()
+			return
+		}
+		require(c)
+	}
+}
+
 // RequireRole refuses (403) a signed-in user whose role is not one of roles. It
 // runs after Require.
 func RequireRole(roles ...string) gin.HandlerFunc {
