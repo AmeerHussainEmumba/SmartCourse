@@ -2013,7 +2013,7 @@ The event archive and the audit log grew without bound and kept personal data in
 
 **Positive.** Personal data in MongoDB has a fixed lifetime; replays cannot outrun what the consumers remember.
 
-**Negative.** Audit history older than 120 days is gone. A category delete is not audited: it is a plain transaction with no event.
+**Negative.** Audit history older than 120 days is gone. A category delete is not audited: it is a plain transaction with no event. *Superseded 2026-12-18 (owner's decision on DR-031): a category delete runs as `DeleteCategoryWorkflow` and its `course.category_deleted` event is audited.*
 
 ### Reversal trigger
 
