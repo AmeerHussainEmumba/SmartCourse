@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- PR 9b: the stats check steps on the internal API (`services/stats`: published course ids, figures, the row-by-row repair that re-sends full-state resync events under a share lock, the user directory count); the directory consumer applies `resync.user_state`.
+
 - **Schema redesign PR 7:** the course steps of a role change: `StepWithdrawStudentBatch` (a suspended or deleted user's enrollments, seats freed) and `StepClaimInstructorArchives` (system archive claims of a suspended or deleted instructor's live courses).
 
 - **Schema redesign PR 6, lifecycle:** archive, unarchive and delete (`POST /courses/{id}/archive`, `POST /courses/{id}/unarchive`, `DELETE /courses/{id}`) with the lifecycle claim, the deciding archive step, withdraw and delete batches, the course and file deletion; course-worker restarts stopped runs and deletes unused files (it now needs the MinIO settings); `objectstore.Store` gains `List` and `Delete`.

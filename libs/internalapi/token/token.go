@@ -1,14 +1,20 @@
-package internalapi
+package token
 
 import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrUnauthorized is what token verification returns for any bad token. It never
+// says why (a wrong signature, an unknown key id, an expired token, a wrong
+// audience look the same to the caller), so it is no oracle.
+var ErrUnauthorized = errors.New("internalapi: unauthorized")
 
 const (
 	// DefaultTokenTTL is how long a token the Signer makes stays valid. Each call

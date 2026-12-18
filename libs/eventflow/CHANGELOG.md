@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `actor` subpackage: the actor context helpers without the Temporal SDK (`WithActor`/`ActorFrom` delegate to it), so the internal API client no longer needs eventflow's workflow side for them.
+
 - `WithExecutionTimeout` (start option; `StartSettings.ExecutionTimeout`) and `Outcome.All()` (every event of an outcome, for workflows outside the package).
 
 - Redesign review fixes (2026-12-18): `EventInput.Subject` and `step.Flow.EventAbout` for batch steps; `EventID` length-prefixes its parts.

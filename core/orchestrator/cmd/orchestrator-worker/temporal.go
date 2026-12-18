@@ -10,6 +10,7 @@ import (
 
 	"go.temporal.io/sdk/activity"
 	temporalclient "go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/temporal"
 	temporalworker "go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
 
@@ -17,12 +18,15 @@ import (
 	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 	publishwf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/publish"
+	statswf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/statsflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libtemporal "github.com/AmeerHussainEmumba/SmartCourse/libs/temporal"
+	enumspb "go.temporal.io/api/enums/v1"
 )
 
 // flowRegistry is what registerPublishFlow needs of the publish-flow worker.
@@ -154,7 +158,7 @@ func (s *temporalState) check(ctx context.Context) error {
 // fresh client and workers on every attempt and retries with capped exponential
 // backoff (Start can fail on Temporal being reachable before its namespace
 // exists). It returns an error only for a configuration that can never work.
-func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, identityActs *activities.Identity, ev *eventflow.Activities) error {
+func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, identityActs *activities.Identity, statsActs *activities.Stats, ev *eventflow.Activities) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -166,6 +170,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		registerPublishFlow(flows, acts, courseActs)
 		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerCourseFlows(courseFlows, courseActs)
+		registerStats(courseFlows, statsActs)
 		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		identitywf.CourseTaskQueue = cfg.Temporal.CourseTaskQueue
 		registerIdentityFlows(identityFlows, identityActs, courseActs)
@@ -199,6 +204,9 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 			continue
 		}
 		ts.set(tc)
+		if err := ensureSchedule(ctx, tc, cfg.Temporal.CourseTaskQueue); err != nil {
+			logger.Error("stats check schedule not created; the next start tries again", slog.Any("error", err))
+		}
 		logger.Info("temporal workers started",
 			slog.String("publish_flow_queue", cfg.Temporal.PublishFlowTaskQueue), slog.String("course_flow_queue", cfg.Temporal.CourseTaskQueue),
 			slog.String("identity_flow_queue", cfg.Temporal.IdentityTaskQueue), slog.String("publish_queue", cfg.Temporal.PublishTaskQueue))
@@ -211,4 +219,53 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		tc.Close()
 		return nil
 	}
+}
+
+// registerStats puts the stats check and its steps on the course-flow worker.
+func registerStats(r interface {
+	statswf.Registry
+	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
+}, a *activities.Stats) {
+	statswf.Register(r)
+	for _, e := range []struct {
+		name string
+		fn   any
+	}{
+		{statsflow.ActivityAnalyticsCoursePage, a.AnalyticsCoursePage},
+		{statsflow.ActivityAnalyticsCourseCounts, a.AnalyticsCourseCounts},
+		{statsflow.ActivityAnalyticsRows, a.AnalyticsRows},
+		{statsflow.ActivityAnalyticsDelete, a.AnalyticsDelete},
+		{statsflow.ActivityAnalyticsUsers, a.AnalyticsUsers},
+		{statsflow.ActivityCourseIDs, a.CourseIDs},
+		{statsflow.ActivityCourseCounts, a.CourseCounts},
+		{statsflow.ActivityCourseRepair, a.CourseRepair},
+		{statsflow.ActivityCourseDirectory, a.CourseDirectory},
+		{statsflow.ActivityIdentityUsers, a.IdentityUsers},
+		{statsflow.ActivityIdentityResend, a.IdentityResend},
+		{statsflow.ActivityRecipients, a.Recipients},
+	} {
+		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
+	}
+}
+
+// ensureSchedule creates the stats check's schedule (07:00 and 19:00
+// Asia/Karachi, a run still going makes the next skip, an hour to catch up a
+// missed run). An existing schedule is left as it is.
+func ensureSchedule(ctx context.Context, tc temporalclient.Client, queue string) error {
+	_, err := tc.ScheduleClient().Create(ctx, temporalclient.ScheduleOptions{
+		ID: statsflow.ScheduleID,
+		Spec: temporalclient.ScheduleSpec{
+			CronExpressions: []string{statsflow.ScheduleCron},
+			TimeZoneName:    statsflow.ScheduleZone,
+		},
+		Action: &temporalclient.ScheduleWorkflowAction{
+			ID: "stats-check", Workflow: statsflow.WorkflowName, TaskQueue: queue,
+		},
+		Overlap:       enumspb.SCHEDULE_OVERLAP_POLICY_SKIP,
+		CatchupWindow: time.Hour,
+	})
+	if errors.Is(err, temporal.ErrScheduleAlreadyRunning) {
+		return nil
+	}
+	return err
 }

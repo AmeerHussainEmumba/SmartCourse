@@ -10,7 +10,8 @@ package internalapi
 
 import (
 	"context"
-	"errors"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/token"
 )
 
 // Request headers of an internal call. They carry the identity of the workflow
@@ -61,7 +62,6 @@ func IdentityFrom(ctx context.Context) (Identity, bool) {
 	return id, ok
 }
 
-// ErrUnauthorized is what token verification returns for any bad token. It never
-// says why (a wrong signature, an unknown key id, an expired token, a wrong
-// audience look the same to the caller), so it is no oracle.
-var ErrUnauthorized = errors.New("internalapi: unauthorized")
+// ErrUnauthorized is what token verification returns for any bad token
+// (token.ErrUnauthorized).
+var ErrUnauthorized = token.ErrUnauthorized

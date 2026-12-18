@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- PR 9b: an internal listener on notification-worker (`INTERNAL_API_ADDR`, default :8193) with the recipients count of the 07:00 stats check; `resync.user_state` updates recipients and never sends mail.
+
 - **Breaking, schema redesign PR 8:** fresh schema (`recipients` with status and `last_event_seq`, slim `deliveries` keyed by event, kind and recipient; no `processed_events`, `course_titles` or `enrollment_courses`); code in role folders (`consumers/dispatcher`, `services/delivery`, `repository/*`, `jobs`, `domain`); a keyed consumer; a withdrawal mail; no mail to a recipient who is not active (a pending row is deleted at send); 30-day delivery retention replaces the processed_events prune.
 
 - Doc (ADR-0037): READMEs follow `libs/eventing`, the ordering header `event_seq` and `JOBS_OUTBOX_PRUNE_INTERVAL` becoming `JOBS_PRUNE_INTERVAL`. No behaviour change in this entry.

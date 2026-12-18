@@ -57,6 +57,19 @@ func (r *Repository) SetCourseStatus(ctx context.Context, courseID uuid.UUID, st
 		WHERE course_id = ? AND last_event_seq < ? AND status <> 'deleted'`, status, seq, courseID, seq).Error
 }
 
+// ApplyCourseState writes a course's full state from a resync event
+// (inserting it if unknown); a deleted course becomes a tombstone.
+func (r *Repository) ApplyCourseState(ctx context.Context, courseID uuid.UUID, instructorID *uuid.UUID, status string, seq int64) error {
+	if status == "deleted" {
+		return r.DeleteCourse(ctx, courseID, seq)
+	}
+	return r.q(ctx).Exec(`INSERT INTO course_mirror (course_id, instructor_id, status, last_event_seq) VALUES (?, ?, ?, ?)
+		ON CONFLICT (course_id) DO UPDATE SET instructor_id = coalesce(EXCLUDED.instructor_id, course_mirror.instructor_id),
+		    status = EXCLUDED.status, last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
+		WHERE course_mirror.last_event_seq < EXCLUDED.last_event_seq AND course_mirror.status <> 'deleted'`,
+		courseID, instructorID, status, seq).Error
+}
+
 // DeleteCourse makes the course a tombstone (inserted if unknown, so a late
 // event cannot create it).
 func (r *Repository) DeleteCourse(ctx context.Context, courseID uuid.UUID, seq int64) error {
