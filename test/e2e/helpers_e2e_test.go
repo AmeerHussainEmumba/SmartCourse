@@ -96,6 +96,27 @@ func completedTicks(t testing.TB, s *harness.Stack) map[string]int {
 	return out
 }
 
+// enrollmentStatusSQL is an enrollment's status in the course schema, which
+// stores only the dates (migrations/course/000001: at most one end date).
+const enrollmentStatusSQL = `CASE WHEN withdrawn_at IS NOT NULL THEN 'withdrawn' WHEN completed_at IS NOT NULL THEN 'completed' ELSE 'active' END`
+
+// activeEnrollments counts a course's active enrollments, the seats taken (the
+// course schema stores no counter).
+func activeEnrollments(t testing.TB, s *harness.Stack, courseID uuid.UUID) int64 {
+	t.Helper()
+	return s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND completed_at IS NULL AND withdrawn_at IS NULL`, courseID)
+}
+
+// courseBody is a POST /courses body with a unique title (the server makes
+// the slug from it); the request also needs an Idempotency-Key header.
+func courseBody(titlePrefix string) map[string]any {
+	return map[string]any{"title": titlePrefix + " " + uuid.NewString()[:12], "description": "e2e", "level": "beginner",
+		"category_id": harness.EngineeringCategory}
+}
+
+// enrollKey is an Idempotency-Key header, which POST /enrollments requires.
+func enrollKey() map[string]string { return map[string]string{"Idempotency-Key": uuid.NewString()} }
+
 // containsID reports whether ids holds the uuid written as s.
 func containsID(ids []uuid.UUID, s string) bool {
 	for _, id := range ids {
