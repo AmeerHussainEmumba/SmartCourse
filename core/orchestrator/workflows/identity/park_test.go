@@ -94,3 +94,21 @@ func TestPark_WithoutAStoreFailsWithoutRetry(t *testing.T) {
 func activityName() activity.RegisterOptions {
 	return activity.RegisterOptions{Name: identity.ActivityParkCourseSteps}
 }
+
+// Two changes parked by one run (a newer change signalled after the first
+// park, parked in turn) get an audit entry each.
+func TestPark_EachChangeOfARunGetsItsOwnAuditEntry(t *testing.T) {
+	store := &fakeParkStore{}
+	user := uuid.New()
+	p := &identity.Parker{Store: store}
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(p.Park, activityName())
+	for _, rc := range []string{"rc-5", "rc-6"} {
+		_, err := env.ExecuteActivity(identity.ActivityParkCourseSteps, identity.ParkCourseStepsInput{Steps: identity.CourseStepsInput{UserID: user, Kind: "demoted", RoleChangeWorkflow: rc}})
+		require.NoError(t, err)
+	}
+	require.Len(t, store.audits, 2)
+	require.NotEqual(t, store.audits[0].EventID, store.audits[1].EventID)
+	require.NotEqual(t, store.parks[0].EventID, store.parks[1].EventID)
+}
