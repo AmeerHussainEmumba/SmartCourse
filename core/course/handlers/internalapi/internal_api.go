@@ -141,6 +141,13 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 		}
 		return eventflow.NewOutcome(res, nil)
 	}))
+	r.POST(courseflow.PathUnarchiveDemoted, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
+		res, evs, err := svc.StepUnarchiveDemoted(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
+	}))
 	r.POST(courseflow.PathUnarchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
 		ev, err := svc.StepUnarchive(ctx, f, in)
 		if err != nil {

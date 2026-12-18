@@ -96,7 +96,7 @@ func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testi
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
 	wantActivities := []string{
-		courseflow.ActivityWithdrawStudent, courseflow.ActivityClaimInstructorArchives,
+		courseflow.ActivityWithdrawStudent, courseflow.ActivityClaimInstructorArchives, courseflow.ActivityUnarchiveDemoted,
 		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
