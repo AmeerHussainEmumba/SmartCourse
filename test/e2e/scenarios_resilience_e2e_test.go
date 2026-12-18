@@ -635,7 +635,8 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 //     processing.
 //   - While down: each of the three enrollment deliveries made one attempt and
 //     stays pending (a refused connection is a temporary failure, never
-//     failed), and Mailpit holds no message.
+//     failed). Mailpit is down entirely (StopSMTP stops the container; its
+//     inbox is empty after the restart).
 //   - After Mailpit returns: all three mails arrive within one lease; the
 //     number of mails per student is exactly 1 (the delivery row is marked
 //     sent); each delivery is sent after more than one attempt.
@@ -652,7 +653,6 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
-	mailsBefore := mailCount(t, s)
 
 	s.StopSMTP(t)
 	for _, st := range students {
@@ -687,9 +687,6 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 	}
 	harness.Eventually(t, time.Minute, "every enrollment delivery to have tried once and stay pending", attemptedAndPending)
 	harness.Never(t, 10*time.Second, "the deliveries to stay pending while the provider is down", attemptedAndPending)
-	if n := mailCount(t, s); n != mailsBefore {
-		t.Errorf("mailpit holds %d messages while its SMTP listener was stopped, %d before", n, mailsBefore)
-	}
 
 	s.StartSMTP(t)
 	began := time.Now()
