@@ -26,19 +26,26 @@ import (
 func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 	now := time.Date(2026, 11, 20, 9, 30, 15, 123456000, time.FixedZone("PKT", 5*3600))
 	return map[string]map[string]any{
-		"identity.user_registered":      {"user_id": agg, "email": "ada@example.com", "role": "student", "full_name": "Ada Lovelace"},
-		"identity.user_profile_updated": {"user_id": agg, "full_name": "Ada L."},
-		"identity.user_role_changed":    {"user_id": agg, "role": "instructor", "status": "active"},
-		"course.course_published":       {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems", "instructor_id": uuid.New()},
-		"course.course_archived":        {"course_id": agg},
-		"enrollment.student_enrolled":   {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now},
-		"enrollment.student_withdrawn":  {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg},
-		"progress.course_completed":     {"enrollment_id": agg, "student_id": uuid.New(), "completed_at": now},
-		"progress.lesson_completed":     {"enrollment_id": agg, "student_id": uuid.New(), "lesson_key": "intro", "completed_at": now},
+		"identity.user_activated":    {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "student", "status": "active"},
+		"identity.user_role_changed": {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "instructor", "status": "active"},
+		"course.course_published":    {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems", "instructor_id": uuid.New()},
+		"course.course_archived":     {"course_id": agg},
+		"course.course_unarchived":   {"course_id": agg},
+		"course.course_deleted":      {"course_id": agg},
+		"enrollment.student_enrolled": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now,
+			"course_title": "Distributed Systems"},
+		"enrollment.student_withdrawn": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg,
+			"course_title": "Distributed Systems", "reason": "self", "withdrawn_at": now},
+		"progress.course_completed": {"enrollment_id": agg, "student_id": uuid.New(), "completed_at": now, "course_id": uuid.New(),
+			"course_title": "Distributed Systems"},
 		"progress.certificate_issued": {"certificate_id": uuid.New(), "enrollment_id": agg, "student_id": uuid.New(), "course_id": uuid.New(),
 			"course_title": "Distributed Systems", "issued_at": now},
-		"course.publish_failed": {"course_id": agg, "version_id": uuid.New(), "version_number": 2, "title": "Distributed Systems",
-			"instructor_id": uuid.New(), "failed_activity": "VerifyAssets", "reason": "asset missing", "failed_at": now},
+		"course.publish_failed": {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems",
+			"instructor_id": uuid.New(), "failed_activity": "PublishVerifyAssets", "reason": "asset missing", "failed_at": now},
+		"resync.user_state":   {"user_id": agg, "email": "ada@example.com", "full_name": "Ada", "role": "student", "status": "active"},
+		"resync.course_state": {"course_id": agg, "instructor_id": uuid.New(), "status": "archived"},
+		"resync.enrollment_state": {"enrollment_id": agg, "course_id": uuid.New(), "student_id": uuid.New(), "status": "completed",
+			"enrolled_at": now, "completed_at": now},
 	}
 }
 
