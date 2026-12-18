@@ -28,6 +28,8 @@ type world struct {
 	reads     int
 	calls     []string
 	userDiff  bool
+	// dirDiff makes course's user_directory total differ from identity's.
+	dirDiff   bool
 	published int
 	// throughOnce: the owner's first repair page stops early (Repaired.Through).
 	throughOnce bool
@@ -141,8 +143,17 @@ func run(t *testing.T, w *world, start time.Time) (statswf.Result, *testsuite.Te
 		return users(2), nil
 	})
 	reg(statsflow.ActivityIdentityUsers, func(context.Context) (eventflow.Outcome, error) { return users(2), nil })
-	reg(statsflow.ActivityCourseDirectory, func(context.Context) (eventflow.Outcome, error) { return out(t, statsflow.Total{Total: 2}), nil })
-	reg(statsflow.ActivityRecipients, func(context.Context) (eventflow.Outcome, error) { return out(t, statsflow.Total{Total: 2}), nil })
+	reg(statsflow.ActivityCourseDirectory, func(context.Context) (eventflow.Outcome, error) {
+		w.note("directory")
+		if w.dirDiff {
+			return out(t, statsflow.Total{Total: 1}), nil
+		}
+		return out(t, statsflow.Total{Total: 2}), nil
+	})
+	reg(statsflow.ActivityRecipients, func(context.Context) (eventflow.Outcome, error) {
+		w.note("recipients")
+		return out(t, statsflow.Total{Total: 2}), nil
+	})
 	reg(statsflow.ActivityIdentityResend, func(context.Context, statsflow.ResendInput) (eventflow.Outcome, error) {
 		w.note("resend")
 		w.mu.Lock()
@@ -177,8 +188,46 @@ func TestStatsCheck_NothingDiffers(t *testing.T) {
 	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}}
 	res, _ := run(t, w, evening)
 	require.Zero(t, res.Differed)
-	require.False(t, res.UsersChecked, "users are checked at 07:00 only")
+	require.True(t, res.UsersChecked, "analytics' user counts are checked on every run")
+	require.False(t, res.CopiesChecked, "user_directory and recipients are checked at 07:00 only")
+	require.Contains(t, w.calls, "analytics-users")
+	require.NotContains(t, w.calls, "directory")
+	require.NotContains(t, w.calls, "recipients")
 	require.NotContains(t, w.calls, "repair")
+}
+
+// Flow 21: analytics' user counts are compared at 19:00 too, and a difference
+// at both checks re-sends every user.
+func TestStatsCheck_EveningRunChecksAnalyticsUsers(t *testing.T) {
+	c := course(1)
+	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, userDiff: true}
+	res, _ := run(t, w, evening)
+	require.True(t, res.UsersChecked)
+	require.False(t, res.CopiesChecked)
+	require.True(t, res.UsersRepaired)
+	require.Contains(t, w.calls, "resend")
+	require.NotContains(t, w.calls, "directory")
+	require.NotContains(t, w.calls, "recipients")
+}
+
+// At 19:00 a user_directory difference is not looked at; at 07:00 it is, and
+// it re-sends every user.
+func TestStatsCheck_DirectoryDifferenceOnlyAtMorningRun(t *testing.T) {
+	c := course(1)
+	fresh := func() *world {
+		return &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, dirDiff: true}
+	}
+	w := fresh()
+	res, _ := run(t, w, evening)
+	require.False(t, res.UsersRepaired)
+	require.NotContains(t, w.calls, "resend")
+
+	w = fresh()
+	res, _ = run(t, w, morning)
+	require.True(t, res.CopiesChecked)
+	require.True(t, res.UsersRepaired)
+	require.Contains(t, w.calls, "directory")
+	require.Contains(t, w.calls, "recipients")
 }
 
 func TestStatsCheck_LagIsNotRepaired(t *testing.T) {
@@ -205,6 +254,7 @@ func TestStatsCheck_MorningRunChecksAndResendsUsers(t *testing.T) {
 	w := &world{analytics: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, owner: map[uuid.UUID]statsflow.CourseCount{c.CourseID: c}, userDiff: true}
 	res, _ := run(t, w, morning)
 	require.True(t, res.UsersChecked)
+	require.True(t, res.CopiesChecked)
 	require.True(t, res.UsersRepaired)
 	require.Contains(t, w.calls, "resend")
 }
