@@ -14,6 +14,7 @@ package ratelimit
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -25,12 +26,40 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 )
 
+// Timeout bounds one Redis call: past it the check fails open (or falls back
+// to the in-process limit), so a slow Redis never slows a login.
+const Timeout = 150 * time.Millisecond
+
 type Limiter struct {
 	rl *goredisrate.Limiter
+	// local, when set, limits in this process while Redis is unavailable
+	// (WithLocalFallback); nil fails open.
+	local *local
 }
 
+// New is a limiter over rdb (the queues-and-rate-limits Redis).
 func New(rdb *redis.Client) *Limiter {
 	return &Limiter{rl: goredisrate.NewLimiter(rdb)}
+}
+
+// WithLocalFallback makes l limit in this process while Redis is unavailable,
+// with the same limits per key (each replica then admits the limit on its
+// own): for the login routes, where failing fully open would leave password
+// guessing unlimited during a Redis outage.
+func (l *Limiter) WithLocalFallback() *Limiter {
+	l.local = newLocal()
+	return l
+}
+
+// redisDown records a failed Redis call: a counter and a log line, then the
+// in-process limit if there is one.
+func (l *Limiter) redisDown(ctx context.Context, key string, limit goredisrate.Limit, cost int, err error) (time.Duration, error) {
+	FailOpen.Inc()
+	slog.WarnContext(ctx, "rate limiter: Redis unavailable", slog.Bool("fallback", l.local != nil), slog.Any("error", err))
+	if l.local == nil {
+		return 0, nil
+	}
+	return l.local.allow(key, limit, cost, time.Now())
 }
 
 // Allow checks key against limit, consuming one unit on every call
@@ -48,12 +77,14 @@ func (l *Limiter) Allow(ctx context.Context, key string, limit goredisrate.Limit
 // allow is Allow that also reports how long until the next call would be
 // admitted (zero when this one was).
 func (l *Limiter) allow(ctx context.Context, key string, limit goredisrate.Limit) (time.Duration, error) {
-	res, err := l.rl.Allow(ctx, key, limit)
+	cctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	res, err := l.rl.Allow(cctx, key, limit)
 	if err != nil {
 		// Fails open (RFC §13.4: "Redis down... Rate limiting fails open,
-		// logged"). A Redis outage should degrade to "no rate limiting,"
-		// never to "nobody can authenticate."
-		return 0, nil
+		// logged"), or to the in-process limit: a Redis outage degrades to
+		// "less rate limiting", never to "nobody can authenticate".
+		return l.redisDown(ctx, key, limit, 1, err)
 	}
 	if res.Allowed == 0 {
 		return res.RetryAfter, apperrors.ErrRateLimited
@@ -67,9 +98,12 @@ func (l *Limiter) allow(ctx context.Context, key string, limit goredisrate.Limit
 // Check before the guarded operation, Allow (consume) only when it fails.
 // Like Allow it fails open if Redis is unavailable.
 func (l *Limiter) Check(ctx context.Context, key string, limit goredisrate.Limit) error {
-	res, err := l.rl.AllowN(ctx, key, limit, 0)
+	cctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
+	res, err := l.rl.AllowN(cctx, key, limit, 0)
 	if err != nil {
-		return nil
+		_, err := l.redisDown(ctx, key, limit, 0, err)
+		return err
 	}
 	if res.Remaining < 1 {
 		return apperrors.ErrRateLimited
