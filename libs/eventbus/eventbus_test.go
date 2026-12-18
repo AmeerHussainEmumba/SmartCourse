@@ -31,6 +31,7 @@ func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 		"identity.user_role_changed":    {"user_id": agg, "role": "instructor", "status": "active"},
 		"course.course_published":       {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems", "instructor_id": uuid.New()},
 		"course.course_archived":        {"course_id": agg},
+		"course.category_deleted":       {"category_id": agg},
 		"enrollment.student_enrolled":   {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now},
 		"enrollment.student_withdrawn":  {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg},
 		"progress.course_completed":     {"enrollment_id": agg, "student_id": uuid.New(), "completed_at": now},

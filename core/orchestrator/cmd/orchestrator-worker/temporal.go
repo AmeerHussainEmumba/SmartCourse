@@ -91,6 +91,7 @@ func registerCourseFlows(r interface {
 		{courseflow.ActivityDeleteFiles, a.DeleteFiles},
 		{courseflow.ActivityEndLifecycle, a.EndLifecycle},
 		{courseflow.ActivityUnarchiveCourse, a.UnarchiveCourse},
+		{courseflow.ActivityDeleteCategory, a.DeleteCategory},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}
