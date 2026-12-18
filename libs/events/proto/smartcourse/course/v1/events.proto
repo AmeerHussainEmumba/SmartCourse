@@ -51,3 +51,12 @@ message CoursePublishFailed {
   string reason = 7;
   google.protobuf.Timestamp failed_at = 8;
 }
+
+// course.category_deleted: an admin deleted a category; its courses moved to
+// the fallback category (Misc). Keyed by the category id. Only the id: the
+// actor is the envelope's actor_id, and audit entries keep no names. Declared
+// last, so the message indexes of the earlier messages (in every framed
+// record) do not change.
+message CategoryDeleted {
+  string category_id = 1;
+}

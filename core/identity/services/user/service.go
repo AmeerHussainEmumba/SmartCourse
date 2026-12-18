@@ -359,19 +359,21 @@ func (s *Service) CleanupExpiredSignups(ctx context.Context, limit int) (int64, 
 // the user, so a run still going is joined. A first admin saved by the
 // identity-admin CLI has no link and is never picked up: only the CLI's
 // bootstrap activates it (and makes it an admin).
+//
+// It returns how many stuck users it found (at most limit), also when starting
+// one of them failed: that is the identity_pending_users_stale reading. Only a
+// failed read returns 0 with the error.
 func (s *Service) RestartStuckActivations(ctx context.Context, limit int) (int, error) {
 	ids, err := s.users.StuckActivations(ctx, s.now().Add(-domain.ActivationRestartGrace), limit)
 	if err != nil {
 		return 0, err
 	}
-	started := 0
 	for _, id := range ids {
 		if err := s.runner.Start(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(id), identityflow.ActivateInput{UserID: id}, eventflow.RetryFailedRuns()); err != nil {
-			return started, err
+			return len(ids), err
 		}
-		started++
 	}
-	return started, nil
+	return len(ids), nil
 }
 
 // PruneResetLinks deletes reset links past their lifetime.
