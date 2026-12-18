@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -20,46 +19,44 @@ import (
 )
 
 // Correctness scenarios E08 and E09 on the nine-binary harness. E08's jobs run
-// in analytics-worker (platform and course-stats reconcile, popular ranking)
-// and course-worker (enrollment_count); both read the JOBS_* variables, which
-// WorkerEnv gives to every worker.
+// in analytics-worker (platform and course-stats reconcile, popular ranking),
+// which reads the JOBS_* variables WorkerEnv gives to every worker. The course
+// schema stores no enrollment counter any more (seats are counted from active
+// enrollments), so course-worker has no counter to repair.
 
 // TestE2E_E08_CounterDrift is E8, matrix row E08 (Phase 5 job, Phase 6 metrics).
 //
 // Steps:
-//  1. Stack as E01 with the scheduled jobs at their shortest interval,
-//     JOBS_ANALYTICS_RECONCILE_INTERVAL=1m and JOBS_ENROLLMENT_COUNT_INTERVAL=1m
-//     (production: 1 m and 1 h). The cron scheduler cannot go below one minute,
-//     so the spec's 5 s is not configurable; the test waits up to two minutes.
+//  1. Stack as E01 with the analytics reconcile job at its shortest interval,
+//     JOBS_ANALYTICS_RECONCILE_INTERVAL=1m (production: 1 m). The cron
+//     scheduler cannot go below one minute, so the spec's 5 s is not
+//     configurable; the test waits up to two minutes.
 //  2. Create real data: two students, one published course, one enrollment.
 //     Wait until the analytics platform snapshot has seen both students
 //     (GET /analytics/platform).
 //  3. Corrupt state by hand: analytics.platform_snapshot (total_students 9999,
 //     avg_courses_per_student 42), analytics.course_stats for the course
-//     (total_enrollments 500), the Redis popular-courses ranking (999 for the
-//     course) and the enrollment counter course.courses.enrollment_count (77).
-//     Nothing is done through the API after this point, so no event can repair
-//     anything: only the scheduled jobs can.
+//     (total_enrollments 500) and the Redis popular-courses ranking (999 for
+//     the course). Nothing is done through the API after this point, so no
+//     event can repair anything: only the scheduled jobs can.
 //  4. Wait up to two reconciliation intervals.
 //
 // Assertions:
 //   - Immediately after step 3 the APIs show the corrupted values (proves the
 //     test changed what the services serve).
-//   - Within two intervals GET /analytics/platform, the course stats, the
-//     popular-courses ranking and enrollment_count are back to the values a
-//     direct SQL recompute from the mirrors and the enrollment rows gives, and
-//     not the corrupted ones.
-//   - The jobs ran as scheduled Asynq tasks: completed cron ticks of both job
-//     types are in the low queue's completed set in Redis, and course-worker logged the
-//     enrollment-count repair (stored 77, actual 1). The analytics reconciler
-//     logs nothing when it repairs (observed; not asserted).
+//   - Within two intervals GET /analytics/platform, the course stats and the
+//     popular-courses ranking are back to the values a direct SQL recompute
+//     from the mirrors gives, and not the corrupted ones; the course's seats
+//     taken (its active enrollments) are still 1.
+//   - The job ran as scheduled Asynq tasks: completed cron ticks of it are in
+//     the low queue's completed set in Redis. The analytics reconciler logs
+//     nothing when it repairs (observed; not asserted).
 //
 // A second enrollment is not made after the corruption: it would trigger the
 // event-side recompute and heal the aggregates for the wrong reason.
 func TestE2E_E08_CounterDrift(t *testing.T) {
 	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
 		"JOBS_ANALYTICS_RECONCILE_INTERVAL": "1m",
-		"JOBS_ENROLLMENT_COUNT_INTERVAL":    "1m",
 	}})
 	inst := s.NewInstructor(t)
 	a, b := s.NewStudentNamed(t, "Alice"), s.NewStudentNamed(t, "Bob")
@@ -101,8 +98,8 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 	if want.students < 2 || want.enrollments != 1 {
 		t.Fatalf("source tables hold %+v before the corruption, want at least 2 students and 1 enrollment", want)
 	}
-	if n := s.MustCount(t, `SELECT enrollment_count FROM course.courses WHERE id = ?`, course.ID); n != 1 {
-		t.Fatalf("enrollment_count is %d before the corruption, want 1", n)
+	if n := activeEnrollments(t, s, course.ID); n != 1 {
+		t.Fatalf("%d active enrollments before the corruption, want 1", n)
 	}
 
 	// Step 3: corrupt by hand.
@@ -111,9 +108,6 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := s.DB().Exec(`UPDATE analytics.course_stats SET total_enrollments = 500 WHERE course_id = ?`, course.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DB().Exec(`UPDATE course.courses SET enrollment_count = 77 WHERE id = ?`, course.ID).Error; err != nil {
 		t.Fatal(err)
 	}
 	const popularKey = "analytics:popular_courses"
@@ -153,25 +147,16 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 		if got := popularFor(); got != want.enrollments {
 			return harness.Errf("popular-courses shows %d for the course, want %d", got, want.enrollments)
 		}
-		if n := s.MustCount(t, `SELECT enrollment_count FROM course.courses WHERE id = ?`, course.ID); n != 1 {
-			return harness.Errf("courses.enrollment_count %d, want 1", n)
-		}
 		return nil
 	})
 	t.Logf("every corrupted value was repaired %s after the corruption", time.Since(corrupted).Round(time.Second))
+	if n := activeEnrollments(t, s, course.ID); n != 1 {
+		t.Errorf("%d active enrollments after the repair, want 1", n)
+	}
 
 	// The repairs came from scheduled Asynq tasks.
-	harness.Eventually(t, 30*time.Second, "course-worker to log the enrollment_count repair", func() error {
-		if !s.Proc(harness.CourseWorker).LogContains("enrollment_count drift repaired") {
-			return harness.Errf("no enrollment_count drift repaired line in the course-worker log")
-		}
-		return nil
-	})
-	if log := s.Proc(harness.CourseWorker).Logs(); !strings.Contains(log, `"stored":77`) || !strings.Contains(log, `"actual":1`) {
-		t.Errorf("the repair log line does not say stored 77 and actual 1")
-	}
 	ticks := completedTicks(t, s)
-	for _, job := range []string{"maintenance:analytics-reconcile", "maintenance:enrollment-counts"} {
+	for _, job := range []string{"maintenance:analytics-reconcile"} {
 		if ticks[job] == 0 {
 			t.Errorf("no completed scheduler tick of %s in the low queue (ticks seen: %v)", job, ticks)
 		}
@@ -187,16 +172,15 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //  3. Release 150 goroutines together (a start barrier) each doing
 //     POST /enrollments for the course, each with its own Idempotency-Key and
 //     its own client address, through the real course-api. Record each status
-//     code and latency. Then each student reads its enrollment until it is no
-//     longer pending.
+//     code and latency. A 202 (the workflow took longer than the API's 5 s
+//     wait) is sent again with the same key until the answer is final.
 //
 // Assertions:
-//   - All 150 requests are accepted (202, the API does not wait for the
-//     workflow); none is a 5xx, a 429 or a timeout. Exactly 25 enrollments end
-//     active; the other 125 end as status rejected with the code course_full,
-//     decided by the workflow under the course row lock.
-//   - course.enrollments has exactly 25 active rows for the course, one per
-//     student (the partial unique index), and enrollment_count is 25.
+//   - Every first answer is 201, 409 or 202; none is a 5xx, a 429 or a
+//     timeout. Exactly 25 requests end 201; the other 125 end 409 with the
+//     code course_full, decided by the workflow step under the course row lock.
+//   - course.enrollments has exactly 25 rows for the course, all active, one
+//     per student (the partial unique index): a refusal writes no row.
 //   - After the consumers drain, analytics shows 25 enrollments for the course
 //     (not 150, not 24), the archive has exactly 25 StudentEnrolled events for
 //     it, and Mailpit has exactly 25 enrollment mails, one to each winner.
@@ -204,9 +188,9 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 //     publish workflows, the notification delivery queue or the consumer lag rose above
 //     0, and all of them are back at 0 afterwards (and the worker's lag and
 //     queue gauges read 0 once they refresh).
-//   - Retrying a request with the same Idempotency-Key, a winner's or a loser's,
-//     replays the stored 202 with the same id (Idempotent-Replayed: true) and
-//     takes no second seat.
+//   - Retrying a request with the same Idempotency-Key gets the same answer
+//     (the key names the workflow): a winner's 201 with the same id, a
+//     loser's 409 course_full; no second seat is taken.
 //
 // Ported to the nine-binary harness: Kafka only (the in-process transport and
 // its subtest are gone); the backlog is the pending publish workflows in
@@ -266,14 +250,13 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	}()
 
 	type result struct {
-		status   int
+		status   int // the first answer
 		elapsed  time.Duration
 		key      string
 		reqID    string
-		id       uuid.UUID
 		err      error
-		settled  time.Duration // from the start of the burst to the final status
-		final    harness.EnrollmentStatus
+		settled  time.Duration // from the start of the burst to the final answer
+		final    harness.EnrollResult
 		settleEr error
 	}
 	results := make([]result, students)
@@ -292,15 +275,17 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 			r := result{elapsed: time.Since(began), key: key, err: err}
 			if err == nil {
 				r.status, r.reqID = resp.Status, resp.Header.Get("X-Request-Id")
+				r.final = harness.EnrollResult{HTTP: resp.Status, Code: resp.ErrorCode()}
 				var body struct {
 					ID string `json:"id"`
 				}
-				if json.Unmarshal(resp.Body, &body) == nil {
-					r.id, _ = uuid.Parse(body.ID)
+				if resp.Status == http.StatusCreated && json.Unmarshal(resp.Body, &body) == nil {
+					r.final.ID, _ = uuid.Parse(body.ID)
 				}
-			}
-			if err == nil && r.status == http.StatusAccepted && r.id != uuid.Nil {
-				r.final, r.settleEr = s.SettleEnrollment(u, r.id, 4*time.Minute)
+				if resp.Status == http.StatusAccepted {
+					// Still being decided: the same key gets the answer.
+					r.final, r.settleEr = s.TryEnroll(u, course, key)
+				}
 				r.settled = time.Since(burstStart)
 			}
 			results[i] = r
@@ -311,45 +296,48 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	wg.Wait()
 	burst := time.Since(burstStart)
 
-	var created, full, other int
+	var created, full, other, pendingFirst int
 	var latencies, settles []time.Duration
 	var winners, losers []int
 	for i, r := range results {
 		latencies = append(latencies, r.elapsed)
 		settles = append(settles, r.settled)
+		if r.status == http.StatusAccepted {
+			pendingFirst++
+		}
 		switch {
 		case r.err != nil:
 			t.Errorf("student %d: %v (a timeout or connection error)", i, r.err)
 			other++
-		case r.status != http.StatusAccepted:
-			t.Errorf("student %d: HTTP %d, want 202 (accepted)", i, r.status)
+		case r.status != http.StatusCreated && r.status != http.StatusConflict && r.status != http.StatusAccepted:
+			t.Errorf("student %d: HTTP %d, want 201, 409 or 202", i, r.status)
 			other++
 		case r.settleEr != nil:
-			t.Errorf("student %d: the enrollment never settled: %v (last %+v)", i, r.settleEr, r.final)
+			t.Errorf("student %d: the 202 never got a final answer: %v (last %+v)", i, r.settleEr, r.final)
 			other++
-		case r.final.Status == "active":
+		case r.final.HTTP == http.StatusCreated:
 			created++
 			winners = append(winners, i)
-		case r.final.Status == "rejected" && r.final.Code == "course_full":
+		case r.final.HTTP == http.StatusConflict && r.final.Code == "course_full":
 			full++
 			losers = append(losers, i)
 		default:
-			t.Errorf("student %d: final status %q code %q, want active or rejected course_full", i, r.final.Status, r.final.Code)
+			t.Errorf("student %d: final answer %+v, want 201 or 409 course_full", i, r.final)
 			other++
 		}
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	sort.Slice(settles, func(i, j int) bool { return settles[i] < settles[j] })
-	t.Logf("%d requests in %s: %d active, %d course_full, %d other; accept latency p50 %s p95 %s max %s; time to settle p50 %s p95 %s max %s",
-		students, burst.Round(time.Millisecond), created, full, other,
+	t.Logf("%d requests in %s: %d created, %d course_full, %d other (%d first answered 202); first-answer latency p50 %s p95 %s max %s; time to the final answer p50 %s p95 %s max %s",
+		students, burst.Round(time.Millisecond), created, full, other, pendingFirst,
 		latencies[len(latencies)/2].Round(time.Millisecond), latencies[len(latencies)*95/100].Round(time.Millisecond), latencies[len(latencies)-1].Round(time.Millisecond),
 		settles[len(settles)/2].Round(time.Millisecond), settles[len(settles)*95/100].Round(time.Millisecond), settles[len(settles)-1].Round(time.Millisecond))
 	if created != seats || full != students-seats {
-		t.Errorf("%d active and %d course_full, want exactly %d and %d", created, full, seats, students-seats)
+		t.Errorf("%d created and %d course_full, want exactly %d and %d", created, full, seats, students-seats)
 	}
 
-	// Rows and counters.
-	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND status = 'active'`, course.ID); n != seats {
+	// Rows.
+	if n := activeEnrollments(t, s, course.ID); n != seats {
 		t.Errorf("active enrollment rows: %d, want %d", n, seats)
 	}
 	if n := s.MustCount(t, `SELECT count(DISTINCT student_id) FROM course.enrollments WHERE course_id = ?`, course.ID); n != seats {
@@ -358,21 +346,16 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != seats {
 		t.Errorf("enrollment rows in total: %d, want %d", n, seats)
 	}
-	if n := s.MustCount(t, `SELECT enrollment_count FROM course.courses WHERE id = ?`, course.ID); n != seats {
-		t.Errorf("courses.enrollment_count: %d, want %d", n, seats)
-	}
-
-	// Idempotency across the burst: a repeated key replays the stored 202 with the
-	// same id, for a winner and for a loser alike, and takes no second seat.
+	// Idempotency across the burst: a repeated key gets the same answer, for a
+	// winner and for a loser alike, and takes no second seat.
 	for _, i := range []int{firstOf(winners), firstOf(losers)} {
 		if i < 0 {
 			continue
 		}
 		r := results[i]
-		resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", users[i].Token,
-			map[string]string{"course_id": course.ID.String()}, map[string]string{"Idempotency-Key": r.key})
-		if err != nil || resp.Status != http.StatusAccepted || resp.Header.Get("Idempotent-Replayed") != "true" || !strings.Contains(string(resp.Body), r.id.String()) {
-			t.Errorf("retry of student %d's key: %+v (err %v), want the stored 202 naming enrollment %s with Idempotent-Replayed: true", i, resp, err, r.id)
+		again, err := s.TryEnroll(users[i], course, r.key)
+		if err != nil || again.HTTP != r.final.HTTP || again.ID != r.final.ID || again.Code != r.final.Code {
+			t.Errorf("retry of student %d's key: %+v (err %v), want the same answer %+v", i, again, err, r.final)
 		}
 	}
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != seats {
@@ -387,8 +370,8 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		for _, r := range rows { // StudentEnrolled is keyed by its course id
-			if r.EventType == "enrollment.student_enrolled" && r.AggregateID == course.ID.String() {
+		for _, r := range rows {
+			if r.EventType == "enrollment.student_enrolled" && r.Payload["course_id"] == course.ID.String() {
 				eventIDs = append(eventIDs, r.EventID)
 			}
 		}
