@@ -431,22 +431,28 @@ func TestRoleChangeStepsStopForAnActiveUser(t *testing.T) {
 // normal archive withdraws their students (reason archived). Promoted back,
 // exactly those courses are unarchived (the students stay withdrawn): not a
 // course the owner archived, not one a suspension archived, not a draft, not
-// one deleted since. A course the demotion's archive still holds waits.
+// one deleted since. A course the demotion's archive has archived and still
+// holds waits; one it has claimed but not yet archived is let go (the claim is
+// cleared, its archive finds the course lost and changes nothing, the students
+// stay enrolled).
 func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 	l := setupLifecycle(t)
 	ctx := context.Background()
 	inst := uuid.New()
 	mine1, _ := coursetest.Course(t, l.DB, inst, "Mine 1")
 	mine2, _ := coursetest.Course(t, l.DB, inst, "Mine 2")
+	mine3, _ := coursetest.Course(t, l.DB, inst, "Claimed only")
 	gone, _ := coursetest.Course(t, l.DB, inst, "Gone")
 	own, _ := coursetest.Course(t, l.DB, inst, "Owner archived")
 	susp, _ := coursetest.Course(t, l.DB, inst, "Suspension archived")
 	draft, _ := coursetest.Course(t, l.DB, inst, "Draft only")
-	for _, id := range []uuid.UUID{mine1.ID, mine2.ID, gone.ID, own.ID, susp.ID} {
+	for _, id := range []uuid.UUID{mine1.ID, mine2.ID, mine3.ID, gone.ID, own.ID, susp.ID} {
 		coursetest.GoLive(t, l.DB, id)
 	}
 	ann := l.student(t, "Ann")
 	_, err := l.svc.Enroll(ctx, ann, mine1.ID, "k")
+	require.NoError(t, err)
+	_, err = l.svc.Enroll(ctx, ann, mine3.ID, "k")
 	require.NoError(t, err)
 
 	// The owner archived one course before; a suspension archived another.
@@ -474,7 +480,7 @@ func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 	claimed, err := l.course.StepClaimInstructorArchives(ctx, step.Flow{Key: "d/1", WorkflowID: "role-change-courses-x", Step: "claim"}, in)
 	require.NoError(t, err)
 	require.False(t, claimed.Stopped)
-	require.Len(t, claimed.Courses, 3, "the live courses; not the archived ones or the draft")
+	require.Len(t, claimed.Courses, 4, "the live courses; not the archived ones or the draft")
 	runs := map[uuid.UUID]startCall{}
 	for _, c := range claimed.Courses {
 		require.Contains(t, c.WorkflowID, "-demoted-")
@@ -510,30 +516,49 @@ func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 		func() { authtest.TokenWithStatus(t, l.RDB, inst, "instructor", "suspended") },
 	} {
 		entry()
-		res, uevs, err := l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst})
+		res, uevs, err := l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "role-change-p"})
 		require.NoError(t, err)
 		require.True(t, res.Stopped)
 		require.Empty(t, uevs)
 	}
 
-	// Promoted back (no entry yet: the role change deleted it). mine2's
-	// archive still holds it: it waits.
-	require.NoError(t, l.RDB.Del(ctx, auth.UserKey(inst)).Err())
-	f := step.Flow{Key: "p/1", WorkflowID: "role-change-courses-x", Step: courseflow.ActivityUnarchiveDemoted}
-	res, uevs, err := l.course.StepUnarchiveDemoted(ctx, f, courseflow.UnarchiveDemotedInput{InstructorID: inst})
+	// mine2's archive has archived it and is still withdrawing (its first
+	// step only); mine3's has claimed it and not started.
+	_, _, err = l.course.StepArchive(ctx, step.Flow{Key: runs[mine2.ID].id + "/first", WorkflowID: runs[mine2.ID].id, Step: courseflow.ActivityArchiveCourse}, runs[mine2.ID].in.(courseflow.LifecycleInput))
 	require.NoError(t, err)
-	require.Equal(t, courseflow.UnarchivedDemoted{Done: 1, Waiting: 1}, res)
+
+	// Promoted back (no entry yet: the role change deleted it). mine2 waits;
+	// mine3 is let go.
+	require.NoError(t, l.RDB.Del(ctx, auth.UserKey(inst)).Err())
+	unarchive := courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "role-change-p"}
+	f := step.Flow{Key: "p/1", WorkflowID: "role-change-courses-x", Step: courseflow.ActivityUnarchiveDemoted}
+	res, uevs, err := l.course.StepUnarchiveDemoted(ctx, f, unarchive)
+	require.NoError(t, err)
+	require.Equal(t, courseflow.UnarchivedDemoted{Done: 1, Waiting: 1, Released: 1}, res)
 	require.Len(t, uevs, 1)
 	require.Equal(t, coursesvc.EventCourseUnarchived, uevs[0].EventType)
 	require.Equal(t, mine1.ID, uevs[0].AggregateID)
 	require.NoError(t, eventstest.Check(uevs[0].EventType, uevs[0].Payload))
-	again, againEvs, err := l.course.StepUnarchiveDemoted(ctx, f, courseflow.UnarchiveDemotedInput{InstructorID: inst})
+	again, againEvs, err := l.course.StepUnarchiveDemoted(ctx, f, unarchive)
 	require.NoError(t, err)
 	require.Equal(t, res, again, "a retried step returns its first answer")
 	require.Equal(t, uevs[0].EventID, againEvs[0].EventID)
+	firstCycle := uevs[0].EventID
+
+	// mine3's archive, started late, finds the course lost and changes
+	// nothing: live, unclaimed, Ann still enrolled.
+	_, _, err = l.course.StepArchive(ctx, step.Flow{Key: runs[mine3.ID].id + "/first", WorkflowID: runs[mine3.ID].id, Step: courseflow.ActivityArchiveCourse}, runs[mine3.ID].in.(courseflow.LifecycleInput))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lifecycle_superseded")
+	var holder *string
+	require.NoError(t, l.DB.Raw(`SELECT lifecycle_workflow_id FROM courses WHERE id = ?`, mine3.ID).Row().Scan(&holder))
+	require.Nil(t, holder)
+	var annLeft *time.Time
+	require.NoError(t, l.DB.Raw(`SELECT withdrawn_at FROM enrollments WHERE student_id = ? AND course_id = ?`, ann, mine3.ID).Row().Scan(&annLeft))
+	require.Nil(t, annLeft, "the released course's students stay enrolled")
 
 	l.drive(t, runs[mine2.ID])
-	res, uevs, err = l.course.StepUnarchiveDemoted(ctx, step.Flow{Key: "p/2", WorkflowID: "role-change-courses-x", Step: courseflow.ActivityUnarchiveDemoted}, courseflow.UnarchiveDemotedInput{InstructorID: inst})
+	res, uevs, err = l.course.StepUnarchiveDemoted(ctx, step.Flow{Key: "p/2", WorkflowID: "role-change-courses-x", Step: courseflow.ActivityUnarchiveDemoted}, unarchive)
 	require.NoError(t, err)
 	require.Equal(t, courseflow.UnarchivedDemoted{Done: 1}, res)
 	require.Equal(t, mine2.ID, uevs[0].AggregateID)
@@ -546,6 +571,7 @@ func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 	require.False(t, archived(mine1.ID))
 	require.False(t, archived(mine2.ID))
 	require.Nil(t, cause(mine1.ID), "unarchiving clears the cause")
+	require.False(t, archived(mine3.ID), "the released course was never archived")
 	require.True(t, archived(own.ID), "the owner's archive stays")
 	require.True(t, archived(susp.ID), "a suspension's archive stays")
 	require.False(t, archived(draft.ID))
@@ -557,7 +583,93 @@ func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 	require.NotNil(t, withdrawn, "the withdrawn student stays withdrawn")
 
 	// Nothing left: a second promotion unarchives nothing.
-	res, _, err = l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst})
+	res, _, err = l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "role-change-p"})
 	require.NoError(t, err)
 	require.Equal(t, courseflow.UnarchivedDemoted{}, res)
+
+	// A second demote and promote cycle: the course side's workflow id and
+	// step are the same as the first cycle's (one per user), yet
+	// course_unarchived has a new event id (named by the promotion), so
+	// consumers keyed by event id record it.
+	authtest.Token(t, l.RDB, inst, "student")
+	second, err := l.course.StepClaimInstructorArchives(ctx, step.Flow{Key: "d2/1", WorkflowID: "role-change-courses-x", Step: "claim"},
+		courseflow.ClaimArchivesInput{InstructorID: inst, RoleChangeWorkflow: "role-change-d2", Demoted: true})
+	require.NoError(t, err)
+	for _, c := range second.Courses {
+		if c.CourseID == mine1.ID {
+			name, li, _ := courseflow.InputFromWorkflowID(c.CourseID, c.WorkflowID)
+			l.drive(t, startCall{name: name, id: c.WorkflowID, in: li})
+		} else {
+			require.NoError(t, l.course.StepEndLifecycle(ctx, step.Flow{Key: c.WorkflowID + "/end", WorkflowID: c.WorkflowID, Step: "end"}, courseflow.CourseInput{CourseID: c.CourseID}))
+		}
+	}
+	require.NoError(t, l.RDB.Del(ctx, auth.UserKey(inst)).Err())
+	res, uevs, err = l.course.StepUnarchiveDemoted(ctx, step.Flow{Key: "p2/1", WorkflowID: "role-change-courses-x", Step: courseflow.ActivityUnarchiveDemoted},
+		courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "role-change-p2"})
+	require.NoError(t, err)
+	require.Equal(t, 1, res.Done)
+	require.Equal(t, mine1.ID, uevs[0].AggregateID)
+	require.NotEqual(t, firstCycle, uevs[0].EventID, "each cycle's course_unarchived has its own id")
+}
+
+// A role change whose course side starts late (its workflow stalled before
+// starting it) must not undo a newer change: every role-change step records
+// its seq as the user's newest and stops when a newer one is recorded, even
+// with no authorization entry (which otherwise means "proceed").
+func TestRoleChangeStepsStopForAnOlderChange(t *testing.T) {
+	l := setupLifecycle(t)
+	ctx := context.Background()
+	inst := uuid.New()
+	c, _ := coursetest.Course(t, l.DB, inst, "Mine")
+	coursetest.GoLive(t, l.DB, c.ID)
+	ann := l.student(t, "Ann")
+	_, err := l.svc.Enroll(ctx, ann, c.ID, "k")
+	require.NoError(t, err)
+	require.NoError(t, l.RDB.Del(ctx, auth.UserKey(ann)).Err())
+
+	// The newer change (seq 5) ran its course step: a promotion for inst, a
+	// reactivation for Ann.
+	_, _, err = l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "rc-5", Seq: 5})
+	require.NoError(t, err)
+	rec, err := l.course.StepRecordRoleChange(ctx, step.NewFlow(), courseflow.RoleChangeSeqInput{UserID: ann, Seq: 5})
+	require.NoError(t, err)
+	require.False(t, rec.Stopped)
+
+	// The older demotion (seq 4) starts its course side late: nothing claimed.
+	claimed, err := l.course.StepClaimInstructorArchives(ctx, step.NewFlow(), courseflow.ClaimArchivesInput{InstructorID: inst, RoleChangeWorkflow: "rc-4", Demoted: true, Seq: 4})
+	require.NoError(t, err)
+	require.True(t, claimed.Stopped)
+	require.Empty(t, claimed.Courses)
+	var holder *string
+	require.NoError(t, l.DB.Raw(`SELECT lifecycle_workflow_id FROM courses WHERE id = ?`, c.ID).Row().Scan(&holder))
+	require.Nil(t, holder)
+	// The mirror: an older promotion's unarchive stops too.
+	un, evs, err := l.course.StepUnarchiveDemoted(ctx, step.NewFlow(), courseflow.UnarchiveDemotedInput{InstructorID: inst, RoleChangeWorkflow: "rc-3", Seq: 3})
+	require.NoError(t, err)
+	require.True(t, un.Stopped)
+	require.Empty(t, evs)
+	// An older suspension of Ann (seq 4) withdraws nothing.
+	b, bevs, err := l.svc.StepWithdrawStudentBatch(ctx, step.NewFlow(), courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended, Seq: 4})
+	require.NoError(t, err)
+	require.True(t, b.Stopped)
+	require.Empty(t, bevs)
+	var withdrawn *time.Time
+	require.NoError(t, l.DB.Raw(`SELECT withdrawn_at FROM enrollments WHERE student_id = ? AND course_id = ?`, ann, c.ID).Row().Scan(&withdrawn))
+	require.Nil(t, withdrawn)
+	rec, err = l.course.StepRecordRoleChange(ctx, step.NewFlow(), courseflow.RoleChangeSeqInput{UserID: ann, Seq: 3})
+	require.NoError(t, err)
+	require.True(t, rec.Stopped)
+
+	// The same change again (a retry, a second pass) and a newer one proceed.
+	claimed, err = l.course.StepClaimInstructorArchives(ctx, step.NewFlow(), courseflow.ClaimArchivesInput{InstructorID: inst, RoleChangeWorkflow: "rc-6", Demoted: true, Seq: 6})
+	require.NoError(t, err)
+	require.False(t, claimed.Stopped)
+	require.Len(t, claimed.Courses, 1)
+	b, _, err = l.svc.StepWithdrawStudentBatch(ctx, step.NewFlow(), courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended, Seq: 5})
+	require.NoError(t, err)
+	require.False(t, b.Stopped)
+	require.Equal(t, 1, b.Done)
+	var last int64
+	require.NoError(t, l.DB.Raw(`SELECT last_seq FROM role_change_seqs WHERE user_id = ?`, inst).Row().Scan(&last))
+	require.Equal(t, int64(6), last)
 }

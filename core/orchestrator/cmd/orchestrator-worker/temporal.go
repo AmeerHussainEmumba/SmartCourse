@@ -113,6 +113,7 @@ func registerIdentityFlows(r interface {
 	r.RegisterActivityWithOptions(course.WithdrawStudent, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
 	r.RegisterActivityWithOptions(course.ClaimInstructorArchives, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
 	r.RegisterActivityWithOptions(course.UnarchiveDemoted, activity.RegisterOptions{Name: courseflow.ActivityUnarchiveDemoted})
+	r.RegisterActivityWithOptions(course.RecordRoleChange, activity.RegisterOptions{Name: courseflow.ActivityRecordRoleChange})
 	for _, e := range []struct {
 		name string
 		fn   any
