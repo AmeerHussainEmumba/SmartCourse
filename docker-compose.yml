@@ -647,7 +647,6 @@ services:
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       SMTP_FROM: no-reply@smartcourse.local
-      PROCESSED_EVENTS_RETENTION: 336h
       JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9114:9100"]
     healthcheck: *healthcheck-internal

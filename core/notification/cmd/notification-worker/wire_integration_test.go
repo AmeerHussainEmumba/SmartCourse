@@ -223,7 +223,7 @@ func poisonEvent(s *stack) eventing.DecodedEvent {
 }
 
 func register(s *stack, email string) eventing.DecodedEvent {
-	return s.event("identity.user_activated", map[string]any{"user_id": uuid.New(), "email": email, "role": "student", "full_name": "Ada"})
+	return s.event("identity.user_activated", map[string]any{"user_id": uuid.New(), "email": email, "role": "student", "status": "active", "full_name": "Ada"})
 }
 
 func (f *fakeSMTP) mailTo(addr string) int {
@@ -241,7 +241,7 @@ func (f *fakeSMTP) mailTo(addr string) int {
 // Components registered and working together: the internal listener serves
 // /metrics and readiness, the consumer group reads the source topic AND its retry
 // topic, the sweeper enqueues, the delivery task on the critical queue sends the
-// mail, the marker lands in notification.processed_events. A poison record with
+// mail and the delivery is marked sent with its params cleared. A poison record with
 // no Mongo configured is logged and dropped, and the partition moves on.
 func TestWorker_ConsumesSweepsAndSends(t *testing.T) {
 	s := newStack(t)
@@ -272,9 +272,9 @@ func TestWorker_ConsumesSweepsAndSends(t *testing.T) {
 	s.eventually(90*time.Second, "both welcome mails sent", func() bool {
 		return fake.mailTo("source@example.com") == 1 && fake.mailTo("retry@example.com") == 1
 	})
-	if n := s.count(`SELECT count(*) FROM notification.processed_events WHERE event_id IN (?, ?)`, viaSource.EventID, viaRetry.EventID); n != 2 {
-		t.Fatalf("notification.processed_events has %d of the 2 markers", n)
-	}
+	s.eventually(30*time.Second, "both deliveries marked sent", func() bool {
+		return s.count(`SELECT count(*) FROM notification.deliveries WHERE event_id IN (?, ?) AND status = 'sent' AND params IS NULL`, viaSource.EventID, viaRetry.EventID) == 2
+	})
 	s.eventually(30*time.Second, "the poison record to be dropped and logged", func() bool {
 		return strings.Contains(w.logs.String(), "no dead-letter sink is configured")
 	})
