@@ -123,10 +123,10 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 	}
 	if sp.redis {
 		// One test Redis stands in for the auth, queues and cache instances.
-		env = append(env, "REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr)
+		env = append(env, "REDIS_AUTH_ADDR="+s.authRedisAddr(), "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr)
 	}
 	if sp.jwt {
-		env = append(env, "JWT_PUBLIC_KEYS="+s.jwtPublic, "JWT_ISSUER=smartcourse-e2e", "AUTH_REDIS_WAIT_REPLICAS=0")
+		env = append(env, "JWT_PUBLIC_KEYS="+s.jwtPublic, "JWT_ISSUER=smartcourse-e2e", "AUTH_REDIS_WAIT_REPLICAS="+s.authWaitReplicas())
 		if name == IdentityAPI {
 			env = append(env, "JWT_KEY_ID=e2e", "JWT_PRIVATE_KEY="+s.jwtSeed, "REFRESH_TOKEN_KEY="+s.refreshKey)
 		}
@@ -189,6 +189,23 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = mergeEnv(env, s.opts.APIEnv)
 	}
 	return mergeEnv(env, s.opts.BinaryEnv[name])
+}
+
+// authRedisAddr is REDIS_AUTH_ADDR: Options.AuthRedisAddr when set, else the
+// one test Redis that also stands in for the queues and cache instances.
+func (s *Stack) authRedisAddr() string {
+	if s.opts.AuthRedisAddr != "" {
+		return s.opts.AuthRedisAddr
+	}
+	return s.redisAddr
+}
+
+// authWaitReplicas is AUTH_REDIS_WAIT_REPLICAS: 1 with a standby to wait for.
+func (s *Stack) authWaitReplicas() string {
+	if s.opts.AuthRedisAddr != "" {
+		return "1"
+	}
+	return "0"
 }
 
 // mergeEnv appends over, so a later KEY=value wins (the last duplicate is the
