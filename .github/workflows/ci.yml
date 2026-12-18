@@ -239,10 +239,10 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       # Same order as `make migrate-up` and libs/testenv (docs/plans/microservices-split.md
-      # section 3.1): platform identity course analytics notification cutover.
-      - name: Run migrations (all six sets, in order)
+      # section 3.1): platform identity course analytics notification.
+      - name: Run migrations (all five sets, in order)
         run: |
-          for svc in platform identity course analytics notification cutover; do
+          for svc in platform identity course analytics notification; do
             migrate \
               -path migrations/$svc \
               -database "postgres://smartcourse:smartcourse@localhost:5432/smartcourse?sslmode=disable&x-migrations-table=${svc}_schema_migrations" \
