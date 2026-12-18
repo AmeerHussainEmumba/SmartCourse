@@ -397,7 +397,8 @@ func (h *handler) get(c *gin.Context) {
 }
 
 // replay backs POST /api/v1/admin/failed-events/{event_id}/replay. Replaying
-// an already replayed event is a 200 that says so (replayed=false). A record
+// an already replayed event is a 202 that says so (replayed=false); an event
+// older than 90 days is 409 replay_too_old and stays parked. A record
 // that cannot be decoded or encoded is refused with 422 replay_refused and stays
 // parked; a store or broker failure is 503 with no detail and leaves the record
 // parked.
@@ -442,6 +443,13 @@ func (h *handler) replay(c *gin.Context) {
 		}
 		outcomes = append(outcomes, m)
 	}
+	if res.TooOld() {
+		e := *apperrors.New(http.StatusConflict, "replay_too_old",
+			"The event is older than 90 days, so it is not replayed. It stays parked.")
+		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
+		httpx.Fail(c, &e)
+		return
+	}
 	if res.Refused() {
 		e := *apperrors.New(http.StatusUnprocessableEntity, "replay_refused",
 			"The parked record cannot be decoded or encoded for a retry, so it was not replayed. It stays parked.")
@@ -450,7 +458,7 @@ func (h *handler) replay(c *gin.Context) {
 		httpx.Fail(c, &e)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"event_id": res.EventID, "replayed": res.Replayed(), "outcomes": outcomes})
+	c.JSON(http.StatusAccepted, gin.H{"event_id": res.EventID, "replayed": res.Replayed(), "outcomes": outcomes})
 }
 
 var errNoStore = errors.New("MongoDB is not available")

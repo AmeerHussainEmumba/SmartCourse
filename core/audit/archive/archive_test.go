@@ -63,7 +63,7 @@ func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.
 func TestAuditTypes_MatchTheRFC(t *testing.T) {
 	want := []string{
 		"course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
-		"course.publish_failed", "identity.user_role_changed", "progress.certificate_issued",
+		"course.publish_failed", "enrollment.student_withdrawn", "identity.user_role_changed", "progress.certificate_issued",
 	}
 	got := archive.AuditTypes()
 	sort.Strings(got)
@@ -88,6 +88,7 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 		{"course.course_deleted", "course_id", "course"},
 		{"course.publish_failed", "course_id", "course"},
 		{"progress.certificate_issued", "certificate_id", "certificate"},
+		{"enrollment.student_withdrawn", "enrollment_id", "enrollment"},
 	}
 	if len(cases) != len(archive.AuditTypes()) {
 		t.Fatalf("%d cases for %d audited types: add the missing one", len(cases), len(archive.AuditTypes()))
@@ -97,6 +98,7 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 			store := &fakeStore{}
 			resource, actor := uuid.New(), uuid.New()
 			evt := eventOf(c.eventType, c.key, resource)
+			evt.Payload, _ = json.Marshal(map[string]any{c.key: resource.String(), "reason": "removed"})
 			evt.ActorID = &actor
 			deliver(t, context.Background(), store, evt)
 			if len(store.events) != 1 || len(store.audits) != 1 {
@@ -108,6 +110,21 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 				t.Errorf("audit entry = %+v, want event %s, action %s, %s %s, actor %s, the payload as after", a, evt.EventID, c.eventType, c.resourceType, resource, actor)
 			}
 		})
+	}
+}
+
+// Only an instructor's removal of a student is audited; the student's own
+// withdrawal and the ones a course or account change causes are not (the cause
+// is, or it is the student's own choice).
+func TestStudentWithdrawn_OnlyARemovalIsAudited(t *testing.T) {
+	for reason, want := range map[string]int{"removed": 1, "self": 0, "archived": 0, "deleted": 0, "suspended": 0, "user_deleted": 0, "": 0} {
+		store := &fakeStore{}
+		evt := eventOf("enrollment.student_withdrawn", "enrollment_id", uuid.New())
+		evt.Payload, _ = json.Marshal(map[string]any{"enrollment_id": uuid.NewString(), "reason": reason})
+		deliver(t, context.Background(), store, evt)
+		if len(store.events) != 1 || len(store.audits) != want {
+			t.Errorf("reason %q: %d archived, %d audited; want 1 and %d", reason, len(store.events), len(store.audits), want)
+		}
 	}
 }
 

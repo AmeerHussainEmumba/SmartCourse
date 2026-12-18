@@ -165,20 +165,26 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 // overrides, certificate issuance, and administrative deletion"): role change,
 // publish, publish failure, archive, unarchive, course deletion, certificate
 // issuance. Every other catalogue type is "archive" only in the table.
-// "Enrollment overrides" have no event type in the catalogue; when one is
-// added it must be listed here. Admin replays of failed events are audited by
-// the admin API, not through events.
+// An instructor removing a student is enrollment.student_withdrawn with reason
+// "removed" (the student's own withdrawal and the withdrawals an archive,
+// delete, suspension or account deletion cause are not audited: the cause is).
+// Admin replays of failed events are audited by the admin API, not through
+// events. A category delete is a plain transaction with no event (flow 9), so
+// it has no record here.
 var auditSpec = map[string]struct {
 	resourceType string
 	idKey        string // payload field naming the resource; the aggregate id otherwise
+	// onlyReason, when set, audits the event only when its payload's reason is it.
+	onlyReason string
 }{
-	"identity.user_role_changed":  {"user", "user_id"},
-	"course.course_published":     {"course", "course_id"},
-	"course.course_archived":      {"course", "course_id"},
-	"course.course_unarchived":    {"course", "course_id"},
-	"course.course_deleted":       {"course", "course_id"},
-	"course.publish_failed":       {"course", "course_id"},
-	"progress.certificate_issued": {"certificate", "certificate_id"},
+	"enrollment.student_withdrawn": {"enrollment", "enrollment_id", "removed"},
+	"identity.user_role_changed":   {"user", "user_id", ""},
+	"course.course_published":      {"course", "course_id", ""},
+	"course.course_archived":       {"course", "course_id", ""},
+	"course.course_unarchived":     {"course", "course_id", ""},
+	"course.course_deleted":        {"course", "course_id", ""},
+	"course.publish_failed":        {"course", "course_id", ""},
+	"progress.certificate_issued":  {"certificate", "certificate_id", ""},
 }
 
 // AuditTypes lists the event types that also produce an audit_log record.
@@ -200,6 +206,11 @@ func auditEntry(evt eventing.DecodedEvent) (mongostore.AuditEntry, bool) {
 	}
 	var payload map[string]any
 	_ = json.Unmarshal(evt.Payload, &payload) // not JSON: the record just has no "after"
+	if spec.onlyReason != "" {
+		if r, _ := payload["reason"].(string); r != spec.onlyReason {
+			return mongostore.AuditEntry{}, false
+		}
+	}
 	resource := evt.AggregateID.String()
 	if v, ok := payload[spec.idKey].(string); ok && v != "" {
 		resource = v

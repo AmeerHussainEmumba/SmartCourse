@@ -369,3 +369,21 @@ func TestReplay_ConcurrentDoubleReplay_MarksOnceProducesAtMostN(t *testing.T) {
 		t.Fatal("a replay after the mark produced again")
 	}
 }
+
+// An event older than the archive's 90 days is not replayed: past the
+// consumers' tombstones it could resurrect what was deleted. Nothing is
+// produced and the record stays parked.
+func TestReplay_OlderThanRetentionIsTooOld(t *testing.T) {
+	s, p := &fakeStore{}, &fakeProducer{}
+	id := uuid.New()
+	rec := validRecord(id)
+	rec.OccurredAt = time.Now().UTC().Add(-mongostore.EventRetention - time.Minute)
+	s.add(rec)
+	res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+	if err != nil || !res.TooOld() || res.Outcomes[0].Status != replay.StatusTooOld || len(p.sent) != 0 {
+		t.Fatalf("res = %+v, err = %v, sent %d", res, err, len(p.sent))
+	}
+	if s.status(id.String(), consumer) != mongostore.StatusParked {
+		t.Fatal("a too-old record was marked")
+	}
+}
