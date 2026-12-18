@@ -1,5 +1,7 @@
 # Plans index
 
+> **Historical.** Every plan here predates the orchestrator (ADR-0039) and the schema redesign (ADR-0040 to ADR-0047), so none of them describes the current system, including those marked current or implemented below; for that, read the RFC, the ADRs and the module READMEs.
+
 ## Purpose
 
 List every document in `docs/plans/` with its type, date and status, so a reader can tell which ones describe the project today and which are records of earlier work.

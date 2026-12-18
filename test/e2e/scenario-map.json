@@ -40,7 +40,7 @@
     },
     "TestE2E_E10_RedisFlushWithNewServices": {
       "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
-      "note": "FLUSHALL: token versions re-seeded across the APIs"
+      "note": "FLUSHALL: authorization entries rebuilt through identity; the workers recover their queues and no event is lost or applied twice"
     },
     "TestE2E_E11_SchemaIncompatibility": {
       "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
@@ -64,7 +64,7 @@
     },
     "TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "F-38: token version re-seed after a Redis restart"
+      "note": "F-38: authorization entries come back only through identity after a Redis flush"
     },
     "TestE2E_DataIndependence_RolesAndEventTables": {
       "services": ["identity", "course", "analytics", "notification", "audit", "orchestrator"],
@@ -76,7 +76,7 @@
     },
     "TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "certificate issuer vs instructor-mirror consumer stall"
+      "note": "completion step (certificate) vs user-directory consumer stall"
     },
     "TestAdversarial_MongoOutage_BeyondDefaultRetryBudget_NothingLost": {
       "services": ["identity", "course", "analytics", "audit", "orchestrator"],

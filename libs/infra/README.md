@@ -15,8 +15,8 @@ No dedicated test file — `Connect` is exercised indirectly by every test that 
 
 ## Observability
 
-`libs/runtime` makes the one call (`deps.Observe(ctx, cfg, infra.ObserveOptions{Service, Workflows})`, or `observe.New` without dependencies); a binary does not call it itself except in tests. See `libs/telemetry/README.md` ("Wiring") for what it installs and `libs/config/README.md` for the environment. Run `Shutdown` with a deadline at exit. Importing this package also installs the `libs/auth` identity as the outbox actor resolver.
+`libs/runtime` makes the one call (`deps.Observe(ctx, cfg, infra.ObserveOptions{Service, Workflows})`, or `observe.New` without dependencies); a binary does not call it itself except in tests. See `libs/telemetry/README.md` ("Wiring") for what it installs and `libs/config/README.md` for the environment. Run `Shutdown` with a deadline at exit. (It no longer installs an actor resolver: there is no outbox; the API runners pass the authenticated user to `libs/eventflow`.)
 
 `/metrics` is served by the internal listener of `libs/runtime` (`Observability.MetricsHandler()`); there is no public mounting (`RegisterMetricsRoute` was removed).
 
-**Used by** every binary that has a database: `identity-api`, `identity-worker`, `identity-admin`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`. The audit binaries do not import it.
+**Used by** every binary that has a database: `identity-api`, `identity-worker`, `identity-admin`, `course-api`, `course-worker`, `analytics-api`, `analytics-worker`, `notification-worker`. The audit binaries and `orchestrator-worker` (no database) import only `libs/infra/observe`, through `libs/runtime`.

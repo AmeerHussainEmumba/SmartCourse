@@ -4,15 +4,16 @@ How a state change becomes a Kafka event without an outbox (ADR-0037). The workf
 
 ```
 handler ──start workflow by id──▶ Temporal            (TemporalRunner.Run, bounded to 5 s; 503 if unreachable)
-                                    │  1. DB activity: the service transaction inside eventflow.Run,
-                                    │     returns an Outcome (result + event[s]); its result is stored in flow_results
+                                    │  1. DB activity (orchestrator-worker): an HTTP call to the owning service's
+                                    │     internal API, whose transaction runs inside step.Run and returns an
+                                    │     Outcome (result + event[s]); its result is stored in flow_results
                                     │  2. HandOffAll: start ONE detached PublishEventWorkflow for the outcome
                                     │     (id = "event-" + first event id)
                                     ▼
                          PublishEvent activity per event, in order ──▶ Kafka   (no attempt limit, 1 s doubling to 30 s, 30 s per attempt)
 ```
 
-The request answers when step 1 has committed; it never waits for Kafka. A flow nobody waits on (publish, the certificate issuer) calls `Publish` / `ChangeAsync` and publishes inside its own workflow.
+The request answers when step 1 has committed; it never waits for Kafka. Flows nobody waits on (publish, archive and delete) still hand their events to the detached publish; `Publish` / `ChangeAsync` publish inside the calling workflow instead (the stats check's repair events).
 
 ## What is here
 
@@ -36,9 +37,9 @@ The database side of a step (`Flow`, `Run`, `NextSeq`, `NewEvent`) is the packag
 ## Rules
 
 - Names and the JSON shape of `EventInput` are wire format (Temporal stores them in history): never rename without a versioning plan.
-- `Seq` is the schema's `event_seq` value taken in the writing transaction; consumers' `last_event_id` guards compare it.
-- The database activity must go through `Run`, so a Temporal retry cannot change the data twice or lose the event.
+- `Seq` is the schema's `event_seq` value taken in the writing transaction; consumers' `last_event_seq` guards compare it.
+- The database step must go through `step.Run`, so a Temporal retry cannot change the data twice or lose the event.
 - A workflow id names one request, not the business entity: business uniqueness stays with the database's constraints.
 - Alert on `event_publish_total{outcome="retry"}` rising for several minutes: unlimited retries hide an outage unless something is watching (`EventPublishRetrying`, `EventPublishFailed`).
 
-Tests: `go test ./...` (Temporal's in-process test environment, no Docker); `go test -tags integration ./...` for `Run` and `NextSeq` against Postgres.
+Tests: `go test ./...` (Temporal's in-process test environment, no Docker); `go test -tags integration ./...` for `step.Run` and `step.NextSeq` against Postgres (`step/step_integration_test.go`).

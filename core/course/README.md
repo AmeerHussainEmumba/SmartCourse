@@ -2,7 +2,7 @@
 
 The course service: categories, courses and their versions, the public catalogue, enrollment, progress and certificates. One Go module, two binaries, one Postgres schema.
 
-> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3), publishing (PR 4), enrollment, progress and certificates (PR 5), archive, unarchive and delete (PR 6) are back. Until then those routes and workflows do not exist.
+> The schema was rebuilt in the schema redesign (`migrations/course/000001_course`, ADR-0040); every route and workflow below runs on it.
 
 | Binary | What it is |
 |---|---|
@@ -85,7 +85,7 @@ Archive and delete claim `courses.lifecycle_workflow_id` (only if empty, course 
 | produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) (as every handler now is). A suspended or deleted user's row stays (certificates still need the name). |
 
-The course events come back with their workflows (PRs 4 to 6). Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
+Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
 
 ## Jobs (course-worker, Asynq on the low queue)
 

@@ -8,12 +8,12 @@ Profiles are cumulative (ADR-0018). Each `make` target maps to one `docker compo
 
 | Profile / target | Contains |
 |---|---|
-| `core` / `make dev-core` | postgres, redis, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, temporal, swagger-ui, and ten binaries: identity-api, identity-worker, course-api, course-worker, orchestrator-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
+| `core` / `make dev-core` | postgres, pgbouncer, redis-auth + redis-auth-standby, redis-queues, redis-cache, minio + minio-init, mailpit, kafka + kafka-init, schema-registry + schema-init, mongodb, temporal, swagger-ui, and ten binaries: identity-api, identity-worker, course-api, course-worker, orchestrator-worker, analytics-api, analytics-worker, notification-worker, audit-api, audit-worker |
 | `workflow` / `make dev-workflow` | `core` + temporal-ui (Temporal itself is in `core`) |
 | `observability` / `make dev-observability` | `workflow` + prometheus, grafana, jaeger, kafka-ui, pgadmin, redis-commander, mongo-express (every binary exports OTLP to `jaeger:4318`; the exporter just drops spans when Jaeger is not running; Kafka UI is a read-only browser for topics, events and consumer lag on port 8094; pgAdmin, Redis Commander and Mongo Express are local browsers for Postgres, Redis and MongoDB on 8095 to 8097; the four Redis exporters feed Prometheus's Redis alerts; nothing depends on any of them) |
 | `full` / `make dev-full` | everything |
 
-**Temporal is in `core`.** Every write that produces an event (registration, profile and role changes, enrollment, withdrawal, lesson completion, archive, publish) is a Temporal workflow started by `identity-api` or `course-api` and run by `orchestrator-worker` (ADR-0037, ADR-0039; the orchestrator's steps call the internal listeners of `course-api` (`:8191`) and `identity-api` (`:8190`), which are never published to the host). With Temporal down those routes answer 503 within about 5 seconds and the processes report `degraded` on their `temporal` readiness check. With the orchestrator down, course writes are accepted or queued but do not finish until it is back. `identity-admin` needs Temporal, `orchestrator-worker` and `identity-api` (its internal listener) too (it waits up to two minutes for the bootstrap workflow). `workflow` only adds the Temporal UI, at port 8088. Settings: `TEMPORAL_COURSE_TASK_QUEUE` and `TEMPORAL_IDENTITY_TASK_QUEUE` (one queue per service) and `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16); the `x-env-temporal` block of `docker-compose.yml` sets them. **Temporal payloads are encrypted** (ADR-0038): every binary that connects to Temporal needs `TEMPORAL_PAYLOAD_KEY`, a base64 key of 32 bytes (`openssl rand -base64 32`). `env.example` and the `x-env-temporal` block of `docker-compose.yml` carry a published development placeholder, so `make dev-core` works on a fresh clone; outside `APP_ENV=development` the binaries refuse to start with it. The Temporal UI (port 8088) therefore shows ciphertext for payloads, on purpose. To rotate, give the new key a new `TEMPORAL_PAYLOAD_KEY_ID` and move the old one to `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` (`id=base64`); every binary must carry the same keys. `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`).
+**Temporal is in `core`.** Every write that produces an event (account activation, role changes, enrollment, withdrawal, lesson completion, archive, unarchive, delete, publish) is a Temporal workflow started by `identity-api`, `course-api` or a worker's job and run by `orchestrator-worker`, the only Kafka publisher (ADR-0037, ADR-0039; the orchestrator's steps call the internal listeners of `identity-api` (`:8190`), `course-api` (`:8191`), and, for the stats check, `analytics-api` (`:8192`) and `notification-worker` (`:8193`), which are never published to the host). With Temporal down those routes answer 503 within about 5 seconds and the processes report `degraded` on their `temporal` readiness check. With the orchestrator down, course writes are accepted or queued but do not finish until it is back. `identity-admin` needs Temporal, `orchestrator-worker` and `identity-api` (its internal listener) too (it waits up to two minutes for the bootstrap workflow). `workflow` only adds the Temporal UI, at port 8088. Settings: `TEMPORAL_COURSE_TASK_QUEUE`, `TEMPORAL_IDENTITY_TASK_QUEUE`, `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` and `TEMPORAL_PUBLISH_TASK_QUEUE` (the four queues the orchestrator serves) and `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16); the `x-env-temporal` block of `docker-compose.yml` sets them. **Temporal payloads are encrypted** (ADR-0038): every binary that connects to Temporal needs `TEMPORAL_PAYLOAD_KEY`, a base64 key of 32 bytes (`openssl rand -base64 32`). `env.example` and the `x-env-temporal` block of `docker-compose.yml` carry a published development placeholder, so `make dev-core` works on a fresh clone; outside `APP_ENV=development` the binaries refuse to start with it. The Temporal UI (port 8088) therefore shows ciphertext for payloads, on purpose. To rotate, give the new key a new `TEMPORAL_PAYLOAD_KEY_ID` and move the old one to `TEMPORAL_PAYLOAD_PREVIOUS_KEYS` (`id=base64`); every binary must carry the same keys. `make dev-events` is a deprecated alias of `dev-core` (Kafka, the registry and MongoDB moved into `core`). `make dev-down` stops every profile; `docker compose down -v` also deletes the data volumes (`pgdata`, `miniodata`, `temporaldata` and the Redis volumes).
 
 `make dev-core UP_FLAGS=--build` rebuilds the images (plain `up -d` only builds the ones that do not exist yet).
 
@@ -47,7 +47,8 @@ The `identity-admin` binary ships in the identity-api image; `--entrypoint ident
 | 8095 | pgAdmin (Postgres; local superuser, session opened read-only) | | |
 | 8096 | Redis Commander (read-only) | | |
 | 8097 | Mongo Express (read-only) | | |
-| 5433 / 6380 | Postgres / Redis | | |
+| 5433 / 6432 | Postgres / PgBouncer | | |
+| 6380 / 6381 / 6382 | Redis auth / queues / cache | | |
 | 9002 / 9003 | MinIO S3 / console | 9116 | audit-worker internal listener |
 | 29092 | Kafka (host listener) | 7233 | Temporal |
 | 27017 | MongoDB | 9090 / 3001 / 16686 | Prometheus / Grafana / Jaeger UI |
@@ -95,17 +96,15 @@ Not verified: a cold run including image builds and the Go module download; Wind
 
 ## Redis persistence
 
-The `redis` service is plain `redis:7-alpine` with no command, config or named volume. Tested 2026-11-27 on Redis 7.4.12 in a throwaway Compose project (one key written, then each action below, then read back):
+Since ADR-0045 there are three Redis instances (plus the auth standby), each `redis:7-alpine` with its own password and a 256 MB `maxmemory`:
 
-| Action | Key survives? |
-|---|---|
-| `docker compose restart redis`, or `stop` then `start` (graceful) | yes |
-| `docker compose down` (no `-v`), then `up` | **no** |
-| `docker compose down -v`, then `up` | no |
-| `kill` (SIGKILL), then `up`, key saved with `SAVE` before | yes |
-| same, key written after the last snapshot | no |
+| Service | Holds | Persistence |
+|---|---|---|
+| `redis-auth` (host `127.0.0.1:6380`) and `redis-auth-standby` (its replica) | the authorization entries (ADR-0042); deletes confirmed with `WAIT 1` | `appendonly yes`, named volumes `redisauthdata`, `redisauthstandbydata`; `noeviction` |
+| `redis-queues` (host `127.0.0.1:6381`) | the Asynq queues and the rate limits | `appendonly yes`, named volume `redisqueuesdata`; `noeviction` |
+| `redis-cache` (host `127.0.0.1:6382`) | what Postgres can rebuild: course outlines, analytics figures (10 s) | none (`--save ""`, `appendonly no`), `allkeys-lru`: disposable by design |
 
-Redis runs with its defaults: snapshots at `save 3600 1 300 100 60 10000`, `appendonly no`, data in `/data`, which is an anonymous volume. A graceful stop snapshots, so a restart keeps the data. `down` removes the container and Compose creates a new anonymous volume on the next `up`, so the old one is orphaned (`docker volume ls` shows them; `docker volume prune` removes them): data is lost even without `-v`. Treat Redis as disposable: everything in it is rebuildable from Postgres (RFC section 5; ADR-0013 amendment for the Asynq queues). Not tested: production Redis, which this repository does not describe.
+The named volumes survive `docker compose down` (not `down -v`). Everything in Redis is still rebuildable: a lost authorization entry answers 401 `auth_entry_missing` and identity writes it again on the next refresh or login (ADR-0042); a lost cache entry is read from Postgres. Before ADR-0045 a single `redis` service ran with no command and an anonymous volume, so `down` without `-v` lost its data (tested 2026-11-27); that is no longer the case. Not tested: production Redis, which this repository does not describe.
 
 ## Object store image
 
@@ -113,7 +112,7 @@ Redis runs with its defaults: snapshots at `save 3600 1 300 100 60 10000`, `appe
 
 ## Upgrading a stack that already has data
 
-Run `make migrate-up` **before** starting or restarting the new binaries. In particular `course/000009_idempotency_raw_response` adds two columns (`response_raw`, `response_headers`) to `course.idempotency_keys` that the new `course-api` and `course-worker` read and write; a new binary against a database without them fails every request that carries an `Idempotency-Key`. The migration only adds nullable columns, so old rows keep working (replays fall back to the stored `response_body`) and an older binary ignores them. Rolling it back drops the stored raw responses: only do that on a disposable database. A fresh database runs every migration in order, so the README quick start needs no extra step.
+Run `make migrate-up` **before** starting or restarting the new binaries. The schema redesign (ADR-0040) replaced every earlier migration with one fresh `000001` per service, so a database migrated by a build from before it cannot be upgraded in place: wipe the volume (`down -v`) and start again. A fresh database runs every migration in order, so the README quick start needs no extra step.
 
 Compose projects keep their volumes. A stack started under the default project name `smartcourse` from an older checkout still holds that old database; for a clean slate run `docker compose --profile workflow --profile observability down -v` in that project (this deletes its data) or start a new project with another `COMPOSE_PROJECT_NAME`.
 
@@ -127,13 +126,13 @@ Compose projects keep their volumes. A stack started under the default project n
 - Temporal's auto-setup logs `Namespace default is not found` errors while it creates the namespace on first start; they stop once it is created.
 - `make seed` is a plain HTTP client of the published ports (`tools/seed/README.md`); it creates the first admin with `identity-admin` first. It was not part of the 2026-11-25 verification run above and has not been re-verified on this stack.
 
-## Search-index and cache repair job
+## The stats check
 
-`course-worker` runs `maintenance:repair-derived-data` every `JOBS_REPAIR_DERIVED_INTERVAL` (default 15m; whole minutes dividing 60 or whole hours dividing 24; the compose file does not set it, so the default applies). It re-derives `course_search_index` rows and `course:detail:*` Redis entries from Postgres. What it did shows only in the `course-worker` log: a WARN line per repair (`search index repaired`, `search index row removed`, `course cache entry repaired`, `course cache entry evicted`) and an INFO line `derived data repaired` with counts per kind when something changed. No counter metric exists. To see it work locally: publish a course, then `UPDATE course_search_index SET title = 'x' WHERE ...` in the `course` schema (as `svc_course`) or `SET` a bad value on its `course:detail:{id}:v1` key, and wait for the next tick (set the interval to `1m` in the worker's environment to shorten it). Not run against the compose stack by the author of the job; the tests use testcontainers.
+The search-index and cache repair job (`maintenance:repair-derived-data`) and the per-minute reconcilers are gone with the schema redesign: search reads the course version's own `search_vector` and title, and a cached outline is replaced at Promote. What drifts between services (analytics' mirrors, course's `user_directory`, notification's `recipients`) is found and repaired by the twice-daily stats check, a Temporal schedule (`stats-check`, 07:00 and 19:00 Asia/Karachi) that `orchestrator-worker` creates at start (ADR-0043; `core/orchestrator/workflows/stats/README.md`). To run it now, trigger the schedule from the Temporal UI (`make dev-workflow`) or `temporal schedule trigger --schedule-id stats-check`.
 
 ## The orchestrator and the internal API (ADR-0039)
 
-`orchestrator-worker` runs in the `core` profile (host port 9117 for its internal listener). It hosts the publish flow and has no database: no `POSTGRES_DSN` or `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` reaches it. It calls `course-api`'s internal listener (`INTERNAL_API_ADDR`, `:8191` inside the compose network, **not** published to the host) with a signed service token bound to the request; each service has its own key (`INTERNAL_API_SIGNING_KEY` on the service, `INTERNAL_API_<SERVICE>_SIGNING_KEY` on the orchestrator; dev placeholders in `env.example` and `docker-compose.yml`, refused outside `APP_ENV=development`; generate a real one with `openssl rand -base64 32`). If the orchestrator is down, a publish is accepted (202) and waits in Temporal until it is back; `GET /courses/{id}/publish-status` shows `publishing`. `make dev-core` starts it with everything else.
+`orchestrator-worker` runs in the `core` profile (host port 9117 for its internal listener). It hosts every workflow (publish, course, identity and the stats check) and is the only Kafka publisher, and has no database: no `POSTGRES_DSN` or `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` reaches it. It calls the services' internal listeners (`INTERNAL_API_ADDR`: `identity-api:8190`, `course-api:8191`, `analytics-api:8192`, `notification-worker:8193` inside the compose network, **not** published to the host) with a signed service token bound to the request; each service has its own key (`INTERNAL_API_SIGNING_KEY` on the service, `INTERNAL_API_<SERVICE>_SIGNING_KEY` on the orchestrator; dev placeholders in `env.example` and `docker-compose.yml`, refused outside `APP_ENV=development`; generate a real one with `openssl rand -base64 32`). If the orchestrator is down, a publish is accepted (202) and waits in Temporal until it is back; `GET /courses/{id}/publish-status` shows `publishing`. The other flows wait the same way: a request that waits on its workflow (enroll) answers 202 `pending` after its wait. `make dev-core` starts it with everything else.
 
 
 ## PgBouncer, MinIO account, limits

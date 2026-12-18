@@ -12,11 +12,11 @@ The fourteen events the services publish today (eleven domain events and the sta
 |---|---|---|---|---|
 | `identity.user_activated` | yes (`UserRegistered`, renamed) | `identity.events` (user_id) | `identity.v1.UserActivated` | `core/identity/services/user` (activation step) |
 | `identity.user_role_changed` | yes | `identity.events` | `identity.v1.UserRoleChanged` | same (role-change step) |
-| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/service.go` |
-| `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | same |
+| `course.course_published` | yes | `course.events` (course_id) | `course.v1.CoursePublished` (includes `instructor_id`) | `core/course/services/course/publish.go` (Promote step) |
+| `course.course_archived` | yes | `course.events` | `course.v1.CourseArchived` | `core/course/services/course/lifecycle.go` |
 | `course.course_unarchived` | no (redesign) | `course.events` | `course.v1.CourseUnarchived` | same |
 | `course.course_deleted` | no (redesign) | `course.events` | `course.v1.CourseDeleted` | same |
-| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/service.go` (workflow failure step and stale-publish reconciler) |
+| `course.publish_failed` | yes (`CoursePublishFailed`) | `course.events` | `course.v1.CoursePublishFailed` | `core/course/services/course/publish.go` (Release step, run by `ReleasePublishWorkflow` after a failed step or from course-worker's stale-publish release job) |
 | `enrollment.student_enrolled` | yes | `enrollment.events` (enrollment_id) | `enrollment.v1.StudentEnrolled` | `core/course/services/enrollment/service.go` |
 | `enrollment.student_withdrawn` | yes | `enrollment.events` | `enrollment.v1.StudentWithdrawn` | same |
 | `progress.course_completed` | yes | `enrollment.events` (enrollment_id) | `progress.v1.CourseCompleted` | `core/course/services/enrollment/service.go` (completion step, recheck) |
