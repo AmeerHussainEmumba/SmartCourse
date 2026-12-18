@@ -352,3 +352,10 @@ func argonErr(err error) error {
 }
 
 func equal(a, b []byte) bool { return auth.ConstantTimeEqual(a, b) }
+
+// WithLimiter sets the rate limiter (identity-api's: the queues-and-rate-limits
+// Redis, with the in-process fallback for login).
+func (s *Service) WithLimiter(l *ratelimit.Limiter) *Service {
+	s.limiter = l
+	return s
+}

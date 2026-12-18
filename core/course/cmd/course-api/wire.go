@@ -228,7 +228,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 
 	// Enrollments, progress and certificates; the public verification has a
 	// per-IP limit (kept in the cache Redis).
-	limiter := ratelimit.New(deps.Cache)
+	limiter := ratelimit.New(deps.Queues) // the queues-and-rate-limits Redis
 	enrollmentcontroller.RegisterRoutes(api, enrollmenthandler.NewHandler(newEnrollmentService(deps, cfg, runner)), authn)
 	certificatecontroller.RegisterRoutes(api, certificatehandler.NewHandler(certificatesvc.NewService(deps.DB)), authn,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))

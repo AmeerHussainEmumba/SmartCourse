@@ -170,13 +170,15 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Flows, queue linkmail.Enqueuer) {
 	api := r.Group("/api/v1")
 	entries := auth.NewEntries(deps.Auth, cfg.AuthRedis)
-	limiter := ratelimit.New(deps.Auth)
+	// Rate limits live in the queues-and-rate-limits Redis (durable); while it
+	// is down the login limits hold in process instead of failing open.
+	limiter := ratelimit.New(deps.Queues).WithLocalFallback()
 	// Two argon2 pools: hashing a new password (verify, reset) and checking one
 	// (login), so a flood of one cannot starve the other.
 	setGate, loginGate := auth.NewArgonGate(cfg.Argon), auth.NewArgonGate(cfg.Argon)
 
-	sessions := sessionsvc.NewService(deps.DB, entries, deps.Auth, cfg.JWT, cfg.Session, cfg.Argon, loginGate)
-	accounts := accountsvc.NewService(deps.DB, entries, deps.Auth, queue, runner, cfg.Argon, setGate)
+	sessions := sessionsvc.NewService(deps.DB, entries, deps.Auth, cfg.JWT, cfg.Session, cfg.Argon, loginGate).WithLimiter(limiter)
+	accounts := accountsvc.NewService(deps.DB, entries, deps.Auth, queue, runner, cfg.Argon, setGate).WithLimiter(limiter)
 	users := usersvc.NewService(deps.DB, entries, runner)
 	// identity-api reads its own Postgres for a missing entry instead of sending
 	// the client to refresh.
