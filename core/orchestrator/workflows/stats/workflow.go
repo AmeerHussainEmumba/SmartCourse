@@ -4,9 +4,10 @@
 // analytics' figures with the owners', waits 5 minutes, rechecks only what
 // differed, and repairs what differs at both checks row by row: the owner
 // re-sends the rows analytics has wrong as full-state resync events, and
-// analytics deletes rows the owner does not have. The 07:00 run also compares
-// the user copies (analytics, course's user_directory, notification's
-// recipients) with identity, and re-sends every user when they differ twice.
+// analytics deletes rows the owner does not have. Every run also compares
+// analytics' user counts with identity's; the 07:00 run adds course's
+// user_directory and notification's recipients. Every user is re-sent when
+// the users differ at both checks.
 package stats
 
 import (
@@ -97,9 +98,12 @@ func run(ctx workflow.Context, name string, in, out any) error {
 
 // Result is the run's summary.
 type Result struct {
-	Differed       int  `json:"differed"`
-	Repaired       int  `json:"repaired"`
-	UsersChecked   bool `json:"users_checked"`
+	Differed     int  `json:"differed"`
+	Repaired     int  `json:"repaired"`
+	UsersChecked bool `json:"users_checked"`
+	// CopiesChecked: the 07:00 run also compared course's user_directory and
+	// notification's recipients (flow 21).
+	CopiesChecked  bool `json:"copies_checked"`
 	UsersRepaired  bool `json:"users_repaired"`
 	RepairsSkipped int  `json:"repairs_skipped"`
 	RepairsFailed  int  `json:"repairs_failed"`
@@ -109,17 +113,18 @@ type Result struct {
 func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
 	ctx = opts(ctx)
 	var res Result
-	res.UsersChecked = morningRun(ctx)
+	// Analytics' user counts are checked on every run; the user_directory and
+	// recipients copies only at 07:00 (flow 21).
+	res.UsersChecked = true
+	res.CopiesChecked = morningRun(ctx)
 
 	differ, err := compareAll(ctx)
 	if err != nil {
 		return res, err
 	}
-	usersDiffer := false
-	if res.UsersChecked {
-		if usersDiffer, err = usersDiffer2(ctx); err != nil {
-			return res, err
-		}
+	usersDiffer, err := usersDiffer2(ctx, res.CopiesChecked)
+	if err != nil {
+		return res, err
 	}
 	res.Differed = len(differ)
 	if len(differ) == 0 && !usersDiffer {
@@ -154,7 +159,7 @@ func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
 		res.Repaired++
 	}
 	if usersDiffer {
-		again, err := usersDiffer2(ctx)
+		again, err := usersDiffer2(ctx, res.CopiesChecked)
 		if err != nil {
 			return res, err
 		}
@@ -364,26 +369,31 @@ func RepairCourseWorkflow(ctx workflow.Context, in RepairArgs) error {
 	}
 }
 
-// usersDiffer2 compares the user copies with identity: analytics by role and
-// status, course's user_directory and notification's recipients by total.
-func usersDiffer2(ctx workflow.Context) (bool, error) {
-	var theirs, dir, rcpt statsflow.UserCounts
-	var dirTotal, rcptTotal statsflow.Total
+// usersDiffer2 compares the user copies with identity, the copies read first:
+// analytics by role and status always, and with copies also course's
+// user_directory and notification's recipients by total (the 07:00 run).
+func usersDiffer2(ctx workflow.Context, copies bool) (bool, error) {
+	var theirs statsflow.UserCounts
 	if err := run(ctx, statsflow.ActivityAnalyticsUsers, nil, &theirs); err != nil {
 		return false, err
 	}
-	if err := run(ctx, statsflow.ActivityCourseDirectory, nil, &dirTotal); err != nil {
-		return false, err
+	var dirTotal, rcptTotal statsflow.Total
+	if copies {
+		if err := run(ctx, statsflow.ActivityCourseDirectory, nil, &dirTotal); err != nil {
+			return false, err
+		}
+		if err := run(ctx, statsflow.ActivityRecipients, nil, &rcptTotal); err != nil {
+			return false, err
+		}
 	}
-	if err := run(ctx, statsflow.ActivityRecipients, nil, &rcptTotal); err != nil {
-		return false, err
-	}
-	_, _ = dir, rcpt
 	var mine statsflow.UserCounts
 	if err := run(ctx, statsflow.ActivityIdentityUsers, nil, &mine); err != nil {
 		return false, err
 	}
-	if dirTotal.Total != mine.Total || rcptTotal.Total != mine.Total || theirs.Total != mine.Total {
+	if theirs.Total != mine.Total {
+		return true, nil
+	}
+	if copies && (dirTotal.Total != mine.Total || rcptTotal.Total != mine.Total) {
 		return true, nil
 	}
 	for k, n := range mine.Counts {

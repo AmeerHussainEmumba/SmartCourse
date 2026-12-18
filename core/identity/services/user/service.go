@@ -58,11 +58,15 @@ func (s *Service) List(ctx context.Context, f userrepo.ListFilter) ([]domain.Use
 	return list, nil
 }
 
-// ChangeRole is PATCH /admin/users/{id}/role. A change that changes nothing
-// answers at once; otherwise ChangeRoleWorkflow runs (role-change-REQUESTID) and
-// the admin waits up to about 5 seconds for the old entry to be gone and the
-// change committed (503 on timeout; the workflow finishes on its own).
-func (s *Service) ChangeRole(ctx context.Context, requestID string, target uuid.UUID, role domain.Role, status domain.Status) (domain.User, error) {
+// ChangeRole is PATCH /admin/users/{id}/role by the admin actor. A change that
+// changes nothing answers at once; otherwise ChangeRoleWorkflow runs
+// (role-change-REQUESTID) with the admin's id, which its deciding step checks
+// again, and the admin waits up to about 5 seconds for the old entry to be gone
+// and the change committed (503 on timeout; the workflow finishes on its own).
+func (s *Service) ChangeRole(ctx context.Context, requestID string, actor, target uuid.UUID, role domain.Role, status domain.Status) (domain.User, error) {
+	if actor == uuid.Nil {
+		return domain.User{}, domain.ErrNotAuthorized
+	}
 	if _, ok := role.ID(); !ok {
 		return domain.User{}, domain.ErrUnknownRole
 	}
@@ -76,7 +80,7 @@ func (s *Service) ChangeRole(ctx context.Context, requestID string, target uuid.
 	if u.Role == role && u.Status == status {
 		return u, nil
 	}
-	in := identityflow.RoleChangeInput{TargetUserID: target, Role: string(role), Status: string(status)}
+	in := identityflow.RoleChangeInput{ActorID: actor, TargetUserID: target, Role: string(role), Status: string(status)}
 	if _, err := s.runner.Run(ctx, identityflow.RoleChangeWorkflowName, identityflow.RoleChangeWorkflowID(requestID), in); err != nil {
 		return domain.User{}, err
 	}
@@ -127,6 +131,11 @@ type RoleStep struct {
 
 // DoChangeRole is the ChangeRole step, the deciding step of a role change
 // (sequence doc, flow 3). In one transaction it:
+//  0. re-reads the acting admin's authorization entry before any lock: an admin
+//     suspended, demoted or signed out everywhere since the request is refused
+//     (409 not_authorized). With no actor (the first-admin bootstrap) the only
+//     change allowed is making the target an active admin while there is no
+//     active admin, checked under the admin-set lock;
 //  1. locks the set of active admins (so two admins cannot demote each other to
 //     none), then the user row FOR UPDATE (logins and refreshes of this user
 //     wait);
@@ -148,6 +157,11 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		return RoleStep{}, apperrors.ErrValidation.Wrap(errors.New("status must be active, suspended or deleted"))
 	}
 	return step.Run(ctx, s.users.DB(), f, func(tx *gorm.DB) (RoleStep, error) {
+		if in.ActorID != uuid.Nil {
+			if err := s.adminMayAct(ctx, in.ActorID); err != nil {
+				return RoleStep{}, err
+			}
+		}
 		repo := s.users.WithTx(tx)
 		if err := repo.LockAdminSet(ctx); err != nil {
 			return RoleStep{}, err
@@ -165,6 +179,18 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		res := identityflow.RoleChanged{PreviousRole: string(u.Role), PreviousStatus: string(u.Status), Role: string(role), Status: string(status)}
 		if u.Role == role && u.Status == status {
 			return RoleStep{Result: res}, nil
+		}
+		if in.ActorID == uuid.Nil {
+			if role != domain.RoleAdmin || status != domain.StatusActive {
+				return RoleStep{}, domain.ErrNotAuthorized
+			}
+			n, err := repo.CountActiveAdmins(ctx)
+			if err != nil {
+				return RoleStep{}, err
+			}
+			if n > 0 {
+				return RoleStep{}, domain.ErrNotAuthorized // only the first admin is made without an actor
+			}
 		}
 		if u.Status == domain.StatusDeleted && status != domain.StatusDeleted {
 			taken, err := repo.EmailTakenByOther(ctx, u.ID, u.Email)
@@ -206,6 +232,20 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 	})
 }
 
+// adminMayAct re-reads the acting admin's authorization entry (the deciding
+// step's check): it must exist and say an active admin. It runs before any
+// lock.
+func (s *Service) adminMayAct(ctx context.Context, actor uuid.UUID) error {
+	e, found, err := s.entries.ReadUser(ctx, actor)
+	if err != nil {
+		return err
+	}
+	if !found || e.Status != string(domain.StatusActive) || e.Role != string(domain.RoleAdmin) {
+		return domain.ErrNotAuthorized
+	}
+	return nil
+}
+
 // Bootstrap creates the first admin (identity-admin CLI): with no active admin
 // yet, it saves a pending user with the given password and name (no link is
 // needed) and runs BootstrapAdminWorkflow (activate, then make admin). Run
@@ -226,8 +266,19 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 			id = u.ID
 			return nil // the admin exists: confirm
 		case err == nil && u.Status == domain.StatusPending && u.PasswordHash != nil:
+			// Pending with a password and no verification link is a user this CLI
+			// saved (a clicked signup keeps its link until activated, and the
+			// sweeper restarts only those): a bootstrap that stopped halfway,
+			// resume it. A clicked signup is someone else's account.
+			hasLink, err := repo.HasLink(ctx, userrepo.VerificationLinks, u.ID)
+			if err != nil {
+				return err
+			}
+			if hasLink {
+				return ErrEmailInUse
+			}
 			id = u.ID
-			return nil // a bootstrap that stopped halfway: resume it
+			return nil
 		case err == nil:
 			return ErrEmailInUse
 		case !errors.Is(err, userrepo.ErrNotFound):
@@ -268,10 +319,13 @@ func (s *Service) CleanupExpiredSignups(ctx context.Context, limit int) (int64, 
 }
 
 // RestartStuckActivations starts activation again for users who clicked the
-// link but are still pending (identity-worker's job). The workflow id names the
-// user, so a run still going is joined.
+// link but are still pending, once the link is older than
+// domain.ActivationRestartGrace (identity-worker's job). The workflow id names
+// the user, so a run still going is joined. A first admin saved by the
+// identity-admin CLI has no link and is never picked up: only the CLI's
+// bootstrap activates it (and makes it an admin).
 func (s *Service) RestartStuckActivations(ctx context.Context, limit int) (int, error) {
-	ids, err := s.users.StuckActivations(ctx, limit)
+	ids, err := s.users.StuckActivations(ctx, s.now().Add(-domain.ActivationRestartGrace), limit)
 	if err != nil {
 		return 0, err
 	}

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- With `Observability.Metrics` set, the client's interceptor also counts every activity attempt after the first in `activity_retries_total`, by activity type (a hung attempt ends at its StartToCloseTimeout and is retried, so it counts too).
+
 - Payload codec (ADR-0038 (c)): `Codec` (`NewCodec`, AES-256-GCM, key id in the payload metadata, rotation through previous keys, plaintext payloads still decode), `CodecFromConfig` and `WithCodec` (data converter and failure converter). `Connect` applies it when the configuration carries `TEMPORAL_PAYLOAD_KEY`; every client and worker of course and identity therefore encrypts what Temporal stores.
 
 - Fix: a workflow that ends by rejecting the request (`eventflow.AppErrorType`, a 4xx such as "already enrolled") is counted in the new `workflow_rejected_total`, not in `workflow_failed_total`. A duplicate enrollment used to raise the `WorkflowFailures` alert.
