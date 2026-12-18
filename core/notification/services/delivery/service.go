@@ -23,9 +23,13 @@ import (
 const TaskType = "notification:deliver"
 
 // Defaults.
+//
+// A send that fails for a reason that may pass (an SMTP outage) keeps its
+// claim, so the row is held for one lease before it is due again: the lease
+// is the back-off, and DefaultMaxAttempts at one a lease covers a day.
 const (
 	DefaultLease       = 5 * time.Minute
-	DefaultMaxAttempts = 10
+	DefaultMaxAttempts = 288
 	Retention          = 30 * 24 * time.Hour
 )
 
@@ -132,22 +136,21 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 	}
 	rcpt, found, err := s.recipients.Get(ctx, k.RecipientID)
 	if err != nil {
-		s.release(k)
-		return fmt.Errorf("read recipient: %w", err)
+		return fmt.Errorf("read recipient: %w", err) // held for a lease, then due again
 	}
 	if !found {
-		s.release(k) // the sweeper waits for the recipient
+		s.release(c) // the sweeper waits for the recipient
 		return nil
 	}
 	if rcpt.Status != domain.StatusActive {
-		return s.deliveries.Delete(context.WithoutCancel(ctx), k)
+		return s.deliveries.Delete(context.WithoutCancel(ctx), c)
 	}
 	subject, text, html, err := Render(k.Kind, TemplateData{
 		Name: rcpt.FullName, CourseTitle: c.Params["title"], WithdrawReason: c.Params["reason"],
 		FailedActivity: c.Params["failed_activity"], Reason: c.Params["failure_reason"],
 	})
 	if err != nil {
-		_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), k)
+		_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), c)
 		return err
 	}
 	msgID := k.EventID.String() + "." + k.Kind + "." + k.RecipientID.String()
@@ -155,17 +158,18 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 		ID: msgID, To: rcpt.Email, ToName: sanitize.DisplayName(rcpt.FullName), Subject: subject, Text: text, HTML: html,
 	}); err != nil {
 		if errors.Is(err, domain.ErrPermanent) {
-			_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), k)
+			_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), c)
 			return err
 		}
-		s.release(k)
-		return fmt.Errorf("send: %w", err)
+		// Held for one lease (the back-off); the sweeper queues it again then.
+		slog.WarnContext(ctx, "mail not sent; retried after the lease", slog.Int("attempt", c.Attempts), slog.Any("error", err))
+		return nil
 	}
 	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	var markErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		if markErr = s.deliveries.MarkSent(mctx, k); markErr == nil {
+		if markErr = s.deliveries.MarkSent(mctx, c); markErr == nil {
 			return nil
 		}
 		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
@@ -174,10 +178,10 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 	return fmt.Errorf("mark sent: %w", markErr)
 }
 
-func (s *Service) release(k domain.Key) {
+func (s *Service) release(c deliveryrepo.Claimed) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.deliveries.Release(ctx, k); err != nil {
+	if err := s.deliveries.Release(ctx, c); err != nil {
 		slog.Error("notification: release failed", slog.Any("error", err))
 	}
 }

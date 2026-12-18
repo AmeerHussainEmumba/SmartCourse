@@ -7,7 +7,8 @@ CREATE SCHEMA IF NOT EXISTS notification;
 SET search_path TO notification, public;
 
 -- recipients: each user's email, name and status, from identity's events. A
--- user who is not active gets no mail.
+-- user who is not active gets no mail; a deleted user's row keeps no email or
+-- name (it stays for last_event_seq).
 CREATE TABLE recipients (
     user_id        UUID        PRIMARY KEY,
     email          TEXT        NOT NULL,
@@ -17,9 +18,10 @@ CREATE TABLE recipients (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- deliveries: one row per mail. pending until sent (params and traceparent are
--- cleared then) or failed after its attempts; a row is being sent while
--- claimed_at is younger than the lease. A pending row whose recipient is not
+-- deliveries: one row per mail. pending until sent or failed (params and
+-- traceparent are cleared then); a row is held while claimed_at is younger
+-- than the lease: by a send in progress, or as the back-off after a send
+-- that failed for a reason that may pass (an SMTP outage). A pending row whose recipient is not
 -- in recipients yet waits for it. Every row is deleted 30 days after
 -- created_at.
 CREATE TABLE deliveries (
@@ -33,7 +35,7 @@ CREATE TABLE deliveries (
     traceparent  TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (event_id, kind, recipient_id),
-    CHECK (status <> 'sent' OR (params IS NULL AND traceparent IS NULL))
+    CHECK (status = 'pending' OR (params IS NULL AND traceparent IS NULL))
 );
 CREATE INDEX idx_deliveries_pending ON deliveries (created_at) WHERE status = 'pending';
 CREATE INDEX idx_deliveries_created ON deliveries (created_at);

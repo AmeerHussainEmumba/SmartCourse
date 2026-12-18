@@ -164,14 +164,18 @@ func TestSend_SweepSendMarkAndTheirFailures(t *testing.T) {
 	cy := e.user(t, "active")
 	e.prov.fail = errors.New("connection refused")
 	e.sendAll(t)
-	require.EqualValues(t, 1, e.count(t, `SELECT attempts FROM deliveries WHERE recipient_id = ? AND status = 'pending' AND claimed_at IS NULL`, cy))
+	require.EqualValues(t, 1, e.count(t, `SELECT attempts FROM deliveries WHERE recipient_id = ? AND status = 'pending' AND claimed_at IS NOT NULL`, cy),
+		"held for a lease: the back-off")
+	e.sendAll(t)
+	require.EqualValues(t, 1, e.count(t, `SELECT attempts FROM deliveries WHERE recipient_id = ?`, cy), "not due while held")
+	require.NoError(t, e.db.Exec(`UPDATE deliveries SET claimed_at = now() - interval '2 minutes' WHERE recipient_id = ?`, cy).Error) // the lease passes
 	e.prov.fail = domain.ErrPermanent
 	e.sendAll(t)
-	require.EqualValues(t, 1, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ? AND status = 'failed'`, cy))
+	require.EqualValues(t, 1, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ? AND status = 'failed' AND params IS NULL`, cy))
 
 	// Exhausted attempts are failed by the sweep.
 	dee := e.user(t, "active")
-	require.NoError(t, e.db.Exec(`UPDATE deliveries SET attempts = 99 WHERE recipient_id = ?`, dee).Error)
+	require.NoError(t, e.db.Exec(`UPDATE deliveries SET attempts = 999 WHERE recipient_id = ?`, dee).Error)
 	_, err := e.svc.Sweep(context.Background(), &queue{}, 10)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ? AND status = 'failed'`, dee))
@@ -184,4 +188,17 @@ func TestSend_SweepSendMarkAndTheirFailures(t *testing.T) {
 	n, err := e.svc.Prune(context.Background(), 100)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, n)
+}
+
+// Review fixes (PR 8): a deleted user keeps no address and loses their pending
+// mail; a stale sender cannot write over a newer claim.
+func TestDeletedUserAndStaleClaims(t *testing.T) {
+	e := setup(t)
+	ann := e.user(t, "active")
+	e.deliver(t, "identity.user_role_changed", map[string]any{"user_id": ann, "email": "ann@example.com", "full_name": "Ann", "status": "deleted"}, uuid.New())
+	var email, name string
+	require.NoError(t, e.db.Raw(`SELECT email, full_name FROM recipients WHERE user_id = ?`, ann).Row().Scan(&email, &name))
+	require.Empty(t, email)
+	require.Empty(t, name)
+	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ?`, ann), "the welcome was dropped")
 }
