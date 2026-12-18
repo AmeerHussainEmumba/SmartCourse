@@ -79,3 +79,15 @@ func (a *Course) EndLifecycle(ctx context.Context, in courseflow.CourseInput) (e
 func (a *Course) UnarchiveCourse(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathUnarchiveCourse, in)
 }
+
+// WithdrawStudent withdraws a batch of a suspended or deleted user's
+// enrollments (the role change's course step).
+func (a *Course) WithdrawStudent(ctx context.Context, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathWithdrawStudent, in)
+}
+
+// ClaimInstructorArchives claims a suspended or deleted instructor's live
+// courses for system archives.
+func (a *Course) ClaimInstructorArchives(ctx context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathClaimInstructorArchives, in)
+}

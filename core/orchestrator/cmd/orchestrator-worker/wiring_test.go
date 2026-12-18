@@ -13,6 +13,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
+	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
@@ -86,15 +87,16 @@ func TestRegisterCourseFlows_WorkflowsAndEveryStepOnTheCourseWorker(t *testing.T
 // queue must be served by a worker that registers all its workflow types.
 func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testing.T) {
 	rec := &recorder{}
-	registerIdentityFlows(rec, activities.NewIdentity(nil))
+	registerIdentityFlows(rec, activities.NewIdentity(nil), activities.NewCourse(nil))
 	wantWorkflows := []string{
 		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName,
-		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName,
+		identityflow.BootstrapAdminWorkflowName, identitywf.CourseStepsWorkflowName, eventflow.PublishEventWorkflowName,
 	}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
 	wantActivities := []string{
+		courseflow.ActivityWithdrawStudent, courseflow.ActivityClaimInstructorArchives,
 		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {

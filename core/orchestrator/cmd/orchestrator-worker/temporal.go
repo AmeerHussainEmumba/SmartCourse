@@ -101,9 +101,12 @@ func registerCourseFlows(r interface {
 func registerIdentityFlows(r interface {
 	identitywf.Registry
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
-}, a *activities.Identity) {
+}, a *activities.Identity, course *activities.Course) {
 	identitywf.Register(r)
 	registerPublishEventWorkflow(r)
+	// The course steps of a role change run on this queue too.
+	r.RegisterActivityWithOptions(course.WithdrawStudent, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
+	r.RegisterActivityWithOptions(course.ClaimInstructorArchives, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
 	for _, e := range []struct {
 		name string
 		fn   any
@@ -164,7 +167,8 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerCourseFlows(courseFlows, courseActs)
 		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
-		registerIdentityFlows(identityFlows, identityActs)
+		identitywf.CourseTaskQueue = cfg.Temporal.CourseTaskQueue
+		registerIdentityFlows(identityFlows, identityActs, courseActs)
 		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
 		registerPublisher(publisher, ev)
 

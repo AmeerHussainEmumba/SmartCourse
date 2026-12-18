@@ -355,3 +355,35 @@ func (s *Service) CleanUnusedFiles(ctx context.Context, minAge time.Duration) (i
 	})
 	return deleted, err
 }
+
+// StepClaimInstructorArchives is the role change's course step for an
+// instructor suspended or deleted (flow 3): it claims each of their live
+// courses for a system archive (only if no archive or delete holds it; such a
+// course is skipped) and lists the runs to start. Courses are locked in id
+// order. The role change was the deciding step, so the archives skip the
+// instructor check.
+func (s *Service) StepClaimInstructorArchives(ctx context.Context, f step.Flow, in courseflow.ClaimArchivesInput) (courseflow.ClaimedArchives, error) {
+	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.ClaimedArchives, error) {
+		repo := s.repo.WithTx(tx)
+		ids, err := repo.LiveCoursesOf(ctx, in.InstructorID)
+		if err != nil {
+			return courseflow.ClaimedArchives{}, err
+		}
+		request := courseflow.SystemArchiveRequest(in.RoleChangeWorkflow)
+		out := courseflow.ClaimedArchives{Courses: []courseflow.ClaimedArchive{}}
+		for _, id := range ids {
+			if _, err := repo.LockCourse(ctx, id); err != nil {
+				return courseflow.ClaimedArchives{}, err
+			}
+			wf := courseflow.SystemArchiveWorkflowID(id, request)
+			ok, err := repo.ClaimLifecycle(ctx, id, wf)
+			if err != nil {
+				return courseflow.ClaimedArchives{}, err
+			}
+			if ok {
+				out.Courses = append(out.Courses, courseflow.ClaimedArchive{CourseID: id, WorkflowID: wf})
+			}
+		}
+		return out, nil
+	})
+}

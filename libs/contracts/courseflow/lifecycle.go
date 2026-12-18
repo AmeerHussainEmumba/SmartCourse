@@ -106,3 +106,48 @@ type Batch struct {
 type CourseInput struct {
 	CourseID uuid.UUID `json:"course_id" binding:"required"`
 }
+
+// The course steps of identity's role change (sequence doc, flow 3): a user
+// suspended or deleted has their active enrollments withdrawn, and an
+// instructor's live courses are archived by the system.
+const (
+	ActivityWithdrawStudent         = "WithdrawStudentBatch"
+	ActivityClaimInstructorArchives = "ClaimInstructorArchives"
+
+	PathWithdrawStudent         = "/internal/v1/users/withdraw-batch"
+	PathClaimInstructorArchives = "/internal/v1/users/claim-archives"
+
+	// Withdrawal reasons of a role change.
+	ReasonSuspended   = "suspended"
+	ReasonUserDeleted = "user_deleted"
+)
+
+// StudentBatchInput withdraws a batch of the user's active enrollments.
+type StudentBatchInput struct {
+	StudentID uuid.UUID `json:"student_id" binding:"required"`
+	Reason    string    `json:"reason" binding:"required"`
+}
+
+// ClaimArchivesInput claims the instructor's live courses for system archives
+// named by the role change's workflow (so a retried claim names the same runs).
+type ClaimArchivesInput struct {
+	InstructorID       uuid.UUID `json:"instructor_id" binding:"required"`
+	RoleChangeWorkflow string    `json:"role_change_workflow" binding:"required"`
+}
+
+// ClaimedArchive is a course the step claimed and the archive run to start.
+type ClaimedArchive struct {
+	CourseID   uuid.UUID `json:"course_id"`
+	WorkflowID string    `json:"workflow_id"`
+}
+
+// ClaimedArchives is the claim step's result.
+type ClaimedArchives struct {
+	Courses []ClaimedArchive `json:"courses"`
+}
+
+// SystemArchiveRequest is the request id of the system archives a role change
+// starts: derived from its workflow id, so it is the same on every retry.
+func SystemArchiveRequest(roleChangeWorkflow string) uuid.UUID {
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte("smartcourse:role-change:"+roleChangeWorkflow))
+}

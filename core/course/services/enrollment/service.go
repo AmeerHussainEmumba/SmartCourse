@@ -12,6 +12,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -704,4 +706,70 @@ func (s *Service) StepDeleteEnrollments(ctx context.Context, f step.Flow, in cou
 		}
 		return courseflow.Batch{Done: int(n), More: n == courseflow.LifecycleBatch}, nil
 	})
+}
+
+// StepWithdrawStudentBatch is the role change's course step for a user
+// suspended or deleted (flow 3): it withdraws up to courseflow.LifecycleBatch
+// of their active enrollments, freeing the seats, one student_withdrawn each
+// (reason suspended or user_deleted). The courses' advisory locks are taken
+// shared in id order, then the enrollment rows in id order.
+func (s *Service) StepWithdrawStudentBatch(ctx context.Context, f step.Flow, in courseflow.StudentBatchInput) (courseflow.Batch, []eventflow.EventInput, error) {
+	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (batchResult, error) {
+		repo := s.repo.WithTx(tx)
+		list, err := repo.ActiveOfStudent(ctx, in.StudentID, courseflow.LifecycleBatch)
+		if err != nil {
+			return batchResult{}, err
+		}
+		courses := map[uuid.UUID]bool{}
+		var ids []uuid.UUID
+		for _, e := range list {
+			if !courses[e.CourseID] {
+				courses[e.CourseID] = true
+				ids = append(ids, e.CourseID)
+			}
+		}
+		slices.SortFunc(ids, func(a, b uuid.UUID) int { return strings.Compare(a.String(), b.String()) })
+		titles := map[uuid.UUID]string{}
+		for _, id := range ids {
+			if err := repo.TakeCourseLock(ctx, id); err != nil {
+				return batchResult{}, err
+			}
+			c, err := repo.Course(ctx, id)
+			if err != nil && !errors.Is(err, enrollmentrepo.ErrNotFound) {
+				return batchResult{}, err
+			}
+			if c.LiveTitle != nil {
+				titles[id] = *c.LiveTitle
+			}
+		}
+		var out batchResult
+		for _, e := range list {
+			cur, err := repo.Lock(ctx, e.ID)
+			if errors.Is(err, enrollmentrepo.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return batchResult{}, err
+			}
+			if cur.Status() != domain.EnrollmentActive {
+				continue
+			}
+			at, err := repo.Withdraw(ctx, e.ID)
+			if err != nil {
+				return batchResult{}, err
+			}
+			ev, err := f.EventAbout(ctx, tx, EventStudentWithdrawn, AggregateEnrollment, e.ID, e.ID, map[string]any{
+				"enrollment_id": e.ID, "student_id": e.StudentID, "course_id": e.CourseID, "course_title": titles[e.CourseID],
+				"reason": in.Reason, "withdrawn_at": at.UTC().Format(time.RFC3339Nano),
+			}, nil)
+			if err != nil {
+				return batchResult{}, err
+			}
+			out.Result.Done++
+			out.Events = append(out.Events, ev)
+		}
+		out.Result.More = len(list) == courseflow.LifecycleBatch
+		return out, nil
+	})
+	return res.Result, res.Events, err
 }
