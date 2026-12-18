@@ -48,13 +48,15 @@ func (h *Handler) Create(c *gin.Context) {
 	c.JSON(http.StatusCreated, mappers.Category(cat))
 }
 
-// Delete is DELETE /admin/categories/{id}.
+// Delete is DELETE /admin/categories/{id}: 204 once the delete workflow has
+// committed (its event goes to the audit log); 404, 409, or 503 when it has
+// not answered in about 5 seconds.
 func (h *Handler) Delete(c *gin.Context) {
 	id, ok := handlersv1.PathID(c, "id")
 	if !ok {
 		return
 	}
-	if err := h.svc.Delete(c.Request.Context(), id); err != nil {
+	if err := h.svc.Delete(c.Request.Context(), handlersv1.Caller(c).UserID, id); err != nil {
 		httpx.Fail(c, err)
 		return
 	}

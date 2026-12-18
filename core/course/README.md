@@ -16,7 +16,7 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | Route | Who | What |
 |---|---|---|
 | `GET /categories` | anyone | the categories, by name |
-| `POST /admin/categories`, `DELETE /admin/categories/{id}` | admin | create (names unique ignoring case); delete moves the courses to `Misc`, which cannot be deleted |
+| `POST /admin/categories`, `DELETE /admin/categories/{id}` | admin | create (names unique ignoring case); delete moves the courses to `Misc`, which cannot be deleted (409), through `DeleteCategoryWorkflow`: 204, 404, 409 `not_authorized` when the admin may no longer act, 503 after about 5 s |
 | `GET /courses`, `GET /courses/search?q=` | anyone | live, unarchived courses as cards with seat counts; keyset cursors; filters `category_id`, `level` |
 | `GET /courses/{id-or-slug}` | anyone / owner / admin | a UUID from a signed-in instructor or admin is the owner's view (live and draft, with ids); anything else is the public outline, with lesson content only for the owner, admins and enrolled students. Slugs never parse as UUIDs. |
 | `POST /courses` (Idempotency-Key) | instructor | a course and its first draft; the slug comes from the title |
@@ -78,6 +78,7 @@ Archive and delete claim `courses.lifecycle_workflow_id` (only if empty, course 
 |---|---|---|
 | produces | `course.course_published` (course, version, title, instructor), `course.publish_failed` (also the step and reason) | described by the Promote and Release steps, published by the orchestrator |
 | produces | `course.course_archived`, `course.course_unarchived`, `course.course_deleted` | the lifecycle steps |
+| produces | `course.category_deleted` (category id; the admin is the actor), keyed by the category id | the category delete step (`DeleteCategoryWorkflow`) |
 | produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) and writes no `processed_events` marker; the course schema has no `processed_events` table. A suspended or deleted user's row stays (certificates still need the name). |
 

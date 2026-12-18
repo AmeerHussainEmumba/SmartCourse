@@ -75,6 +75,11 @@ func (a *Course) EndLifecycle(ctx context.Context, in courseflow.CourseInput) (e
 	return a.call(ctx, courseflow.PathEndLifecycle, in)
 }
 
+// DeleteCategory is an admin's category delete, its deciding step.
+func (a *Course) DeleteCategory(ctx context.Context, in courseflow.DeleteCategoryInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathDeleteCategory, in)
+}
+
 // UnarchiveCourse is the unarchive step.
 func (a *Course) UnarchiveCourse(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathUnarchiveCourse, in)

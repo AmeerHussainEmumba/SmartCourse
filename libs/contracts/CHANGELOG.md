@@ -4,7 +4,7 @@
 
 - `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`).
 
-- `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs.
+- `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs. The category delete (DR-031, option A) adds `DeleteCategoryWorkflowName`, `ActivityDeleteCategory`, `PathDeleteCategory`, `DeleteCategoryInput` (actor and category) and `DeleteCategoryWorkflowID` (`category.go`).
 
 - **Breaking:** `courseflow` rewritten: enroll (id from student, course and key), withdraw (reason self or removed), complete course, recheck (batches of 500; `Rechecked.Waiting` and `RecheckInput.Pass`/`Waiting` drive the retry passes, `RecheckRetryDelay`, `RecheckRunTimeout`, and since the PR 5 review fix `RecheckMaxPasses` = 48); `internal.go` and the archive and certificate flows are gone.
 
