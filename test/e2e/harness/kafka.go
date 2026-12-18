@@ -117,7 +117,7 @@ func (s *Stack) ReadTopics(topics ...string) ([]KRecord, error) {
 	return all, nil
 }
 
-// EventTopics are the four topics of RFC 6.5.
+// EventTopics are the three event topics (RFC 6.5 as revised by the schema redesign).
 var EventTopics = events.Topics()
 
 // ConsumerLag is the total lag of a consumer group (the consumer name, for the
