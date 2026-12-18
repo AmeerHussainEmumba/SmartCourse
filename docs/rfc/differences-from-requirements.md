@@ -745,7 +745,7 @@ If enrollment history must outlive a deleted course, the delete would keep the e
 
 ## DR-031 — Category deletes are not audited
 
-**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** PRD A10, ADR-0047, RFC §5.4
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Resolved by the project owner (2026-12-18): option A, built · **Related:** PRD A10, ADR-0047, RFC §5.4
 
 ### What differs
 
@@ -822,7 +822,7 @@ Raise `AuditRetention` and `EventRetention` in `libs/mongostore`; the replay lim
 
 ## DR-035 — Certificate verification shows a suspended or deleted user's name
 
-**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Proposed: open policy question for the owner · **Related:** PRD UC-4, RFC §8.4, §16.1
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** PRD UC-4, RFC §8.4, §16.1
 
 ### What differs
 
@@ -845,7 +845,7 @@ Accepted. A certificate is a historical record and is never voided; showing the 
 
 ## DR-036 — An instructor demoted while active keeps live courses
 
-**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** ADR-0040, the sequence doc's role-change flow
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built · **Related:** ADR-0040, the sequence doc's role-change flow
 
 ### What differs
 
@@ -868,7 +868,7 @@ Option (b), built. When an active instructor's role changes to student or admin,
 
 ## DR-037 — A slow enroll answers 202 without a status URL
 
-**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** ADR-0040, ADR-0038, the design's public API (`POST /enrollments`)
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** ADR-0040, ADR-0038, the design's public API (`POST /enrollments`)
 
 ### What differs
 
@@ -891,7 +891,7 @@ Accepted. The client follows a 202 by repeating the request with the same `Idemp
 
 ## DR-038 — Two refusals the design does not list
 
-**Category:** Clarification · **Date:** 2026-12-18 · **Status:** Proposed: open for the owner · **Related:** the design's public API (`POST /courses/{id}/prerequisites`, `POST /courses/{id}/publish`)
+**Category:** Clarification · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** the design's public API (`POST /courses/{id}/prerequisites`, `POST /courses/{id}/publish`)
 
 ### What differs
 
