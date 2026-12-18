@@ -80,7 +80,8 @@ func (h *Handler) ChangeRole(c *gin.Context) {
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	u, err := h.svc.ChangeRole(c.Request.Context(), uuid.NewString(), target, domain.Role(req.Role), domain.Status(req.Status))
+	caller, _ := libauth.FromContext(c.Request.Context())
+	u, err := h.svc.ChangeRole(c.Request.Context(), uuid.NewString(), caller.UserID, target, domain.Role(req.Role), domain.Status(req.Status))
 	if err != nil {
 		httpx.Fail(c, err)
 		return

@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Redesign review fixes (2026-12-18): `EventInput.Subject` and `step.Flow.EventAbout` for batch steps; `EventID` length-prefixes its parts.
+- Redesign review fixes (2026-12-18): `EventInput.Subject` and `step.Flow.EventAbout` for batch steps; `EventID` length-prefixes its parts. One detached publish per outcome, in order: `PublishEventWorkflow` now takes `Events` (the events of one outcome; a lone `EventInput`, the input of a run started earlier, still decodes) and publishes them one after another, each retried without limit before the next starts; `Change` hands all of an outcome's events to one such child (id `event-` + the first event's id) instead of one child per event, so course_completed and certificate_issued, or user_activated and user_role_changed, can no longer reach Kafka reversed. New: `HandOffAll`, `HandOffOutcomes`, `RunStep` (the database step without the publish); `HandOff(ev)` is `HandOffAll` of one event.
 
 - Redesign (2026-12-17): `EventID` is UUIDv5(workflow id, step, event type, subject); `step.Flow` carries `Step`; `EventInput.WithID(workflowID, step)` uses the aggregate as the subject.
 
