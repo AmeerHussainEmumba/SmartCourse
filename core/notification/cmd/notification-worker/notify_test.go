@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/notification"
+	notificationjobs "github.com/AmeerHussainEmumba/SmartCourse/core/notification/jobs"
+	deliverysvc "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
@@ -62,12 +63,11 @@ func TestBuildAsynq_QueuesAreTheNotificationNamespace(t *testing.T) {
 
 func TestRegisterDelivery_RegistersOnTheCriticalQueue(t *testing.T) {
 	servers := testServers(t)
-	prov := notification.ProviderFunc(func(_ context.Context, _ notification.Message) error { return nil })
-	ok, err := registerDelivery(slog.New(slog.NewTextHandler(io.Discard, nil)), servers, nil, prov)
+	ok, err := registerDelivery(slog.New(slog.NewTextHandler(io.Discard, nil)), servers, deliverysvc.NewService(nil, nil), true)
 	if err != nil || !ok {
 		t.Fatalf("registerDelivery = %v, %v", ok, err)
 	}
-	err = servers.Register(notification.TaskTypeDeliver, asynqx.QueueCritical, func(context.Context, []byte) error { return nil })
+	err = servers.Register(deliverysvc.TaskType, asynqx.QueueCritical, func(context.Context, []byte) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), `on queue "critical"`) {
 		t.Fatalf("delivery task is not registered on the critical queue: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestRegisterDelivery_RegistersOnTheCriticalQueue(t *testing.T) {
 func TestRegisterDelivery_NoProviderRegistersNothingAndWarns(t *testing.T) {
 	servers := testServers(t)
 	var buf bytes.Buffer
-	ok, err := registerDelivery(slog.New(slog.NewTextHandler(&buf, nil)), servers, nil, nil)
+	ok, err := registerDelivery(slog.New(slog.NewTextHandler(&buf, nil)), servers, nil, false)
 	if err != nil || ok {
 		t.Fatalf("registerDelivery = %v, %v; want false, nil", ok, err)
 	}
@@ -85,7 +85,7 @@ func TestRegisterDelivery_NoProviderRegistersNothingAndWarns(t *testing.T) {
 		t.Fatalf("no warning that deliveries stay pending: %q", buf.String())
 	}
 	// The task type is still free: nothing was registered.
-	if err := servers.Register(notification.TaskTypeDeliver, asynqx.QueueCritical, func(context.Context, []byte) error { return nil }); err != nil {
+	if err := servers.Register(deliverysvc.TaskType, asynqx.QueueCritical, func(context.Context, []byte) error { return nil }); err != nil {
 		t.Fatalf("a delivery task was registered without a provider: %v", err)
 	}
 }
@@ -96,18 +96,16 @@ func TestNewProvider_NilWithoutSMTPHost(t *testing.T) {
 	}
 }
 
-func TestBuildJobs_SchedulesTheProcessedEventsPrune(t *testing.T) {
-	cfg := &config.Config{Jobs: config.JobsConfig{PruneInterval: time.Hour, ProcessedEventsRetention: time.Hour}}
-	js, err := buildJobs(nil, cfg)
+func TestBuildJobs_SchedulesTheDeliveryPrune(t *testing.T) {
+	js, err := notificationjobs.Build(&config.Config{Jobs: config.JobsConfig{PruneInterval: time.Hour}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(js) != 1 || !strings.Contains(js[0].Name, "processed") {
-		t.Fatalf("jobs = %+v, want exactly the processed_events prune", js)
+	if len(js) != 1 || js[0].Name != notificationjobs.TypePruneDeliveries {
+		t.Fatalf("jobs = %+v, want exactly the delivery prune", js)
 	}
-	cfg.Jobs.ProcessedEventsRetention = 0
-	if _, err := buildJobs(nil, cfg); err == nil {
-		t.Error("a zero retention was accepted")
+	if _, err := notificationjobs.Build(&config.Config{Jobs: config.JobsConfig{PruneInterval: 7 * time.Minute}}, nil); err == nil {
+		t.Error("an interval with no cron tick was accepted")
 	}
 }
 

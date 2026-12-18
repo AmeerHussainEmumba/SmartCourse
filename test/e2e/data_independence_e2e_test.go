@@ -30,7 +30,7 @@ import (
 //     processed_events, idempotency_keys and flow_results exist only in the
 //     schemas of the service that owns each (course.idempotency_keys,
 //     course.flow_results, identity.flow_results, analytics/
-//     notification.processed_events); each producing service has its own
+//     the notification schema keeps none since the redesign); each producing service has its own
 //     event_seq; no table outside the service schemas has an event_id column.
 //   - A registration (identity.user_activated) and an enrollment
 //     (enrollment.student_enrolled) are each on their topic exactly once,
@@ -101,7 +101,7 @@ func TestE2E_DataIndependence_RolesAndEventTables(t *testing.T) {
 			WHERE table_name IN ('outbox', 'processed_events', 'idempotency_keys', 'flow_results') ORDER BY 1`).Scan(&got).Error; err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "identity.flow_results", "notification.processed_events"}
+		want := []string{"analytics.processed_events", "course.flow_results", "course.idempotency_keys", "identity.flow_results"}
 		sort.Strings(want)
 		if len(got) != len(want) {
 			t.Fatalf("event bookkeeping tables: %v, want exactly %v", got, want)
