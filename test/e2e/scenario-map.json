@@ -129,6 +129,50 @@
     "TestE2E_F6_WorkerStartsWhileKafkaIsDown": {
       "services": ["identity", "course", "orchestrator"],
       "note": "a worker restarted during a Kafka outage starts, and publishes once Kafka is back"
+    },
+    "TestE2E_R01_RefreshAndLogoutDuringRoleChange": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "refresh and logout while a demotion and a suspension are stalled in their deciding step"
+    },
+    "TestE2E_R02_LessonCompletedDuringPublish": {
+      "services": ["identity", "course", "analytics", "notification", "orchestrator"],
+      "note": "a completion queued behind a publish's Promote that removes or adds lessons; recheck completes once"
+    },
+    "TestE2E_R03_EnrollDuringArchive": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "an enrollment queued behind the archive's deciding step is refused; the enrolled student is withdrawn once"
+    },
+    "TestE2E_R04_ArchiveUnarchiveArchive": {
+      "services": ["identity", "course", "analytics", "audit", "orchestrator"],
+      "note": "archive, unarchive, archive with the analytics read after each step; analytics and audit-log refusals"
+    },
+    "TestE2E_R05_FlowsStoppedHalfway": {
+      "services": ["identity", "course", "analytics", "orchestrator"],
+      "note": "publish, archive and delete stopped halfway by kill -9 of the orchestrator and course-api; each finishes once"
+    },
+    "TestE2E_R06_AuthRedisFailoverAfterSuspension": {
+      "services": ["identity", "course", "analytics", "orchestrator"],
+      "note": "auth Redis primary killed just after a suspension; the promoted standby keeps the delete"
+    },
+    "TestE2E_R07_FullCourseAnswers409Quickly": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "a full course answers 409 course_full at once, under a burst and one by one"
+    },
+    "TestE2E_S01_CourseAuthoringSurface": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "course-api authoring, catalogue, prerequisites, enrollment switch, students, certificates and their refusals"
+    },
+    "TestE2E_S02_IdentitySurfaceAndHousekeeping": {
+      "services": ["identity", "course", "analytics", "notification", "orchestrator"],
+      "note": "identity account routes, admin users and role changes, suspensions, and every worker's prune jobs"
+    },
+    "TestE2E_S03_StateRefusals": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "session cap, service-side validation, a failed Validate step, edits and lifecycle requests refused while a publish or delete runs"
+    },
+    "TestE2E_S04_AuditAdminRefusals": {
+      "services": ["identity", "course", "audit", "orchestrator"],
+      "note": "audit-api failed-events and audit-log query refusals, unknown events, paging"
     }
   }
 }
