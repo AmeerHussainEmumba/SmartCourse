@@ -58,7 +58,7 @@ func FuzzEncode(f *testing.F) {
 	f.Add("enrollment.student_enrolled", []byte(`{"enrollment_id":"x","enrolled_at":"2026-01-01T00:00:00Z"}`))
 	f.Add("course.course_archived", []byte(`{"course_id":null}`))
 	f.Add("progress.lesson_completed", []byte(`{"completed_at":"0000-00-00T00:00:00Z"}`))
-	f.Add("identity.user_registered", []byte(`[]`))
+	f.Add("identity.user_activated", []byte(`[]`))
 	f.Fuzz(func(t *testing.T, eventType string, payload []byte) {
 		row := eventing.DecodedEvent{EventID: uuid.New(), AggregateID: uuid.New(), EventType: eventType, Payload: payload}
 		msg, err := codec.Encode(row)
