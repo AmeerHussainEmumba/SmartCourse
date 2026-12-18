@@ -107,18 +107,49 @@ func CompleteWorkflowID(enrollmentID, lessonKey uuid.UUID) string {
 }
 
 // RecheckInput is one batch of the recheck: the active enrollments of the
-// course after After (by id).
+// course after After (by id). Pass and Waiting are the workflow's own state,
+// carried across continue-as-new and not sent to the step: Pass counts the
+// passes over the whole course already finished (0 on the first), Waiting the
+// students the current pass has skipped so far for a missing name.
 type RecheckInput struct {
 	CourseID uuid.UUID  `json:"course_id" binding:"required"`
 	After    *uuid.UUID `json:"after,omitempty"`
+	Pass     int        `json:"pass,omitempty"`
+	Waiting  int        `json:"waiting,omitempty"`
 }
 
 // Rechecked is a batch's result: Next is the cursor of the next batch, nil
-// after the last.
+// after the last. Waiting counts the students of the batch who have done every
+// live lesson but were skipped, unchanged, because their name is not in
+// user_directory yet; the workflow runs another pass for them.
 type Rechecked struct {
 	Next      *uuid.UUID `json:"next,omitempty"`
 	Completed int        `json:"completed"`
+	Waiting   int        `json:"waiting,omitempty"`
 }
+
+// Retry passes of the recheck: the first waits RecheckRetryFirst, each next
+// one twice as long, up to RecheckRetryMax.
+const (
+	RecheckRetryFirst = 30 * time.Second
+	RecheckRetryMax   = time.Hour
+)
+
+// RecheckRetryDelay is how long pass number pass (1 for the first retry) waits
+// before it starts.
+func RecheckRetryDelay(pass int) time.Duration {
+	d := RecheckRetryFirst
+	for i := 1; i < pass && d < RecheckRetryMax; i++ {
+		d *= 2
+	}
+	return min(d, RecheckRetryMax)
+}
+
+// RecheckRunTimeout bounds one run of the recheck (one pass, or part of one
+// when Temporal suggests continue-as-new). Every pass is a new run with a new
+// run id, so its steps' flow_results keys are new; the bound keeps a run well
+// inside the 7-day flow_results prune.
+const RecheckRunTimeout = 24 * time.Hour
 
 // RecheckWorkflowID names the recheck after the publish run publishWorkflowID.
 func RecheckWorkflowID(publishWorkflowID string) string { return "recheck-" + publishWorkflowID }

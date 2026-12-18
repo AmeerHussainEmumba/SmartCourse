@@ -40,6 +40,12 @@ type SMTPConfig struct {
 	// bounds one whole send, handshake to QUIT (SMTP_SEND_TIMEOUT).
 	ConnectTimeout time.Duration
 	SendTimeout    time.Duration
+	// PoolSize bounds the open connections the client keeps and reuses
+	// (SMTP_POOL_SIZE, default 4); a send beyond it waits for a free one.
+	// PoolIdleTimeout closes a pooled connection unused for that long instead
+	// of reusing it (SMTP_POOL_IDLE_TIMEOUT, default 30s).
+	PoolSize        int
+	PoolIdleTimeout time.Duration
 }
 
 const (
@@ -47,7 +53,10 @@ const (
 	defaultSMTPFrom           = "no-reply@smartcourse.local"
 	defaultSMTPConnectTimeout = 5 * time.Second
 	defaultSMTPSendTimeout    = 30 * time.Second
+	defaultSMTPPoolSize       = 4
+	defaultSMTPPoolIdle       = 30 * time.Second
 	maxSMTPTimeout            = 5 * time.Minute
+	maxSMTPPoolSize           = 64
 )
 
 // Configured reports whether an SMTP server was named at all.
@@ -58,13 +67,15 @@ func (c SMTPConfig) Configured() bool { return c.Host != "" }
 func loadSMTP() (SMTPConfig, []string) {
 	var errs []string
 	cfg := SMTPConfig{
-		Host:           os.Getenv("SMTP_HOST"),
-		Port:           defaultSMTPPort,
-		From:           envOr("SMTP_FROM", defaultSMTPFrom),
-		Username:       os.Getenv("SMTP_USERNAME"),
-		Password:       os.Getenv("SMTP_PASSWORD"),
-		ConnectTimeout: defaultSMTPConnectTimeout,
-		SendTimeout:    defaultSMTPSendTimeout,
+		Host:            os.Getenv("SMTP_HOST"),
+		Port:            defaultSMTPPort,
+		From:            envOr("SMTP_FROM", defaultSMTPFrom),
+		Username:        os.Getenv("SMTP_USERNAME"),
+		Password:        os.Getenv("SMTP_PASSWORD"),
+		ConnectTimeout:  defaultSMTPConnectTimeout,
+		SendTimeout:     defaultSMTPSendTimeout,
+		PoolSize:        defaultSMTPPoolSize,
+		PoolIdleTimeout: defaultSMTPPoolIdle,
 	}
 	if v := os.Getenv("SMTP_PORT"); v != "" {
 		n, err := strconv.Atoi(v)
@@ -94,10 +105,19 @@ func loadSMTP() (SMTPConfig, []string) {
 			*dst = d
 		}
 	}
+	if v := os.Getenv("SMTP_POOL_SIZE"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("SMTP_POOL_SIZE must be an integer: %v", err))
+		} else {
+			cfg.PoolSize = n
+		}
+	}
 	boolVar("SMTP_STARTTLS", &cfg.StartTLS)
 	boolVar("SMTP_ALLOW_INSECURE_AUTH", &cfg.AllowInsecureAuth)
 	durVar("SMTP_CONNECT_TIMEOUT", &cfg.ConnectTimeout)
 	durVar("SMTP_SEND_TIMEOUT", &cfg.SendTimeout)
+	durVar("SMTP_POOL_IDLE_TIMEOUT", &cfg.PoolIdleTimeout)
 
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		errs = append(errs, "SMTP_PORT must be between 1 and 65535")
@@ -109,10 +129,14 @@ func loadSMTP() (SMTPConfig, []string) {
 	}
 	for key, d := range map[string]time.Duration{
 		"SMTP_CONNECT_TIMEOUT": cfg.ConnectTimeout, "SMTP_SEND_TIMEOUT": cfg.SendTimeout,
+		"SMTP_POOL_IDLE_TIMEOUT": cfg.PoolIdleTimeout,
 	} {
 		if d <= 0 || d > maxSMTPTimeout {
 			errs = append(errs, key+" must be greater than zero and at most 5m")
 		}
+	}
+	if cfg.PoolSize < 1 || cfg.PoolSize > maxSMTPPoolSize {
+		errs = append(errs, "SMTP_POOL_SIZE must be between 1 and 64")
 	}
 	if (cfg.Username == "") != (cfg.Password == "") {
 		errs = append(errs, "SMTP_USERNAME and SMTP_PASSWORD must be set together")

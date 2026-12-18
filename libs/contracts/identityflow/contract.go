@@ -34,8 +34,12 @@ type ActivateInput struct {
 }
 
 // RoleChangeInput is a role and status change by an admin (or by the bootstrap,
-// with no actor).
+// with no actor). ActorID is the admin who asked, set by identity-api from the
+// caller; the ChangeRole step, the deciding step, re-reads that admin's
+// authorization entry. uuid.Nil (the bootstrap) may only make the first active
+// admin.
 type RoleChangeInput struct {
+	ActorID      uuid.UUID
 	TargetUserID uuid.UUID
 	Role         string
 	Status       string
