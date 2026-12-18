@@ -244,9 +244,9 @@ func (s *store) claim(ctx context.Context, key string, userID uuid.UUID, endpoin
 }
 
 type record struct {
-	RequestHash    []byte
-	State          string
-	ResponseStatus *int
+	RequestHash     []byte
+	State           string
+	ResponseStatus  *int
 	ResponseRaw     []byte
 	ResponseHeaders []byte
 }
