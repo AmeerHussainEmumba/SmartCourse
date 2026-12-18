@@ -220,6 +220,9 @@ func (h *handler) auditReplay(c *gin.Context, res *replay.Result) {
 		if o.Topic != "" {
 			after["retry_topic"] = o.Topic
 		}
+		if o.WorkflowID != "" {
+			after["workflow_id"] = o.WorkflowID
+		}
 		if o.Error != "" {
 			after["error"] = o.Error
 		}
@@ -405,7 +408,9 @@ func (h *handler) get(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"event_id": eventID, "records": records})
 }
 
-// replay backs POST /api/v1/admin/failed-events/{event_id}/replay. Replaying
+// replay backs POST /api/v1/admin/failed-events/{event_id}/replay. A parked
+// workflow (consumer workflow:<type>) is started again instead of republished
+// (its outcome carries workflow_id). Replaying
 // an already replayed event is a 202 that says so (replayed=false); an event
 // older than 89 days is 409 replay_too_old and stays parked. A record
 // that cannot be decoded or encoded is refused with 422 replay_refused and stays
@@ -447,6 +452,9 @@ func (h *handler) replay(c *gin.Context) {
 		if o.Topic != "" {
 			m["retry_topic"] = o.Topic
 		}
+		if o.WorkflowID != "" {
+			m["workflow_id"] = o.WorkflowID
+		}
 		if o.Error != "" {
 			m["error"] = o.Error
 		}
@@ -455,6 +463,13 @@ func (h *handler) replay(c *gin.Context) {
 	if res.TooOld() {
 		e := *apperrors.New(http.StatusConflict, "replay_too_old",
 			"The event is older than 89 days, so it is not replayed. It stays parked.")
+		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
+		httpx.Fail(c, &e)
+		return
+	}
+	if res.Running() {
+		e := *apperrors.New(http.StatusConflict, "replay_workflow_running",
+			"A run of the parked workflow is still open, so nothing was started. The record stays parked: replay it again once that run has closed.")
 		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
 		httpx.Fail(c, &e)
 		return

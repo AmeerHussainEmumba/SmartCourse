@@ -42,6 +42,10 @@ mod=github.com/AmeerHussainEmumba/SmartCourse
 # (libs/jobs) stay forbidden; the link job is its own package
 # (core/identity/jobs/linkmail) so identity-api does not pull them in.
 # identity-api 703 packages when measured; budget 740.
+# 2026-12-19: audit-api links the Temporal SDK (libs/temporal): a replay of a
+# parked course side starts the workflow again (owner decision 2026-12-19). It
+# starts workflows only; no worker (scripts/check-orchestrator-only.sh).
+# Measured 727 packages; budget is that plus about 5%.
 # course-api serves HTTP only and must not link Kafka (libs/kafka, libs/eventbus),
 # Asynq, MongoDB or libs/jobs; those are course-worker's (docs/plans/microservices-split.md §6).
 # 2026-12-17: course-api 765 -> 785. The role-folder layout (core/course/README.md)
@@ -55,7 +59,7 @@ rules=(
   "core/analytics analytics-worker core/identity,core/course,libs/temporal                             yes 695"
   "core/course    course-api    core/identity,core/analytics,libs/kafka,libs/eventbus,libs/asynqx,libs/mongostore,libs/jobs no  785"
   "core/course    course-worker core/identity,core/analytics                no  875"
-  "core/audit     audit-api     core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 655"
+  "core/audit     audit-api     core/identity,core/course,core/analytics,libs/asynqx   no  765"
   "core/audit     audit-worker  core/identity,core/course,core/analytics,libs/temporal,libs/asynqx   yes 630"
   "core/notification notification-worker core/identity,core/course,core/analytics,libs/temporal  yes 695"
   "core/orchestrator orchestrator-worker core/identity,core/course,core/analytics,core/audit,core/notification,libs/db,libs/cache,libs/auth,libs/idempotency,libs/asynqx,libs/jobs no 760 github\.com/AmeerHussainEmumba/SmartCourse/libs/infra$|github\.com/jackc/|gorm\.io/|github\.com/redis/|github\.com/go-redis/"

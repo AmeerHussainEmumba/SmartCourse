@@ -13,9 +13,11 @@ WORKDIR /src
 COPY libs/auth ./libs/auth
 COPY libs/cache ./libs/cache
 COPY libs/config ./libs/config
+COPY libs/contracts ./libs/contracts
 COPY libs/db ./libs/db
 COPY libs/errors ./libs/errors
 COPY libs/eventbus ./libs/eventbus
+COPY libs/eventflow ./libs/eventflow
 COPY libs/events ./libs/events
 COPY libs/httpx ./libs/httpx
 COPY libs/infra ./libs/infra
@@ -26,6 +28,7 @@ COPY libs/eventing ./libs/eventing
 COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry
+COPY libs/temporal ./libs/temporal
 COPY libs/testenv ./libs/testenv
 COPY core/audit ./core/audit
 WORKDIR /src/core/audit
