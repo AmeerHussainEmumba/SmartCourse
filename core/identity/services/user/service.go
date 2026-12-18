@@ -277,6 +277,16 @@ func (s *Service) Bootstrap(ctx context.Context, email, hash, name string) (uuid
 			if hasLink {
 				return ErrEmailInUse
 			}
+			// Another admin became active meanwhile: the promotion would be
+			// refused after the activation committed, so refuse here, as a
+			// fresh bootstrap does.
+			n, err := repo.CountActiveAdmins(ctx)
+			if err != nil {
+				return err
+			}
+			if n > 0 {
+				return ErrAdminExists
+			}
 			id = u.ID
 			return nil
 		case err == nil:
