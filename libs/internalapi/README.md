@@ -8,3 +8,9 @@ How the orchestrator reaches the steps a service owns (ADR-0039): plain HTTP/JSO
 - **`server/`**: `RequireToken` (a gin middleware) and `Handle`, which turns a step into a handler (decode, flow identity, actor and trace, run, map the error; an unexpected error is a 500 without its text).
 
 Configuration is in `libs/config` (`INTERNAL_API_*`). `go test -race ./...` needs no Docker.
+
+## Packages
+
+- `token`: the request-bound service token (Signer, Verifier, Binding, KeyRing); no Temporal dependency. The root re-exports its names.
+- `server`: steps that change data (`Handle` runs them under `step.Run`'s stored result); links eventflow.
+- `plain`: the token check and a JSON handler for read-only steps, answering `{"Result": ...}`; no Temporal dependency (analytics-api and notification-worker use it, to keep their link graphs small).

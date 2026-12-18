@@ -1,4 +1,4 @@
-package internalapi
+package token
 
 import (
 	"encoding/json"
@@ -135,7 +135,7 @@ func TestToken_EachServiceHasItsOwnKey(t *testing.T) {
 	require.NoError(t, err)
 	parts := strings.Split(s.Token("identity", bind), ".")
 	forged, _ := json.Marshal(Claims{Issuer: "orchestrator", Audience: "course", IssuedAt: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix()})
-	_, err = course.Verify(parts[0] + "." + b64.EncodeToString(forged) + "." + parts[2], bind)
+	_, err = course.Verify(parts[0]+"."+b64.EncodeToString(forged)+"."+parts[2], bind)
 	require.ErrorIs(t, err, ErrUnauthorized)
 	require.Empty(t, s.Token("analytics", bind), "no key, no token")
 }

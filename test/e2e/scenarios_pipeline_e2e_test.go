@@ -218,13 +218,13 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			}
 			return nil
 		})
-		// A completed, B withdrew: the stats count active and completed
-		// enrollments, so B no longer counts (total 1, completion rate 1 of 1;
-		// the spec's "1 of 2" counted B's withdrawn enrollment).
+		// A completed, B withdrew: the figures count enrollments by status
+		// (total 2: 1 completed, 1 withdrawn) and the completion rate leaves
+		// the withdrawn one out (1 of 1).
 		harness.Eventually(t, time.Minute, "course stats", func() error {
 			cs := s.CourseStatsFor(t, inst, course)
-			if cs.TotalEnrollments != 1 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.CompletionRate != 1 {
-				return harness.Errf("course stats %+v, want total 1, active 0, completions 1, rate 1", cs)
+			if cs.TotalEnrollments != 2 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.Withdrawn != 1 || cs.CompletionRate != 1 {
+				return harness.Errf("course stats %+v, want total 2, active 0, completions 1, withdrawn 1, rate 1", cs)
 			}
 			if cs.AvgCompletionS == nil {
 				return harness.Errf("avg_completion_s is null after a completion")
@@ -303,7 +303,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 //
 // Steps:
 //  1. Stack as E01. Student enrolls; wait until the event is consumed
-//     (processed_events has one row per consumer; Mailpit has one mail).
+//     (each consumer's marker, ProcessedCount, is 1; Mailpit has one mail).
 //  2. Read the current analytics counters and the mail count.
 //  3. Re-produce the exact same Kafka record (same event id, same key, same
 //     bytes) to enrollment.events twice more, bypassing the workflows (a test-only
@@ -314,7 +314,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 //   - Analytics counters are unchanged from step 2 (changed exactly once in
 //     total relative to before the enrollment).
 //   - Mailpit still holds exactly one enrollment mail for the student.
-//   - processed_events still has exactly one row per (consumer, event id).
+//   - Each consumer's marker (ProcessedCount) is still 1.
 //   - No row in failed_events.
 //
 // Implementation notes: "every consumer" is the three groups that handle
@@ -343,7 +343,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 	oneEffect := func() error {
 		for _, c := range consumers {
 			if n, err := s.ProcessedCount(c, eventID); err != nil || n != 1 {
-				return harness.Errf("processed_events for %s: %d (err %v), want 1", c, n, err)
+				return harness.Errf("applied marker for %s: %d (err %v), want 1", c, n, err)
 			}
 		}
 		msgs, err := s.Mailpit.MessagesToWithSubject(student.Email, "enrolled")
@@ -352,7 +352,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 		}
 		return nil
 	}
-	harness.Eventually(t, time.Minute, "one processed_events row per consumer and one mail", oneEffect)
+	harness.Eventually(t, time.Minute, "one applied marker per consumer and one mail", oneEffect)
 
 	// Step 2: the counters to compare against.
 	admin := s.Login(t, s.AdminEmail())

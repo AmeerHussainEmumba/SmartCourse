@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- New topic `resync.events` with `resync.user_state`, `resync.course_state` and `resync.enrollment_state` (the stats check's full-state repairs).
+
 - `progress.lesson_completed` leaves the catalogue (lesson completion is a direct transaction with no event since the redesign); the `LessonCompleted` message stays in the proto for history.
 
 - New events `course.course_unarchived` and `course.course_deleted` (schema redesign PR 6). `course.category_deleted` (`course.v1.CategoryDeleted`, the category id only; on `course.events`, keyed by the category id) records an admin's category delete for the audit log (owner's decision on DR-031); the message is declared last in `course/v1/events.proto`, so the message indexes of the earlier course messages do not change. 15 subjects (3 envelope, 12 payload).

@@ -18,7 +18,7 @@ func main() {
 
 // requirements are the configuration groups this binary needs; it starts without
 // the variables of any other group. It consumes Kafka and sends email over Asynq; SMTP and MONGO_URI stay optional.
-var requirements = config.Requirements{Postgres: true, Redis: true, Kafka: true}
+var requirements = config.Requirements{Postgres: true, Redis: true, Kafka: true, InternalAPIServer: true, InternalAPIAddr: ":8193"}
 
 // loadConfig is the runtime's configuration loader for this binary.
 func loadConfig() (*config.Config, error) { return config.LoadWith(requirements) }

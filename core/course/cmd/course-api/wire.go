@@ -27,6 +27,7 @@ import (
 	certificatesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/certificate"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -134,8 +135,10 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	// The steps run the service's own database steps: no starter (a step never
 	// starts a workflow), the same repositories the public routes use.
 	deps := infra.Of(p.Deps)
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(deps, cfg, newStore(cfg), nil, nil), newEnrollmentService(deps, cfg, nil))
-	courseia.RegisterCategory(r.Group("/", iaserver.RequireToken(v)), newCategoryService(deps, cfg, nil))
+	steps := r.Group("/", iaserver.RequireToken(v))
+	courseia.Register(steps, newCourseService(deps, cfg, newStore(cfg), nil, nil), newEnrollmentService(deps, cfg, nil))
+	courseia.RegisterStats(steps, statssvc.NewService(deps.DB))
+	courseia.RegisterCategory(steps, newCategoryService(deps, cfg, nil))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout

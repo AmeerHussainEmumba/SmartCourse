@@ -1,0 +1,4 @@
+smartcourse.resync.v1.CourseState
+course_id 1 string optional
+instructor_id 2 string optional
+status 3 string optional

@@ -10,8 +10,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/stats"
 	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/statsflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
@@ -40,5 +42,25 @@ func Register(r gin.IRoutes, svc *usersvc.Service) {
 			return eventflow.Outcome{}, err
 		}
 		return eventflow.NewOutcome(res.Result, res.Event)
+	}))
+}
+
+// RegisterStats mounts identity's steps of the twice-daily stats check.
+func RegisterStats(r gin.IRoutes, stats *statssvc.Service) {
+	r.POST(statsflow.PathIdentityUsers, server.Handle(func(ctx context.Context, _ step.Flow, _ struct{}) (eventflow.Outcome, error) {
+		out, err := stats.UserCounts(ctx)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(out, nil)
+	}))
+	r.POST(statsflow.PathIdentityResend, server.Handle(func(ctx context.Context, f step.Flow, in statsflow.ResendInput) (eventflow.Outcome, error) {
+		res, evs, err := stats.Resend(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		o, err := eventflow.NewOutcome(res, nil)
+		o.Events = evs
+		return o, err
 	}))
 }

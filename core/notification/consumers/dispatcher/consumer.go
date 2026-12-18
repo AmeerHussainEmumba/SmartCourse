@@ -30,6 +30,7 @@ func Handlers() []delivery.Handler {
 		"enrollment.student_enrolled", "enrollment.student_withdrawn",
 		"course.course_published", "course.publish_failed",
 		"progress.course_completed", "progress.certificate_issued",
+		"resync.user_state",
 	}, handle)}
 }
 
@@ -61,7 +62,7 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return err
 	}
 	switch evt.EventType {
-	case "identity.user_activated", "identity.user_role_changed":
+	case "identity.user_activated", "identity.user_role_changed", "resync.user_state":
 		if p.UserID == uuid.Nil {
 			return fmt.Errorf("%s without a user id", evt.EventType)
 		}

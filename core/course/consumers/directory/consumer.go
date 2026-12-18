@@ -23,7 +23,7 @@ const consumerName = "course-user-directory"
 // Handlers returns the directory consumer's handler.
 func Handlers() []delivery.Handler {
 	return []delivery.Handler{
-		delivery.NewKeyedHandler(consumerName, []string{"identity.user_activated", "identity.user_role_changed"}, handle),
+		delivery.NewKeyedHandler(consumerName, []string{"identity.user_activated", "identity.user_role_changed", "resync.user_state"}, handle),
 	}
 }
 

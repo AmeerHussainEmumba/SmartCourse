@@ -25,6 +25,8 @@ const (
 	Identity   = "identity.events"
 	Course     = "course.events"
 	Enrollment = "enrollment.events"
+	// Resync carries the stats check's full-state repair events.
+	Resync = "resync.events"
 )
 
 // RetryPrefix starts the name of every retry topic: a consumer named N reads
@@ -88,6 +90,7 @@ func All() []Topic {
 		{Name: Course, Key: "course_id"},
 		// Every enrollment event, completion and certificate included.
 		{Name: Enrollment, Key: "enrollment_id"},
+		{Name: Resync, Key: "aggregate_id"},
 	}
 }
 

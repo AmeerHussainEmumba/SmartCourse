@@ -14,6 +14,9 @@ WORKDIR /src
 COPY libs/asynqx ./libs/asynqx
 COPY libs/cache ./libs/cache
 COPY libs/config ./libs/config
+COPY libs/internalapi ./libs/internalapi
+COPY libs/eventflow ./libs/eventflow
+COPY libs/contracts ./libs/contracts
 COPY libs/db ./libs/db
 COPY libs/errors ./libs/errors
 COPY libs/eventbus ./libs/eventbus

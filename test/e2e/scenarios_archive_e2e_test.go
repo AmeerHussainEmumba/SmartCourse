@@ -335,7 +335,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	if code, _, raw := s.ReplayFailedEvent(t, rows[0].EventID); code != http.StatusNotFound {
 		t.Errorf("replay of a handled (never parked) event: HTTP %d %s, want 404", code, raw)
 	}
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_id)
+	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_seq)
 		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course1.ID, ghostStudent).Error; err != nil {
 		t.Fatalf("fix the cause of the poison event: %v", err)
 	}

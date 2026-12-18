@@ -20,8 +20,10 @@ import (
 	categorysvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/category"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
+	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/statsflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/server"
@@ -163,6 +165,38 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 			return eventflow.Outcome{}, err
 		}
 		return eventflow.NewOutcome(struct{}{}, ev)
+	}))
+}
+
+// RegisterStats mounts course's steps of the twice-daily stats check.
+func RegisterStats(r gin.IRoutes, stats *statssvc.Service) {
+	r.POST(statsflow.PathCourseIDs, server.Handle(func(ctx context.Context, _ step.Flow, in statsflow.PageInput) (eventflow.Outcome, error) {
+		out, err := stats.CourseIDs(ctx, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(out, nil)
+	}))
+	r.POST(statsflow.PathCourseCounts, server.Handle(func(ctx context.Context, _ step.Flow, in statsflow.IDsInput) (eventflow.Outcome, error) {
+		out, err := stats.Counts(ctx, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(out, nil)
+	}))
+	r.POST(statsflow.PathCourseDirectory, server.Handle(func(ctx context.Context, _ step.Flow, _ struct{}) (eventflow.Outcome, error) {
+		out, err := stats.DirectoryCount(ctx)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(out, nil)
+	}))
+	r.POST(statsflow.PathCourseRepair, server.Handle(func(ctx context.Context, f step.Flow, in statsflow.RepairInput) (eventflow.Outcome, error) {
+		res, evs, err := stats.Repair(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
 	}))
 }
 
