@@ -30,8 +30,9 @@ func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (
 	return eventflow.Change(ctx, identityflow.ActivityActivateUser, in)
 }
 
-// ChangeRoleWorkflow runs the ChangeRole step, the deciding step: identity locks
-// the admins and the user, deletes the user's authorization entry (confirmed by
+// ChangeRoleWorkflow runs the ChangeRole step, the deciding step: identity
+// re-reads the acting admin's authorization entry (in.ActorID), then locks the
+// admins and the user, deletes the user's authorization entry (confirmed by
 // the standby), commits the new role and status and describes
 // identity.user_role_changed. No entry is written: the next request rebuilds it
 // under the lock (sequence doc, flow 3). Freeing a suspended or deleted
