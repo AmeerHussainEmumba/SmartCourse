@@ -512,10 +512,7 @@ func (s *Service) completeIfDone(ctx context.Context, tx *gorm.DB, repo *enrollm
 	if c.LiveTitle == nil || c.LessonCount == 0 || c.Archived {
 		return courseflow.Completed{}, nil, nil
 	}
-	completedAt, err := repo.Complete(ctx, e.ID)
-	if err != nil {
-		return courseflow.Completed{}, nil, err
-	}
+	// The name first, so nothing is written when it is missing.
 	name, err := repo.StudentName(ctx, e.StudentID)
 	if err != nil {
 		return courseflow.Completed{}, nil, err
@@ -524,6 +521,10 @@ func (s *Service) completeIfDone(ctx context.Context, tx *gorm.DB, repo *enrollm
 		// The directory has not caught up with identity yet: retry (the
 		// certificate is a permanent copy and must carry the name).
 		return courseflow.Completed{}, nil, ErrNameNotKnown
+	}
+	completedAt, err := repo.Complete(ctx, e.ID)
+	if err != nil {
+		return courseflow.Completed{}, nil, err
 	}
 	cert := domain.Certificate{
 		ID: uuid.Must(uuid.NewV7()), VerificationCode: NewVerificationCode(), EnrollmentID: e.ID,
@@ -579,9 +580,8 @@ func (s *Service) StepRecheck(ctx context.Context, f step.Flow, in courseflow.Re
 				continue
 			}
 			c, evs, err := s.completeIfDone(ctx, tx, repo, f, e)
-			if errors.Is(err, ErrNameNotKnown) {
-				continue // completed when they next complete a lesson
-			}
+			// ErrNameNotKnown fails the batch too: this student has no lesson
+			// left to complete, so only a retry of the recheck completes them.
 			if err != nil {
 				return recheckResult{}, err
 			}
