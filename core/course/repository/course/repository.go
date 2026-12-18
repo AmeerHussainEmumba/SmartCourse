@@ -146,20 +146,18 @@ func (r *Repository) UpdateDraftMeta(ctx context.Context, versionID uuid.UUID, t
 // CopyVersion copies modules and lessons of from into to with new ids and the
 // same module_key and lesson_key (a draft made from the live version).
 func (r *Repository) CopyVersion(ctx context.Context, from, to uuid.UUID) error {
-	if err := r.q(ctx).Exec(`CREATE TEMP TABLE IF NOT EXISTS module_copy (old_id UUID PRIMARY KEY, new_id UUID NOT NULL) ON COMMIT DROP`).Error; err != nil {
-		return err
-	}
-	// gen_random_uuid gives v4 ids here; ids only need to be unique.
-	if err := r.q(ctx).Exec(`INSERT INTO module_copy (old_id, new_id) SELECT id, gen_random_uuid() FROM modules WHERE version_id = ?`, from).Error; err != nil {
-		return err
-	}
+	// gen_random_uuid gives v4 ids here; ids only need to be unique. The new
+	// modules are matched to the old ones by module_key (unique per version).
 	if err := r.q(ctx).Exec(`INSERT INTO modules (id, version_id, module_key, position, title)
-		SELECT c.new_id, ?, m.module_key, m.position, m.title FROM modules m JOIN module_copy c ON c.old_id = m.id`, to).Error; err != nil {
+		SELECT gen_random_uuid(), ?, module_key, position, title FROM modules WHERE version_id = ?`, to, from).Error; err != nil {
 		return err
 	}
 	return r.q(ctx).Exec(`INSERT INTO lessons (id, module_id, version_id, lesson_key, position, title, content_type, content, asset_key)
-		SELECT gen_random_uuid(), c.new_id, ?, l.lesson_key, l.position, l.title, l.content_type, l.content, l.asset_key
-		  FROM lessons l JOIN module_copy c ON c.old_id = l.module_id`, to).Error
+		SELECT gen_random_uuid(), nm.id, ?, l.lesson_key, l.position, l.title, l.content_type, l.content, l.asset_key
+		  FROM lessons l
+		  JOIN modules om ON om.id = l.module_id
+		  JOIN modules nm ON nm.version_id = ? AND nm.module_key = om.module_key
+		 WHERE l.version_id = ?`, to, to, from).Error
 }
 
 // ---- modules ----
@@ -193,7 +191,9 @@ func (r *Repository) CountModules(ctx context.Context, versionID uuid.UUID) (int
 // deferPositions lets a statement move several rows' positions at once (the
 // position unique keys are DEFERRABLE).
 func (r *Repository) deferPositions(ctx context.Context) error {
-	return r.q(ctx).Exec(`SET CONSTRAINTS ALL DEFERRED`).Error
+	// Only the position uniques: a move parks the moving row on its old
+	// position while the others shift, so they are checked at commit.
+	return r.q(ctx).Exec(`SET CONSTRAINTS modules_position_key, lessons_position_key DEFERRED`).Error
 }
 
 // InsertModule adds m at m.Position, moving the modules from there on down one.
@@ -320,10 +320,6 @@ func (r *Repository) MoveLesson(ctx context.Context, l domain.Lesson, toModule u
 	if err := r.q(ctx).Exec(`UPDATE lessons SET position = position - 1 WHERE module_id = ? AND position > ?`, l.ModuleID, l.Position).Error; err != nil {
 		return err
 	}
-	if toModule == l.ModuleID && to > l.Position {
-		// The gap closed above shifted the target down by one already.
-		to--
-	}
 	if err := r.q(ctx).Exec(`UPDATE lessons SET position = position + 1 WHERE module_id = ? AND position >= ? AND id <> ?`, toModule, to, l.ID).Error; err != nil {
 		return err
 	}
@@ -422,6 +418,12 @@ func (r *Repository) Prerequisites(ctx context.Context, course uuid.UUID) ([]uui
 	return ids, err
 }
 
+// TakePrerequisiteGraphLock takes the exclusive advisory lock of the whole
+// prerequisite graph (first in the lock order, before any course lock).
+func (r *Repository) TakePrerequisiteGraphLock(ctx context.Context) error {
+	return r.q(ctx).Exec(`SELECT pg_advisory_xact_lock(hashtextextended('course-prerequisite-graph', 0))`).Error
+}
+
 // TakeCourseAdvisoryLock takes the course's advisory lock: shared by enroll and
 // lesson completions, exclusive by archive and Promote. Prerequisite changes
 // take it shared, so they cannot interleave with an archive.
@@ -437,6 +439,12 @@ func (r *Repository) TakeCourseAdvisoryLock(ctx context.Context, course uuid.UUI
 func IsUnique(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "23505"
+}
+
+// IsForeignKey reports whether err is a foreign-key violation.
+func IsForeignKey(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23503"
 }
 
 // Now is the database's clock, for code that must agree with now() in SQL.

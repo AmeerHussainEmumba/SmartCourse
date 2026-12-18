@@ -169,7 +169,7 @@ type OwnerView struct {
 
 // View reads the owner's view (the owner, or an admin).
 func (s *Service) View(ctx context.Context, caller Caller, id uuid.UUID) (OwnerView, error) {
-	c, err := s.owned(ctx, s.repo, caller, id, false)
+	c, err := s.viewable(ctx, caller, id)
 	if err != nil {
 		return OwnerView{}, mapErr(err)
 	}
@@ -274,9 +274,9 @@ func (s *Service) editDraft(ctx context.Context, caller Caller, courseID uuid.UU
 	return mapErr(err)
 }
 
-// owned reads the course and checks the caller owns it (or is an admin when
-// the read is the owner's view). lock takes the course row lock first. A course
-// the caller may not see is ErrCourseNotFound.
+// owned reads the course and checks the caller owns it; lock takes the course
+// row lock first. Only the owner changes a course: anyone else, admins
+// included, gets ErrCourseNotFound.
 func (s *Service) owned(ctx context.Context, repo *courserepo.Repository, caller Caller, id uuid.UUID, lock bool) (domain.Course, error) {
 	var c domain.Course
 	var err error
@@ -291,14 +291,19 @@ func (s *Service) owned(ctx context.Context, repo *courserepo.Repository, caller
 	if err != nil {
 		return domain.Course{}, err
 	}
-	if c.InstructorID != caller.UserID && !caller.Admin {
-		return domain.Course{}, domain.ErrCourseNotFound
-	}
-	if c.InstructorID != caller.UserID && lock {
-		// Admins may look, never change.
+	if c.InstructorID != caller.UserID {
 		return domain.Course{}, domain.ErrCourseNotFound
 	}
 	return c, nil
+}
+
+// viewable reads the course for the owner's view: the owner, or an admin.
+func (s *Service) viewable(ctx context.Context, caller Caller, id uuid.UUID) (domain.Course, error) {
+	c, err := s.repo.Course(ctx, id)
+	if errors.Is(err, courserepo.ErrNotFound) || (err == nil && c.InstructorID != caller.UserID && !caller.Admin) {
+		return domain.Course{}, domain.ErrCourseNotFound
+	}
+	return c, err
 }
 
 func validateMeta(title, description string, level domain.Level) error {
@@ -322,8 +327,11 @@ func validateLimit(limit *int) error {
 }
 
 func validateContent(content json.RawMessage) error {
-	if len(content) > 0 && !json.Valid(content) {
-		return apperrors.ErrValidation.Wrap(errors.New("content must be JSON"))
+	if len(content) > 0 {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(content, &obj) != nil || obj == nil {
+			return apperrors.ErrValidation.Wrap(errors.New("content must be a JSON object"))
+		}
 	}
 	if len(content) >= 64*1024 {
 		return apperrors.ErrValidation.Wrap(errors.New("content must be under 64 KB"))
@@ -331,8 +339,13 @@ func validateContent(content json.RawMessage) error {
 	return nil
 }
 
-// mapErr passes an AppError through and turns anything else into a 503.
+// mapErr passes an AppError through and turns anything else into a 503. A
+// foreign-key violation here can only be the category (deleted between the
+// check and the write).
 func mapErr(err error) error {
+	if courserepo.IsForeignKey(err) {
+		return domain.ErrCategoryNotFound
+	}
 	var ae *apperrors.AppError
 	if err == nil || errors.As(err, &ae) {
 		return err

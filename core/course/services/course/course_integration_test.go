@@ -275,3 +275,78 @@ func TestUploadURL_ChecksBeforeTheStore(t *testing.T) {
 func intp(n int) *int                { return &n }
 func strp(s string) *string          { return &s }
 func rawp(s string) *json.RawMessage { r := json.RawMessage(s); return &r }
+
+// Review fixes (PR 3): same-module moves land where asked; admins cannot edit
+// a draft; budgets; content must be an object; a module of someone else's
+// course looks missing; concurrent opposite prerequisites cannot both commit.
+func TestReviewFixes(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, a := coursetest.Course(t, env.DB, owner.UserID, "Moves")
+	b, err := svc.AddLesson(ctx, owner, a.ModuleID, coursesvc.NewLesson{Title: "B", ContentType: domain.ContentText, Position: 1})
+	require.NoError(t, err)
+	cl, err := svc.AddLesson(ctx, owner, a.ModuleID, coursesvc.NewLesson{Title: "C", ContentType: domain.ContentText, Position: 2})
+	require.NoError(t, err)
+	order := func() []uuid.UUID {
+		var ids []string
+		require.NoError(t, env.DB.Raw(`SELECT id::text FROM lessons WHERE module_id = ? ORDER BY position`, a.ModuleID).Scan(&ids).Error)
+		out := make([]uuid.UUID, len(ids))
+		for i, id := range ids {
+			out[i] = uuid.MustParse(id)
+		}
+		return out
+	}
+	_, err = svc.UpdateLesson(ctx, owner, a.ID, coursesvc.LessonChange{Position: intp(2)})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{b.ID, cl.ID, a.ID}, order(), "moved to the end")
+	_, err = svc.UpdateLesson(ctx, owner, a.ID, coursesvc.LessonChange{Position: intp(1)})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{b.ID, a.ID, cl.ID}, order())
+	_, err = svc.UpdateLesson(ctx, owner, b.ID, coursesvc.LessonChange{Position: intp(1)})
+	require.NoError(t, err)
+	require.Equal(t, []uuid.UUID{a.ID, b.ID, cl.ID}, order(), "moved down by one")
+
+	admin := coursesvc.Caller{UserID: uuid.New(), Admin: true}
+	_, err = svc.AddModule(ctx, admin, c.ID, "x", 0)
+	require.ErrorIs(t, err, domain.ErrCourseNotFound)
+	_, err = svc.Students(ctx, admin, c.ID, nil, 10)
+	require.ErrorIs(t, err, domain.ErrCourseNotFound)
+
+	stranger := coursesvc.Caller{UserID: uuid.New()}
+	_, err = svc.UpdateModule(ctx, stranger, a.ModuleID, coursesvc.ModuleChange{Title: strp("x")})
+	require.ErrorIs(t, err, domain.ErrModuleNotFound, "someone else's module looks missing")
+	require.ErrorIs(t, svc.DeleteLesson(ctx, stranger, a.ID), domain.ErrLessonNotFound)
+
+	_, err = svc.UpdateLesson(ctx, owner, a.ID, coursesvc.LessonChange{Content: rawp(`[1,2]`)})
+	require.Error(t, err)
+	_, err = svc.UpdateLesson(ctx, owner, a.ID, coursesvc.LessonChange{Content: rawp(`null`)})
+	require.Error(t, err)
+
+	for i := 1; i < domain.MaxModules; i++ {
+		_, err := svc.AddModule(ctx, owner, c.ID, "m", 99)
+		require.NoError(t, err)
+	}
+	_, err = svc.AddModule(ctx, owner, c.ID, "one too many", 0)
+	require.ErrorIs(t, err, domain.ErrTooManyModules)
+	require.NoError(t, env.DB.Exec(`INSERT INTO lessons (id, module_id, version_id, lesson_key, position, title, content_type)
+		SELECT gen_random_uuid(), ?, version_id, gen_random_uuid(), g + 3, 'filler', 'text' FROM lessons, generate_series(0, ?) g WHERE id = ?`,
+		a.ModuleID, domain.MaxLessonsPerModule-4, a.ID).Error)
+	_, err = svc.AddLesson(ctx, owner, a.ModuleID, coursesvc.NewLesson{Title: "too many", ContentType: domain.ContentText})
+	require.ErrorIs(t, err, domain.ErrTooManyLessons)
+
+	// Opposite prerequisites at once: at most one commits.
+	x, _ := coursetest.Course(t, env.DB, owner.UserID, "X")
+	y, _ := coursetest.Course(t, env.DB, owner.UserID, "Y")
+	coursetest.GoLive(t, env.DB, x.ID)
+	coursetest.GoLive(t, env.DB, y.ID)
+	errs := make(chan error, 2)
+	go func() { errs <- svc.AddPrerequisite(ctx, owner, x.ID, y.ID) }()
+	go func() { errs <- svc.AddPrerequisite(ctx, owner, y.ID, x.ID) }()
+	e1, e2 := <-errs, <-errs
+	require.False(t, e1 == nil && e2 == nil, "both directions committed: a cycle")
+	var edges int64
+	require.NoError(t, env.DB.Raw(`SELECT count(*) FROM course_prerequisites WHERE course_id IN (?, ?)`, x.ID, y.ID).Scan(&edges).Error)
+	require.EqualValues(t, 1, edges)
+}
