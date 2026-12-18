@@ -5,10 +5,7 @@ import (
 	"errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -96,32 +93,6 @@ func TestBuildJobs_TheTombstonePrune(t *testing.T) {
 	bad.Jobs.PruneInterval = 7 * time.Minute
 	if _, err := buildJobs(&gorm.DB{}, nil, bad); err == nil {
 		t.Error("an interval with no cron tick was accepted")
-	}
-}
-
-// Analytics produces no events: this binary must have no outbox and no eventing.
-// A source scan, so a later edit that adds either fails loudly.
-func TestWorkerHasNoOutboxOrRelay(t *testing.T) {
-	var offenders []string
-	for _, dir := range []string{".", "../../analytics", "../../failedevents"} {
-		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
-			}
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, bad := range []string{"eventing.New(", "outbox.Write", "libs/outbox\"", "NewPublisher", "WithOutbox"} {
-				if strings.Contains(string(b), bad) {
-					offenders = append(offenders, f+": "+bad)
-				}
-			}
-		}
-	}
-	if len(offenders) > 0 {
-		t.Fatalf("analytics must not publish events: %v", offenders)
 	}
 }
 

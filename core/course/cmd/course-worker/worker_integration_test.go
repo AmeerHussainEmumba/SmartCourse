@@ -99,8 +99,8 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 			ConsumerShutdownTimeout: 5 * time.Second,
 		},
 		Jobs: config.JobsConfig{
-			ReconcilePublishesInterval: time.Minute, EnrollmentCountInterval: time.Hour, RepairDerivedInterval: 15 * time.Minute,
-			IdempotencyPruneInterval: time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 24 * time.Hour,
+			ReconcilePublishesInterval: time.Minute,
+			IdempotencyPruneInterval:   time.Hour, PruneInterval: time.Hour, FlowResultsRetention: 24 * time.Hour,
 		},
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 2, MaxRetry: 3, BackoffBase: time.Second, BackoffMax: 5 * time.Second, ShutdownTimeout: 2 * time.Second,

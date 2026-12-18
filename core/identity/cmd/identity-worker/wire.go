@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	temporalclient "go.temporal.io/sdk/client"
 	"gorm.io/gorm"
 
@@ -74,7 +75,11 @@ func wire(p *runtime.Process) error {
 	entries := auth.NewEntries(deps.Auth, cfg.AuthRedis)
 	users := usersvc.NewService(deps.DB, entries, eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.IdentityTaskQueue})
 	sessions := sessionsvc.NewService(deps.DB, entries, deps.Auth, cfg.JWT, cfg.Session, cfg.Argon, nil)
-	scheduled, err := identityjobs.Scheduled(users, sessions, cfg)
+	var stuck prometheus.Gauge // identity_pending_users_stale; nil when metrics are off
+	if p.Obs.Metrics != nil {
+		stuck = p.Obs.Metrics.IdentityPendingUsersStale
+	}
+	scheduled, err := identityjobs.Scheduled(users, sessions, cfg, stuck)
 	if err != nil {
 		return err
 	}

@@ -64,7 +64,7 @@ func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.
 // side is a deliberate one.
 func TestAuditTypes_MatchTheRFC(t *testing.T) {
 	want := []string{
-		"course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
+		"course.category_deleted", "course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
 		"course.publish_failed", "enrollment.student_withdrawn", "identity.user_role_changed", "progress.certificate_issued",
 	}
 	got := archive.AuditTypes()
@@ -89,6 +89,7 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 		{"course.course_unarchived", "course_id", "course"},
 		{"course.course_deleted", "course_id", "course"},
 		{"course.publish_failed", "course_id", "course"},
+		{"course.category_deleted", "category_id", "category"},
 		{"progress.certificate_issued", "certificate_id", "certificate"},
 		{"enrollment.student_withdrawn", "enrollment_id", "enrollment"},
 	}
@@ -231,5 +232,24 @@ func TestArchive_MissingTimeAgesFromNow(t *testing.T) {
 	deliver(t, context.Background(), store, evt)
 	if store.events[0].OccurredAt.Year() < 2020 || store.audits[0].At.Year() < 2020 {
 		t.Fatalf("archived at %v, audited at %v", store.events[0].OccurredAt, store.audits[0].At)
+	}
+}
+
+// An admin's category delete (DR-031) is audited against the category with the
+// admin as actor, and a redelivery writes under the same event id
+// (AppendAuditOnce keeps one).
+func TestCategoryDeleted_AuditedOnceAgainstTheCategory(t *testing.T) {
+	store := &fakeStore{}
+	cat, admin := uuid.New(), uuid.New()
+	evt := eventOf("course.category_deleted", "category_id", cat)
+	evt.AggregateType, evt.AggregateID, evt.ActorID = "category", cat, &admin
+	deliver(t, context.Background(), store, evt)
+	deliver(t, context.Background(), store, evt)
+	if len(store.audits) != 2 || store.audits[0].EventID != store.audits[1].EventID || store.audits[0].EventID != evt.EventID.String() {
+		t.Fatalf("audits = %+v, want both writes keyed by the event id", store.audits)
+	}
+	a := store.audits[0]
+	if a.Action != "course.category_deleted" || a.ResourceType != "category" || a.ResourceID != cat.String() || a.ActorID != admin.String() {
+		t.Errorf("audit entry = %+v", a)
 	}
 }

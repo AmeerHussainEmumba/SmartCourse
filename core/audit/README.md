@@ -28,7 +28,7 @@ It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The 
 
 ## What is audited
 
-`audit_log` gets: role changes, course publish, archive, unarchive and delete, publish failures, certificates issued, an instructor removing a student (`enrollment.student_withdrawn` with reason `removed`; a student's own withdrawal and the withdrawals that an archive, delete, suspension or account deletion cause are not audited, the cause is), and admin replays. `resync.*` events are not archived (they are repair copies of state the domain events already archived). A category delete has no event (a plain transaction, flow 9), so it is not audited.
+`audit_log` gets: role changes, course publish, archive, unarchive and delete, publish failures, an admin's category delete (`course.category_deleted`, resource `category`), certificates issued, an instructor removing a student (`enrollment.student_withdrawn` with reason `removed`; a student's own withdrawal and the withdrawals that an archive, delete, suspension or account deletion cause are not audited, the cause is), and admin replays. `resync.*` events are not archived (they are repair copies of state the domain events already archived). A category delete runs as `DeleteCategoryWorkflow` since the owner's decision on DR-031, so its event is audited like the other admin actions.
 
 ## Replay is republish
 
