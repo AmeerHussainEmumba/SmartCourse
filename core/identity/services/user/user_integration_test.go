@@ -348,6 +348,48 @@ func TestBootstrap_TheSweeperLeavesAHalfDoneBootstrapToTheCLI(t *testing.T) {
 	require.ErrorIs(t, err, usersvc.ErrEmailInUse)
 }
 
+// A bootstrap that stopped halfway (pending, with the password) is not resumed
+// once another admin is active: the promotion would be refused after the
+// activation committed. Nothing changes and no event is described.
+func TestBootstrap_ResumeRefusedWhenAnAdminExists(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user(t, "root@example.com", domain.RoleAdmin, domain.StatusActive)
+	half := f.user(t, "half@example.com", domain.RoleStudent, domain.StatusPending)
+	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
+	_, _, err := f.kit.Users.Bootstrap(ctx, "half@example.com", hash, "Root")
+	require.ErrorIs(t, err, usersvc.ErrAdminExists)
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users WHERE id = ?`, half))
+	require.Empty(t, f.kit.Flows.Events())
+}
+
+// An admin changing themselves is checked on their locked row, not their
+// entry: the step deletes that entry, so a retry after an attempt that deleted
+// it without committing must not be refused. A self-change by a row that is
+// no longer an active admin is refused.
+func TestDoChangeRole_SelfChangeRetriedAfterTheEntryWasDeleted(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.user(t, "root@example.com", domain.RoleAdmin, domain.StatusActive)
+	me := f.user(t, "me@example.com", domain.RoleAdmin, domain.StatusActive)
+	// The first attempt deleted the entry and failed before committing: no
+	// entry, the row still an active admin.
+	_, found, err := f.kit.Entries.ReadUser(ctx, me)
+	require.NoError(t, err)
+	require.False(t, found)
+	res, err := f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: me, TargetUserID: me, Role: "instructor", Status: "active"})
+	require.NoError(t, err)
+	require.True(t, res.Result.Changed)
+	u, err := f.kit.Users.Me(ctx, me)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleInstructor, u.Role)
+
+	// Now an instructor, even with a stale admin entry: refused by the row.
+	require.NoError(t, f.kit.Entries.Write(ctx, me, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Minute))
+	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: me, TargetUserID: me, Role: "admin", Status: "active"})
+	require.ErrorIs(t, err, domain.ErrNotAuthorized)
+}
+
 func (f fixture) scalar(t *testing.T, q string, args ...any) string {
 	t.Helper()
 	var s string
