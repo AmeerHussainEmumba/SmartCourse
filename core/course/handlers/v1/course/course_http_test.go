@@ -32,14 +32,14 @@ import (
 func TestRegisterRoutes_BootsWithoutPanic(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	_ = coursetest.NewTestEngine(svc) // panics here, not in a later test, if any route registration conflicts (e.g. :slug vs :id at the same depth)
 }
 
 func TestCreateCourse_HTTP_RequiresAuth(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	r := coursetest.NewTestEngine(svc)
 
 	rec := coursetest.DoJSON(t, r, http.MethodPost, "/api/v1/courses", "", apiv1.CreateCourseRequest{Title: "X", Slug: "x"})
@@ -51,7 +51,7 @@ func TestCreateCourse_HTTP_RequiresAuth(t *testing.T) {
 func TestCreateCourse_HTTP_RequiresInstructorRole(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	r := coursetest.NewTestEngine(svc)
 
 	studentToken := coursetest.BearerToken(t, uuid.Must(uuid.NewV7()), "student")
@@ -64,7 +64,7 @@ func TestCreateCourse_HTTP_RequiresInstructorRole(t *testing.T) {
 func TestCreateCourse_HTTP_RejectsMalformedBody(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	r := coursetest.NewTestEngine(svc)
 
 	instructorID := coursetest.SeedInstructor(t, env)
@@ -89,7 +89,7 @@ func TestCreateCourse_HTTP_RejectsMalformedBody(t *testing.T) {
 func TestCreateCourse_HTTP_SuccessRoundTrip(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	r := coursetest.NewTestEngine(svc)
 
 	instructorID := coursetest.SeedInstructor(t, env)

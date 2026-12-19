@@ -34,7 +34,7 @@ import (
 func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc).withWorkflow("publish-wf")
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-lost-ack")
 	ctx := context.Background()
@@ -84,7 +84,7 @@ func TestActivities_LostAck_RepeatingEveryActivityLeavesOneEffect(t *testing.T) 
 func TestActivities_LostAck_MarkPublishFailedRepeatedWritesOneEvent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc).withWorkflow("publish-wf")
 	ctx := context.Background()
 	instr := seedInstructor(t, env)

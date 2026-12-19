@@ -46,13 +46,13 @@ func newTestEngine(t *testing.T, svc *analytics.Service) *gin.Engine {
 
 func TestRegisterRoutes_BootsWithoutPanicking(t *testing.T) {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	_ = newTestEngine(t, svc) // the test is that this line doesn't panic
 }
 
 func TestGetPlatformSnapshot_NoAuthHeader_Rejected(t *testing.T) {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	r := newTestEngine(t, svc)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/analytics/platform", nil)
@@ -66,7 +66,7 @@ func TestGetPlatformSnapshot_NoAuthHeader_Rejected(t *testing.T) {
 
 func TestGetPlatformSnapshot_RealRequest_ReflectsSeededRow(t *testing.T) {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	r := newTestEngine(t, svc)
 
 	// Seed a real platform_snapshot row directly, same as
@@ -111,7 +111,7 @@ func TestGetPlatformSnapshot_RealRequest_ReflectsSeededRow(t *testing.T) {
 // GET /analytics/courses/{id} previously didn't exist at all.
 func TestGetCourseStats_RealRequest_ReflectsSeededRow(t *testing.T) {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	r := newTestEngine(t, svc)
 	courseID := uuid.Must(uuid.NewV7())
 

@@ -46,7 +46,7 @@ func TestSchemaIsolation_CourseServiceMainFlows(t *testing.T) {
 	// transactions, event_seq, flow_results and the advisory lock all work for that
 	// role in its own schema.
 	runner := flowtest.Runner(conn)
-	csvc := coursesvc.NewService(courserepo.NewRepository(conn), env.RDB, nil, "").WithRunner(runner)
+	csvc := coursesvc.NewService(courserepo.NewRepository(conn), env.RDB, env.RDB, nil, "").WithRunner(runner)
 	esvc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(conn)).WithRunner(runner)
 	psvc := progresssvc.NewService(progressrepo.NewRepository(conn)).WithRunner(runner)
 

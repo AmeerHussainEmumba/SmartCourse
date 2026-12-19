@@ -74,7 +74,7 @@ func TestPublish_CallsExecuteWorkflowAndPersistsState(t *testing.T) {
 			return &fakeWorkflowRun{id: options.ID}, nil
 		},
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "course-flows")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "course-flows")
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Publish Me", Slug: "publish-me"})
 	if err != nil {
@@ -144,12 +144,12 @@ func TestPublish_NoDraft_ReturnsErrorWithoutCallingTemporal(t *testing.T) {
 			return nil, nil
 		},
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "course-flows")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "course-flows")
 
 	// Build a course with a draft, publish it via the real pipeline (a
 	// second, nil-Temporal service sharing the same DB — this file isn't
 	// testing the pipeline itself), leaving the course with no draft.
-	pipelineSvc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	pipelineSvc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	courseResp, _, err := pipelineSvc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Already Published", Slug: "already-published"})
 	if err != nil {
 		t.Fatalf("CreateCourse: %v", err)
@@ -184,7 +184,7 @@ func TestPublish_ExecuteWorkflowFails_ReturnsUnavailableWithoutPersisting(t *tes
 			return nil, fmt.Errorf("temporal unreachable")
 		},
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "course-flows")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "course-flows")
 
 	courseResp, _, err := svc.CreateCourse(ctx, instructorID, apiv1.CreateCourseRequest{Title: "Unreachable", Slug: "unreachable"})
 	if err != nil {

@@ -44,7 +44,7 @@ func TestPublishClaim_SecondPublishWhilePublishing_Returns409(t *testing.T) {
 		starts++
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	courseID, _ := coursetest.NewCourse(t, svc, instr, "claim-dup", "Claim")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
@@ -72,7 +72,7 @@ func TestPublishClaim_StateIsPublishingBeforeWorkflowStarts(t *testing.T) {
 		stateAtStart, _, _ = versionState(t, env, draftID)
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	cid, did := coursetest.NewCourse(t, svc, instr, "claim-order", "Order")
 	courseID, draftID = cid, did
 	authorDraft(t, svc, cid, instr, 1, 1)
@@ -102,7 +102,7 @@ func TestPublishClaim_FastFailingWorkflow_FailureNotOverwritten(t *testing.T) {
 		}
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	cid, did := coursetest.NewCourse(t, svc, instr, "claim-fast-fail", "FastFail")
 	draftID = did
 	authorDraft(t, svc, cid, instr, 1, 1)
@@ -129,7 +129,7 @@ func TestPublishClaim_WorkflowStartFails_ReleasesClaimAndRetrySucceeds(t *testin
 		}
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	cid, did := coursetest.NewCourse(t, svc, instr, "claim-release", "Release")
 	authorDraft(t, svc, cid, instr, 1, 1)
 
@@ -155,7 +155,7 @@ func TestPublishClaim_StartFailsOnRetry_RestoresPreviousFailure(t *testing.T) {
 	fake := &fakeTemporalClient{executeWorkflow: func(_ context.Context, _ temporalclient.StartWorkflowOptions, _ any, _ ...any) (temporalclient.WorkflowRun, error) {
 		return nil, errors.New("temporal unreachable")
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	cid, did := coursetest.NewCourse(t, svc, instr, "claim-restore", "Restore")
 	authorDraft(t, svc, cid, instr, 1, 1)
 	env.DB.Exec(`UPDATE course_versions SET state = 'publish_failed', publish_error = 'earlier failure', workflow_id = 'old-wf' WHERE id = ?`, did)
@@ -181,7 +181,7 @@ func TestPublishClaim_StaleClaimIsReclaimable_FreshOneIsNot(t *testing.T) {
 		starts++
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
 	cid, did := coursetest.NewCourse(t, svc, instr, "claim-stale", "Stale")
 	authorDraft(t, svc, cid, instr, 1, 1)
 	ctx := context.Background()
