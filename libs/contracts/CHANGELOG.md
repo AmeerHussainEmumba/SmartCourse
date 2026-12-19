@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `statsflow` review fix (2026-12-20): **breaking** the 07:00 copy compare is row by row: `ActivityCourseDirectory`/`PathCourseDirectory` and `ActivityRecipients`/`PathRecipients` now read digests (`DigestInput`, `Digests`, `Digest`), new `ActivityIdentityDigests`/`PathIdentityDigests` (`UserDigests`, `UserDigest`), `DirectoryDigest` and `RecipientDigest` (first 8 bytes of salted SHA-256), `ResendInput.IDs`, `MaxUserRepairs` (5,000).
+
 - `statsflow`: the twice-daily stats check contract (names, schedule, paths, inputs and results).
 
 - `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`). Review fixes (2026-12-18): `Seq` on `StudentBatchInput`, `ClaimArchivesInput` and `UnarchiveDemotedInput`; `UnarchiveDemotedInput.RoleChangeWorkflow` (required); `UnarchivedDemoted.Released`; the reactivation's step `ActivityRecordRoleChange`, `PathRecordRoleChange`, `RoleChangeSeqInput`, `RoleChangeRecorded`.

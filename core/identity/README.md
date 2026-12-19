@@ -64,7 +64,7 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
 
 ## Stats check
 
-`services/stats` serves the orchestrator's 07:00 check on the internal API: users who are not pending counted by role and status, and, when a copy differs at both checks, the full-state resend of every user a page at a time (`resync.user_state`, an `event_seq` taken while the page is share-locked; a deleted user is sent without email or name).
+`services/stats` serves the orchestrator's twice-daily check on the internal API: users who are not pending counted by role and status; for the 07:00 row-by-row compare of course's user_directory and notification's recipients, a page of those users (or given ids) as salted digests of what each copy should hold (directory: the name, nothing for a deleted user, whose row is compared by presence; recipients: email, name and status, a deleted user's without email or name); and the full-state resend (`resync.user_state`, an `event_seq` taken while the page is share-locked) of every user a page at a time or of given users. A deleted user is sent without email or name.
 
 ## Events
 

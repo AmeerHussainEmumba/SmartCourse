@@ -42,3 +42,26 @@ func TestHandle_NewestSeqWins(t *testing.T) {
 	require.Error(t, handle(ctx, env.DB, event(t, "identity.user_activated", uuid.Nil, "x", 1)))
 	require.Len(t, Handlers(), 1)
 }
+
+// identity's resend of a deleted user carries no name: the directory keeps
+// the name it had (certificates need it) and still takes the event's seq, so
+// an older event cannot come back.
+func TestHandle_ResyncWithoutNameKeepsTheName(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	user := uuid.New()
+	names := directoryrepo.New(env.DB)
+
+	require.NoError(t, handle(ctx, env.DB, event(t, "identity.user_role_changed", user, "Ann", 5)))
+	require.NoError(t, handle(ctx, env.DB, event(t, "resync.user_state", user, "", 9)))
+	name, err := names.Name(ctx, user)
+	require.NoError(t, err)
+	require.Equal(t, "Ann", name)
+	var seq int64
+	require.NoError(t, env.DB.Raw(`SELECT last_event_seq FROM user_directory WHERE user_id = ?`, user).Scan(&seq).Error)
+	require.EqualValues(t, 9, seq)
+	require.NoError(t, handle(ctx, env.DB, event(t, "identity.user_activated", user, "Old", 7)))
+	name, err = names.Name(ctx, user)
+	require.NoError(t, err)
+	require.Equal(t, "Ann", name)
+}

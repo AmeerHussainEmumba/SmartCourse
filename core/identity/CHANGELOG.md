@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- PR 9b review fix (2026-12-20): the stats resend (`resync.user_state`) sends a deleted user without email or name, as the README says; it can also re-send only given users (`ResendInput.IDs`). New step `StatsIdentityUserDigests` (`/internal/v1/stats/user-digests`): a page of users who are not pending, or given ids, as what course's user_directory and notification's recipients should hold, salted digests (no email or name leaves the service).
+
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 
 - PR 9b: the stats check steps on the internal API (`services/stats`: user counts by role and status, the paged full-state resend of users as `resync.user_state`, a deleted user without email or name).

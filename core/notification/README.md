@@ -35,7 +35,7 @@ Exactly-once delivery to an external system is impossible and is not claimed. A 
 
 ## Internal API
 
-notification-worker serves the 07:00 stats check's recipients count on an internal listener (`INTERNAL_API_ADDR`, default :8193, behind the service token). Repairs arrive as `resync.user_state`, which updates recipients and never sends mail.
+notification-worker serves the 07:00 stats check's recipients step on an internal listener (`INTERNAL_API_ADDR`, default :8193, behind the service token): a page of recipients (by id range or ids) as digests of email, name and status salted with the run's id, for the row-by-row compare with identity. Repairs arrive as `resync.user_state`, which updates recipients and never sends mail.
 
 ## Layout
 

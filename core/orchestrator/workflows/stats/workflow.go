@@ -5,9 +5,10 @@
 // differed, and repairs what differs at both checks row by row: the owner
 // re-sends the rows analytics has wrong as full-state resync events, and
 // analytics deletes rows the owner does not have. Every run also compares
-// analytics' user counts with identity's; the 07:00 run adds course's
-// user_directory and notification's recipients. Every user is re-sent when
-// the users differ at both checks.
+// analytics' user counts with identity's (every user is re-sent when they
+// differ at both checks); the 07:00 run adds course's user_directory and
+// notification's recipients, compared with identity row by row (P10): only
+// the users whose rows differ at both checks are re-sent.
 package stats
 
 import (
@@ -35,6 +36,7 @@ func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(ComparePageWorkflow, workflow.RegisterOptions{Name: ComparePageName})
 	r.RegisterWorkflowWithOptions(RepairCourseWorkflow, workflow.RegisterOptions{Name: RepairCourseName})
 	r.RegisterWorkflowWithOptions(ResendUsersWorkflow, workflow.RegisterOptions{Name: ResendUsersName})
+	r.RegisterWorkflowWithOptions(CompareUsersPageWorkflow, workflow.RegisterOptions{Name: CompareUsersPageName})
 }
 
 // The run's children. Each page of the compare, each course's repair and the
@@ -48,6 +50,9 @@ const (
 	ComparePageName  = "StatsComparePageWorkflow"
 	RepairCourseName = "StatsRepairCourseWorkflow"
 	ResendUsersName  = "StatsResendUsersWorkflow"
+	// CompareUsersPageName compares a page of identity's users with the
+	// user_directory and recipients copies (the 07:00 run).
+	CompareUsersPageName = "StatsCompareUsersPageWorkflow"
 	// PagesPerRun is how many pages of events a repair or resend publishes
 	// before it continues as new (5 x 1,000 events is about 15,000 history
 	// events).
@@ -102,32 +107,63 @@ type Result struct {
 	Repaired     int  `json:"repaired"`
 	UsersChecked bool `json:"users_checked"`
 	// CopiesChecked: the 07:00 run also compared course's user_directory and
-	// notification's recipients (flow 21).
-	CopiesChecked  bool `json:"copies_checked"`
+	// notification's recipients with identity row by row (flow 21, P10).
+	CopiesChecked bool `json:"copies_checked"`
+	// UsersRepaired: users were re-sent, every user (UsersResentAll) or only
+	// those whose copy rows differed at both checks (UsersResent of them).
 	UsersRepaired  bool `json:"users_repaired"`
-	RepairsSkipped int  `json:"repairs_skipped"`
-	RepairsFailed  int  `json:"repairs_failed"`
+	UsersResentAll bool `json:"users_resent_all"`
+	UsersResent    int  `json:"users_resent"`
+	// CopyRowsDiffered is how many users' copy rows differed at the first
+	// check (MaxUserRepairs+1 means more than MaxUserRepairs).
+	CopyRowsDiffered int `json:"copy_rows_differed"`
+	RepairsSkipped   int `json:"repairs_skipped"`
+	RepairsFailed    int `json:"repairs_failed"`
 }
 
-// StatsCheckWorkflow is one run of the check.
-func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
+// StatsCheckWorkflow is one run of the check. A failed run is logged as an
+// alert: the schedule starts the next one regardless, so nothing else would
+// tell anyone.
+func StatsCheckWorkflow(ctx workflow.Context) (res Result, err error) {
+	defer func() {
+		if err != nil {
+			workflow.GetLogger(ctx).Error("the stats check run failed; the next scheduled run tries again", "alert", true, "error", err)
+		}
+	}()
+	return statsCheck(ctx)
+}
+
+func statsCheck(ctx workflow.Context) (Result, error) {
 	ctx = opts(ctx)
 	var res Result
 	// Analytics' user counts are checked on every run; the user_directory and
 	// recipients copies only at 07:00 (flow 21).
 	res.UsersChecked = true
 	res.CopiesChecked = morningRun(ctx)
+	// The digests' salt: the run's id, so a digest means nothing outside it.
+	salt := workflow.GetInfo(ctx).WorkflowExecution.ID
 
 	differ, err := compareAll(ctx)
 	if err != nil {
 		return res, err
 	}
-	usersDiffer, err := usersDiffer2(ctx, res.CopiesChecked)
+	usersDiffer, err := analyticsUsersDiffer(ctx)
 	if err != nil {
 		return res, err
 	}
+	var copyIDs []uuid.UUID
+	copyAll := false
+	if res.CopiesChecked {
+		if copyIDs, copyAll, err = compareCopies(ctx, salt, "users-1", nil); err != nil {
+			return res, err
+		}
+		res.CopyRowsDiffered = len(copyIDs)
+		if copyAll {
+			res.CopyRowsDiffered = statsflow.MaxUserRepairs + 1
+		}
+	}
 	res.Differed = len(differ)
-	if len(differ) == 0 && !usersDiffer {
+	if len(differ) == 0 && !usersDiffer && len(copyIDs) == 0 && !copyAll {
 		return res, nil
 	}
 	if err := workflow.Sleep(ctx, statsflow.RecheckAfter); err != nil {
@@ -139,38 +175,63 @@ func StatsCheckWorkflow(ctx workflow.Context) (Result, error) {
 	}
 	if len(still) > statsflow.MaxRepairs {
 		res.RepairsSkipped = len(still) - statsflow.MaxRepairs
-		workflow.GetLogger(ctx).Error("too many courses differ at both checks; repairing a rotating share", "differ", len(still), "repaired", statsflow.MaxRepairs)
-		// Start at a different place each run (by the run's half-day), so
-		// courses that never converge cannot take every run's slots.
-		off := int(workflow.GetInfo(ctx).WorkflowStartTime.Unix()/(12*3600)) * statsflow.MaxRepairs % len(still)
-		rotated := make([]statsflow.CourseCount, 0, statsflow.MaxRepairs)
-		for i := 0; i < statsflow.MaxRepairs; i++ {
-			rotated = append(rotated, still[(off+i)%len(still)])
-		}
-		still = rotated
+		workflow.GetLogger(ctx).Error("too many courses differ at both checks; repairing a rotating share", "alert", true, "differ", len(still), "repaired", statsflow.MaxRepairs)
+		still = rotate(still, workflow.GetInfo(ctx).WorkflowStartTime)
 	}
 	for _, c := range still {
 		if err := child(ctx, "repair-"+c.CourseID.String(), RepairCourseName, RepairArgs{Course: c}, nil); err != nil {
 			// One course's failure does not starve the others or the users.
-			workflow.GetLogger(ctx).Error("a course repair failed; the next run tries again", "course_id", c.CourseID, "error", err)
+			workflow.GetLogger(ctx).Error("a course repair failed; the next run tries again", "alert", true, "course_id", c.CourseID, "error", err)
 			res.RepairsFailed++
 			continue
 		}
 		res.Repaired++
 	}
+	resendAll := false
 	if usersDiffer {
-		again, err := usersDiffer2(ctx, res.CopiesChecked)
-		if err != nil {
+		if resendAll, err = analyticsUsersDiffer(ctx); err != nil {
 			return res, err
 		}
-		if again {
-			if err := child(ctx, "resend-users", ResendUsersName, ResendArgs{}, nil); err != nil {
-				return res, err
-			}
-			res.UsersRepaired = true
+	}
+	var resend []uuid.UUID
+	if !resendAll && (copyAll || len(copyIDs) > 0) {
+		// Recheck only the users that differed (all of them again when too
+		// many did: a mass difference re-sends everyone).
+		var again []uuid.UUID
+		if again, copyAll, err = compareCopies(ctx, salt, "users-2", copyIDs); err != nil {
+			return res, err
 		}
+		if copyAll {
+			workflow.GetLogger(ctx).Error("too many users' copy rows differ at both checks; re-sending every user", "alert", true, "max", statsflow.MaxUserRepairs)
+			resendAll = true
+		}
+		resend = again
+	}
+	switch {
+	case resendAll:
+		if err := child(ctx, "resend-users", ResendUsersName, ResendArgs{}, nil); err != nil {
+			return res, err
+		}
+		res.UsersRepaired, res.UsersResentAll = true, true
+	case len(resend) > 0:
+		if err := child(ctx, "resend-users", ResendUsersName, ResendArgs{IDs: resend}, nil); err != nil {
+			return res, err
+		}
+		res.UsersRepaired, res.UsersResent = true, len(resend)
 	}
 	return res, nil
+}
+
+// rotate picks MaxRepairs of the courses, starting at a different place each
+// run (by the run's half-day), so courses that never converge cannot take
+// every run's slots.
+func rotate(still []statsflow.CourseCount, start time.Time) []statsflow.CourseCount {
+	off := int(start.Unix()/(12*3600)) * statsflow.MaxRepairs % len(still)
+	rotated := make([]statsflow.CourseCount, 0, statsflow.MaxRepairs)
+	for i := 0; i < statsflow.MaxRepairs; i++ {
+		rotated = append(rotated, still[(off+i)%len(still)])
+	}
+	return rotated
 }
 
 // morningRun reports whether this is the 07:00 run (the schedule's start time
@@ -369,31 +430,18 @@ func RepairCourseWorkflow(ctx workflow.Context, in RepairArgs) error {
 	}
 }
 
-// usersDiffer2 compares the user copies with identity, the copies read first:
-// analytics by role and status always, and with copies also course's
-// user_directory and notification's recipients by total (the 07:00 run).
-func usersDiffer2(ctx workflow.Context, copies bool) (bool, error) {
+// analyticsUsersDiffer compares analytics' user counts (by role and status)
+// with identity's, analytics read first.
+func analyticsUsersDiffer(ctx workflow.Context) (bool, error) {
 	var theirs statsflow.UserCounts
 	if err := run(ctx, statsflow.ActivityAnalyticsUsers, nil, &theirs); err != nil {
 		return false, err
-	}
-	var dirTotal, rcptTotal statsflow.Total
-	if copies {
-		if err := run(ctx, statsflow.ActivityCourseDirectory, nil, &dirTotal); err != nil {
-			return false, err
-		}
-		if err := run(ctx, statsflow.ActivityRecipients, nil, &rcptTotal); err != nil {
-			return false, err
-		}
 	}
 	var mine statsflow.UserCounts
 	if err := run(ctx, statsflow.ActivityIdentityUsers, nil, &mine); err != nil {
 		return false, err
 	}
 	if theirs.Total != mine.Total {
-		return true, nil
-	}
-	if copies && (dirTotal.Total != mine.Total || rcptTotal.Total != mine.Total) {
 		return true, nil
 	}
 	for k, n := range mine.Counts {
@@ -404,15 +452,176 @@ func usersDiffer2(ctx workflow.Context, copies bool) (bool, error) {
 	return false, nil
 }
 
-// ResendArgs is the user resend, from After on.
+// compareCopies compares course's user_directory and notification's
+// recipients with identity row by row, a page at a time in child workflows
+// (prefix names them). With ids it rechecks only those users. It returns the
+// users whose rows differ, sorted, or all=true when more than MaxUserRepairs
+// do (the ids are then not kept).
+func compareCopies(ctx workflow.Context, salt, prefix string, ids []uuid.UUID) (differ []uuid.UUID, all bool, err error) {
+	differ = []uuid.UUID{}
+	add := func(page ComparedUsers) bool {
+		differ = append(differ, page.Differ...)
+		return len(differ) > statsflow.MaxUserRepairs
+	}
+	if len(ids) > 0 {
+		for n, start := 0, 0; start < len(ids); n, start = n+1, start+statsflow.Page {
+			var page ComparedUsers
+			in := CompareUsersArgs{Salt: salt, IDs: ids[start:min(start+statsflow.Page, len(ids))]}
+			if err := child(ctx, prefix+"-"+strconv.Itoa(n), CompareUsersPageName, in, &page); err != nil {
+				return nil, false, err
+			}
+			if add(page) {
+				return nil, true, nil
+			}
+		}
+		return sortIDs(differ), false, nil
+	}
+	var after *uuid.UUID
+	for n := 0; ; n++ {
+		var page ComparedUsers
+		if err := child(ctx, prefix+"-"+strconv.Itoa(n), CompareUsersPageName, CompareUsersArgs{Salt: salt, After: after}, &page); err != nil {
+			return nil, false, err
+		}
+		if add(page) {
+			return nil, true, nil
+		}
+		if page.Next == nil {
+			return sortIDs(differ), false, nil
+		}
+		after = page.Next
+	}
+}
+
+func sortIDs(ids []uuid.UUID) []uuid.UUID {
+	sort.Slice(ids, func(i, j int) bool { return ids[i].String() < ids[j].String() })
+	return ids
+}
+
+// CompareUsersArgs is one page of the copies' compare: identity's users after
+// After, or the users IDs (a recheck).
+type CompareUsersArgs struct {
+	Salt  string      `json:"salt"`
+	After *uuid.UUID  `json:"after,omitempty"`
+	IDs   []uuid.UUID `json:"ids,omitempty"`
+}
+
+// ComparedUsers is a compared page: the users whose copy rows differ, and
+// the next cursor.
+type ComparedUsers struct {
+	Differ []uuid.UUID `json:"differ"`
+	Next   *uuid.UUID  `json:"next,omitempty"`
+}
+
+// CompareUsersPageWorkflow compares a page of identity's users with the
+// user_directory and recipients rows of the same id range (or the same ids).
+// A user differs when a copy lacks the row, holds a different digest (the
+// directory's name; the recipient's email, name and status), or holds a row
+// identity has no user for. Only digests salted with the run's id cross the
+// workflow, never an email or a name. The copies are read after identity:
+// identity's last id bounds the page, and an event applied in between shows as
+// a difference the recheck clears.
+func CompareUsersPageWorkflow(ctx workflow.Context, in CompareUsersArgs) (ComparedUsers, error) {
+	ctx = opts(ctx)
+	var out ComparedUsers
+	var mine statsflow.UserDigests
+	if err := run(ctx, statsflow.ActivityIdentityDigests, statsflow.DigestInput{Salt: in.Salt, After: in.After, IDs: in.IDs, Limit: statsflow.Page}, &mine); err != nil {
+		return out, err
+	}
+	// The copies' rows of the same range: after After up to identity's last
+	// id, or to the end on the last page (rows past every user are extras).
+	in2 := statsflow.DigestInput{Salt: in.Salt, After: in.After, IDs: in.IDs, Limit: statsflow.Page}
+	if len(in.IDs) == 0 && mine.Next != nil {
+		in2.Upto = mine.Next
+	}
+	dir, err := copyDigests(ctx, statsflow.ActivityCourseDirectory, in2)
+	if err != nil {
+		return out, err
+	}
+	rcpt, err := copyDigests(ctx, statsflow.ActivityRecipients, in2)
+	if err != nil {
+		return out, err
+	}
+	differ := map[uuid.UUID]bool{}
+	known := map[uuid.UUID]bool{}
+	for _, u := range mine.Users {
+		known[u.UserID] = true
+		d, ok := dir[u.UserID]
+		if !ok || (u.Directory != "" && d != u.Directory) {
+			differ[u.UserID] = true
+		}
+		if r, ok := rcpt[u.UserID]; !ok || r != u.Recipient {
+			differ[u.UserID] = true
+		}
+	}
+	extra := 0
+	for _, m := range []map[uuid.UUID]string{dir, rcpt} {
+		for id := range m {
+			if !known[id] && !differ[id] {
+				differ[id] = true
+				extra++
+			}
+		}
+	}
+	if extra > 0 {
+		// A copy row of a user identity does not have (or has as pending):
+		// a recheck clears one that was in flight; a resend of it sends
+		// nothing, so one left after the recheck is logged there.
+		workflow.GetLogger(ctx).Warn("copy rows without a user in identity", "count", extra)
+	}
+	out.Differ = make([]uuid.UUID, 0, len(differ))
+	for id := range differ {
+		out.Differ = append(out.Differ, id)
+	}
+	sortIDs(out.Differ)
+	out.Next = mine.Next
+	return out, nil
+}
+
+// copyDigests reads every digest of a copy in the asked range (or ids), a
+// page at a time.
+func copyDigests(ctx workflow.Context, activity string, in statsflow.DigestInput) (map[uuid.UUID]string, error) {
+	out := map[uuid.UUID]string{}
+	for {
+		var page statsflow.Digests
+		if err := run(ctx, activity, in, &page); err != nil {
+			return nil, err
+		}
+		for _, d := range page.Rows {
+			out[d.UserID] = d.Hash
+		}
+		if page.Next == nil || len(in.IDs) > 0 || (in.Upto != nil && *page.Next == *in.Upto) {
+			return out, nil
+		}
+		in.After = page.Next
+	}
+}
+
+// ResendArgs is the user resend: every user from After on, or only the users
+// IDs (at most MaxUserRepairs).
 type ResendArgs struct {
-	After *uuid.UUID `json:"after,omitempty"`
+	After *uuid.UUID  `json:"after,omitempty"`
+	IDs   []uuid.UUID `json:"ids,omitempty"`
 }
 
 // ResendUsersWorkflow re-sends every user, a page at a time, continuing as
-// new every PagesPerRun pages.
+// new every PagesPerRun pages; with IDs it re-sends only those users.
 func ResendUsersWorkflow(ctx workflow.Context, in ResendArgs) error {
 	ctx = opts(ctx)
+	if len(in.IDs) > 0 {
+		resent := 0
+		for start := 0; start < len(in.IDs); start += statsflow.Page {
+			var page statsflow.Resent
+			ids := in.IDs[start:min(start+statsflow.Page, len(in.IDs))]
+			if err := run(ctx, statsflow.ActivityIdentityResend, statsflow.ResendInput{IDs: ids, Limit: len(ids)}, &page); err != nil {
+				return err
+			}
+			resent += page.Resent
+		}
+		if resent < len(in.IDs) {
+			workflow.GetLogger(ctx).Error("copy rows without a user in identity at both checks; not repaired", "alert", true, "count", len(in.IDs)-resent)
+		}
+		return nil
+	}
 	after := in.After
 	for n := 0; ; n++ {
 		if n == PagesPerRun {
