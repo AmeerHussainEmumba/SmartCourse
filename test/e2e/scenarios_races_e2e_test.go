@@ -311,8 +311,8 @@ const exclusiveCourseLock = "pg_advisory_xact_lock(hashtextextended('course:'"
 //     certificate. D (lessons 1 and 2 done) has no user_directory row (the
 //     test removed it): the recheck leaves D active, never completed without
 //     a certificate. Once the row is back, D is completed without any click
-//     (the recheck retries until the name arrives; passes only once the
-//     rd-05 recheck fix lands): one course_completed and one certificate.
+//     (the recheck retries until the name arrives): one course_completed and
+//     one certificate.
 //   - Y: C's completion of lesson 2 counts against the new version (200,
 //     course not completed: lesson 3 is new); C completes lesson 3 and is
 //     completed exactly once.
@@ -428,9 +428,8 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 			}
 		}
 
-		// How D completes. NOTE: this part passes only once the rd-05 fix
-		// lands (the recheck retries its passes until the name arrives).
-		// D's name arrives (the directory catches up): the recheck's next pass
+		// How D completes (the recheck retries its passes until the name
+		// arrives). D's name arrives (the directory catches up): the recheck's next pass
 		// completes D on its own, with no further click, exactly once with
 		// one certificate and one course_completed.
 		if res := s.DB().Exec(`INSERT INTO course.user_directory (user_id, full_name, last_event_seq) VALUES (?, ?, ?)`, d.ID, dName, dSeq); res.Error != nil {

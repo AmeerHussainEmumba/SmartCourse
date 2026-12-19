@@ -47,13 +47,28 @@ func (s *Stack) ParkCourseSide(t testing.TB, user uuid.UUID, input map[string]an
 	return id
 }
 
+// LatestRunID returns the run id of the latest run of workflow id (running
+// or closed); the test fails if the workflow has no run.
+func (s *Stack) LatestRunID(t testing.TB, id string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d, err := s.temporalClient(t).DescribeWorkflowExecution(ctx, id, "")
+	if err != nil {
+		t.Fatalf("describe workflow %s: %v", id, err)
+	}
+	return d.GetWorkflowExecutionInfo().GetExecution().GetRunId()
+}
+
 // WaitWorkflowClosed waits up to timeout for the latest run of workflow id to
-// close and returns its status (COMPLETED, FAILED, ...). The harness client
-// has no payload codec; it reads only the status.
-func (s *Stack) WaitWorkflowClosed(t testing.TB, id string, timeout time.Duration) enumspb.WorkflowExecutionStatus {
+// close and returns its status (COMPLETED, FAILED, ...) and run id, so a
+// caller can tell a new run from the one it saw before. The harness client
+// has no payload codec; it reads only the status and the run id.
+func (s *Stack) WaitWorkflowClosed(t testing.TB, id string, timeout time.Duration) (enumspb.WorkflowExecutionStatus, string) {
 	t.Helper()
 	tc := s.temporalClient(t)
 	var status enumspb.WorkflowExecutionStatus
+	var runID string
 	Eventually(t, timeout, "workflow "+id+" to close", func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
@@ -62,10 +77,11 @@ func (s *Stack) WaitWorkflowClosed(t testing.TB, id string, timeout time.Duratio
 			return err
 		}
 		status = d.GetWorkflowExecutionInfo().GetStatus()
+		runID = d.GetWorkflowExecutionInfo().GetExecution().GetRunId()
 		if status == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING {
 			return Errf("still running")
 		}
 		return nil
 	})
-	return status
+	return status, runID
 }

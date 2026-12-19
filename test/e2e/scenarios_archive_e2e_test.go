@@ -705,7 +705,8 @@ func archiveCompleteWith(s *harness.Stack, eventIDs func() []string, extra ...st
 //   - Step 4: a parked course side of the old demotion (a failed_events
 //     record as the orchestrator writes it after an hour of held courses) is
 //     replayed by the admin: 202 replayed naming role-change-courses-<user>,
-//     the rerun completes in Temporal, the record is replayed and audited
+//     the rerun is a new run (its run id differs from the promotion's course
+//     side) and completes in Temporal, the record is replayed and audited
 //     with the workflow id, and Live stays live (the older change stops).
 func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -843,6 +844,8 @@ func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
 		"RoleChangeWorkflow": "e2e-parked-demotion", "Seq": int64(1), "Pass": 0,
 	})
 	wantRun := harness.CourseStepsWorkflowID(inst.ID)
+	// The promotion's course side, so the replay's run can be told from it.
+	promotionRun := s.LatestRunID(t, wantRun)
 	var replay *harness.ReplayResult
 	harness.Eventually(t, time.Minute, "the replay of the parked course side", func() error {
 		code, res, raw := s.ReplayFailedEvent(t, parked)
@@ -858,8 +861,15 @@ func TestE2E_E16_DemotionArchivesPromotionUnarchives(t *testing.T) {
 	if !replay.Replayed || len(replay.Outcomes) != 1 || replay.Outcomes[0].Status != "replayed" || replay.Outcomes[0].WorkflowID != wantRun {
 		t.Fatalf("replay = %+v, want one replayed outcome naming %s", replay, wantRun)
 	}
-	if st := s.WaitWorkflowClosed(t, wantRun, 2*time.Minute); st != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
+	// 4 minutes: a run that stops at its first step still sleeps out one
+	// pass (2 minutes) unless the stop ends the passes, so the wait keeps a
+	// margin above that either way.
+	st, rerun := s.WaitWorkflowClosed(t, wantRun, 4*time.Minute)
+	if st != enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED {
 		t.Errorf("the rerun course side closed %s, want Completed", st)
+	}
+	if rerun == promotionRun {
+		t.Errorf("the latest run of %s is still the promotion's (%s): the replay started no new run", wantRun, rerun)
 	}
 	if docs, err := s.Mongo.FailedEvents(parked); err != nil || len(docs) != 1 || docs[0]["status"] != "replayed" {
 		t.Errorf("parked record after the replay: %v (err %v), want replayed", docs, err)

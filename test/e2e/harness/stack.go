@@ -404,6 +404,10 @@ func (s *Stack) StopKafka(t *testing.T) { s.Kafka.Stop(t) }
 // StartKafka restarts the broker stopped by StopKafka.
 func (s *Stack) StartKafka(t *testing.T) { s.Kafka.Start(t) }
 
+// PauseKafka freezes the broker (docker pause): clients' requests hang
+// instead of failing at once. The returned function unpauses it.
+func (s *Stack) PauseKafka(t *testing.T) (unpause func()) { return s.Kafka.Pause(t) }
+
 // StopSMTP stops Mailpit: the mail provider is down, connections refused.
 func (s *Stack) StopSMTP(t testing.TB) { s.Mailpit.StopSMTP(t) }
 

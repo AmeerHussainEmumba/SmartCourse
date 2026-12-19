@@ -44,4 +44,4 @@ These tests live here because this is the only module that owns the container, t
 
 ## Other helpers
 
-`SetupKafka` (`kafka.go`, `apache/kafka` with `Kill`/`Start`), `SetupMongo` (`mongo.go`). See their doc comments.
+`SetupKafka` (`kafka.go`, `apache/kafka` with `Stop`/`Kill`/`Start`/`Pause`), `SetupMongo` (`mongo.go`). See their doc comments.

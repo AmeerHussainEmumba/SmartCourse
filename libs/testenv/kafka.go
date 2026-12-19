@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os/exec"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -108,6 +110,29 @@ func (k *KafkaEnv) Kill(t *testing.T) {
 	if err := k.container.Stop(context.Background(), &zero); err != nil {
 		t.Fatalf("kill kafka container: %v", err)
 	}
+}
+
+// Pause freezes the broker (docker pause): its connections stay open but it
+// answers nothing, so a client's requests hang until their own timeouts
+// instead of failing at once on a closed connection, as they do after Stop.
+// The returned function unpauses it (also run by t.Cleanup, so a failed test
+// does not leave it frozen); calling it twice is harmless.
+func (k *KafkaEnv) Pause(t *testing.T) (unpause func()) {
+	t.Helper()
+	id := k.container.GetContainerID()
+	if out, err := exec.Command("docker", "pause", id).CombinedOutput(); err != nil {
+		t.Fatalf("docker pause the kafka container: %v: %s", err, out)
+	}
+	var once sync.Once
+	unpause = func() {
+		once.Do(func() {
+			if out, err := exec.Command("docker", "unpause", id).CombinedOutput(); err != nil {
+				t.Errorf("docker unpause the kafka container: %v: %s", err, out)
+			}
+		})
+	}
+	t.Cleanup(unpause)
+	return unpause
 }
 
 // Start restarts a broker stopped with Stop on the same address, and returns
