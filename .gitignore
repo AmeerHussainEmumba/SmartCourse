@@ -61,3 +61,6 @@ profile.cov
 /core/*/cmd/*/orchestrator-worker
 /bin/
 /tools/guardcheck/guardcheck
+
+# make coverage output (scripts/service-coverage.sh)
+/.cover/
