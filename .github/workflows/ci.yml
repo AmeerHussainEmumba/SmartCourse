@@ -44,7 +44,7 @@ jobs:
       e2e_run: ${{ steps.sel.outputs.e2e_run }}
       e2e_reason: ${{ steps.sel.outputs.e2e_reason }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -72,9 +72,9 @@ jobs:
     needs: select
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           # 1.26.12, which is also the go.mod floor (raised from 1.26.5 on
           # 2026-11-29, to 1.26.11 after that and to 1.26.12 on 2026-12-11 for
@@ -151,9 +151,9 @@ jobs:
     env:
       GOWORK: "off"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -167,7 +167,7 @@ jobs:
 
       - name: Install golangci-lint
         if: matrix.lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9 (v9.3.0)
         with:
           version: v2.14.0
           install-only: true
@@ -224,9 +224,9 @@ jobs:
           --health-cmd "pg_isready -U smartcourse -d smartcourse"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -275,9 +275,9 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.select.outputs.images) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       # Each image's Dockerfile sits beside its binary: <module>/cmd/<image>/Dockerfile.
       # nullglob: a pattern that matches nothing expands to nothing (no failing ls
@@ -296,7 +296,7 @@ jobs:
           echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.image }} (no push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: ${{ steps.df.outputs.file }}
@@ -310,8 +310,11 @@ jobs:
       # fix (OS packages and the Go binary's modules). An accepted finding goes
       # in .trivyignore with its reason and a review date.
       - name: Trivy scan of ${{ matrix.image }}
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          # The Trivy the action runs: the same release, pinned, as the nightly
+          # image scan (aquasec/trivy:0.70.0 by digest).
+          version: v0.70.0
           image-ref: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -323,7 +326,7 @@ jobs:
     needs: select
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: docker compose config for every profile
         run: |
@@ -388,9 +391,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -420,9 +423,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -462,18 +465,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
       - name: gitleaks (full history)
         run: |
-          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3 \
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 \
             git /repo --config /repo/.gitleaks.toml --redact --no-banner
 
       - name: Trivy scan of the Go modules
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          # The Trivy the action runs: the same release, pinned, as the nightly
+          # image scan (aquasec/trivy:0.70.0 by digest).
+          version: v0.70.0
           scan-type: fs
           scan-ref: .
           scanners: vuln
