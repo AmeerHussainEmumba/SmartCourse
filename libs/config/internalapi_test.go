@@ -107,6 +107,10 @@ func TestInternalAPI_DefaultsAndValidation(t *testing.T) {
 		"bad course key": {"INTERNAL_API_COURSE_SIGNING_KEY", "short"},
 		"bad identity":   {"INTERNAL_API_IDENTITY_URL", "ftp://identity"},
 		"bad key id":     {"INTERNAL_API_KEY_ID", "has space"},
+		"dotted key id":  {"INTERNAL_API_KEY_ID", "k.1"},
+		"dotted target":  {"INTERNAL_API_COURSE_KEY_ID", "k.1"},
+		"URL with path":  {"INTERNAL_API_COURSE_URL", "http://course-api:8191/prefix"},
+		"URL with query": {"INTERNAL_API_IDENTITY_URL", "http://identity-api:8190?x=1"},
 		"bad previous":   {"INTERNAL_API_PREVIOUS_KEYS", "k0"},
 	} {
 		internalEnv(t, "development", randomKey(t))
