@@ -219,7 +219,6 @@ services:
         condition: service_healthy
     entrypoint: ["/bin/sh", "/opt/pgbouncer/entrypoint.sh"]
     environment:
-      POSTGRES_PASSWORD: smartcourse
       SVC_IDENTITY_PASSWORD: ${SVC_IDENTITY_PASSWORD:-svc_identity_dev}
       SVC_COURSE_PASSWORD: ${SVC_COURSE_PASSWORD:-svc_course_dev}
       SVC_ANALYTICS_PASSWORD: ${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}
@@ -235,10 +234,11 @@ services:
       retries: 10
 
   # Three Redis instances, each with its own job (system design, "Redis"), a
-  # password and maxmemory. auth holds the login entries and rate limits: AOF and
+  # password and maxmemory. auth holds the login entries: AOF and
   # noeviction, with a standby that confirms every delete (WAIT 1), so a role
-  # change is never undone by a failover. queues holds the Asynq queues (AOF,
-  # noeviction): a full queue refuses new jobs rather than dropping old ones.
+  # change is never undone by a failover. queues holds the Asynq queues and the
+  # rate limits (AOF, noeviction): a full queue refuses new jobs rather than
+  # dropping old ones.
   # cache holds only what Postgres can rebuild (allkeys-LRU).
   redis-auth:
     image: redis:7-alpine
