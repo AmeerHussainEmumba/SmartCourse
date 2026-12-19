@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the production checks now also apply to `APP_ENV=test` (only `development` is exempt), and `MONGO_URI` must authenticate: a user with a non-default password, or `authMechanism=MONGODB-X509`. A URI with no credential at all used to pass. The doc comment no longer claims Kafka and Temporal passwords are checked (this config has none).
+
 - Schema redesign PR 2 review fix (2026-12-18): `AUTH_REDIS_WAIT_REPLICAS=0` is refused at startup when `APP_ENV` is `staging` or `production` (a revoked authorization entry must reach a standby before its delete is reported done); development and test still accept 0 for a single local Redis.
 
 - **Breaking, schema redesign PR 9a:** `JobsConfig.AnalyticsReconcileInterval`, `RepairDerivedInterval` and `EnrollmentCountInterval` are removed and `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `JOBS_REPAIR_DERIVED_INTERVAL` and `JOBS_ENROLLMENT_COUNT_INTERVAL` are no longer read or validated: no job uses them since the redesign (the twice-daily stats check replaced the reconcilers and the derived-data repair).
