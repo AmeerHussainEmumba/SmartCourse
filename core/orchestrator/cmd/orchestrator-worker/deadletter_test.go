@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
@@ -140,3 +143,53 @@ func TestMongoConn_NotConnectedMeansNotParked(t *testing.T) {
 		t.Error("Ping succeeded without a connection")
 	}
 }
+
+// The course side's park activity writes its audit entry through the same
+// connection: before MongoDB is up it is refused, not lost silently.
+func TestMongoConn_AuditBeforeConnectIsNotReady(t *testing.T) {
+	mc := &mongoConn{}
+	written, err := mc.AppendAuditOnce(context.Background(), mongostore.AuditEntry{})
+	if !errors.Is(err, errMongoNotReady) || written {
+		t.Fatalf("AppendAuditOnce before connect = %v, %v; want false, errMongoNotReady", written, err)
+	}
+}
+
+// While MongoDB is unreachable run keeps retrying in the background (the
+// worker never waits for it) and returns nil once the worker stops.
+func TestMongoConn_RunRetriesUntilStopped(t *testing.T) {
+	var logs syncLog
+	mc := &mongoConn{cfg: config.MongoConfig{
+		URI: "mongodb://127.0.0.1:1/?directConnection=true", Database: "audit",
+		ConnectTimeout: 100 * time.Millisecond, ServerSelectionTimeout: 100 * time.Millisecond, OpTimeout: 100 * time.Millisecond,
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mc.run(ctx, slog.New(slog.NewTextHandler(&logs, nil))) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "mongodb unavailable") {
+		if time.Now().After(deadline) {
+			t.Fatal("no unavailable log")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := mc.get(); !errors.Is(err, errMongoNotReady) {
+		t.Fatalf("store while down = %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+}
+
+type syncLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncLog) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncLog) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
