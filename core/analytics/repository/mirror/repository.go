@@ -116,6 +116,22 @@ func (r *Repository) ApplyEnrollment(ctx context.Context, e Enrollment, seq int6
 		e.EnrollmentID, e.CourseID, e.StudentID, e.Status, e.EnrolledAt, e.CompletedAt, seq).Error
 }
 
+// ApplyEnrollmentState writes an enrollment's full state from a
+// resync.enrollment_state event: when the event is newer than the row, every
+// column is overwritten (a missing completed_at clears it), so a repair also
+// fixes a wrong date, course or student, which ApplyEnrollment's fill-in
+// rule could not. An older event changes nothing.
+func (r *Repository) ApplyEnrollmentState(ctx context.Context, e Enrollment, seq int64) error {
+	return r.q(ctx).Exec(`INSERT INTO enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, completed_at, last_event_seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (enrollment_id) DO UPDATE SET
+		    course_id = EXCLUDED.course_id, student_id = EXCLUDED.student_id, status = EXCLUDED.status,
+		    enrolled_at = EXCLUDED.enrolled_at, completed_at = EXCLUDED.completed_at,
+		    last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
+		WHERE enrollment_mirror.last_event_seq < EXCLUDED.last_event_seq`,
+		e.EnrollmentID, e.CourseID, e.StudentID, e.Status, e.EnrolledAt, e.CompletedAt, seq).Error
+}
+
 // RecordFailure stores a failed workflow once (keyed by the event id).
 func (r *Repository) RecordFailure(ctx context.Context, eventID uuid.UUID, workflow string, courseID *uuid.UUID, step, reason string, at time.Time) error {
 	return r.q(ctx).Exec(`INSERT INTO workflow_failures (event_id, workflow, course_id, failed_step, reason, failed_at)

@@ -66,10 +66,15 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		if gone, err := m.CourseDeleted(ctx, p.CourseID); err != nil || gone {
 			return err // a late event of a deleted course
 		}
-		return m.ApplyEnrollment(ctx, mirrorrepo.Enrollment{
+		e := mirrorrepo.Enrollment{
 			EnrollmentID: p.EnrollmentID, CourseID: p.CourseID, StudentID: p.StudentID, Status: status,
 			EnrolledAt: p.EnrolledAt, CompletedAt: p.CompletedAt,
-		}, evt.Seq)
+		}
+		if evt.EventType == "resync.enrollment_state" {
+			// The owner's full state: it overwrites every column.
+			return m.ApplyEnrollmentState(ctx, e, evt.Seq)
+		}
+		return m.ApplyEnrollment(ctx, e, evt.Seq)
 	}
 	switch evt.EventType {
 	case "resync.course_state":

@@ -271,3 +271,61 @@ func TestLoadSchemas_FailsWhenTheRegistryIsUnreachable(t *testing.T) {
 		t.Fatalf("want an error naming the registry address, got %v", err)
 	}
 }
+
+// The resync payloads the stats check builds with empty or null fields go
+// through the codec: a deleted course without an instructor, a deleted user
+// without email or name, an active enrollment without completed_at. The
+// handler reads the empty fields as their zero value.
+func TestCodec_ResyncPayloadsWithEmptyFields(t *testing.T) {
+	codec := eventbus.NewCodec(testSchemas(t))
+	agg := uuid.New()
+	cases := map[string]struct {
+		in   map[string]any
+		want map[string]any
+		gone []string
+	}{
+		"resync.course_state": {
+			in:   map[string]any{"course_id": agg, "instructor_id": nil, "status": "deleted"},
+			want: map[string]any{"course_id": agg.String(), "status": "deleted"},
+			gone: []string{"instructor_id"},
+		},
+		"resync.user_state": {
+			in:   map[string]any{"user_id": agg, "email": "", "full_name": "", "role": "student", "status": "deleted"},
+			want: map[string]any{"user_id": agg.String(), "role": "student", "status": "deleted"},
+			gone: []string{"email", "full_name"},
+		},
+		"resync.enrollment_state": {
+			in: map[string]any{"enrollment_id": agg, "course_id": agg, "student_id": agg, "status": "active",
+				"enrolled_at": "2026-12-01T00:00:00Z", "completed_at": nil},
+			want: map[string]any{"status": "active", "enrolled_at": "2026-12-01T00:00:00Z"},
+			gone: []string{"completed_at"},
+		},
+	}
+	for typ, c := range cases {
+		t.Run(typ, func(t *testing.T) {
+			row := rowFor(t, typ, c.in, agg)
+			msg, err := codec.Encode(row)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			got, err := eventbus.Decode(kafka.Record{Topic: msg.Topic, Key: msg.Key, Value: msg.Value, Headers: msg.Headers})
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			var out map[string]any
+			if err := json.Unmarshal(got.Payload, &out); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range c.want {
+				if out[k] != v {
+					t.Errorf("%s = %v, want %v (%s)", k, out[k], v, got.Payload)
+				}
+			}
+			for _, k := range c.gone {
+				if v, ok := out[k]; ok && v != "" {
+					t.Errorf("%s = %v, want empty (%s)", k, v, got.Payload)
+				}
+			}
+		})
+	}
+}

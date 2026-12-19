@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Test (2026-12-20): the codec round trip of resync payloads with empty or null fields (a deleted course without instructor, a deleted user without email or name, an enrollment without `completed_at`).
+
 - Schema redesign PR 5: `TopicFor` routes `progress.*` event types to `enrollment.events` (there is no `progress.events`), so a consumer of `progress.course_completed` or `progress.certificate_issued` subscribes to `enrollment.events`.
 
 - ADR-0039 (O4): the consumers (`NewConsumers`, `NewStreamConsumers`, the options), `PruneProcessed` and `TopicsFor` moved to the package `libs/eventbus/consume`; the root package no longer imports gorm. `DecodeFramed`, `RecordSource` and `HeaderTraceparent` are exported from the root for it.
