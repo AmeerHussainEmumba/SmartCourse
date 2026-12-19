@@ -4,6 +4,13 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- PR 7 pre-merge review fixes (2026-12-20). **Drain before deploy:** the commands of `ChangeRoleWorkflow` and `RoleChangeCourseStepsWorkflow` change (no `GetVersion` gate, as the redesign is not deployed; drain open runs of both before deploying over a running system).
+  - `ChangeRoleWorkflow` no longer fails after the role is committed (DR-039). The handoff and the course side run on a disconnected context. The course side starts even when the handoff fails; the handoff is tried five rounds, then logged with `alert=true`. A failed start of the course side is tried again after 5 s × the round. After five failed start-or-signal rounds the course side is parked (`failed_events` + `audit_log`, replayable) and the committed change is answered.
+  - The course side ends its passes when a step reports `Stopped` (withdraw, claim or unarchive). Before, it slept two minutes into a second pass that stopped the same way, and replays found the run open meanwhile.
+  - A step that fails without retry still lets a change signalled meanwhile run, instead of failing the run with the signal unread.
+  - A suspension parked during its first pass withdraws once more before parking, since no second pass runs after a park.
+  - The park activity passes a park id (workflow id, run id, key) to `ParkFailedEvent`, so a retried park counts once.
+
 - Owner decision (2026-12-19): the course side of a role change no longer retries held courses without end. The claims of an archive and the unarchive of a promotion both try 60 times, one a minute; then the new `ParkCourseSteps` activity (`identitywf.Parker`, registered on the identity queue over the worker's MongoDB connection) writes an `audit_log` entry (`course_steps_parked`) and a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the `CourseStepsInput`), and the run ends without error, for an admin to replay from audit-api. This replaces both the claims' `CourseStepsIncomplete` failure after an hour and the unarchive's retry without limit (and its continue-as-new) from the 2026-12-18 review fix below; `CourseStepsIncomplete` is now only the failure of a park with `MONGO_URI` unset. No `GetVersion` gate, as the redesign is not deployed.
 
 - Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.

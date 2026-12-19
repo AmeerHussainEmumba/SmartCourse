@@ -56,8 +56,24 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 	if err != nil {
 		return nil, err
 	}
-	if err := eventflow.HandOffOutcomes(ctx, out); err != nil {
-		return nil, err
+	// The role is committed. What follows runs on a context a cancellation
+	// does not stop, and never fails the workflow: a retry of the request finds
+	// the same state and would do nothing, so a failure here is either logged
+	// (the event's handoff) or parked for an admin's replay (the course side).
+	ctx, _ = workflow.NewDisconnectedContext(ctx)
+	for attempt := 1; ; attempt++ {
+		err := eventflow.HandOffOutcomes(ctx, out)
+		if err == nil {
+			break
+		}
+		if attempt == courseStepsStartAttempts {
+			// The course side still runs; the event has no replay (DR-039).
+			workflow.GetLogger(ctx).Error("user_role_changed not handed off after the role committed", "alert", true, "error", err)
+			break
+		}
+		if err := workflow.Sleep(ctx, time.Duration(attempt)*courseStepsStartBackoff); err != nil {
+			return nil, err
+		}
 	}
 	raw := out.Result
 	var res identityflow.RoleChanged
@@ -90,24 +106,41 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 		ParentClosePolicy: enumspb.PARENT_CLOSE_POLICY_ABANDON,
 	})
 	steps := CourseStepsInput{UserID: in.TargetUserID, Kind: kind, Status: res.Status, Role: res.Role, RoleChangeWorkflow: change.RoleChangeWorkflow, Seq: change.Seq}
-	for attempt := 1; ; attempt++ {
+	var last error
+	for attempt := 1; attempt <= courseStepsStartAttempts; attempt++ {
 		err := workflow.ExecuteChildWorkflow(cctx, CourseStepsWorkflowName, steps).GetChildWorkflowExecution().Get(ctx, nil)
 		if err == nil {
 			return raw, nil
 		}
-		if !alreadyStarted(err) {
+		if alreadyStarted(err) {
+			if last = signalCourseSteps(ctx, stepsID, change); last == nil {
+				return raw, nil
+			}
+			// The run closed between the start and the signal: start again now.
+			workflow.GetLogger(ctx).Info("course steps closed before the signal; starting them again", "error", last)
+			continue
+		}
+		last = err
+		workflow.GetLogger(ctx).Error("course steps not started; trying again", "attempt", attempt, "error", err)
+		if err := workflow.Sleep(ctx, time.Duration(attempt)*courseStepsStartBackoff); err != nil {
 			return nil, err
 		}
-		serr := signalCourseSteps(ctx, stepsID, change)
-		if serr == nil {
-			return raw, nil
-		}
-		if attempt == courseStepsStartAttempts {
-			return nil, serr
-		}
-		workflow.GetLogger(ctx).Info("course steps closed before the signal; starting them again", "error", serr)
 	}
+	// Every round failed: park the course side (failed_events and audit_log)
+	// for an admin's replay, which starts it with this input.
+	pin := ParkCourseStepsInput{
+		Steps: steps, TaskQueue: workflow.GetInfo(ctx).TaskQueueName, Attempts: courseStepsStartAttempts,
+		Reason: "the course side of the role change could not be started or told of it: " + last.Error() + " (replay to run it)",
+	}
+	if err := parkSteps(ctx, workflow.WithActivityOptions(ctx, courseStepsActivityOptions()), pin); err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
+
+// courseStepsStartBackoff is the wait before another start of the course
+// side, times the attempt.
+const courseStepsStartBackoff = 5 * time.Second
 
 // The kinds of course-side work a role change asks for (CourseStepsInput.Kind),
 // decided once from the committed change by courseSide.
@@ -151,13 +184,15 @@ func alreadyStarted(err error) bool {
 	return errors.As(err, &child) || errors.As(err, &svc)
 }
 
-// courseStepsStartAttempts bounds the start-or-signal round of a role change:
-// each failed round means a course-side run closed in between, which a new
-// start then finds closed.
+// courseStepsStartAttempts bounds the start-or-signal rounds of a role
+// change: a failed signal means a course-side run closed in between, which a
+// new start then finds closed; a failed start is tried again after a wait.
+// After the last round the course side is parked.
 const courseStepsStartAttempts = 5
 
-// signalCourseSteps sends change to the user's running course-side run.
-func signalCourseSteps(ctx workflow.Context, stepsID string, change CourseStepsChange) error {
+// signalCourseSteps sends change to the user's running course-side run (a
+// variable so a test can make it fail as a run that closed first does).
+var signalCourseSteps = func(ctx workflow.Context, stepsID string, change CourseStepsChange) error {
 	return workflow.SignalExternalWorkflow(ctx, stepsID, "", CourseStepsSignal, change).Get(ctx, nil)
 }
 
@@ -238,39 +273,53 @@ const secondPassAfter = 2 * time.Minute
 // withdraws what is left as user_deleted, and demote, promote, demote ends with
 // the courses archived again.
 func CourseStepsWorkflow(ctx workflow.Context, in CourseStepsInput) error {
-	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+	actx := workflow.WithActivityOptions(ctx, courseStepsActivityOptions())
+	st := &courseSteps{in: &in, signals: workflow.GetSignalChannel(ctx, CourseStepsSignal)}
+	for {
+		err := st.passes(ctx, actx)
+		switch {
+		case errors.Is(err, errNewerChange):
+			continue
+		case err == nil, errors.Is(err, errParked), errors.Is(err, errStopped):
+			// Done, parked for an admin's replay, or stopped by a step (the
+			// user's state or a newer change recorded on the course side): a
+			// change signalled meanwhile still runs.
+			if st.newer() {
+				continue
+			}
+			return nil
+		case temporal.IsCanceledError(err):
+			return err
+		default:
+			// A failed step (or a continue-as-new) still leaves a change
+			// signalled meanwhile its run.
+			if st.newer() {
+				continue
+			}
+			return err
+		}
+	}
+}
+
+// courseStepsActivityOptions are the course steps' and the park's: retried
+// without limit, a rejection not at all.
+func courseStepsActivityOptions() workflow.ActivityOptions {
+	return workflow.ActivityOptions{
 		StartToCloseTimeout: time.Minute,
 		RetryPolicy: &temporal.RetryPolicy{
 			InitialInterval: time.Second, BackoffCoefficient: 2, MaximumInterval: time.Minute,
 			NonRetryableErrorTypes: []string{eventflow.AppErrorType},
 		},
-	})
-	st := &courseSteps{in: &in, signals: workflow.GetSignalChannel(ctx, CourseStepsSignal)}
-	for {
-		err := st.passes(ctx, actx)
-		if errors.Is(err, errNewerChange) {
-			continue
-		}
-		if errors.Is(err, errParked) {
-			// Parked for an admin's replay; a newer change signalled meanwhile
-			// still runs.
-			if st.newer() {
-				continue
-			}
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		// A change signalled during the last step is read before the run closes.
-		if !st.newer() {
-			return nil
-		}
 	}
 }
 
 // errNewerChange stops a pass when a newer role change was signalled.
 var errNewerChange = errors.New("a newer role change was signalled")
+
+// errStopped ends the passes when a step reports Stopped: the user is no
+// longer in the state the change asks for, or a newer change is recorded on
+// the course side. A second pass would stop the same way, two minutes later.
+var errStopped = errors.New("a course step stopped the passes")
 
 // courseSteps is the course side's state: its input, updated by signals.
 type courseSteps struct {
@@ -337,9 +386,18 @@ func (st *courseSteps) passes(ctx, actx workflow.Context) error {
 
 // coursePass withdraws the user's enrollments, then claims and archives any
 // live course they own (whatever their role). A step that finds the user
-// active again stops the pass; a newer change signalled between steps stops it
-// with errNewerChange.
+// active again ends the passes (errStopped); a newer change signalled between
+// steps stops it with errNewerChange.
 func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
+	if err := withdrawAll(ctx, actx, st); err != nil {
+		return err
+	}
+	return claimArchives(ctx, actx, st)
+}
+
+// withdrawAll withdraws the user's enrollments in batches, each batch's
+// events handed to one detached publish, in order.
+func withdrawAll(ctx, actx workflow.Context, st *courseSteps) error {
 	in := st.in
 	for {
 		reason := courseflow.ReasonSuspended
@@ -361,19 +419,18 @@ func coursePass(ctx, actx workflow.Context, st *courseSteps) error {
 			}
 		}
 		if b.Stopped {
-			return nil
+			return errStopped
 		}
 		if err := st.check(); err != nil {
 			return err
 		}
 		if !b.More {
-			break
+			return nil
 		}
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {
 			return workflow.NewContinueAsNewError(ctx, CourseStepsWorkflow, *in)
 		}
 	}
-	return claimArchives(ctx, actx, st)
 }
 
 // claimArchives claims the user's live courses and starts their system
@@ -402,7 +459,7 @@ func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 			}
 		}
 		if claimed.Stopped {
-			return nil
+			return errStopped
 		}
 		startArchives(ctx, claimed.Courses)
 		if claimed.Waiting == 0 {
@@ -410,6 +467,14 @@ func claimArchives(ctx, actx workflow.Context, st *courseSteps) error {
 		}
 		held = claimed.Waiting
 		if err := workflow.Sleep(ctx, time.Minute); err != nil {
+			return err
+		}
+	}
+	if in.Kind == kindSuspended && in.Pass == 0 {
+		// The hour of claims outlasted the wait for the second pass: withdraw
+		// once more (an enroll that raced the first withdrawals) before
+		// parking, since no second pass runs after a park.
+		if err := withdrawAll(ctx, actx, st); err != nil {
 			return err
 		}
 	}
@@ -448,7 +513,10 @@ func unarchivePass(ctx, actx workflow.Context, st *courseSteps) error {
 				return err
 			}
 		}
-		if res.Stopped || res.Waiting == 0 {
+		if res.Stopped {
+			return errStopped
+		}
+		if res.Waiting == 0 {
 			return nil
 		}
 		held = res.Waiting
