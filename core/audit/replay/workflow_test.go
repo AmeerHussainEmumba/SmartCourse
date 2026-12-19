@@ -57,7 +57,40 @@ func parkedCourseSide(user uuid.UUID) mongostore.FailedEvent {
 	return mongostore.FailedEvent{
 		EventID: in.EventID, Consumer: in.Consumer, EventType: in.EventType, Topic: in.Topic,
 		AggregateType: in.AggregateType, AggregateID: in.AggregateID, Payload: in.Payload, Seq: in.Seq,
-		OccurredAt: time.Now().UTC(), Attempts: in.Attempts,
+		Attempts: in.Attempts, FirstFailedAt: time.Now().UTC(), LastFailedAt: time.Now().UTC(),
+	}
+}
+
+// A workflow record is not bound by the events' 89-day replay limit: the course
+// side starts again on the current state, and no tombstone judges it. A record
+// first parked 100 days ago that parked again today is started. Mutation
+// check: apply the event-age gate to workflow records and this fails.
+func TestReplay_AWorkflowRecordIsNotBoundByTheEventAge(t *testing.T) {
+	s, st := &fakeStore{}, &fakeStarter{}
+	rec := parkedCourseSide(uuid.New())
+	rec.FirstFailedAt = time.Now().UTC().Add(-100 * 24 * time.Hour)
+	s.add(rec)
+	res, err := newReplayer(s, &fakeProducer{}, replay.WithWorkflows(st, replay.CourseStepsReplay())).Replay(context.Background(), rec.EventID)
+	if err != nil || !res.Replayed() || len(st.starts) != 1 {
+		t.Fatalf("err = %v, outcomes = %+v, starts %d: want replayed", err, res, len(st.starts))
+	}
+}
+
+// The expiry rule still bounds a workflow record: one that last parked more
+// than mongostore.WorkflowParkRetention ago is too old, starts nothing and
+// stays parked until audit-worker deletes it.
+func TestReplay_AWorkflowRecordPastItsExpiryIsTooOld(t *testing.T) {
+	s, st := &fakeStore{}, &fakeStarter{}
+	rec := parkedCourseSide(uuid.New())
+	rec.FirstFailedAt = time.Now().UTC().Add(-mongostore.WorkflowParkRetention - time.Hour)
+	rec.LastFailedAt = rec.FirstFailedAt
+	s.add(rec)
+	res, err := newReplayer(s, &fakeProducer{}, replay.WithWorkflows(st, replay.CourseStepsReplay())).Replay(context.Background(), rec.EventID)
+	if err != nil || !res.TooOld() || len(st.starts) != 0 {
+		t.Fatalf("err = %v, outcomes = %+v, starts %d: want too_old", err, res, len(st.starts))
+	}
+	if s.status(rec.EventID, rec.Consumer) != mongostore.StatusParked {
+		t.Error("a too-old workflow record was marked")
 	}
 }
 

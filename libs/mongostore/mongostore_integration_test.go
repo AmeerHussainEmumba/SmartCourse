@@ -151,6 +151,8 @@ func TestOpenCreatesIndexesIdempotently_WithTheRetentionTTLs(t *testing.T) {
 		wantTTL := map[string]int32{
 			mongostore.CollEvents:   int32(mongostore.EventRetention.Seconds()),
 			mongostore.CollAuditLog: int32(mongostore.AuditRetention.Seconds()),
+			// Replayed records only (partial on status=replayed), by replayed_at.
+			mongostore.CollFailedEvents: int32(mongostore.ReplayedRetention.Seconds()),
 		}[coll]
 		var gotTTL int32
 		for _, sp := range specs {
@@ -164,13 +166,20 @@ func TestOpenCreatesIndexesIdempotently_WithTheRetentionTTLs(t *testing.T) {
 					}
 				}
 				gotTTL = n
+				if coll == mongostore.CollFailedEvents {
+					pf, _ := sp["partialFilterExpression"].(bson.M)
+					key, _ := sp["key"].(bson.M)
+					if pf["status"] != string(mongostore.StatusReplayed) || key["replayed_at"] == nil {
+						t.Errorf("failed_events TTL index = %v, want on replayed_at for status=replayed only", sp)
+					}
+				}
 			}
 			if u, _ := sp["unique"].(bool); u && sp["name"] == "event_id_1_consumer_1" {
 				uniqueCompound = true
 			}
 		}
 		if gotTTL != wantTTL {
-			t.Errorf("%s TTL = %ds, want %ds (events 90 days, audit_log 120, failed_events none)", coll, gotTTL, wantTTL)
+			t.Errorf("%s TTL = %ds, want %ds (events 90 days, audit_log 120, failed_events 7 for replayed records)", coll, gotTTL, wantTTL)
 		}
 		if coll == mongostore.CollFailedEvents && !uniqueCompound {
 			t.Errorf("failed_events lacks the unique (event_id, consumer) index: %v", specs)
@@ -593,5 +602,82 @@ func TestOpenUnreachableReturnsPromptlyWithoutLeaks(t *testing.T) {
 	defer cancel()
 	if _, err := mongostore.Open(ctx, mongostore.Config{URI: "mongodb://127.0.0.1:1"}); err == nil {
 		t.Fatal("open succeeded with an expired context")
+	}
+}
+
+// Parked records do not live forever (they carry personal data): a consumer
+// record expires ReplayLimit after its event (after its first failure when the
+// event time is missing), a workflow record WorkflowParkRetention after it last
+// parked. ExpireFailedEvents deletes exactly the expired parked ones, each with
+// one "system" audit_log entry and no payload in it; a second run deletes and
+// audits nothing more. Replayed records are left to their TTL index.
+func TestExpireFailedEvents_DeletesExpiredParkedRecordsWithAnAuditEntry(t *testing.T) {
+	env := testenv.SetupMongo(t)
+	s := openStore(t, env.URI)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	old := now.Add(-mongostore.ReplayLimit - time.Hour)
+	young := now.Add(-time.Hour)
+	parkAt := func(id, consumer string, occurred, failed time.Time) {
+		t.Helper()
+		if _, err := s.ParkFailedEvent(ctx, mongostore.ParkInput{
+			EventID: id, Consumer: consumer, EventType: "identity.user_activated", AggregateID: "u",
+			Payload: []byte(`{"email":"ada@example.com"}`), OccurredAt: occurred, Attempts: 1, Err: "x", FailedAt: failed,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wf := mongostore.WorkflowConsumerPrefix + "CourseSteps"
+	parkAt("old-event", "c", old, young)             // expired: the event is old, though it failed recently
+	parkAt("young-event", "c", young, young)         // kept
+	parkAt("no-time-old", "c", time.Time{}, old)     // expired: aged by its first failure
+	parkAt("no-time-young", "c", time.Time{}, young) // kept
+	parkAt("wf-old", wf, time.Time{}, old)           // expired: last parked long ago
+	parkAt("wf-reparked", wf, time.Time{}, old)      // kept: parked again recently
+	parkAt("wf-reparked", wf, time.Time{}, young)    //
+	parkAt("replayed-old", "c", old, young)          // kept: replayed, left to the TTL index
+	if _, err := s.MarkReplayed(ctx, "replayed-old", "c", now); err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.ExpireFailedEvents(ctx, now, 0)
+	if err != nil || n != 3 {
+		t.Fatalf("expired %d, err %v, want 3", n, err)
+	}
+	for id, c := range map[string]string{"old-event": "c", "no-time-old": "c", "wf-old": wf} {
+		if _, err := s.GetFailedEvent(ctx, id, c); !errors.Is(err, mongostore.ErrNotFound) {
+			t.Errorf("%s still stored: %v", id, err)
+		}
+	}
+	for id, c := range map[string]string{"young-event": "c", "no-time-young": "c", "wf-reparked": wf, "replayed-old": "c"} {
+		if _, err := s.GetFailedEvent(ctx, id, c); err != nil {
+			t.Errorf("%s was deleted: %v", id, err)
+		}
+	}
+	d := rawClient(t, env.URI)
+	cur, err := d.Collection(mongostore.CollAuditLog).Find(ctx, bson.D{{Key: "action", Value: mongostore.ActionFailedEventExpired}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var docs []bson.M
+	if err := cur.All(ctx, &docs); err != nil {
+		t.Fatal(err)
+	}
+	if len(docs) != 3 {
+		t.Fatalf("%d expiry audit entries, want 3: %v", len(docs), docs)
+	}
+	for _, doc := range docs {
+		if doc["actor_id"] != "system" || doc["resource_type"] != mongostore.ResourceFailedEvent {
+			t.Errorf("audit entry = %v", doc)
+		}
+		if b, _ := bson.Marshal(doc); bytes.Contains(b, []byte("ada@example.com")) {
+			t.Errorf("the audit entry copies the payload: %v", doc)
+		}
+	}
+	if n, err := s.ExpireFailedEvents(ctx, now, 0); err != nil || n != 0 {
+		t.Fatalf("second run expired %d, err %v, want 0", n, err)
+	}
+	if got := count(t, d, mongostore.CollAuditLog, bson.D{{Key: "action", Value: mongostore.ActionFailedEventExpired}}); got != 3 {
+		t.Errorf("%d expiry audit entries after a second run, want 3", got)
 	}
 }

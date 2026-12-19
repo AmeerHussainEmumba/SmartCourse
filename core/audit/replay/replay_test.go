@@ -401,3 +401,23 @@ func TestReplay_MissingEventTimeUsesFirstFailure(t *testing.T) {
 		t.Fatalf("res = %+v, err = %v", res, err)
 	}
 }
+
+// A record that can never be replayed (a job, an unknown consumer) is refused
+// whatever its age: the refusal (422) comes before the age gate (409), so an
+// old job record is not reported as if a younger one could be replayed.
+func TestReplay_UnreplayableRecordIsRefusedBeforeTheAgeGate(t *testing.T) {
+	old := time.Now().UTC().Add(-mongostore.ReplayLimit - time.Hour)
+	for name, c := range map[string]string{"job": mongostore.JobConsumerPrefix + "identity:send-link", "unknown consumer": "nobody"} {
+		t.Run(name, func(t *testing.T) {
+			s, p := &fakeStore{}, &fakeProducer{}
+			id := uuid.New()
+			rec := validRecord(id)
+			rec.Consumer, rec.OccurredAt = c, old
+			s.add(rec)
+			res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+			if err != nil || !res.Refused() || res.TooOld() {
+				t.Fatalf("res = %+v, err = %v: want refused", res, err)
+			}
+		})
+	}
+}

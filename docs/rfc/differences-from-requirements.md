@@ -55,6 +55,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 | [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
+| [DR-039](#dr-039--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Proposed 2026-12-20 (pre-merge review fix, rd-10); built; pending the project owner's confirmation |
 
 ---
 
@@ -702,6 +703,30 @@ Deleting a course is a deliberate, owner-only action that the redesign adds (arc
 ### If this turns out to be wrong
 
 If enrollment history must outlive a deleted course, the delete would keep the enrollment and progress rows (with the course row reduced to a tombstone) instead of removing them, and analytics would keep its copies. The schema allows that without new tables.
+
+---
+
+## DR-039 — Failed events expire: replayed after 7 days, parked after 89
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (pre-merge review of PR #70, finding B1); built; pending the project owner's confirmation · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
+
+### What differs
+
+The design gave `failed_events` no retention: a parked record stayed until an admin replayed it, and a replayed one stayed forever. Its payload is the event or workflow input (email, full name), and a replay older than 89 days is refused, so an unreplayable record kept personal data with no way to remove it. Now no record is kept forever:
+
+- **Replayed records** expire 7 days after the replay (`mongostore.ReplayedRetention`, a TTL index on `replayed_at`, partial on `status=replayed`). The replay itself is in `audit_log` (120 days). Parking a record again unsets `replayed_at`, so a re-parked record is not removed.
+- **Parked records** expire when they can no longer be replayed (`mongostore.FailedEvent.ExpiresAt`): a consumer or job record 89 days after its event occurred (after its first failure when the event time is missing; `ReplayLimit`), a workflow record (`workflow:<type>`) 89 days after it last parked (`WorkflowParkRetention`). `audit-worker` deletes them at start and hourly (`ExpireFailedEvents`), each after an `audit_log` entry (actor `system`, action `failed_event_expired`, resource the event id; consumer, event type, attempts and failure times, never the payload). A TTL index is not used for these because it cannot write the audit entry.
+- **Workflow records are not bound by the event age.** A replay starts the workflow again on the current state, and no consumer tombstone judges it, so the 89-day event limit does not apply; the expiry rule above (89 days from the last parking) does, and replay answers `409 replay_too_old` past it.
+
+No admin discard endpoint was added: expiry closes the gap without a new write route.
+
+### Why
+
+Zero privacy window: no stored copy of personal data without an end date. An expired parked record could not be replayed anyway, so deleting it loses nothing an operator can act on, and the audit entry keeps the fact that it existed.
+
+### If this turns out to be wrong
+
+Change `ReplayedRetention` or `WorkflowParkRetention` in `libs/mongostore` (the consumer limit must stay below the consumers' 90-day tombstones). If operators need to remove a record sooner, add `DELETE /api/v1/admin/failed-events/{event_id}` (admin, audited) over the same delete.
 
 ---
 

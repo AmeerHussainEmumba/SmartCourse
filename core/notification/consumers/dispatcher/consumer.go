@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,6 +64,13 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		// deliveryservice.Retention: an event older than that (a late replay,
 		// an offset reset) could mail twice, and its mail is stale anyway.
 		if stale(evt.OccurredAt, time.Now()) {
+			// Not silent: an admin replay of a mail event older than this
+			// reports replayed, so the skip must be visible to whoever asks
+			// why no mail went out.
+			staleSkipped.Add(1)
+			slog.WarnContext(ctx, "notification: mail not queued, the event is older than the delivery retention",
+				slog.String("event_id", evt.EventID.String()), slog.String("event_type", evt.EventType),
+				slog.String("kind", kind), slog.Time("occurred_at", evt.OccurredAt))
 			return nil
 		}
 		_, _, tp := telemetry.InjectTraceContext(ctx)
@@ -99,6 +108,13 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 	}
 	return nil
 }
+
+// staleSkipped counts mails not queued because their event was stale.
+var staleSkipped atomic.Int64
+
+// StaleSkipped is how many mails were not queued because their event was older
+// than the delivery retention (a late replay, an offset reset), since start.
+func StaleSkipped() int64 { return staleSkipped.Load() }
 
 // stale reports whether an event is too old to mail about: older than the
 // delivery retention less a day, or with no usable time.

@@ -658,6 +658,37 @@ func TestAdmin(t *testing.T) {
 		}
 	})
 
+	// One event, three records: one replayable, one too old, one refused. The
+	// call replayed something, so it is 202 with every outcome, not a 409 or
+	// 422 that would tell the admin nothing went through.
+	run("replay: a partial replay is 202 with every outcome", func(t *testing.T, e *env) {
+		user := uuid.New()
+		payload, _ := json.Marshal(map[string]any{"user_id": user, "full_name": "Mixed"})
+		evt := eventing.DecodedEvent{Seq: 1, EventID: uuid.New(), AggregateType: "user", AggregateID: user,
+			EventType: "identity.user_activated", SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC()}
+		park := func(ev eventing.DecodedEvent, c string, schemaID int32) {
+			if err := e.sink.Park(context.Background(), deadletter.Parked{Event: ev, Consumer: c, SchemaID: schemaID, Topic: topics.Identity, Err: errors.New("x"), Attempts: 5}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		park(evt, consumer, 7)
+		park(evt, topics.ConsumerAnalyticsAggregator, 0) // no schema id: refused
+		old := evt
+		old.OccurredAt = time.Now().UTC().Add(-mongostore.EventRetention)
+		park(old, topics.ConsumerNotificationDispatcher, 7) // too old
+		rec := e.do("POST", base+"/"+evt.EventID.String()+"/replay", e.admin(), nil)
+		wantStatus(t, rec, 202, "")
+		body := decode[replayBody](t, rec)
+		got := map[string]string{}
+		for _, o := range body.Outcomes {
+			got[o.Consumer] = o.Status
+		}
+		if !body.Replayed || got[consumer] != replay.StatusReplayed || got[topics.ConsumerAnalyticsAggregator] != replay.StatusRefused ||
+			got[topics.ConsumerNotificationDispatcher] != replay.StatusTooOld {
+			t.Fatalf("replay = %+v", body)
+		}
+	})
+
 	run("replay: produce failure is 503 without detail and leaves the record parked", func(t *testing.T, e *env) {
 		e.prod.err = errors.New("kafka: dial tcp 10.9.8.7:9092: connection refused (password=S3cret)")
 		tok := e.admin()

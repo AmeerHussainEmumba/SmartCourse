@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `notification-dispatcher`: a mail skipped because its event is older than the delivery retention less a day (an admin replay of an event 29 to 89 days old) is no longer silent: it is logged at warn with the event id and counted (`dispatcher.StaleSkipped()`). Test: `TestStaleMailIsSkippedAndCounted`.
+
 - No mail for an event older than the delivery retention less a day (its dedupe row may be pruned; a late replay or offset reset cannot mail twice).
 
 - PR 9b: an internal listener on notification-worker (`INTERNAL_API_ADDR`, default :8193) with the recipients count of the 07:00 stats check; `resync.user_state` updates recipients and never sends mail.

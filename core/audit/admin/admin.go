@@ -411,11 +411,14 @@ func (h *handler) get(c *gin.Context) {
 // replay backs POST /api/v1/admin/failed-events/{event_id}/replay. A parked
 // workflow (consumer workflow:<type>) is started again instead of republished
 // (its outcome carries workflow_id). Replaying
-// an already replayed event is a 202 that says so (replayed=false); an event
-// older than 89 days is 409 replay_too_old and stays parked. A record
-// that cannot be decoded or encoded is refused with 422 replay_refused and stays
-// parked; a store or broker failure is 503 with no detail and leaves the record
-// parked.
+// an already replayed event is a 202 that says so (replayed=false); a record
+// past its expiry (mongostore.FailedEvent.ExpiresAt: an event older than 89
+// days, a workflow parked more than 89 days ago) is 409 replay_too_old and
+// stays parked. A record that cannot be decoded or encoded is refused with 422
+// replay_refused and stays parked; a store or broker failure is 503 with no
+// detail and leaves the record parked. When the event has several records and
+// this call replayed at least one, the answer is 202 with every outcome
+// (replayed=true), whatever happened to the others.
 func (h *handler) replay(c *gin.Context) {
 	eventID, ok := eventIDParam(c)
 	if !ok {
@@ -460,9 +463,17 @@ func (h *handler) replay(c *gin.Context) {
 		}
 		outcomes = append(outcomes, m)
 	}
+	// One event can have several records (one per consumer that gave up on
+	// it). When this call replayed any of them the answer is 202 with every
+	// outcome, so the admin is not told it failed when part of it went
+	// through; the error answers below are for a call that replayed nothing.
+	if res.Replayed() {
+		c.JSON(http.StatusAccepted, gin.H{"event_id": res.EventID, "replayed": true, "outcomes": outcomes})
+		return
+	}
 	if res.TooOld() {
 		e := *apperrors.New(http.StatusConflict, "replay_too_old",
-			"The event is older than 89 days, so it is not replayed. It stays parked.")
+			"The record is past its 89-day replay limit, so it is not replayed. It stays parked until it expires.")
 		e.Details = gin.H{"event_id": res.EventID, "outcomes": outcomes}
 		httpx.Fail(c, &e)
 		return
