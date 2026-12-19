@@ -11,7 +11,7 @@ The identity service's request-driven Temporal workflows (ADR-0037): registratio
 | `ActivateUserWorkflow` | `POST /auth/register` (after it saved the user as `pending`), the pending-user sweeper | `ActivateUser` (`pending` to `active`, `identity.user_registered` described from the row). Nobody waits on it; the input is the user id alone |
 | `ChangeRoleWorkflow` | `PATCH /admin/users/:id/role` | `ChangeRole` (role, status, `token_version`, `identity.user_role_changed`), then `SetTokenVersion` (Redis) |
 | `UpdateProfileWorkflow` | `PATCH /users/me` | `UpdateProfile` (`identity.user_profile_updated`) |
-| `BootstrapAdminWorkflow` | the `identity-admin` command | `RegisterUser` (verified), `ChangeRole` (admin), `SetTokenVersion` |
+| `BootstrapAdminWorkflow` | the `identity-admin` command | `RegisterUser` (verified), `ChangeRole` (admin), `SetTokenVersion`; if `ChangeRole` fails for good, the committed activation's event is still handed off on its own |
 
 `identity-api` and `identity-admin` start them (`eventflow.TemporalRunner` on `TEMPORAL_IDENTITY_TASK_QUEUE`, default `identity-flows`) and wait for the database step; the orchestrator runs them (with the detached publish workflow of `libs/eventflow`) on its identity worker, capped at `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, and the steps are HTTP calls to `identity-api`'s internal API. The workflows call their activities by name and import no database or service code (`imports_test.go`).
 

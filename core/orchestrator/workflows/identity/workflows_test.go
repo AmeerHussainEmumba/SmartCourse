@@ -268,3 +268,26 @@ func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	require.NotEqual(t, identityflow.ProfileWorkflowID(u, "a"), identityflow.ProfileWorkflowID(u, "b"))
 	require.Equal(t, "activate-"+u.String(), identityflow.ActivateWorkflowID(u))
 }
+
+// The activation commits in its own step: when the promotion then fails for good,
+// the activation event is still handed off, or consumers would never learn of
+// the active user. The promotion's error ends the workflow.
+func TestBootstrapAdmin_APromotionFailureStillPublishesTheActivation(t *testing.T) {
+	s := newStubs(t)
+	in := identityflow.BootstrapInput{UserID: uuid.New()}
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_registered", a.UserID))
+	})
+	s.activity(identityflow.ActivityChangeRole, func(context.Context, identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusNotFound, "user_not_found", "No such user."))
+	})
+	set := 0
+	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
+	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
+	require.Equal(t, "user_not_found", ae.Code)
+	require.Equal(t, []string{"identity.user_registered"}, s.pub.types())
+	require.Equal(t, 1, s.children)
+	require.Zero(t, set)
+}
