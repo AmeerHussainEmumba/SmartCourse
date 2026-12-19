@@ -85,6 +85,7 @@ type fake struct {
 	seq         int
 
 	publish503     bool // publish start answers 503
+	publishRunning bool // publish start answers 409 publish_running: an earlier run's publish is still going
 	pendingPolls   int  // publish-status answers publishing this many times first
 	registerLimits int  // the first N register calls answer 429
 	complete503    int  // the next N lesson completions answer 503
@@ -329,6 +330,10 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c.publishing = true
+		if f.publishRunning {
+			apiErr(w, 409, "publish_running")
+			return
+		}
 		writeJSON(w, 202, map[string]string{"status": "publishing", "workflow_id": "publish-" + c.id})
 	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "publish-status" && r.Method == http.MethodGet:
 		c := f.byID[parts[3]]

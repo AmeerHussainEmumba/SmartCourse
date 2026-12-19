@@ -204,8 +204,7 @@ paths:
                 new_password: { type: string, minLength: 8, maxLength: 128 }
       responses:
         '204': { description: Password changed }
-        '400': { description: "validation_failed or link_invalid", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '410': { description: link_expired, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '400': { description: "validation_failed, or link_invalid (an unknown, used, replaced or expired link: an expired reset link is link_invalid, not 410)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { $ref: '#/components/responses/Unavailable' }
   /me:
@@ -277,7 +276,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "last_admin (would leave no active admin), email_taken (reactivating a deleted user whose email is now taken)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "last_admin (would leave no active admin), email_taken (reactivating a deleted user whose email is now taken), not_authorized (the acting admin is no longer an active admin, or the change is not allowed on this user)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
         '503': { description: "temporarily_unavailable: the workflow did not finish in time, or the auth Redis write was not confirmed; retry", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
 

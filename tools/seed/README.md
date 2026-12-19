@@ -71,7 +71,8 @@ tokens or request bodies.
    `level` and a fixed `Idempotency-Key` per course), reads the owner's view
    (`GET /courses/{id}`) and adds the modules and lessons only when the draft
    is still empty, publishes (`POST /courses/{id}/publish?confirm_removals=true`,
-   202, retrying a 503), polls `GET /courses/{id}/publish-status` until its
+   202, retrying a 503; a 409 `publish_running` means a publish is already
+   going and is waited for like its own), polls `GET /courses/{id}/publish-status` until its
    `status` is `live` (`failed` stops the run with the step and reason), and
    archives the archived one (`POST /courses/{id}/archive`, 202, then waits
    for the owner's view to say `archived`). It then enrolls the planned

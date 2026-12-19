@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Fix (review of PR #72): a publish start that answers 409 `publish_running` (a publish of the course is already running, for example one started by an interrupted earlier run) is waited for instead of failing the run. The seed compared the old code `publish_in_progress`, which course-api no longer answers. Test: `TestRun_PublishAlreadyRunningWaitsForIt`.
+
 - Schema redesign PR 12 (wrap-up): the seed speaks the redesigned public API again (it had been stale since PR 2). Course creation sends `category_id` (read from `GET /categories`; the dataset names `Engineering`) and `level` instead of `category` and `slug`, with a fixed `Idempotency-Key` per course; the owner's view (`GET /courses/{id}`) tells whether an earlier run already added the content. Publishing polls `publish-status` for `status` `live` (or `failed` with the step and reason). Archiving waits for the owner's view to say `archived`. Enrolling sends a fixed `Idempotency-Key` and repeats a 202 with the same key until it answers 201 or a refusal (DR-037). Lessons are completed with `POST` (200, a 503 retried), and only those `completed_lesson_keys` does not already list. A course left as a draft by a run without publishing is now published by the next run instead of being reported as stale. README: the ADR-0015 addendum citation is now ADR-0042, and `MAILPIT_URL` is documented.
 
 - Marking a lesson complete answers 202 (ADR-0038): the seed reads the progress of the enrollment until every completion it sent is recorded.

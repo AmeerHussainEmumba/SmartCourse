@@ -457,7 +457,8 @@ func (s *seeder) archive(ctx context.Context, courseID, token string) error {
 func (s *seeder) publish(ctx context.Context, courseID, token string) error {
 	// The start call answers 503 when the workflow could not be started (the
 	// claim is dropped, so a retry is safe); a cold Temporal does that for a
-	// moment. A second click while a run is going joins it (202 too).
+	// moment. A second click while a run is going answers 409 publish_running;
+	// the seed then waits for that run like for its own.
 	var err error
 	for attempt := 1; attempt <= s.cfg.PublishStartTries; attempt++ {
 		err = s.course.do(ctx, http.MethodPost, "/api/v1/courses/"+courseID+"/publish?confirm_removals=true", token, nil, nil)
@@ -471,7 +472,7 @@ func (s *seeder) publish(ctx context.Context, courseID, token string) error {
 	if statusOf(err) == http.StatusServiceUnavailable {
 		return errPublishUnavailable
 	}
-	if err != nil && codeOf(err) != "publish_in_progress" {
+	if err != nil && codeOf(err) != "publish_running" {
 		return fmt.Errorf("publish: %w", err)
 	}
 

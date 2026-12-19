@@ -220,6 +220,19 @@ func TestRun_WaitsForThePublishWorkflowToBeReady(t *testing.T) {
 	}
 }
 
+// A publish start that finds a publish already running (409 publish_running,
+// the code course-api answers) waits for that run instead of failing.
+func TestRun_PublishAlreadyRunningWaitsForIt(t *testing.T) {
+	h := newHarness(t)
+	h.f.publishRunning = true
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\n%s", code, h.logs)
+	}
+	if got := h.state("introduction-to-go"); got != "live" {
+		t.Errorf("state = %s", got)
+	}
+}
+
 func TestRun_DependencyDownFailsClearly(t *testing.T) {
 	h := newHarness(t)
 	h.f.course.Close()
