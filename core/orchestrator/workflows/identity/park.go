@@ -85,6 +85,10 @@ func (p *Parker) Park(ctx context.Context, in ParkCourseStepsInput) error {
 		payload, in.Steps.Seq, in.Attempts, in.Reason)
 	rec.OccurredAt = time.Now().UTC()
 	info := activity.GetInfo(ctx)
+	// One parking per run and change, as the audit entry: a retry of this
+	// activity whose first try parked counts nothing twice.
+	parkID := info.WorkflowExecution.ID + "/" + info.WorkflowExecution.RunID + "/" + key
+	rec.ParkID = parkID
 	after := map[string]any{
 		"failed_event_id":      rec.EventID,
 		"consumer":             rec.Consumer,
@@ -98,7 +102,7 @@ func (p *Parker) Park(ctx context.Context, in ParkCourseStepsInput) error {
 	if _, err := p.Store.AppendAuditOnce(ctx, mongostore.AuditEntry{
 		// One entry per park, whatever the activity's retries: a run that
 		// parks one change, then a newer signalled change, writes two.
-		EventID:      ActionCourseStepsParked + "/" + info.WorkflowExecution.ID + "/" + info.WorkflowExecution.RunID + "/" + key,
+		EventID:      ActionCourseStepsParked + "/" + parkID,
 		ActorID:      "system",
 		ActorRole:    "system",
 		Action:       ActionCourseStepsParked,
@@ -134,9 +138,15 @@ func park(ctx, actx workflow.Context, st *courseSteps, held int) error {
 		Steps: *st.in, TaskQueue: workflow.GetInfo(ctx).TaskQueueName,
 		Attempts: holdAttempts, Held: held, Reason: parkReason(st.in, held),
 	}
-	workflow.GetLogger(ctx).Error("course side parked", "user_id", st.in.UserID.String(), "kind", st.in.Kind, "held", held)
-	if err := workflow.ExecuteActivity(actx, ActivityParkCourseSteps, in).Get(ctx, nil); err != nil {
+	if err := parkSteps(ctx, actx, in); err != nil {
 		return err
 	}
 	return errParked
+}
+
+// parkSteps runs the park activity for in: the course side's run when its
+// courses stay held, or a role change that could not start its course side.
+func parkSteps(ctx, actx workflow.Context, in ParkCourseStepsInput) error {
+	workflow.GetLogger(ctx).Error("course side parked", "alert", true, "user_id", in.Steps.UserID.String(), "kind", in.Steps.Kind, "held", in.Held, "reason", in.Reason)
+	return workflow.ExecuteActivity(actx, ActivityParkCourseSteps, in).Get(ctx, nil)
 }

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `ParkFailedEvent` (2026-12-20, PR 7 review): `ParkInput.ParkID` (stored as `park_id`, read back as `FailedEvent.ParkID`) names one parking. A repeat call with the record's last `ParkID` changes nothing, so a retried park neither adds attempts nor pushes another error. A workflow record (`workflow:` consumer) parked again stores its current payload, topic (task queue) and seq instead of the first ones, because the next replay must start the current input. Event and job records are unchanged. Tests: `TestParkFailedEvent_ARepeatedParkIDCountsOnce`, `TestParkFailedEvent_AWorkflowReparkStoresTheCurrentInput`.
+
 - `WorkflowParkInput`, `WorkflowEventID`, `WorkflowConsumerPrefix`, `WorkflowEventType`, `IsWorkflowConsumer` and `WorkflowType` (2026-12-19): record a Temporal workflow that parked itself as a failed-event record (consumer `workflow:<workflow type>`, topic the task queue, payload the workflow input, a UUID event id derived from the type and a key, so parking again updates the same record). audit-api replays it by starting the workflow again. `JobEventID` now shares the name-based UUID helper (same ids as before).
 
 - ADR-0037: the stored replay metadata field `OutboxID` (BSON `outbox_id`) is now `Seq` (BSON `event_seq`), the producer's ordering number carried in the `event_seq` record header. Records parked before this change carry the old `outbox_id` key; how replay treats them was not checked (the system is pre-production).

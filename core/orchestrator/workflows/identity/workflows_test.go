@@ -58,6 +58,8 @@ type stubs struct {
 	log []string // activity names, in the order they ran
 	// children counts the publish workflows started.
 	children int
+	// started is the test clock when the environment was made.
+	started time.Time
 }
 
 func (s *stubs) ran(name string) { s.mu.Lock(); s.log = append(s.log, name); s.mu.Unlock() }
@@ -71,6 +73,7 @@ func newStubs(t *testing.T) *stubs {
 	s.env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
 	s.env.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
 	s.env.SetOnChildWorkflowStartedListener(func(*workflow.Info, workflow.Context, converter.EncodedValues) { s.children++ })
+	s.started = s.env.Now()
 	return s
 }
 
@@ -320,16 +323,30 @@ type courseCalls struct {
 	// calls (MongoDB down).
 	parked    []identity.ParkCourseStepsInput
 	parkFails int
+	// withdrawStopped and claimStopped make those steps report Stopped;
+	// withdrawErr, when set, answers each withdraw call (1-based) of a seq.
+	withdrawStopped, claimStopped bool
+	withdrawErr                   func(seq int64, call int) error
+	withdrawCalls                 map[int64]int
 }
 
 func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
 	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
 		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.withdrawErr != nil {
+			if c.withdrawCalls == nil {
+				c.withdrawCalls = map[int64]int{}
+			}
+			c.withdrawCalls[in.Seq]++
+			if err := c.withdrawErr(in.Seq, c.withdrawCalls[in.Seq]); err != nil {
+				return eventflow.Outcome{}, err
+			}
+		}
 		c.reasons = append(c.reasons, in.Reason)
 		c.ops = append(c.ops, "withdraw")
 		c.seqs = append(c.seqs, in.Seq)
-		c.mu.Unlock()
-		return eventflow.NewOutcome(courseflow.Batch{}, nil)
+		return eventflow.NewOutcome(courseflow.Batch{Stopped: c.withdrawStopped}, nil)
 	}, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
 	env.RegisterActivityWithOptions(func(_ context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
 		c.mu.Lock()
@@ -340,7 +357,7 @@ func (c *courseCalls) register(env *testsuite.TestWorkflowEnvironment) {
 		}
 		c.ops = append(c.ops, op)
 		c.seqs = append(c.seqs, in.Seq)
-		res := courseflow.ClaimedArchives{}
+		res := courseflow.ClaimedArchives{Stopped: c.claimStopped}
 		if len(c.claimWaiting) > 0 {
 			res.Waiting, c.claimWaiting = c.claimWaiting[0], c.claimWaiting[1:]
 		}
@@ -578,7 +595,99 @@ func TestCourseSteps_ASuspensionParksAfterAnHourOfClaims(t *testing.T) {
 	runCourseStepsFor(t, in, calls)
 	require.Equal(t, "withdraw", calls.ops[0])
 	require.Equal(t, "park", calls.ops[len(calls.ops)-1])
+	require.Equal(t, "withdraw", calls.ops[len(calls.ops)-2],
+		"no second pass runs after a park: the withdrawals run once more first")
 	require.Contains(t, calls.parked[0].Reason, "deleted user are still live")
+}
+
+// A step that reports Stopped (the user active again, or a newer change
+// recorded) ends the passes: no second pass two minutes later.
+func TestCourseSteps_AStoppedStepEndsThePasses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		calls *courseCalls
+		kind  string
+		ops   []string
+	}{
+		"withdraw":         {&courseCalls{withdrawStopped: true}, "suspended", []string{"withdraw"}},
+		"suspension claim": {&courseCalls{claimStopped: true}, "suspended", []string{"withdraw", "claim"}},
+		"demotion claim":   {&courseCalls{claimStopped: true}, "demoted", []string{"claim-demoted"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := runCourseStepsFor(t, identity.CourseStepsInput{UserID: uuid.New(), Kind: tc.kind, Status: "suspended", Role: "student", RoleChangeWorkflow: "rc-5", Seq: 5}, tc.calls)
+			require.Equal(t, tc.ops, tc.calls.ops)
+			require.Less(t, s.env.Now().Sub(start(s)), 2*time.Minute, "the run ended without waiting for a second pass")
+		})
+	}
+}
+
+// start is the test clock's start (the env starts at a fixed time).
+func start(s *stubs) time.Time { return s.started }
+
+// A step that fails without retry still leaves a change signalled during it
+// its run: the newer suspension's passes run instead of the run failing.
+func TestCourseSteps_AFailedStepStillRunsANewerChange(t *testing.T) {
+	s := newStubs(t)
+	calls := &courseCalls{withdrawErr: func(seq int64, call int) error {
+		switch {
+		case seq != 5:
+			return nil
+		case call < 4:
+			return errors.New("connection reset") // retried: 1s, 2s, 4s
+		default:
+			return eventflow.Fail(apperrors.New(http.StatusConflict, "not_authorized", "refused"))
+		}
+	}}
+	calls.register(s.env)
+	s.env.RegisterDelayedCallback(func() {
+		s.env.SignalWorkflow(identity.CourseStepsSignal, identity.CourseStepsChange{Kind: "suspended", Status: "deleted", Seq: 6, RoleChangeWorkflow: "rc-6"})
+	}, 2*time.Second)
+	s.env.ExecuteWorkflow(identity.CourseStepsWorkflow, identity.CourseStepsInput{UserID: uuid.New(), Kind: "suspended", Status: "suspended", RoleChangeWorkflow: "rc-5", Seq: 5})
+	require.NoError(t, s.env.GetWorkflowError())
+	require.Equal(t, []string{"rc-6", "rc-6"}, calls.claimsBy)
+	require.Equal(t, []string{courseflow.ReasonUserDeleted, courseflow.ReasonUserDeleted}, calls.reasons)
+}
+
+// A role change whose course side can be neither started nor told (the run
+// closes before every signal) parks the course side with the change's input
+// for an admin's replay, and answers the committed change instead of failing.
+func TestChangeRole_ACourseSideThatCannotBeToldIsParked(t *testing.T) {
+	s := newStubs(t)
+	calls := &courseCalls{}
+	calls.register(s.env)
+	t.Cleanup(identity.SetSignalCourseStepsForTest(func(workflow.Context, string, identity.CourseStepsChange) error {
+		return errors.New("workflow execution already completed")
+	}))
+	target := uuid.New()
+	var seq int64
+	s.activity(identityflow.ActivityChangeRole, func(_ context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		seq++
+		ev := event("identity.user_role_changed", in.TargetUserID)
+		ev.EventID = uuid.New()
+		ev.Seq = seq
+		return eventflow.NewOutcome(identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "active", Role: "student", Status: in.Status}, ev)
+	})
+	var results []identityflow.RoleChanged
+	scenario := func(ctx workflow.Context) error {
+		for i, status := range []string{"suspended", "deleted"} {
+			cctx := workflow.WithChildOptions(ctx, workflow.ChildWorkflowOptions{WorkflowID: fmt.Sprintf("role-change-%d", i)})
+			var res identityflow.RoleChanged
+			if err := workflow.ExecuteChildWorkflow(cctx, identity.ChangeRoleWorkflow,
+				identityflow.RoleChangeInput{TargetUserID: target, Role: "student", Status: status}).Get(ctx, &res); err != nil {
+				return err
+			}
+			results = append(results, res)
+		}
+		return workflow.Sleep(ctx, time.Hour)
+	}
+	s.env.RegisterWorkflowWithOptions(scenario, workflow.RegisterOptions{Name: "scenario"})
+	s.env.ExecuteWorkflow("scenario")
+	require.NoError(t, s.env.GetWorkflowError())
+	require.Len(t, results, 2, "both changes are answered")
+	require.Len(t, calls.parked, 1)
+	p := calls.parked[0]
+	require.Equal(t, identity.CourseStepsInput{UserID: target, Kind: "suspended", Status: "deleted", Role: "student", RoleChangeWorkflow: "role-change-1", Seq: 2}, p.Steps)
+	require.Equal(t, 5, p.Attempts)
+	require.Contains(t, p.Reason, "could not be started or told")
 }
 
 // A newer change signalled while the course side waits still runs after it

@@ -137,6 +137,9 @@ func (s *Service) Publish(ctx context.Context, caller Caller, courseID uuid.UUID
 		if draft.Publishing() {
 			out = PublishStarted{WorkflowID: *draft.WorkflowID, AlreadyRunning: true}
 			in = publishflow.Input{CourseID: courseID, VersionID: draft.ID}
+			if draft.PublishStartedAt != nil {
+				in.PromoteBy = promoteBy(*draft.PublishStartedAt)
+			}
 			return nil
 		}
 		ch, err := s.changes(ctx, repo, courseID)
@@ -147,28 +150,34 @@ func (s *Service) Publish(ctx context.Context, caller Caller, courseID uuid.UUID
 			return errRemovalsNotConfirmed(len(ch.Removed), ch.ActiveStudents)
 		}
 		out.WorkflowID = publishflow.WorkflowID(draft.ID, uuid.Must(uuid.NewV7()))
-		ok, err := repo.ClaimPublish(ctx, draft.ID, out.WorkflowID)
+		startedAt, ok, err := repo.ClaimPublish(ctx, draft.ID, out.WorkflowID)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return domain.ErrPublishRunning
 		}
-		in = publishflow.Input{CourseID: courseID, VersionID: draft.ID}
+		in = publishflow.Input{CourseID: courseID, VersionID: draft.ID, PromoteBy: promoteBy(startedAt)}
 		return nil
 	})
 	if err != nil {
 		return PublishStarted{}, mapErr(err)
 	}
+	// The run is started without an execution timeout: a timeout could close
+	// it between a committed Promote and the hand-off of course_published.
+	// in.PromoteBy (the claim plus publishflow.Timeout) bounds it instead: the
+	// workflow does not begin Promote after it. See PublishCourseWorkflow.
 	if out.AlreadyRunning {
 		// Start the stored run again: if it is there this joins it, and if
 		// course-api died between the claim and the start, this is the start.
-		if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in, eventflow.WithExecutionTimeout(publishflow.Timeout)); err != nil {
+		// Its deadline still counts from the claim, so a run started late is
+		// released at once instead of outliving the release job's cutoff.
+		if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in); err != nil {
 			return PublishStarted{}, apperrors.ErrUnavailable.Wrap(err)
 		}
 		return out, nil
 	}
-	if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in, eventflow.WithExecutionTimeout(publishflow.Timeout)); err != nil {
+	if err := s.pub.Starter.Start(ctx, publishflow.WorkflowName, out.WorkflowID, in); err != nil {
 		// Drop the claim so the instructor can try again at once. If the start
 		// did reach Temporal, the run's steps are refused (it no longer owns
 		// the draft) and its Release changes nothing.
@@ -179,6 +188,9 @@ func (s *Service) Publish(ctx context.Context, caller Caller, courseID uuid.UUID
 	}
 	return out, nil
 }
+
+// promoteBy is the deadline for a run claimed at startedAt to begin Promote.
+func promoteBy(startedAt time.Time) time.Time { return startedAt.Add(publishflow.Timeout).UTC() }
 
 // Publish states.
 const (
@@ -381,6 +393,9 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 			return promoteResult{}, err
 		}
 		c, err := repo.LockCourse(ctx, in.CourseID)
+		if errors.Is(err, courserepo.ErrNotFound) {
+			return promoteResult{}, errPublishSuperseded
+		}
 		if err != nil {
 			return promoteResult{}, err
 		}

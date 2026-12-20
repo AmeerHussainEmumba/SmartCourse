@@ -101,6 +101,10 @@ func loadInternalAPI(cfg *Config, server, client bool, defaultAddr string) []str
 				errs = append(errs, prefix+"URL is required")
 			} else if u, err := url.Parse(t.URL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				errs = append(errs, fmt.Sprintf("%sURL must be an http(s) URL", prefix))
+			} else if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+				// The token is bound to the request path; a prefix here would be
+				// sent but not signed, and every call would be refused (401).
+				errs = append(errs, fmt.Sprintf("%sURL must be scheme://host:port only, with no path, query or credentials", prefix))
 			}
 			c.Targets[name] = t
 		}

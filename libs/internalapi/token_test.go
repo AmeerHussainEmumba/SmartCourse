@@ -113,6 +113,10 @@ func TestKeyRing_ShortOrMalformedKeysAreRejected(t *testing.T) {
 	require.Error(t, err)
 	_, err = NewSigner("o", map[string]KeyRing{"course": ring("k.1", keyA, nil)}, 0)
 	require.Error(t, err)
+	_, err = NewSigner("o", map[string]KeyRing{"course": ring("k 1", keyA, nil)}, 0)
+	require.Error(t, err)
+	_, err = NewVerifier("course", ring("k1", keyA, map[string][]byte{"k.0": keyB}), "orchestrator")
+	require.Error(t, err)
 	_, err = NewVerifier("course", ring("k1", keyA, map[string][]byte{"k0": []byte("x")}), "orchestrator")
 	require.Error(t, err)
 	_, err = NewSigner("", map[string]KeyRing{"course": ring("k1", keyA, nil)}, 0)
@@ -133,10 +137,21 @@ func TestToken_EachServiceHasItsOwnKey(t *testing.T) {
 	require.NoError(t, err)
 	_, err = identity.Verify(s.Token("identity", bind), bind)
 	require.NoError(t, err)
-	parts := strings.Split(s.Token("identity", bind), ".")
-	forged, _ := json.Marshal(Claims{Issuer: "orchestrator", Audience: "course", IssuedAt: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix()})
-	_, err = course.Verify(parts[0] + "." + b64.EncodeToString(forged) + "." + parts[2], bind)
-	require.ErrorIs(t, err, ErrUnauthorized)
+	// A well-formed course token (every claim right) signed with identity's key:
+	// only the key is wrong, so the refusal is the key's doing. The same claims
+	// signed with course's key pass, which proves the forgery is otherwise valid.
+	forged, _ := json.Marshal(Claims{
+		Version: claimsVersion, Issuer: "orchestrator", Audience: "course",
+		IssuedAt: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix(),
+		Method: bind.Method, Path: bind.Path, BodyHash: bind.hash(),
+		WorkflowID: bind.Flow.WorkflowID, RunID: bind.Flow.RunID, ActivityID: bind.Flow.ActivityID, Step: bind.Flow.Step,
+		Actor: bind.Actor,
+	})
+	signed := "k1." + b64.EncodeToString(forged)
+	_, err = course.Verify(signed+"."+b64.EncodeToString(mac(keyB, signed)), bind)
+	require.ErrorIs(t, err, ErrUnauthorized, "signed with identity's key")
+	_, err = course.Verify(signed+"."+b64.EncodeToString(mac(keyA, signed)), bind)
+	require.NoError(t, err, "the same claims with course's key are valid")
 	require.Empty(t, s.Token("analytics", bind), "no key, no token")
 }
 
@@ -152,19 +167,37 @@ func TestToken_IssuerNotAllowedIsRefused(t *testing.T) {
 	require.Error(t, err, "a verifier with no allowed issuer is refused")
 }
 
-var bind = Binding{Method: "POST", Path: "/internal/v1/x", Body: []byte(`{"a":1}`)}
+var bind = Binding{
+	Method: "POST", Path: "/internal/v1/x", Body: []byte(`{"a":1}`),
+	Flow:  Identity{WorkflowID: "wf", RunID: "run", ActivityID: "7", Step: "Enroll"},
+	Actor: "0b7e1c52-6a43-4d0c-9a57-2f4f1f0d1e11",
+}
 
-// A token authorizes the one request it was made for: another method, path or
-// body is refused, so a captured token cannot be replayed elsewhere.
+// A token authorizes the one request it was made for: another method, path,
+// body, flow identity or actor is refused, so a captured token cannot be
+// replayed elsewhere, as another activity run (which would run the step again)
+// or on behalf of someone else.
 func TestToken_IsBoundToItsRequest(t *testing.T) {
 	s, v := pair(t)
 	tok := s.Token("course", bind)
 	_, err := v.Verify(tok, bind)
 	require.NoError(t, err)
 	for name, b := range map[string]Binding{
-		"method": {Method: "GET", Path: bind.Path, Body: bind.Body},
-		"path":   {Method: bind.Method, Path: "/internal/v1/other", Body: bind.Body},
-		"body":   {Method: bind.Method, Path: bind.Path, Body: []byte(`{"a":2}`)},
+		"method": {Method: "GET", Path: bind.Path, Body: bind.Body, Flow: bind.Flow, Actor: bind.Actor},
+		"path":   {Method: bind.Method, Path: "/internal/v1/other", Body: bind.Body, Flow: bind.Flow, Actor: bind.Actor},
+		"body":   {Method: bind.Method, Path: bind.Path, Body: []byte(`{"a":2}`), Flow: bind.Flow, Actor: bind.Actor},
+	} {
+		_, err := v.Verify(tok, b)
+		require.ErrorIs(t, err, ErrUnauthorized, name)
+	}
+	flow := func(f func(*Identity)) Binding { b := bind; f(&b.Flow); return b }
+	for name, b := range map[string]Binding{
+		"workflow id": flow(func(i *Identity) { i.WorkflowID = "wf2" }),
+		"run id":      flow(func(i *Identity) { i.RunID = "run2" }),
+		"activity id": flow(func(i *Identity) { i.ActivityID = "8" }),
+		"step":        flow(func(i *Identity) { i.Step = "Unenroll" }),
+		"actor":       {Method: bind.Method, Path: bind.Path, Body: bind.Body, Flow: bind.Flow, Actor: "6f1d1c3e-0000-4000-8000-000000000000"},
+		"no actor":    {Method: bind.Method, Path: bind.Path, Body: bind.Body, Flow: bind.Flow},
 	} {
 		_, err := v.Verify(tok, b)
 		require.ErrorIs(t, err, ErrUnauthorized, name)

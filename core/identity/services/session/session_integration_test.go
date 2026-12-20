@@ -15,12 +15,15 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
+	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 type fixture struct {
+	env *testenv.Env
 	db  *gorm.DB
 	rdb *redis.Client
 	kit *identitytest.Kit
@@ -30,7 +33,7 @@ func setup(t *testing.T) fixture {
 	t.Helper()
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
-	return fixture{db: db, rdb: env.RDB, kit: identitytest.New(t, db, env.RDB)}
+	return fixture{env: env, db: db, rdb: env.RDB, kit: identitytest.New(t, db, env.RDB)}
 }
 
 // activeUser creates an active user with password and role.
@@ -122,6 +125,62 @@ func TestLogin_CapEndsTheOldestSession(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
 }
 
+// Logins of one user at the same time never leave more sessions than the cap,
+// in Postgres or in Redis: each login holds the user row FOR UPDATE, so they
+// insert and count one at a time.
+func TestLogin_ConcurrentLoginsKeepTheCap(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "many@example.com", "password123", domain.RoleStudent)
+	const n = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, n)
+	sids := make([]uuid.UUID, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			tok, err := f.kit.Sessions.Login(ctx, "many@example.com", "password123", "10.0.0.1")
+			if errs[i] = err; err == nil {
+				_, sids[i], _ = auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.Equal(t, 3, f.count(t, `SELECT count(*) FROM sessions WHERE user_id = ?`, uid), "cap is 3 in the tests")
+	live := 0
+	for _, sid := range sids {
+		if look, err := f.kit.Entries.Read(ctx, uid, sid); err == nil && look.Found {
+			live++
+		}
+	}
+	require.Equal(t, 3, live, "only the sessions kept have an entry")
+}
+
+// Postgres down: login answers 503 temporarily_unavailable (retry), as every
+// other identity route does, not 500.
+func TestLogin_PostgresDownIs503(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.activeUser(t, "down@example.com", "password123", domain.RoleStudent)
+	down := f.env.ServiceDB(t, "identity")
+	sqlDB, err := down.DB()
+	require.NoError(t, err)
+	require.NoError(t, sqlDB.Close())
+	argon := identitytest.Argon()
+	svc := sessionsvc.NewService(down, f.kit.Entries, f.rdb, f.kit.JWT, f.kit.Session, argon, auth.NewArgonGate(argon))
+	_, err = svc.Login(ctx, "down@example.com", "password123", "10.0.0.1")
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, apperrors.ErrUnavailable.Code, ae.Code)
+}
+
 // Rotation: the new token works, the old one (genuine but not current) ends
 // the session; a forged token changes nothing.
 func TestRefresh_RotatesAndAReusedTokenEndsTheSession(t *testing.T) {
@@ -149,7 +208,8 @@ func TestRefresh_RotatesAndAReusedTokenEndsTheSession(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrRefreshInvalid, "the thief's newer token dies with it")
 }
 
-func TestRefresh_EndedByIdleTimeOrTheCapOrASuspension(t *testing.T) {
+// A session ended by the cap is TestLogin_CapEndsTheOldestSession.
+func TestRefresh_EndedByIdleTimeOrASuspension(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	uid := f.activeUser(t, "e@example.com", "password123", domain.RoleStudent)

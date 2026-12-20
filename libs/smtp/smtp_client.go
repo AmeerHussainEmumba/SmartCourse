@@ -116,9 +116,12 @@ func New(cfg config.SMTPConfig, opts ...Option) (*Client, error) {
 	return p, nil
 }
 
-// Send delivers msg. SMTP 5xx replies and invalid messages wrap
-// ErrPermanent; connection problems, timeouts and 4xx replies are plain
-// errors the caller should retry.
+// Send delivers msg. SMTP 5xx replies to the message's own transaction (MAIL,
+// RCPT, DATA) and invalid messages wrap ErrPermanent; connection problems,
+// handshake failures (any reply to the greeting, EHLO, STARTTLS or AUTH, 5xx
+// included), timeouts and 4xx replies are plain errors the caller should retry.
+// msg.BeforeSend, when set, runs after the pool slot wait and the dial, just
+// before MAIL.
 //
 // If the connection dies after the final "." of DATA was sent but before the
 // reply arrived, the server may have accepted the message: that ambiguity is
@@ -161,7 +164,18 @@ func (p *Client) Send(ctx context.Context, msg Message) error {
 			if ctx.Err() != nil {
 				return fmt.Errorf("smtp send: %w", ctx.Err())
 			}
-			return classify(err)
+			// Never permanent: a 5xx at the greeting, STARTTLS or AUTH (a
+			// 535 for a rotated password, a 554 "no service") says nothing
+			// about this message, and every queued mail would fail with it.
+			return fmt.Errorf("smtp connect: %w", err)
+		}
+	}
+	if msg.BeforeSend != nil {
+		// After the slot wait and the dial: only the MAIL/RCPT/DATA exchange
+		// is left between this check and the send.
+		if err := msg.BeforeSend(ctx); err != nil {
+			p.put(pc)
+			return err
 		}
 	}
 	if err := p.exchange(ctx, pc, func() error { return p.transact(pc.c, msg, body) }); err != nil {
@@ -330,7 +344,8 @@ func (p *Client) transact(c *netsmtp.Client, msg Message, body []byte) error {
 	return w.Close()
 }
 
-// classify wraps 5xx replies as permanent.
+// classify wraps 5xx replies as permanent. Only transact errors come here:
+// a handshake reply is never about the message.
 func classify(err error) error {
 	var te *textproto.Error
 	if errors.As(err, &te) && te.Code >= 500 {

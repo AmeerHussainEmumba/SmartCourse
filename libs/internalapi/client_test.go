@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/temporal"
 
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 )
@@ -49,7 +50,7 @@ func TestCall_SendsTokenIdentityAndActorAndDecodesTheAnswer(t *testing.T) {
 		_ = json.Unmarshal(raw, &body)
 		require.Equal(t, "/internal/v1/x", r.URL.Path)
 		_, err := v.Verify(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "),
-			internalapi.Binding{Method: r.Method, Path: r.URL.Path, Body: raw})
+			internalapi.BindingOf(r, raw))
 		require.NoError(t, err)
 		_ = json.NewEncoder(w).Encode(map[string]string{"ok": "yes"})
 	}))
@@ -117,6 +118,21 @@ func TestCall_A4xxIsANonRetryableRejectionWithItsStatusAndCode(t *testing.T) {
 	require.Contains(t, decoded.Error(), "course_full")
 }
 
+// A 409 standing in for a step's refusal with a reserved status (server.Handle)
+// stays final but gives the caller the step's own status back.
+func TestCall_A409StandingInForAReservedStatusRestoresIt(t *testing.T) {
+	srv := answer(409, `{"code":"rate_limited","message":"Too many.","original_status":429}`)
+	defer srv.Close()
+
+	err := newClient(t, srv.URL).Call(ctxWithIdentity(), "/x", struct{}{}, nil)
+
+	require.True(t, appErr(t, err).NonRetryable())
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(err), &ae)
+	require.Equal(t, 429, ae.HTTPStatus)
+	require.Equal(t, "rate_limited", ae.Code)
+}
+
 // 422 step_failed is a step that failed with a reason the workflow records: it
 // stays retryable (the retry policy of the activity decides), as the activities
 // were before they moved behind HTTP.
@@ -169,4 +185,19 @@ func TestCall_TheAnswerIsCapped(t *testing.T) {
 func TestNewClient_RequiresItsParts(t *testing.T) {
 	_, err := internalapi.NewClient(internalapi.ClientConfig{})
 	require.Error(t, err)
+}
+
+// The token binds the path Call is given, so a base URL with a path prefix (sent
+// but not signed, refused on every call) is rejected up front.
+func TestNewClient_RefusesABaseURLWithAPath(t *testing.T) {
+	s, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": {CurrentID: "k1", Current: testKey}}, 0)
+	require.NoError(t, err)
+	for _, u := range []string{"http://course-api:8191/prefix", "http://course-api:8191?x=1", "course-api:8191"} {
+		_, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: u, Audience: "course", Signer: s})
+		require.Error(t, err, u)
+	}
+	for _, u := range []string{"http://course-api:8191", "http://course-api:8191/"} {
+		_, err := internalapi.NewClient(internalapi.ClientConfig{BaseURL: u, Audience: "course", Signer: s})
+		require.NoError(t, err, u)
+	}
 }
