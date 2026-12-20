@@ -5,6 +5,7 @@ package session_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -142,7 +143,16 @@ func TestLogin_ConcurrentLoginsKeepTheCap(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			tok, err := f.kit.Sessions.Login(ctx, "many@example.com", "password123", "10.0.0.1")
+			// The password check has few slots; under the race detector a
+			// login can find them busy (503, retry later), as a client would.
+			var tok sessionsvc.Tokens
+			var err error
+			for range 20 {
+				tok, err = f.kit.Sessions.Login(ctx, "many@example.com", "password123", "10.0.0.1")
+				if ae, ok := apperrors.As(err); !ok || ae.HTTPStatus != http.StatusServiceUnavailable {
+					break
+				}
+			}
 			if errs[i] = err; err == nil {
 				_, sids[i], _ = auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
 			}
