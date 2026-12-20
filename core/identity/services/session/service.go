@@ -130,13 +130,8 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 		return fail()
 	}
 
-	now := s.now().UTC()
-	sess := domain.Session{ID: uuid.Must(uuid.NewV7()), UserID: u.ID, CreatedAt: now, RotatedAt: now}
-	refresh, hash, err := auth.NewRefreshToken(s.cfg.RefreshKey, sess.ID)
-	if err != nil {
-		return Tokens{}, apperrors.ErrInternal.Wrap(err)
-	}
-	sess.CurrentHash = hash
+	var sess domain.Session
+	var refresh string
 	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// FOR UPDATE, not FOR SHARE: a user's logins take turns, so each one
 		// counts the sessions the others committed and the cap holds; and a
@@ -151,11 +146,22 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 		if locked.Status != domain.StatusActive || locked.PasswordHash == nil || *locked.PasswordHash != *u.PasswordHash {
 			return domain.ErrInvalidCredentials
 		}
+		// The session is made under the lock, so its created_at follows the
+		// order the user's logins commit in: a login that waited for another
+		// is the newer one, and the cap never ends the session it just made.
+		now := s.now().UTC()
+		sess = domain.Session{ID: uuid.Must(uuid.NewV7()), UserID: u.ID, CreatedAt: now, RotatedAt: now}
+		var hash []byte
+		refresh, hash, err = auth.NewRefreshToken(s.cfg.RefreshKey, sess.ID)
+		if err != nil {
+			return apperrors.ErrInternal.Wrap(err)
+		}
+		sess.CurrentHash = hash
 		repo := s.sessions.WithTx(tx)
 		if err := repo.Insert(ctx, sess); err != nil {
 			return err
 		}
-		if err := s.enforceCap(ctx, repo, u.ID); err != nil {
+		if err := s.enforceCap(ctx, repo, u.ID, sess.ID); err != nil {
 			return err
 		}
 		return s.writeEntries(ctx, locked, sess)
@@ -168,9 +174,10 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 	return s.tokens(u.ID, sess, refresh)
 }
 
-// enforceCap ends the user's oldest sessions beyond SESSION_MAX_PER_USER. Call
-// it while holding the user row FOR UPDATE.
-func (s *Service) enforceCap(ctx context.Context, repo *sessionrepo.Repository, userID uuid.UUID) error {
+// enforceCap ends the user's oldest sessions beyond SESSION_MAX_PER_USER,
+// never keep (the session the caller just made). Call it while holding the
+// user row FOR UPDATE.
+func (s *Service) enforceCap(ctx context.Context, repo *sessionrepo.Repository, userID, keep uuid.UUID) error {
 	ids, err := repo.IDsOfUser(ctx, userID)
 	if err != nil {
 		return err
@@ -179,7 +186,15 @@ func (s *Service) enforceCap(ctx context.Context, repo *sessionrepo.Repository, 
 	if extra <= 0 {
 		return nil
 	}
-	old := ids[:extra]
+	var old []uuid.UUID
+	for _, id := range ids {
+		if len(old) == extra {
+			break
+		}
+		if id != keep {
+			old = append(old, id)
+		}
+	}
 	if err := s.entries.DeleteSessions(ctx, old...); err != nil {
 		return err
 	}
