@@ -742,7 +742,7 @@ CREATE TABLE certificates (
 CREATE INDEX idx_certificates_student ON certificates (student_id, issued_at DESC, id);
 ```
 
-Enrollment status is read from the dates. The enroll workflow's step takes the course's shared advisory lock and locks the course row only when a seat limit is set (ADR-0012 as amended by ADR-0040). A prerequisite is met by a certificate of the prerequisite course. Lesson completion is a direct transaction; the completion of the last lesson is recorded by the `complete-<enrollment>-<lesson>` workflow, which completes the enrollment and issues the certificate.
+Enrollment status is read from the dates. The enroll workflow's step takes the course's shared advisory lock and locks the course row only when a seat limit is set (ADR-0012 as amended by ADR-0040). A prerequisite is met by a certificate of the prerequisite course. Lesson completion is a direct transaction; the completion of the last lesson is recorded by a `complete-<enrollment>-<lesson>-<request>` workflow (one run per click, so a refusal is never replayed for a later click), which completes the enrollment and issues the certificate. A repeat of a recorded lesson on a completed enrollment (a retry after the 503, a double click) answers the existing certificate; a student whose name has not reached the course service yet gets 409 `name_pending` after about 15 s of retries.
 
 #### 5.3.5 Integration tables (`flow_results`, `event_seq`, `idempotency_keys`)
 

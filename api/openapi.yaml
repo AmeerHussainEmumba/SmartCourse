@@ -346,7 +346,7 @@ paths:
     post:
       tags: [authoring]
       summary: (instructor) Create a course with an empty draft
-      description: The slug is made from the title and made unique by the server.
+      description: The slug is made from the title and made unique by the server. It is never `search` (a course titled "Search" gets `search-course`) and never looks like a UUID. Text with NUL bytes or invalid UTF-8 is 400 validation_failed.
       parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
       requestBody:
         required: true
@@ -504,7 +504,7 @@ paths:
     post:
       tags: [authoring]
       summary: (owner) Add a module to the draft (at most 50 per version)
-      description: Adding at a position moves the modules from there on down one.
+      description: Adding at a position moves the modules from there on down one. An omitted position is 0 (the front). Text with NUL bytes or invalid UTF-8 is 400 validation_failed.
       parameters: [{ $ref: '#/components/parameters/CourseID' }]
       requestBody:
         required: true
@@ -564,6 +564,11 @@ paths:
     post:
       tags: [authoring]
       summary: (owner) Add a lesson to a draft module (at most 100 per module); gets a new lesson_key
+      description: >-
+        An omitted position is 0 (the front); adding at a position moves the
+        lessons from there on down one. Text and content strings with NUL bytes
+        or invalid UTF-8, content nested deeper than 32 levels, or content whose
+        stored form reaches 64 KB are 400 validation_failed.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
         required: true
@@ -591,6 +596,11 @@ paths:
     patch:
       tags: [authoring]
       summary: (owner) Edit a draft lesson, or move it with module_id (lesson_key stays)
+      description: >-
+        module_id moves the lesson to another module (appended at the end unless
+        position is given). module_id naming the lesson's own module without a
+        position leaves it where it is. Bad text is 400 validation_failed, as for
+        POST /modules/{id}/lessons.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       requestBody:
         required: true
@@ -1008,7 +1018,15 @@ paths:
         lessonKey comes from the course outline. Each lesson is recorded once;
         sending it again changes nothing. When it was the last lesson of the
         live version the course completes and the certificate is returned.
-        404 if the key is not a lesson of the live version.
+        Each click that finishes the course is its own completion run, so a
+        refusal is never replayed for a later click. Repeating a recorded lesson
+        of a completed enrollment (a retry after a 503, a double click) answers
+        course_completed true with the existing certificate and changes
+        nothing; a lesson the completed enrollment never recorded is 409
+        enrollment_not_active. 409 name_pending: the student's name has not
+        reached the course service yet (retried for about 15 s first); nothing
+        was written, try again later. 404 if the key is not a lesson of the live
+        version.
       parameters:
         - $ref: '#/components/parameters/EnrollmentID'
         - { name: lessonKey, in: path, required: true, schema: { type: string, format: uuid } }
@@ -1023,7 +1041,7 @@ paths:
                   course_completed: { type: boolean }
                   certificate:
                     type: object
-                    description: Present when this call completed the course
+                    description: Present when the course is completed (by this call, or earlier for a repeat)
                     properties:
                       id: { type: string, format: uuid }
                       verification_code: { type: string }
@@ -1031,7 +1049,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "enrollment_not_active, not_authorized", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "enrollment_not_active, not_authorized, name_pending", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
   /certificates:
     servers: [*srv-course]
