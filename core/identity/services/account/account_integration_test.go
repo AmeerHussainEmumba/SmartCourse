@@ -85,6 +85,23 @@ func TestSignupThenVerify_ActivatesWithOneEvent(t *testing.T) {
 
 // A repeat signup and a resend replace the link (the old one stops working);
 // the answers never differ by address.
+// A name of spaces only is refused (400) before anything changes; a name is
+// stored trimmed.
+func TestVerify_BlankNameIsRefused(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "blank@example.com"))
+	token := f.lastLink(t).Token
+	_, err := f.kit.Accounts.Verify(ctx, token, "password123", "   ")
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, apperrors.ErrValidation.Code, ae.Code)
+	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM users WHERE email = 'blank@example.com' AND password_hash IS NOT NULL`))
+	_, err = f.kit.Accounts.Verify(ctx, token, "password123", "  Ann  ")
+	require.NoError(t, err)
+	require.Equal(t, "Ann", f.scalar(t, `SELECT full_name FROM users WHERE email = 'blank@example.com'`))
+}
+
 func TestRepeatSignupAndResend_ReplaceTheLink(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
@@ -126,6 +143,37 @@ func TestVerify_ExpiredLinkIs410AndCleanupRemovesTheSignup(t *testing.T) {
 }
 
 // A resend pushes the cleanup back: the link's created_at is what ages.
+// A signup racing the cleanup of the expired signup holding the same address:
+// the insert is refused by the old row, which the cleanup deletes before the
+// signup can lock it. The signup inserts again (202 and a link), not 503.
+func TestRegister_RacingTheCleanupOfTheOldSignup(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	require.NoError(t, f.kit.Accounts.Register(ctx, "race@example.com"))
+	old := f.scalar(t, `SELECT id FROM users WHERE email = 'race@example.com'`)
+
+	// The cleanup has locked the old signup and is about to delete it.
+	tx := f.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, tx.Exec(`SELECT 1 FROM users WHERE id = ? FOR UPDATE`, old).Error)
+	done := make(chan error, 1)
+	go func() { done <- f.kit.Accounts.Register(ctx, "race@example.com") }()
+	require.Eventually(t, func() bool {
+		var n int
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Row().Scan(&n))
+		return n > 0
+	}, 10*time.Second, 20*time.Millisecond, "the signup waits for the old row")
+	require.NoError(t, tx.Exec(`DELETE FROM users WHERE id = ?`, old).Error)
+	require.NoError(t, tx.Commit().Error)
+
+	require.NoError(t, <-done)
+	require.Equal(t, "1", f.scalar(t, `SELECT count(*) FROM users WHERE email = 'race@example.com' AND status = 'pending'`))
+	require.NotEqual(t, old, f.scalar(t, `SELECT id FROM users WHERE email = 'race@example.com'`))
+	require.Equal(t, "1", f.scalar(t, `SELECT count(*) FROM email_verification_tokens`), "the new signup has its link")
+	require.NotEmpty(t, f.lastLink(t).Token)
+}
+
 func TestCleanup_ResendPushesTheDeleteBack(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
@@ -304,8 +352,17 @@ func TestPasswordReset_SetsThePasswordAndEndsEverySession(t *testing.T) {
 	require.Equal(t, mail.KindReset, reset.Kind)
 	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "unknown@example.com"), "the same answer for any email")
 
+	uid, sid, err := auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+	require.NoError(t, err)
+	look, err := f.kit.Entries.Read(ctx, uid, sid)
+	require.NoError(t, err)
+	require.True(t, look.Found, "the session's entry exists before the reset")
+
 	require.NoError(t, f.kit.Accounts.ConfirmReset(ctx, reset.Token, "new-password"))
 	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM sessions`))
+	look, err = f.kit.Entries.Read(ctx, uid, sid)
+	require.NoError(t, err)
+	require.False(t, look.Found, "the reset deleted the session's entry in Redis too")
 	_, err = f.kit.Sessions.Refresh(ctx, tok.RefreshToken)
 	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
 	_, err = f.kit.Sessions.Login(ctx, "r@example.com", "old-password", "10.0.0.1")

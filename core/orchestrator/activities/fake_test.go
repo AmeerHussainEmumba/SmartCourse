@@ -71,7 +71,7 @@ func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	raw, _ := io.ReadAll(r.Body)
-	if _, err := f.v.Verify(token[7:], internalapi.Binding{Method: r.Method, Path: r.URL.Path, Body: raw}); err != nil {
+	if _, err := f.v.Verify(token[7:], internalapi.BindingOf(r, raw)); err != nil {
 		w.WriteHeader(401)
 		return
 	}

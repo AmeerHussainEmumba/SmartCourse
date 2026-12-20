@@ -5,10 +5,12 @@ package course_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
@@ -45,6 +47,7 @@ func TestSlugify(t *testing.T) {
 		"  Café — Résumé  ":                    "cafe-resume",
 		"日本語":                                  "course",
 		"01937000-0000-7000-8000-000000000001": "01937000-0000-7000-8000-000000000001-course",
+		"Search!":                              "search-course", // GET /courses/search would shadow it
 	} {
 		require.Equal(t, want, coursesvc.Slugify(in), in)
 	}
@@ -349,4 +352,205 @@ func TestReviewFixes(t *testing.T) {
 	var edges int64
 	require.NoError(t, env.DB.Raw(`SELECT count(*) FROM course_prerequisites WHERE course_id IN (?, ?)`, x.ID, y.ID).Scan(&edges).Error)
 	require.EqualValues(t, 1, edges)
+}
+
+// breakQueries makes every statement on db whose SQL contains match fail in
+// Postgres (it is replaced by a call to a function that does not exist), but
+// only outside a transaction when outsideTxOnly is set. before, when set, runs
+// first instead (on its own connection).
+func breakQueries(t *testing.T, db *gorm.DB, name, match string, outsideTxOnly bool, before func()) {
+	t.Helper()
+	hook := func(tx *gorm.DB) {
+		if !strings.Contains(tx.Statement.SQL.String(), match) {
+			return
+		}
+		if _, inTx := tx.Statement.ConnPool.(gorm.TxCommitter); inTx && outsideTxOnly {
+			return
+		}
+		if before != nil {
+			before()
+			return
+		}
+		tx.Statement.SQL.Reset()
+		tx.Statement.SQL.WriteString("SELECT injected_failure()")
+		tx.Statement.Vars = nil
+	}
+	require.NoError(t, db.Callback().Row().Before("gorm:row").Register("test:"+name+":row", hook))
+	require.NoError(t, db.Callback().Raw().Before("gorm:raw").Register("test:"+name+":raw", hook))
+}
+
+// Review fix (PR #62, A1): the POST /courses answer is read inside the
+// transaction. A read after the commit that failed answered 503 for a course
+// that existed; the Idempotency-Key was released and the retry made a second
+// course.
+func TestCreate_CommittedCourseNeverAnswersUnavailable(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	breakQueries(t, env.DB, "post-commit-read", "FROM course", true, nil)
+
+	c, draft, err := svc.Create(ctx, uuid.New(), coursesvc.NewCourse{Title: "Atomic", Level: domain.LevelBeginner, CategoryID: coursetest.Engineering})
+	require.NoError(t, err)
+	require.Equal(t, "atomic", c.Slug)
+	require.Equal(t, c.ID, draft.CourseID)
+	require.False(t, c.CreatedAt.IsZero(), "the answer carries the stored row")
+}
+
+// Review fix (PR #62, A4): a category deleted between the check and the insert
+// is a 404 category_not_found, not a 503.
+func TestCreate_CategoryDeletedMeanwhileIsNotFound(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	cat := uuid.Must(uuid.NewV7())
+	require.NoError(t, env.DB.Exec(`INSERT INTO categories (id, name) VALUES (?, 'Doomed')`, cat).Error)
+	other := env.DB.Session(&gorm.Session{NewDB: true})
+	breakQueries(t, env.DB, "delete-category", "INSERT INTO courses", false, func() {
+		require.NoError(t, other.Exec(`DELETE FROM categories WHERE id = ?`, cat).Error)
+	})
+	_, _, err := svc.Create(ctx, uuid.New(), coursesvc.NewCourse{Title: "Orphan", Level: domain.LevelBeginner, CategoryID: cat})
+	require.ErrorIs(t, err, domain.ErrCategoryNotFound)
+}
+
+// Review fix (PR #62, A5): only a missing draft is 409 no_draft; a failed read
+// is a 503.
+func TestUploadURL_ReadFailureIsUnavailableNotNoDraft(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, _ := coursetest.Course(t, env.DB, owner.UserID, "Uploads")
+	breakQueries(t, env.DB, "version-read", "FROM course_versions", false, nil)
+	_, err := svc.CreateUploadURL(ctx, nil, owner, coursesvc.UploadRequest{CourseID: c.ID, FileName: "a.mp4", ContentType: "video/mp4", SizeBytes: 10})
+	require.NotErrorIs(t, err, domain.ErrNoDraft)
+	ae, ok := apperrors.As(err)
+	require.True(t, ok)
+	require.Equal(t, 503, ae.HTTPStatus)
+}
+
+// Review fixes (PR #62, B1, A3/B2): text Postgres cannot store (NUL, bytes that
+// are not UTF-8, a "\u0000" escape in content) and content whose stored jsonb
+// text is 64 KB or more are a 400, never a 503.
+func TestBadInput_IsAValidationErrorNotUnavailable(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, l := coursetest.Course(t, env.DB, owner.UserID, "Inputs")
+	is400 := func(err error, msg string) {
+		t.Helper()
+		ae, ok := apperrors.As(err)
+		require.True(t, ok, "%s: %v", msg, err)
+		require.Equal(t, 400, ae.HTTPStatus, "%s: %v", msg, err)
+	}
+	for _, bad := range []string{"nul\x00here", "bad\xffutf8"} {
+		_, _, err := svc.Create(ctx, owner.UserID, coursesvc.NewCourse{Title: bad, Level: domain.LevelBeginner, CategoryID: coursetest.Engineering})
+		is400(err, "create title")
+		_, _, err = svc.Create(ctx, owner.UserID, coursesvc.NewCourse{Title: "ok", Description: bad, Level: domain.LevelBeginner, CategoryID: coursetest.Engineering})
+		is400(err, "create description")
+		_, err = svc.UpdateDraft(ctx, owner, c.ID, coursesvc.DraftMeta{Title: bad, Level: domain.LevelBeginner})
+		is400(err, "draft title")
+		_, err = svc.AddModule(ctx, owner, c.ID, bad, 0)
+		is400(err, "module title")
+		_, err = svc.UpdateModule(ctx, owner, l.ModuleID, coursesvc.ModuleChange{Title: &bad})
+		is400(err, "module rename")
+		_, err = svc.AddLesson(ctx, owner, l.ModuleID, coursesvc.NewLesson{Title: bad, ContentType: domain.ContentText})
+		is400(err, "lesson title")
+		_, err = svc.UpdateLesson(ctx, owner, l.ID, coursesvc.LessonChange{Title: &bad})
+		is400(err, "lesson rename")
+	}
+	for name, content := range map[string]string{
+		"nul escape in a value": `{"body":"a\u0000b"}`,
+		"nul escape in a key":   `{"a\u0000":"b"}`,
+		"raw invalid utf-8":     "{\"body\":\"\xff\"}",
+		"lone surrogate":        `{"body":"\ud800"}`,
+		"too deep":              `{"a":` + strings.Repeat(`[`, 40) + strings.Repeat(`]`, 40) + `}`,
+		// Under 64 KB as sent, over it as jsonb text (", " and ": " are added).
+		"grows past 64 KB once stored": `{"a":[` + strings.Repeat(`1,`, 30000) + `1]}`,
+	} {
+		_, err := svc.UpdateLesson(ctx, owner, l.ID, coursesvc.LessonChange{Content: rawp(content)})
+		is400(err, name)
+	}
+	// Still fine: a NUL-free escape and plain text survive the check.
+	_, err := svc.UpdateLesson(ctx, owner, l.ID, coursesvc.LessonChange{Content: rawp(`{"body":"tab\there \\u0000 literal"}`)})
+	require.NoError(t, err)
+}
+
+// Review fix (PR #62, B4): a bad module title is a 400 for every id, so it
+// cannot tell which module ids exist.
+func TestUpdateModule_BodyCheckedBeforeTheLookup(t *testing.T) {
+	env := coursetest.Setup(t)
+	svc := coursesvc.NewService(env.DB)
+	empty := "  "
+	_, err := svc.UpdateModule(context.Background(), coursesvc.Caller{UserID: uuid.New()}, uuid.New(), coursesvc.ModuleChange{Title: &empty})
+	ae, ok := apperrors.As(err)
+	require.True(t, ok)
+	require.Equal(t, 400, ae.HTTPStatus, "an unknown id with a bad body answers like a known one")
+}
+
+// Documented behaviour (PR #62, A6 and B5): an omitted position adds at the
+// front (position 0); module_id naming the lesson's own module without a
+// position leaves it where it is (module_id alone moves to the end of another
+// module); PATCH /courses/{id} sets both settings, so an omitted
+// enrollment_limit means no limit.
+func TestDefaults_PositionAndEnrollmentLimit(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, a := coursetest.Course(t, env.DB, owner.UserID, "Defaults")
+
+	m, err := svc.AddModule(ctx, owner, c.ID, "Omitted position", 0) // the JSON field omitted binds 0
+	require.NoError(t, err)
+	require.Equal(t, 0, m.Position, "an omitted position adds at the front")
+
+	b, err := svc.AddLesson(ctx, owner, a.ModuleID, coursesvc.NewLesson{Title: "B", ContentType: domain.ContentText, Position: 1})
+	require.NoError(t, err)
+	stay, err := svc.UpdateLesson(ctx, owner, a.ID, coursesvc.LessonChange{ModuleID: &a.ModuleID})
+	require.NoError(t, err)
+	require.Equal(t, 0, stay.Position, "its own module without a position is not a move")
+	moved, err := svc.UpdateLesson(ctx, owner, b.ID, coursesvc.LessonChange{ModuleID: &m.ID})
+	require.NoError(t, err)
+	require.Equal(t, m.ID, moved.ModuleID)
+	require.Equal(t, 0, moved.Position, "another module without a position: its end")
+
+	limit := 10
+	_, err = svc.UpdateSettings(ctx, owner, c.ID, coursesvc.Settings{CategoryID: coursetest.Engineering, EnrollmentLimit: &limit})
+	require.NoError(t, err)
+	updated, err := svc.UpdateSettings(ctx, owner, c.ID, coursesvc.Settings{CategoryID: coursetest.Engineering})
+	require.NoError(t, err)
+	require.Nil(t, updated.EnrollmentLimit, "the settings are replaced together: no limit")
+}
+
+// Review fix (PR #62, B6): the student list pages by cursor without gaps or
+// repeats.
+func TestStudents_CursorPages(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := coursesvc.NewService(env.DB)
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	c, _ := coursetest.Course(t, env.DB, owner.UserID, "Paged")
+	coursetest.GoLive(t, env.DB, c.ID)
+	want := map[uuid.UUID]bool{}
+	for i := 0; i < 5; i++ {
+		s := uuid.New()
+		coursetest.Name(t, env.DB, s, "S")
+		want[coursetest.Enroll(t, env.DB, c.ID, s)] = true
+	}
+	seen := map[uuid.UUID]bool{}
+	var after *coursesvc.StudentCursor
+	for pages := 0; pages < 10; pages++ {
+		list, err := svc.Students(ctx, owner, c.ID, after, 2)
+		require.NoError(t, err)
+		for _, s := range list {
+			require.False(t, seen[s.EnrollmentID], "repeated across pages")
+			seen[s.EnrollmentID] = true
+		}
+		if len(list) < 2 {
+			break
+		}
+		last := list[len(list)-1]
+		after = &coursesvc.StudentCursor{EnrolledAt: last.EnrolledAt, ID: last.EnrollmentID}
+	}
+	require.Equal(t, want, seen)
 }
