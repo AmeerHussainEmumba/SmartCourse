@@ -3,15 +3,14 @@ module github.com/AmeerHussainEmumba/SmartCourse/core/course
 go 1.26.12
 
 require (
-	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi v0.0.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang-migrate/migrate/v4 v4.20.1 // indirect
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
-	github.com/lib/pq v1.10.9
-	github.com/redis/go-redis/v9 v9.22.0
+	github.com/lib/pq v1.10.9 // indirect
+	github.com/redis/go-redis/v9 v9.22.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/redis v0.44.0 // indirect
 	go.temporal.io/sdk v1.50.0
@@ -24,7 +23,7 @@ require (
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.27 // indirect
@@ -62,7 +61,6 @@ require (
 	github.com/go-playground/locales v0.14.1 // indirect
 	github.com/go-playground/universal-translator v0.18.1 // indirect
 	github.com/go-playground/validator/v10 v10.30.1 // indirect
-	github.com/go-redis/redis_rate/v10 v10.0.1 // indirect
 	github.com/goccy/go-json v0.10.5 // indirect
 	github.com/goccy/go-yaml v1.19.2 // indirect
 	github.com/gogo/protobuf v1.3.2 // indirect
@@ -143,7 +141,7 @@ require (
 	golang.org/x/arch v0.22.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/text v0.44.0
 	golang.org/x/time v0.15.0 // indirect
 	google.golang.org/genproto/googleapis/api v0.0.0-20260928230214-8a89bd6388cc // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260928230214-8a89bd6388cc // indirect
@@ -155,13 +153,12 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
-	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal v0.0.0
@@ -173,16 +170,14 @@ require (
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go/modules/minio v0.44.0
 	go.opentelemetry.io/otel/sdk v1.47.0
-	go.temporal.io/api v1.63.5
-	go.uber.org/goleak v1.3.0
-	golang.org/x/sync v0.25.0
+	go.temporal.io/api v1.63.5 // indirect
+	golang.org/x/sync v0.25.0 // indirect
 )
 
 replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth => ../../libs/auth
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache => ../../libs/cache
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../../libs/config
-	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts => ../../libs/contracts
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
@@ -192,7 +187,6 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra => ../../libs/infra
 	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi => ../../libs/internalapi
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../../libs/logging
-	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit => ../../libs/ratelimit
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal => ../../libs/temporal
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../../libs/testenv

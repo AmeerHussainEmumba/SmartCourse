@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Breaking:** the course consumers are now one, `course-user-directory` (`ConsumerCourseUserDirectory`); `certificate-issuer`, `course-instructor-mirror` and `enrollment-course-archival` and their retry topics are gone (schema redesign PR 3).
+
 - Redesign (2026-12-17): topics are created from `scripts/kafka-topics.conf` (partitions, `retention.ms`, `min.insync.replicas`); the test compares that file, not the compose loop, with `topics.Provisioned()`.
 
 - Doc (ADR-0037): README refers to the publish activity of `libs/eventflow` instead of the relay; the non-fatal Kafka readiness note now rests on the publish workflows' retries. No code change.

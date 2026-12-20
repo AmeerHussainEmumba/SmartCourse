@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -64,26 +63,9 @@ func get(url string) (int, string) {
 	return resp.StatusCode, string(b)
 }
 
-// seedArchivedCourse inserts a course with one active enrollment, the state
-// ArchiveCourse leaves behind. It returns the ids.
-func seedArchivedCourse(t *testing.T, db *gorm.DB) (courseID, enrollmentID uuid.UUID) {
-	t.Helper()
-	courseID, enrollmentID = uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec(`INSERT INTO courses (id, instructor_id, slug, enrollment_count) VALUES (?, ?, ?, 1)`, courseID, uuid.New(), courseID.String()).Error; err != nil {
-			return err
-		}
-		return tx.Exec(`INSERT INTO enrollments (id, student_id, course_id, status) VALUES (?, ?, ?, 'active')`, enrollmentID, uuid.New(), courseID).Error
-	})
-	if err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	return courseID, enrollmentID
-}
-
-// publishArchived produces course.course_archived for courseID to Kafka the way
-// the publish step of a workflow does (libs/eventbus's publisher).
-func publishArchived(t *testing.T, brokers []string, registryURL string, courseID uuid.UUID) {
+// publishActivated produces identity.user_activated for userID (event_seq seq)
+// the way the publish step of a workflow does (libs/eventbus's publisher).
+func publishActivated(t *testing.T, brokers []string, registryURL string, userID uuid.UUID, name string, seq int64) {
 	t.Helper()
 	ctx := context.Background()
 	schemas, err := eventbus.Prepare(ctx, brokers, registryURL)
@@ -95,9 +77,9 @@ func publishArchived(t *testing.T, brokers []string, registryURL string, courseI
 		t.Fatalf("publisher: %v", err)
 	}
 	defer pub.Close()
-	payload, _ := json.Marshal(map[string]any{"course_id": courseID})
+	payload, _ := json.Marshal(map[string]any{"user_id": userID, "email": "a@example.com", "full_name": name, "role": "instructor", "status": "active"})
 	err = pub.Publish(ctx, eventing.DecodedEvent{
-		Seq: 1, EventID: uuid.New(), AggregateType: "course", AggregateID: courseID, EventType: "course.course_archived",
+		Seq: seq, EventID: uuid.New(), AggregateType: "user", AggregateID: userID, EventType: "identity.user_activated",
 		SchemaVersion: 1, Payload: payload, OccurredAt: time.Now().UTC(),
 	})
 	if err != nil {
@@ -133,9 +115,10 @@ func workerConfig(t *testing.T, env *testenv.Env, brokers []string, registryURL,
 	return cfg
 }
 
-// The whole worker through libs/runtime: ready with Kafka reported, and a
-// course.course_archived event on Kafka is applied by the worker's own consumer,
-// whose marker lands in course.processed_events.
+// The whole worker through libs/runtime: ready with Kafka reported, and an
+// identity.user_activated event on Kafka is applied by the worker's own
+// user-directory consumer, with no processed_events marker (it is keyed by
+// last_event_seq).
 func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	env := testenv.Setup(t)
 	kb := testenv.SetupKafka(t)
@@ -143,7 +126,7 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 	internal := freeAddr(t)
 	cfg := workerConfig(t, env, kb.Brokers, reg.URL, internal, "")
 	db := env.ServiceDB(t, "course")
-	courseID, enrollmentID := seedArchivedCourse(t, db)
+	userID := uuid.New()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -158,16 +141,14 @@ func TestBoot_TheWorkersOwnConsumerAppliesAnEventFromKafka(t *testing.T) {
 		code, body := get("http://" + internal + "/health/ready")
 		return code == 200 && strings.Contains(body, `"postgres":"ok"`) && strings.Contains(body, `"redis-auth":"ok"`) && strings.Contains(body, `"kafka":"ok"`)
 	})
-	publishArchived(t, kb.Brokers, reg.URL, courseID)
-	eventually(t, "the enrollment to be withdrawn by the worker's own consumer", func() bool {
-		var status string
-		db.Raw(`SELECT status::text FROM enrollments WHERE id = ?`, enrollmentID).Scan(&status)
-		return status == "withdrawn"
+	publishActivated(t, kb.Brokers, reg.URL, userID, "Grace Hopper", 7)
+	eventually(t, "the user directory row from the worker's own consumer", func() bool {
+		var name string
+		db.Raw(`SELECT full_name FROM user_directory WHERE user_id = ? AND last_event_seq = 7`, userID).Scan(&name)
+		return name == "Grace Hopper"
 	})
-	var markers int64
-	db.Raw(`SELECT count(*) FROM processed_events WHERE consumer_name = 'enrollment-course-archival'`).Scan(&markers)
-	if markers != 1 {
-		t.Errorf("course.processed_events markers = %d, want 1", markers)
+	if db.Exec(`SELECT 1 FROM processed_events`).Error == nil {
+		t.Error("course still has a processed_events table")
 	}
 	code, body := get("http://" + internal + "/metrics")
 	if code != 200 {
@@ -270,16 +251,16 @@ func TestParkSink_ParksIntoMongoDB(t *testing.T) {
 	evt := sampleEvent()
 	sink := newParkSink(mc, nil)
 	for range 2 {
-		if err := sink.Park(ctx, eventing.DeadLetter{Event: evt, Consumer: "certificate-issuer", Err: errors.New("x"), Attempts: 5}); err != nil {
+		if err := sink.Park(ctx, eventing.DeadLetter{Event: evt, Consumer: "course-user-directory", Err: errors.New("x"), Attempts: 5}); err != nil {
 			t.Fatalf("park: %v", err)
 		}
 	}
 	s, _ := mc.get()
-	fe, err := s.GetFailedEvent(ctx, evt.EventID.String(), "certificate-issuer")
+	fe, err := s.GetFailedEvent(ctx, evt.EventID.String(), "course-user-directory")
 	if err != nil {
 		t.Fatalf("parked event not readable: %v", err)
 	}
-	if fe.Consumer != "certificate-issuer" {
+	if fe.Consumer != "course-user-directory" {
 		t.Errorf("parked %+v", fe)
 	}
 }

@@ -6,7 +6,7 @@
 
 - **No header:** the request passes straight through.
 - **First request with a key:** claims the key with one atomic `INSERT ... ON CONFLICT` into the service's own `idempotency_keys` table (unqualified name, resolved by the connection's `search_path`; `course.idempotency_keys`, migration `course/000008`), runs the handler, and stores the response if it was a 2xx: status, body byte for byte (empty and non-JSON bodies included), and the `Content-Type` and `Location` headers.
-- **Retry after completion:** the stored status, body and headers are returned with `Idempotent-Replayed: true`. The replay is byte-identical to the first response (the body is stored as `BYTEA` in `response_raw`, headers in `response_headers`; migration `course/000009`), so a 204 or an empty 202 replays too and a client that hashes bodies sees one answer. Rows written before that migration, or moved by the cutover, only have the old `JSONB` `response_body` and replay from it (content-equal, no headers).
+- **Retry after completion:** the stored status, body and headers are returned with `Idempotent-Replayed: true`. The replay is byte-identical to the first response (the body is stored as `BYTEA` in `response_raw`, headers in `response_headers`), so a 204 or an empty 202 replays too and a client that hashes bodies sees one answer.
 - **Retry while the first is still running:** `409 idempotency_request_in_progress` with `Retry-After: 1`.
 - **Same key, different request** (method, path, query or body): `422 idempotency_key_reused`.
 - **4xx, 5xx, panics or over-1-MiB responses:** the key is released, so the retry runs the handler again, exactly as it would without a key. This relies on the existing database constraints for duplicate protection, as before.
@@ -14,7 +14,7 @@
 - **Key format:** 1 to 255 printable ASCII characters, one header value; otherwise `400 idempotency_key_invalid`.
 - **Scope:** keys are per authenticated user. A request with no user (`Options.UserID` returns false) is not subject to idempotency handling.
 
-**Used by** `core/course/cmd/course-api` only (the other services have no `idempotency_keys` table). The scheduled `PruneExpired` runs in `course-worker` through `libs/jobs.PruneIdempotencyKeys`.
+**Used by** `core/course/cmd/course-api` only (the other services have no `idempotency_keys` table). A key lives `TTL` (24 h) from `created_at`; the table has no `expires_at`. The scheduled `PruneExpired(ctx, db, limit)` deletes expired keys in batches and runs in `course-worker` through `libs/jobs.PruneIdempotencyKeys`.
 
 ## Use
 

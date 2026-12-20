@@ -19,7 +19,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
-const consumer = topics.ConsumerCourseInstructorMirror
+const consumer = topics.ConsumerCourseUserDirectory
 
 // fakeStore is an in-memory failed_events with mongostore's MarkReplayed
 // semantics (one conditional transition).
@@ -238,7 +238,7 @@ func TestReplay_UndecodableRecordIsRefused(t *testing.T) {
 		"a failed Asynq job": func(r *mongostore.FailedEvent) {
 			r.Consumer, r.EventType = mongostore.JobConsumerPrefix+"maintenance:prune", mongostore.JobEventType
 		},
-		"path-like consumer": func(r *mongostore.FailedEvent) { r.Consumer = "../course-instructor-mirror" },
+		"path-like consumer": func(r *mongostore.FailedEvent) { r.Consumer = "../course-user-directory" },
 		"the archiver's stub record": func(r *mongostore.FailedEvent) {
 			r.EventType, r.Payload = "", []byte(`{"undecodable_record":{"topic":"identity","partition":0,"offset":3,"value_base64":"AAEC"}}`)
 		},

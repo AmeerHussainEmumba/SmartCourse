@@ -44,7 +44,7 @@ func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registerRoutes(r, deps, cfg, nil, nil)
+	registerRoutes(r, deps, cfg, nil)
 
 	const traceID = "4bf92f3577b34da6a3ce929d0e0e4736"
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/courses/no-such-course", nil)
@@ -63,7 +63,7 @@ func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 		if s.SpanContext.TraceID().String() != traceID {
 			t.Errorf("span %q left the request's trace: %s", s.Name, s.SpanContext.TraceID())
 		}
-		if s.Name == "GET /api/v1/courses/:slug" {
+		if s.Name == "GET /api/v1/courses/:id" {
 			server = true
 		}
 		for _, a := range s.Attributes {
@@ -85,7 +85,7 @@ func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 	obs.MetricsHandler().ServeHTTP(m, httptest.NewRequest(http.MethodGet, "/metrics", nil)) // the internal listener serves this handler
 	body := m.Body.String()
 	for _, want := range []string{
-		`http_requests_total{method="GET",route="/api/v1/courses/:slug",status="404"} 1`,
+		`http_requests_total{method="GET",route="/api/v1/courses/:id",status="404"} 1`,
 		"http_request_duration_seconds_bucket", "db_connections_in_use",
 	} {
 		if !strings.Contains(body, want) {

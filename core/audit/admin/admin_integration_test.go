@@ -52,7 +52,7 @@ import (
 
 const (
 	base     = "/api/v1/admin/failed-events"
-	consumer = topics.ConsumerCourseInstructorMirror
+	consumer = topics.ConsumerCourseUserDirectory
 )
 
 type shared struct {
@@ -954,7 +954,7 @@ func adversarial(t *testing.T, sh *shared, run func(string, func(*testing.T, *en
 	run("adversarial: replay does not follow forged consumer names", func(t *testing.T, e *env) {
 		eid := uuid.New()
 		payload, _ := json.Marshal(map[string]any{"user_id": uuid.New(), "full_name": "Forged"})
-		for _, c := range []string{"not-a-consumer", "../course-instructor-mirror", "course-instructor-mirror\x00", "retry.x"} {
+		for _, c := range []string{"not-a-consumer", "../course-user-directory", "course-user-directory\x00", "retry.x"} {
 			_, _ = e.store.ParkFailedEvent(context.Background(), mongostore.ParkInput{
 				EventID: eid.String(), Consumer: c, EventType: "identity.user_activated", AggregateID: uuid.NewString(),
 				SchemaID: 7, SchemaVersion: 1, Payload: payload, Seq: 1, Attempts: 1, Err: "x", FailedAt: time.Now().UTC(),
