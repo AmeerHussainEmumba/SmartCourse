@@ -55,7 +55,9 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 | [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
-| [DR-039](#dr-039--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
 
 ---
 
@@ -706,7 +708,43 @@ If enrollment history must outlive a deleted course, the delete would keep the e
 
 ---
 
-## DR-039 — A suspension inside the last SMTP exchange does not stop that mail
+## DR-039 — A delete run stopped after the course row is gone does not re-send course_deleted
+
+**Category:** Known gap · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
+
+### What differs
+
+The sequence doc says a stopped archive or delete is restarted and finishes. Since the PR 6 review fix, the archive, withdraw, enrollment-delete and course-delete steps store their results per workflow id, so a run started again by its id replays what a stopped run committed and hands its events off again. The restart job finds a stopped run by the course's lifecycle claim, which lives on the course row. Once the course-delete step has committed, that row is gone: if the run then stops before it hands `course.course_deleted` off (a terminated run; a hand-off error), nothing starts it again, and the event is not published by this run.
+
+### Why
+
+The window is one hand-off on a disconnected context with no execution timeout, so only an operator's terminate or a Temporal failure can open it. Closing it fully needs a record that outlives the course row (a tombstone row, or a pending-hand-off table) and a job to sweep it: one more table and job for a single event. The consumers that care are covered elsewhere: analytics and the stats reconciliation (rd-09b) compare course state with the course service, and the course's MinIO files are removed by the hourly cleanup.
+
+### If this turns out to be wrong
+
+Keep a tombstone (course id and delete workflow id) written in the course-delete step's transaction and deleted after the hand-off, and let the restart job start the delete workflow again for a tombstone older than 10 minutes; the stored course-delete result then re-hands-off `course_deleted` with the same event id.
+
+---
+
+## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
+
+### What differs
+
+Once `ChangeRoleWorkflow` has committed the role, nothing after it fails the workflow. Before, a failed event handoff, a failed start of the course side or five start-or-signal rounds that all lost the race made the workflow fail, and the admin's retry found the same state and did nothing, so the course side never ran. Now the rest runs on a context a cancellation does not stop; the course side is started (or signalled) up to five rounds, waiting 5 s × the round after a failed start, and if every round fails it is parked exactly like a course side whose courses stay held: a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the change's `CourseStepsInput`) and a `course_steps_parked` `audit_log` entry, which an admin replays from audit-api. The event handoff is tried five rounds too, and the course side is no longer gated on it; if it still fails, the workflow logs an alert (`alert=true`) and answers the committed change.
+
+### Why
+
+The owner chose bounded retries then parking over retrying without end. The course side already has a replay path, so the role change reuses it. `user_role_changed` has none: audit-api replays Kafka records to a consumer's retry topic and parked workflows, not a lost handoff. A handoff only fails when Temporal refuses to start a child with a deterministic id (an already-started child counts as success), so this path is not expected in practice.
+
+### If this turns out to be wrong
+
+If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the nightly user resync (rd-09b) is the repair, and it compares totals only (DR-033).
+
+---
+
+## DR-041 — A suspension inside the last SMTP exchange does not stop that mail
 
 **Category:** Clarification · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
 

@@ -286,7 +286,7 @@ func TestSend_SuspendedWhileWaitingForTheProvider(t *testing.T) {
 }
 
 // A suspension committed inside the SMTP exchange is the remaining window
-// (DR-039): the mail goes, and MarkSent finds the row gone and says so.
+// (DR-041): the mail goes, and MarkSent finds the row gone and says so.
 func TestSend_SuspendedOnTheWireIsLogged(t *testing.T) {
 	var logs bytes.Buffer
 	prev := slog.Default()

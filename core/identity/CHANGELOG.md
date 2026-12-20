@@ -4,6 +4,22 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+  - Tests: the password-reset test checks that the session's Redis entry is deleted. The refresh test that claimed a cap case is renamed `TestRefresh_EndedByIdleTimeOrASuspension`; the cap is covered by `TestLogin_CapEndsTheOldestSession`.
+
+  - Login answers 503 `temporarily_unavailable` instead of 500 when the user read fails (Postgres down), as every other identity route does; a missing user still answers like a wrong password. Test: `TestLogin_PostgresDownIs503`.
+
+  - Verify: a `full_name` of spaces only is refused with 400 `validation_failed`, before any work. Before, it was stored as "". Test: `TestVerify_BlankNameIsRefused`.
+
+  - Signup: when the cleanup deletes an expired signup between the refused insert and the read, the signup inserts once more. Before, it answered 503. Test: `TestRegister_RacingTheCleanupOfTheOldSignup`.
+
+  - Login holds the user row `FOR UPDATE` instead of `FOR SHARE`, so a user's logins insert and count their sessions one at a time. Concurrent logins no longer go past `SESSION_MAX_PER_USER`. A refresh of a session the cap ends waits for the login and then finds the session gone, so it can no longer write that session's entry again. Test: `TestLogin_ConcurrentLoginsKeepTheCap`.
+
+  - Link mails: a send-link job that fails for good no longer leaves the raw token (a live link) or the address behind. The handler removes both from its error, and on the last attempt or a permanent refusal it ends the job with `asynqx.Discard`, so the task is deleted rather than kept in Asynq's archive. The dead-letter sink parks only `{"Kind":...,"Redacted":true}` with a scrubbed error (`linkmail.Redact`, `linkmail.Scrub`). Without `SMTP_HOST`, identity-worker no longer consumes the critical queue, which carries only link mails. The jobs wait there for a worker that has a mailer. Before, they were pulled with no handler, failed every attempt, and were archived and parked with the token. Tests: `TestSendLink_FailuresCarryNoSecret`, `TestRedactAndScrub`, `TestParkSink_RedactsALinkMail`, `TestBuildAsynq_WithoutASenderTheLinkMailsWait`.
+
+  - Role change: the `ChangeRole` step re-reads the acting admin's row after it takes the admin-set lock, and refuses with 409 `not_authorized` unless it is still an active admin. Two admins suspending or demoting each other at once both passed the check made before the lock, and both changes committed. Test: `TestDoChangeRole_MutualSuspendOnlyTheFirstCommits`, and a stale-entry case in `TestDoChangeRole_ReReadsTheActingAdmin`. `identitytest.Kit.ActingAdmin` now also inserts an active admin row, so it counts as an active admin.
+
+- Pre-merge review fixes for PR #61 (2026-12-20):
+
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 
 - Phase O3 (ADR-0039): the identity flows run in the orchestrator. New `internalapi/internal_api.go` (the one file of internal routes: ActivateUser, ChangeRole, UpdateProfile, SetTokenVersion) served by `identity-api` on `INTERNAL_API_ADDR` (default `:8190`, never published, signed token required); the `activities` package is deleted and its integration cases now run over HTTP through the real middleware and client. `identity-worker` hosts no Temporal worker and no Kafka producer any more: it drops `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, the event park sink and `runtime.WithWorkflows()`, and keeps the re-seeder, the `flow_results` prune and the pending-user sweeper (a Temporal client only). `identity-api` requires `INTERNAL_API_SIGNING_KEY`.

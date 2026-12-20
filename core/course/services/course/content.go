@@ -28,10 +28,10 @@ func clamp(p, max int) int {
 // AddModule is POST /courses/{id}/modules: a module at position (appended
 // when position is past the end), with a new module_key.
 func (s *Service) AddModule(ctx context.Context, caller Caller, courseID uuid.UUID, title string, position int) (domain.Module, error) {
-	title = strings.TrimSpace(title)
-	if title == "" || len(title) > 200 {
-		return domain.Module{}, apperrors.ErrValidation.Wrap(errors.New("title must be 1 to 200 characters"))
+	if err := validateTitle(title); err != nil {
+		return domain.Module{}, err
 	}
+	title = strings.TrimSpace(title)
 	m := domain.Module{ID: uuid.Must(uuid.NewV7()), ModuleKey: uuid.Must(uuid.NewV7()), Title: title}
 	err := s.editDraft(ctx, caller, courseID, func(repo *courserepo.Repository, draft domain.Version) error {
 		n, err := repo.CountModules(ctx, draft.ID)
@@ -55,16 +55,18 @@ type ModuleChange struct {
 
 // UpdateModule renames or moves a draft module.
 func (s *Service) UpdateModule(ctx context.Context, caller Caller, moduleID uuid.UUID, in ModuleChange) (domain.Module, error) {
+	// The body is checked before any lookup, so a bad body answers 400 the
+	// same for every id and cannot be used to probe which modules exist.
+	if in.Title != nil {
+		if err := validateTitle(*in.Title); err != nil {
+			return domain.Module{}, err
+		}
+		t := strings.TrimSpace(*in.Title)
+		in.Title = &t
+	}
 	ref, err := s.draftModule(ctx, moduleID)
 	if err != nil {
 		return domain.Module{}, err
-	}
-	if in.Title != nil {
-		t := strings.TrimSpace(*in.Title)
-		if t == "" || len(t) > 200 {
-			return domain.Module{}, apperrors.ErrValidation.Wrap(errors.New("title must be 1 to 200 characters"))
-		}
-		in.Title = &t
 	}
 	var out domain.Module
 	err = hideCourse(domain.ErrModuleNotFound, s.editDraft(ctx, caller, ref.CourseID, func(repo *courserepo.Repository, draft domain.Version) error {
@@ -236,9 +238,12 @@ func (s *Service) UpdateLesson(ctx context.Context, caller Caller, lessonID uuid
 			} else if n >= domain.MaxLessonsPerModule {
 				return domain.ErrTooManyLessons
 			}
-			pos := max
-			if in.Position != nil {
+			pos := max // module_id alone: the end of that module
+			switch {
+			case in.Position != nil:
 				pos = clamp(*in.Position, max)
+			case to == l.ModuleID:
+				pos = l.Position // module_id naming its own module is not a move
 			}
 			if err := repo.MoveLesson(ctx, l, to, pos); err != nil {
 				return err
@@ -296,11 +301,23 @@ func (s *Service) draftLesson(ctx context.Context, id uuid.UUID) (courserepo.Les
 	return ref, unavailableIf(err)
 }
 
-func validateLesson(title string, t domain.ContentType, content json.RawMessage) error {
-	title = strings.TrimSpace(title)
-	switch {
-	case title == "" || len(title) > 200:
+// validateTitle checks a module or lesson title: 1 to 200 bytes once trimmed,
+// UTF-8 without NUL.
+func validateTitle(title string) error {
+	if !domain.ValidText(title) {
+		return domain.ErrInvalidText
+	}
+	if t := strings.TrimSpace(title); t == "" || len(t) > 200 {
 		return apperrors.ErrValidation.Wrap(errors.New("title must be 1 to 200 characters"))
+	}
+	return nil
+}
+
+func validateLesson(title string, t domain.ContentType, content json.RawMessage) error {
+	if err := validateTitle(title); err != nil {
+		return err
+	}
+	switch {
 	case !t.Valid():
 		return apperrors.ErrValidation.Wrap(errors.New("content_type must be video, text, pdf or link"))
 	}

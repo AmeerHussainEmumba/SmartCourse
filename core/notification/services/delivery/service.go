@@ -131,7 +131,7 @@ func (s *Service) RunSweeper(ctx context.Context, enq Enqueuer, interval time.Du
 // after its pool-slot wait and dial, so a suspension or deletion that lands
 // while the send waits still stops it. What is left is the one SMTP exchange
 // (MAIL, RCPT, DATA) after that read: a suspension committed inside it does not
-// stop the mail, and MarkSent then finds the row gone and logs it (DR-039).
+// stop the mail, and MarkSent then finds the row gone and logs it (DR-041).
 func (s *Service) Send(ctx context.Context, payload []byte) error {
 	var k domain.Key
 	if err := json.Unmarshal(payload, &k); err != nil || k.Kind == "" {
@@ -191,7 +191,7 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 			if !marked {
 				// The row went while the mail was on the wire: the recipient
 				// was suspended or deleted inside the last SMTP exchange
-				// (DR-039), or this claim outlived its lease.
+				// (DR-041), or this claim outlived its lease.
 				slog.WarnContext(ctx, "mail sent but its delivery row was gone; the recipient stopped being active during the send, or the claim expired",
 					slog.String("kind", k.Kind), slog.String("recipient_id", k.RecipientID.String()), slog.String("event_id", k.EventID.String()))
 			}

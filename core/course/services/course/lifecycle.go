@@ -111,7 +111,10 @@ func (s *Service) startLifecycle(ctx context.Context, caller Caller, id uuid.UUI
 		return LifecycleStarted{}, mapErr(err)
 	}
 	name, in, _ := courseflow.InputFromWorkflowID(id, out.WorkflowID)
-	if err := s.pub.Lifecycle.Start(ctx, name, out.WorkflowID, in); err != nil {
+	// RetryFailedRuns: a second click on a run that failed, was terminated or
+	// timed out starts it anew by its id (a run still going is joined, one that
+	// completed is not repeated), as the restart job does.
+	if err := s.pub.Lifecycle.Start(ctx, name, out.WorkflowID, in, eventflow.RetryFailedRuns()); err != nil {
 		// The claim stays: the start may have reached Temporal and its first
 		// step may already have archived the course, so dropping the claim
 		// could strand a half-archived course. A second click, or course-worker's
@@ -161,7 +164,14 @@ type archivedResult struct {
 // row lock it checks the run still holds the course, refuses a delete of a
 // course another course requires, and sets archived_at (course_archived, with
 // a fresh event id per run). A refusal clears the claim.
+//
+// The decision is stored per workflow id (step.Flow.PerWorkflow): a run of
+// the same id started again (the restart job, a second click) gets the stored
+// decision and the same course_archived event, and never decides twice. Every
+// first decision checks, also when the course was archived before the click
+// (a delete of an archived course).
 func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.LifecycleInput) (Archived, *eventflow.EventInput, error) {
+	f = f.PerWorkflow("")
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (archivedResult, error) {
 		repo := s.repo.WithTx(tx)
 		owner, err := repo.Course(ctx, in.CourseID)
@@ -171,13 +181,8 @@ func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.Li
 		if err != nil {
 			return archivedResult{}, err
 		}
-		// A run started again (the restart job) after its first run archived
-		// the course has decided already: no second check, and course_archived
-		// is described again with the same event id (the id is the workflow's,
-		// so consumers see one event).
-		resumed := owner.Archived() && owner.LifecycleWorkflowID != nil && *owner.LifecycleWorkflowID == f.WorkflowID
 		var refusal string
-		if !in.BySystem && !resumed {
+		if !in.BySystem {
 			if err := s.instructorMayPublish(ctx, owner.InstructorID); errors.Is(err, errNotAuthorized) {
 				refusal = "the instructor may no longer change this course"
 			} else if err != nil {
@@ -194,7 +199,7 @@ func (s *Service) StepArchive(ctx context.Context, f step.Flow, in courseflow.Li
 		if c.LifecycleWorkflowID == nil || *c.LifecycleWorkflowID != f.WorkflowID {
 			return archivedResult{}, errLifecycleLost
 		}
-		if refusal == "" && in.Delete && !resumed {
+		if refusal == "" && in.Delete {
 			used, err := repo.IsPrerequisite(ctx, in.CourseID)
 			if err != nil {
 				return archivedResult{}, err
@@ -277,8 +282,10 @@ func (s *Service) StepUnarchive(ctx context.Context, f step.Flow, in courseflow.
 
 // StepDeleteCourse deletes the course row (its versions, modules and lessons
 // go with it; certificates stay) once its enrollments are gone, and describes
-// course_deleted.
+// course_deleted. Its result is stored per workflow id, like the archive
+// step's.
 func (s *Service) StepDeleteCourse(ctx context.Context, f step.Flow, in courseflow.CourseInput) (*eventflow.EventInput, error) {
+	f = f.PerWorkflow("")
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (eventResult, error) {
 		repo := s.repo.WithTx(tx)
 		if err := repo.TakeCourseAdvisoryLock(ctx, in.CourseID, true); err != nil {
@@ -330,6 +337,13 @@ func (s *Service) StaleLifecycles(ctx context.Context, olderThan time.Duration, 
 // CleanUnusedFiles deletes uploaded objects older than minAge that no lesson
 // names (abandoned uploads, replaced assets, files of a deleted course). It
 // returns how many it deleted.
+//
+// The check and the delete of one course's files run in one transaction
+// holding the course's advisory lock, its row and its draft row (one lock
+// order: advisory lock, course, draft): a lesson edit (draft row) or a new
+// draft (course row) that would name one of them waits for the delete, and a
+// lesson that committed a name before is seen by the check. A key that names
+// no course no lesson can name (ValidateAssetKey), so it needs no lock.
 func (s *Service) CleanUnusedFiles(ctx context.Context, minAge time.Duration) (int, error) {
 	if s.pub.Store == nil {
 		return 0, nil
@@ -337,26 +351,25 @@ func (s *Service) CleanUnusedFiles(ctx context.Context, minAge time.Duration) (i
 	cutoff := time.Now().Add(-minAge)
 	deleted := 0
 	err := s.pub.Store.List(ctx, "courses/", func(objs []objectstore.Object) (bool, error) {
-		var old []string
+		byCourse := map[uuid.UUID][]string{}
+		var courses []uuid.UUID
 		for _, o := range objs {
-			if o.LastModified.Before(cutoff) {
-				old = append(old, o.Key)
+			if !o.LastModified.Before(cutoff) {
+				continue
+			}
+			id, _, _ := ParseAssetKey(o.Key) // uuid.Nil when it names no course
+			if _, seen := byCourse[id]; !seen {
+				courses = append(courses, id)
+			}
+			byCourse[id] = append(byCourse[id], o.Key)
+		}
+		for _, id := range courses {
+			n, err := s.cleanCourseFiles(ctx, id, byCourse[id])
+			deleted += n
+			if err != nil {
+				return false, err
 			}
 		}
-		used, err := s.repo.ReferencedAssets(ctx, old)
-		if err != nil {
-			return false, err
-		}
-		var drop []string
-		for _, k := range old {
-			if !used[k] {
-				drop = append(drop, k)
-			}
-		}
-		if err := s.pub.Store.Delete(ctx, drop); err != nil {
-			return false, err
-		}
-		deleted += len(drop)
 		return true, nil
 	})
 	return deleted, err
@@ -556,4 +569,41 @@ func (s *Service) userEntry(ctx context.Context, userID uuid.UUID) (auth.UserEnt
 		return auth.UserEntry{}, false, nil
 	}
 	return s.pub.Entries.ReadUser(ctx, userID)
+}
+
+// cleanCourseFiles deletes those of keys (old files of course id) no lesson
+// names, under the course's locks (see CleanUnusedFiles).
+func (s *Service) cleanCourseFiles(ctx context.Context, id uuid.UUID, keys []string) (int, error) {
+	var drop []string
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := s.repo.WithTx(tx)
+		if id != uuid.Nil {
+			if err := repo.TakeCourseAdvisoryLock(ctx, id, true); err != nil {
+				return err
+			}
+			if _, err := repo.LockCourse(ctx, id); err != nil && !errors.Is(err, courserepo.ErrNotFound) {
+				return err
+			}
+			if _, err := repo.LockDraft(ctx, id); err != nil && !errors.Is(err, courserepo.ErrNotFound) {
+				return err
+			}
+		}
+		used, err := repo.ReferencedAssets(ctx, keys)
+		if err != nil {
+			return err
+		}
+		for _, k := range keys {
+			if !used[k] {
+				drop = append(drop, k)
+			}
+		}
+		if len(drop) == 0 {
+			return nil
+		}
+		return s.pub.Store.Delete(ctx, drop)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return len(drop), nil
 }

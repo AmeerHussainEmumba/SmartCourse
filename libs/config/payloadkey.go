@@ -13,8 +13,10 @@ import (
 const payloadKeySize = 32
 
 // payloadKeyIDPattern is what a key id may look like: it travels in the
-// metadata of every encrypted payload.
-var payloadKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+// metadata of every encrypted payload and is the first part of an internal API
+// token, whose parts are separated by '.', so a '.' is not allowed. It is the
+// same rule as libs/internalapi's KeyRing check.
+var payloadKeyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 // publishedPayloadKeyMarkers are fragments of the TEMPORAL_PAYLOAD_KEY values
 // published in env.example and docker-compose.yml (lowercase; the check lowers
@@ -63,7 +65,7 @@ func loadKeyRing(env, idVar, keyVar, prevVar string) (keyRing, []string) {
 	id := envOr(idVar, "k1")
 	out.ID = id
 	if !payloadKeyIDPattern.MatchString(id) {
-		errs = append(errs, idVar+" must be 1 to 32 characters of letters, digits, '.', '_' or '-'")
+		errs = append(errs, idVar+" must be 1 to 32 characters of letters, digits, '_' or '-'")
 	}
 
 	decode := func(name, raw string) []byte {
@@ -100,7 +102,7 @@ func loadKeyRing(env, idVar, keyVar, prevVar string) (keyRing, []string) {
 				continue
 			}
 			if !payloadKeyIDPattern.MatchString(pid) {
-				errs = append(errs, prevVar+" has an id with characters outside letters, digits, '.', '_' and '-' (or longer than 32)")
+				errs = append(errs, prevVar+" has an id with characters outside letters, digits, '_' and '-' (or longer than 32)")
 				continue
 			}
 			if pid == id {

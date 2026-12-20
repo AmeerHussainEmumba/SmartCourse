@@ -4,6 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fix (2026-12-20): **breaking (API)**: `analytics.NewService(repo, authRDB)` takes the auth Redis as a required argument and `WithAuthRedis` is gone. The admin routes' fresh-privilege check no longer falls back to the popular-courses cache client; with no auth client they answer 503.
 - Doc (ADR-0037): READMEs follow `libs/relay` becoming `libs/eventing`, the ordering header `event_seq` (was `outbox_id`) and the removal of the outbox everywhere. No behaviour change in this entry; the tests were updated with the rename.
 - Changed (`analytics-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
 
