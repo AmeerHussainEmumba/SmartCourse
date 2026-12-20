@@ -16,22 +16,55 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
-// Client sends mail with the standard library's net/netsmtp. It targets
-// the Mailpit sink in development (no auth, no TLS) and supports mandatory
-// STARTTLS and PLAIN authentication when configured; there is deliberately
-// no real mail provider (Week 3 decision D6). One connection per message:
-// delivery volume here does not justify pooling, and it keeps a send's
-// failure modes independent.
+// Client sends mail with the standard library's net/smtp. It targets the
+// Mailpit sink in development (no auth, no TLS) and supports mandatory
+// STARTTLS and PLAIN authentication when configured; there is deliberately no
+// real mail provider (Week 3 decision D6).
+//
+// Connections are pooled (redesign todo 0.6): at most cfg.PoolSize are open at
+// once, each handshaken (EHLO, STARTTLS, AUTH) once and reused for later
+// messages with RSET between them. A connection that saw any error is closed,
+// never reused; one idle longer than cfg.PoolIdleTimeout is closed instead of
+// reused; a reused one whose RSET fails (the server dropped it while idle) is
+// replaced by a fresh dial before anything of the message is sent. A send that
+// finds every connection busy waits for one, within its SendTimeout. Close
+// ends the idle connections with QUIT; one Client per process, shared by every
+// sender.
 type Client struct {
 	cfg       config.SMTPConfig
 	tlsConfig *tls.Config
 	helo      string
+
+	slots  chan struct{} // one token per connection in use (bounds the pool)
+	mu     sync.Mutex
+	idle   []*pooledConn // LIFO: the most recently used is reused first
+	closed bool
 }
+
+// pooledConn is one handshaken SMTP session.
+type pooledConn struct {
+	conn     net.Conn
+	c        *netsmtp.Client
+	lastUsed time.Time
+	broken   bool // the context closed it under us, or an exchange failed
+}
+
+func (pc *pooledConn) close() { _ = pc.conn.Close() }
+
+// ErrClosed is returned by Send after Close.
+var ErrClosed = errors.New("smtp: client closed")
+
+const (
+	defaultPoolSize        = 4
+	defaultPoolIdleTimeout = 30 * time.Second
+	quitTimeout            = 2 * time.Second
+)
 
 // Option customises an Client.
 type Option func(*Client)
@@ -46,7 +79,7 @@ func WithHelloName(name string) Option { return func(p *Client) { p.helo = name 
 
 // New validates cfg the way config.Load does (so a hand-built
 // config cannot bypass the cleartext-credentials rule) and returns a
-// provider.
+// provider. Unset timeouts and pool settings take their defaults.
 func New(cfg config.SMTPConfig, opts ...Option) (*Client, error) {
 	if !cfg.Configured() {
 		return nil, errors.New("smtp: host is not configured")
@@ -70,20 +103,31 @@ func New(cfg config.SMTPConfig, opts ...Option) (*Client, error) {
 	if cfg.SendTimeout <= 0 {
 		cfg.SendTimeout = 30 * time.Second
 	}
-	p := &Client{cfg: cfg, helo: "localhost"}
+	if cfg.PoolSize <= 0 {
+		cfg.PoolSize = defaultPoolSize
+	}
+	if cfg.PoolIdleTimeout <= 0 {
+		cfg.PoolIdleTimeout = defaultPoolIdleTimeout
+	}
+	p := &Client{cfg: cfg, helo: "localhost", slots: make(chan struct{}, cfg.PoolSize)}
 	for _, o := range opts {
 		o(p)
 	}
 	return p, nil
 }
 
-// Send delivers msg. SMTP 5xx replies and invalid messages wrap
-// ErrPermanent; connection problems, timeouts and 4xx replies are plain
-// errors the caller should retry.
+// Send delivers msg. SMTP 5xx replies to the message's own transaction (MAIL,
+// RCPT, DATA) and invalid messages wrap ErrPermanent; connection problems,
+// handshake failures (any reply to the greeting, EHLO, STARTTLS or AUTH, 5xx
+// included), timeouts and 4xx replies are plain errors the caller should retry.
+// msg.BeforeSend, when set, runs after the pool slot wait and the dial, just
+// before MAIL.
 //
 // If the connection dies after the final "." of DATA was sent but before the
 // reply arrived, the server may have accepted the message: that ambiguity is
-// inherent to SMTP and is one source of the rare duplicate (README).
+// inherent to SMTP and is one source of the rare duplicate (README). A stale
+// pooled connection is only ever retried at RSET, before MAIL, so pooling adds
+// no duplicate of its own.
 func (p *Client) Send(ctx context.Context, msg Message) error {
 	if err := msg.validate(); err != nil {
 		return err
@@ -95,36 +139,150 @@ func (p *Client) Send(ctx context.Context, msg Message) error {
 
 	ctx, cancel := context.WithTimeout(ctx, p.cfg.SendTimeout)
 	defer cancel()
-	addr := net.JoinHostPort(p.cfg.Host, strconv.Itoa(p.cfg.Port))
-	d := net.Dialer{Timeout: p.cfg.ConnectTimeout}
-	conn, err := d.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return fmt.Errorf("smtp dial %s: %w", addr, err)
+	select {
+	case p.slots <- struct{}{}:
+	case <-ctx.Done():
+		return fmt.Errorf("smtp send: waiting for a pooled connection: %w", ctx.Err())
 	}
-	defer func() { _ = conn.Close() }()
-	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
-	}
-	// net/smtp has no context support: closing the connection is what
-	// unblocks it when ctx ends.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
+	defer func() { <-p.slots }()
 
-	if err := p.converse(conn, msg, body); err != nil {
+	pc, err := p.take()
+	if err != nil {
+		return err
+	}
+	if pc != nil {
+		// RSET clears any leftover transaction state and proves the idle
+		// connection is still alive; nothing of msg has been sent yet, so a
+		// failure here is safe to answer with a fresh dial.
+		if err := p.exchange(ctx, pc, pc.c.Reset); err != nil {
+			pc.close()
+			pc = nil
+		}
+	}
+	if pc == nil {
+		if pc, err = p.dial(ctx); err != nil {
+			if ctx.Err() != nil {
+				return fmt.Errorf("smtp send: %w", ctx.Err())
+			}
+			// Never permanent: a 5xx at the greeting, STARTTLS or AUTH (a
+			// 535 for a rotated password, a 554 "no service") says nothing
+			// about this message, and every queued mail would fail with it.
+			return fmt.Errorf("smtp connect: %w", err)
+		}
+	}
+	if msg.BeforeSend != nil {
+		// After the slot wait and the dial: only the MAIL/RCPT/DATA exchange
+		// is left between this check and the send.
+		if err := msg.BeforeSend(ctx); err != nil {
+			p.put(pc)
+			return err
+		}
+	}
+	if err := p.exchange(ctx, pc, func() error { return p.transact(pc.c, msg, body) }); err != nil {
+		pc.close()
 		if ctx.Err() != nil {
 			return fmt.Errorf("smtp send: %w", ctx.Err())
 		}
 		return classify(err)
 	}
+	p.put(pc)
 	return nil
 }
 
-func (p *Client) converse(conn net.Conn, msg Message, body []byte) error {
-	c, err := netsmtp.NewClient(conn, p.cfg.Host)
+// Close ends every idle connection with QUIT and makes later sends fail with
+// ErrClosed. A send in flight finishes and then closes its connection.
+func (p *Client) Close() error {
+	p.mu.Lock()
+	p.closed = true
+	idle := p.idle
+	p.idle = nil
+	p.mu.Unlock()
+	for _, pc := range idle {
+		_ = pc.conn.SetDeadline(time.Now().Add(quitTimeout))
+		_ = pc.c.Quit()
+		pc.close()
+	}
+	return nil
+}
+
+// take returns the most recently used idle connection, or nil when none is
+// left; connections idle past PoolIdleTimeout are closed on the way.
+func (p *Client) take() (*pooledConn, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, ErrClosed
+	}
+	for len(p.idle) > 0 {
+		pc := p.idle[len(p.idle)-1]
+		p.idle = p.idle[:len(p.idle)-1]
+		if time.Since(pc.lastUsed) <= p.cfg.PoolIdleTimeout {
+			return pc, nil
+		}
+		pc.close()
+	}
+	return nil, nil
+}
+
+// put returns a healthy connection to the pool (or closes it after Close).
+func (p *Client) put(pc *pooledConn) {
+	if pc.broken {
+		pc.close()
+		return
+	}
+	pc.lastUsed = time.Now()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed || len(p.idle) >= p.cfg.PoolSize {
+		pc.close()
+		return
+	}
+	p.idle = append(p.idle, pc)
+}
+
+// exchange runs fn on pc bounded by ctx. net/smtp has no context support:
+// closing the connection is what unblocks it when ctx ends, and such a
+// connection is marked broken so it never returns to the pool.
+func (p *Client) exchange(ctx context.Context, pc *pooledConn, fn func() error) error {
+	if dl, ok := ctx.Deadline(); ok {
+		_ = pc.conn.SetDeadline(dl)
+	}
+	stop := context.AfterFunc(ctx, pc.close)
+	err := fn()
+	if !stop() {
+		pc.broken = true
+	}
+	if err != nil {
+		pc.broken = true
+		return err
+	}
+	_ = pc.conn.SetDeadline(time.Time{})
+	return nil
+}
+
+// dial opens and handshakes a new connection: EHLO, mandatory STARTTLS when
+// configured, then AUTH.
+func (p *Client) dial(ctx context.Context) (*pooledConn, error) {
+	addr := net.JoinHostPort(p.cfg.Host, strconv.Itoa(p.cfg.Port))
+	d := net.Dialer{Timeout: p.cfg.ConnectTimeout}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("smtp dial %s: %w", addr, err)
+	}
+	pc := &pooledConn{conn: conn}
+	if err := p.exchange(ctx, pc, func() error { return p.handshake(pc) }); err != nil {
+		pc.close()
+		return nil, err
+	}
+	return pc, nil
+}
+
+func (p *Client) handshake(pc *pooledConn) error {
+	c, err := netsmtp.NewClient(pc.conn, p.cfg.Host)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.Close() }()
+	pc.c = c
 	if err := c.Hello(p.helo); err != nil {
 		return err
 	}
@@ -163,6 +321,11 @@ func (p *Client) converse(conn net.Conn, msg Message, body []byte) error {
 			return err
 		}
 	}
+	return nil
+}
+
+// transact sends one message on a handshaken connection, leaving it open.
+func (p *Client) transact(c *netsmtp.Client, msg Message, body []byte) error {
 	if err := c.Mail(p.cfg.From); err != nil {
 		return err
 	}
@@ -178,13 +341,11 @@ func (p *Client) converse(conn net.Conn, msg Message, body []byte) error {
 	if _, err := w.Write(body); err != nil {
 		return err
 	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	return c.Quit()
+	return w.Close()
 }
 
-// classify wraps 5xx replies as permanent.
+// classify wraps 5xx replies as permanent. Only transact errors come here:
+// a handshake reply is never about the message.
 func classify(err error) error {
 	var te *textproto.Error
 	if errors.As(err, &te) && te.Code >= 500 {

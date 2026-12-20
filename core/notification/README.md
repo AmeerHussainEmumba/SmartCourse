@@ -1,64 +1,58 @@
 # core/notification
 
-The notification service: it turns events into email without ever blocking the event stream on a mail server (RFC §6.5, §6.7, ADR-0014). One Go module, one binary (`notification-worker`), one Postgres schema (`notification`). It imports only `libs/*`, never another service (`docs/plans/microservices-split.md` §1; `scripts/check-module-graph.sh` enforces it).
+The notification service: it turns events into email without ever blocking the event stream on a mail server (ADR-0014). One Go module, one binary (`notification-worker`), one Postgres schema (`notification`). It imports only `libs/*`, never another service (`scripts/check-module-graph.sh`).
 
 | | |
 |---|---|
 | Module | `github.com/AmeerHussainEmumba/SmartCourse/core/notification` |
 | Binary | `cmd/notification-worker` (no HTTP API; internal listener on `METRICS_HTTP_ADDR`, host port 9114 in compose) |
-| Package | `notification/` (handlers, dispatcher, delivery task, sweeper, SMTP provider, templates, sanitizer; its README has the detail) |
-| Schema | `notification` (migrations `migrations/notification`): `recipients`, `course_titles`, `enrollment_courses`, `deliveries`, `processed_events` |
+| Schema | `notification` (`migrations/notification/000001`): `recipients`, `deliveries` |
 | Postgres role | `svc_notification`, `search_path` `notification,public` |
 | Produces | nothing: no events, no workflows |
-| Consumes | `identity.user_activated`, `identity.user_role_changed`, `enrollment.student_enrolled`, `progress.course_completed`, `progress.certificate_issued`, `course.course_published`, `course.publish_failed`; consumer group `notification-dispatcher` plus `retry.notification-dispatcher` |
+| Consumes | `identity.user_activated`, `identity.user_role_changed`, `enrollment.student_enrolled`, `enrollment.student_withdrawn`, `course.course_published`, `course.publish_failed`, `progress.course_completed`, `progress.certificate_issued`; consumer group `notification-dispatcher` plus `retry.notification-dispatcher` |
+
+## Data (schema redesign)
+
+- **recipients:** each user's email, name and status from identity's full-state events; an event whose `event_seq` is not newer than the row's `last_event_seq` changes nothing. A user who is not active gets no mail.
+- **deliveries:** one row per mail, primary key `(event_id, kind, recipient_id)`, so a redelivered event queues nothing new. Status `pending`, `sent` or `failed`; a row is being sent while `claimed_at` is younger than the lease. Marking it sent clears `params` and `traceparent` (a CHECK refuses a sent row that keeps them). Every row is deleted 30 days after `created_at`, whatever its status.
+- No `processed_events`, no course titles table: every event that causes a mail carries the course title.
 
 ## Flow
 
 ```
 Kafka source topics + retry.notification-dispatcher
-   -> eventbus consumers (notification-dispatcher)
-      handler + notification.processed_events marker, one transaction
-   -> notification.deliveries (status pending)         [rows only, handlers never enqueue]
-   -> sweeper (every 2 s) -> Asynq critical queue -> delivery task -> SMTP provider -> sent
+   -> consumers/dispatcher (keyed handler, one transaction): recipients upsert, deliveries insert
+   -> services/delivery sweeper (every 2 s) -> Asynq critical queue -> Send -> SMTP provider -> sent
 ```
 
-The delivery row is the source of truth. The sweeper is the single enqueue path: a crash between commit and enqueue, or a flushed Redis, leaves a `pending` row the next sweep enqueues. The task claims the row (`pending` to `sending`, a lease), renders, sends, marks `sent`; a duplicate task finds the row claimed or finished and does nothing. Statuses and failure handling are in `notification/README.md`.
+The consumer inserts no delivery for a recipient known not to be active; a mail for a user not seen yet waits (the sweeper skips it until the recipient arrives). `Send` claims the row (one more attempt), re-reads the recipient (no longer active: the row is deleted, nothing sent), renders the template (every user value sanitized), sends, and marks it sent. The SMTP client reads the recipient once more (`Message.BeforeSend`) after it has a pool slot and a live connection, just before `MAIL`, so a suspension or deletion during that wait still stops the mail. One committed inside the last SMTP exchange does not (DR-041); `MarkSent` then finds the row gone and logs a warning. A temporary failure (including a 5xx at the greeting, STARTTLS or AUTH, which is about the connection, not the message) keeps the claim for one lease; a permanent one (a 5xx reply to MAIL, RCPT or DATA, a bad address) marks it failed and Asynq archives the task; a row that used its attempts (288, a day at one a lease) is failed by the sweep.
+
+Mails: welcome (user activated), enrollment confirmation, withdrawal (reason `self`, `removed`, `archived` or `deleted`; none for `suspended` or `user_deleted`, the student is not active), course published and publish failed (to the instructor), course completed, certificate issued.
 
 ### The duplicate-send window
 
-Exactly-once delivery to an external system is impossible and is not claimed (RFC §6.6). A second mail can be sent when the provider accepted it but marking the row `sent` failed (the row stays `sending` until the lease, 5 minutes, expires), when a send outlives its lease, or when an SMTP connection drops after the final `.` of DATA before the reply. The trade-off is a rare duplicate rather than a lost mail; `Message-ID` is the delivery id, so a duplicate is recognisable. The delivery task timeout is 2 minutes, kept below the lease so a live send is never taken for an abandoned one. A permanent provider failure (a 5xx reply, a bad address) is archived by Asynq, not retried, and the row becomes `failed`.
+Exactly-once delivery to an external system is impossible and is not claimed. A second mail can be sent when the provider accepted it but marking the row sent failed (the row stays claimed until the lease expires: `NOTIFICATION_REQUEUE_AFTER`, never below 2.5 minutes), or when an SMTP connection drops after the final `.` of DATA before the reply. The `Message-ID` is the delivery key, so a duplicate is recognisable.
+
+## Layout
+
+```
+core/notification/
+├── cmd/notification-worker/   entry point, wiring, Dockerfile
+├── consumers/dispatcher/      the Kafka consumer
+├── services/delivery/         sweeper, Send, templates, retention
+├── repository/recipient/, repository/delivery/
+├── jobs/                      the 30-day delivery prune
+└── domain/                    kinds, delivery key, recipient
+```
 
 ## The binary
 
-`runtime.Main("notification-worker", wire)` (`libs/runtime`). Components:
+`runtime.Main("notification-worker", wire)`. Components: `consumers`, `asynq` (critical, default, low pools from `ASYNQ_*`), `scheduler` (the prune job on `JOBS_PRUNE_INTERVAL`), `sweeper` (only with a provider), `mongodb` (only with `MONGO_URI`). Readiness: `postgres` and `redis` fatal; `kafka`, `mongodb` and `smtp` non-fatal.
 
-| Component | What it runs | Failure |
-|---|---|---|
-| `consumers` | `eventbus.NewConsumers` over `notification.Handlers()`; `kafka_consumer_lag` gauges when metrics are on | non-critical (logged, shown in readiness) |
-| `asynq` | one server per queue (critical, default, low) with the pools from `ASYNQ_*` | non-critical |
-| `scheduler` | the `asynqx` scheduler for the housekeeping jobs | non-critical |
-| `sweeper` | `notification.RunSweeper`, registered only when a provider exists | non-critical |
-| `mongodb` | background connection for the dead-letter sink, registered only when `MONGO_URI` is set | non-critical |
-
-Readiness (`/health/ready` on the internal listener): `postgres` and `redis` are fatal (503); `kafka`, `mongodb` (if configured) and `smtp` (if configured; a TCP dial) are non-fatal (200 `degraded`). Start-up fails (exit 1) if Kafka topics or the schema registry cannot be prepared (`eventbus.Prepare`), if a jobs/Asynq setting is invalid, or if `PROCESSED_EVENTS_RETENTION` is malformed.
-
-- **Dead letters.** An event that exhausts `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked in MongoDB `failed_events` (one history entry per attempt) before the offset advances, only when `MONGO_URI` is set. Without Mongo it is logged in full and dropped (the documented gap), and the partition moves on. While Mongo is down `Park` fails and the consumer keeps the record retryable.
-- **Provider.** `SMTP_HOST` unset: no provider, no delivery task, no sweeper; deliveries stay `pending` and a warning says so at start-up. Locally the provider points at Mailpit (SMTP 1025, UI 8025). No real mail provider is integrated, by decision (DR-008, DR-015).
-- **Asynq namespace.** Queues are prefixed `notification:` (`notification:critical` for the delivery task), so workers of other services sharing the Redis database never take its tasks.
-- **Housekeeping.** `PruneProcessedEvents` (`libs/jobs`) on the `low` queue, cadence `JOBS_PRUNE_INTERVAL` (default 1 h, the shared prune cadence), retention `PROCESSED_EVENTS_RETENTION` (default 336h). The marker is the duplicate window: keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed.
-
-## Running it locally
-
-```
-docker compose --profile core up -d      # Postgres, Redis, Kafka, Mongo, Mailpit and every other service of the core profile (docs/guides/local-stack.md)
-SMTP_HOST=localhost SMTP_PORT=1025 ... go run ./core/notification/cmd/notification-worker
-open http://localhost:8025               # Mailpit UI
-```
-
-Environment: `POSTGRES_DSN` (the `svc_notification` login), `POSTGRES_SEARCH_PATH=notification,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `SMTP_*`, `ASYNQ_*`, optional `MONGO_URI`, `PROCESSED_EVENTS_RETENTION`, `METRICS_HTTP_ADDR`. See `env.example`.
+- **Dead letters.** An event that exhausts `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked in MongoDB `failed_events` when `MONGO_URI` is set; without it it is logged in full and dropped.
+- **Provider.** `SMTP_HOST` unset: no provider, no delivery task, no sweeper; deliveries stay pending and a warning says so. Locally the provider is Mailpit (SMTP 1025, UI 8025).
+- **Asynq namespace.** Queues are prefixed `notification:`.
 
 ## Tests
 
-`go test ./...` (unit, no Docker) and `go test -race -tags=integration ./...` (Docker: Postgres as `svc_notification`, Redis, Kafka, MongoDB, the Mailpit image). The package tests are described in `notification/README.md`. `cmd/notification-worker` has unit tests (delivery task id bucket, delivery registered on the critical queue, no provider registers nothing and warns, retention parsing, the job set) and integration tests that run the real `wire` through `runtime.Run`: events produced to a source topic and to the retry topic are consumed, swept and mailed through a fake SMTP server and recorded in `notification.processed_events`; readiness and `/metrics` on the internal listener; no provider leaves deliveries pending; a permanent SMTP failure is archived once and never retried; an exhausted event is parked in Mongo, or logged and dropped when Mongo is not configured.
-
-Not verified: behaviour on a multi-broker cluster, a real Schema Registry (the tests use the `transporttest` stand-in), a real SMTP provider with TLS and credentials beyond the package's fake-server tests, container start-up of `core/notification/cmd/notification-worker/Dockerfile` beyond the single compose run recorded in `docs/guides/local-stack.md` (2026-11-25), and rolling restarts under load.
+`go test ./...` (templates, mail injection, wiring) and `go test -race -tags=integration ./...` (Docker). `services/delivery/delivery_integration_test.go`: recipients by sequence, redelivery, no mail for a suspended user or for a suspension's withdrawals, waiting mail for an unknown recipient, every kind queued; sweep and send, sent rows cleared, no second send, the waiting mail once its recipient arrives, a recipient suspended before the send, temporary and permanent failures, exhausted attempts, retention; a stale claim writes nothing; a row inserted after its recipient's suspension; a suspension while the send waits for the provider (not sent) and one on the wire (sent, logged). `cmd/notification-worker`: the real `wire` through `runtime.Run` with a fake SMTP server (consumed from the source and retry topics, swept, mailed and marked sent; no provider; a permanent failure archived; an exhausted event parked in Mongo).

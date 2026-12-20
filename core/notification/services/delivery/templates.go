@@ -1,24 +1,17 @@
-package notification
+package delivery
 
 import (
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/sanitize"
-
 	"bytes"
 	"fmt"
 	htmltemplate "html/template"
 	"strings"
 	texttemplate "text/template"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/smtp/sanitize"
 )
 
-// Delivery kinds. A kind picks the template; together with the event id and
-// the recipient it is the delivery's identity (UNIQUE, migration 000001).
 const (
-	KindWelcome           = "welcome"
-	KindEnrollmentConfirm = "enrollment_confirmation"
-	KindCourseCompleted   = "course_completed"
-	KindCoursePublished   = "course_published"
-	KindCertificateIssued = "certificate_issued"
-	KindPublishFailed     = "publish_failed"
 	fallbackRecipientName = "there"
 	fallbackCourseTitle   = "your course"
 )
@@ -29,7 +22,9 @@ const (
 type TemplateData struct {
 	Name        string
 	CourseTitle string
-	// FailedActivity and Reason describe a failed publish (KindPublishFailed
+	// WithdrawReason is self, removed, archived or deleted.
+	WithdrawReason string
+	// FailedActivity and Reason describe a failed publish (domain.KindPublishFailed
 	// only). Both come from an activity's error text, so both are untrusted.
 	FailedActivity string
 	Reason         string
@@ -55,32 +50,37 @@ func newTmpl(subject, text, html string) tmpl {
 // HTML, so it is left as typed; the provider is what guarantees header and
 // line-ending safety (smtp.go).
 var templates = map[string]tmpl{
-	KindWelcome: newTmpl(
+	domain.KindWelcome: newTmpl(
 		"Welcome to SmartCourse",
 		"Hi {{.Name}},\n\nWelcome to SmartCourse. Your account is ready.\n",
 		"<p>Hi {{.Name}},</p><p>Welcome to SmartCourse. Your account is ready.</p>",
 	),
-	KindEnrollmentConfirm: newTmpl(
+	domain.KindEnrollmentConfirm: newTmpl(
 		"You are enrolled in {{SUBJECT_COURSE}}",
 		"Hi {{.Name}},\n\nYou are now enrolled in {{.CourseTitle}}. Happy learning!\n",
 		"<p>Hi {{.Name}},</p><p>You are now enrolled in <strong>{{.CourseTitle}}</strong>. Happy learning!</p>",
 	),
-	KindCourseCompleted: newTmpl(
+	domain.KindCourseCompleted: newTmpl(
 		"Congratulations on completing {{SUBJECT_COURSE}}",
 		"Hi {{.Name}},\n\nCongratulations, you completed {{.CourseTitle}}.\n",
 		"<p>Hi {{.Name}},</p><p>Congratulations, you completed <strong>{{.CourseTitle}}</strong>.</p>",
 	),
-	KindCoursePublished: newTmpl(
+	domain.KindCoursePublished: newTmpl(
 		"{{SUBJECT_COURSE}} is now published",
 		"Hi {{.Name}},\n\nYour course {{.CourseTitle}} is now published and open for enrollment.\n",
 		"<p>Hi {{.Name}},</p><p>Your course <strong>{{.CourseTitle}}</strong> is now published and open for enrollment.</p>",
 	),
-	KindCertificateIssued: newTmpl(
+	domain.KindWithdrawn: newTmpl(
+		"Your enrollment in {{SUBJECT_COURSE}} has ended",
+		"Hi {{.Name}},\n\n{{if eq .WithdrawReason \"removed\"}}The instructor removed you from {{.CourseTitle}}.{{else if eq .WithdrawReason \"archived\"}}{{.CourseTitle}} was archived, so your enrollment has ended.{{else if eq .WithdrawReason \"deleted\"}}{{.CourseTitle}} was deleted, so your enrollment has ended. Certificates you earned are kept.{{else}}You withdrew from {{.CourseTitle}}.{{end}} You may enroll again when the course is open.\n",
+		"<p>Hi {{.Name}},</p><p>{{if eq .WithdrawReason \"removed\"}}The instructor removed you from <strong>{{.CourseTitle}}</strong>.{{else if eq .WithdrawReason \"archived\"}}<strong>{{.CourseTitle}}</strong> was archived, so your enrollment has ended.{{else if eq .WithdrawReason \"deleted\"}}<strong>{{.CourseTitle}}</strong> was deleted, so your enrollment has ended. Certificates you earned are kept.{{else}}You withdrew from <strong>{{.CourseTitle}}</strong>.{{end}} You may enroll again when the course is open.</p>",
+	),
+	domain.KindCertificateIssued: newTmpl(
 		"Your certificate for {{SUBJECT_COURSE}}",
 		"Hi {{.Name}},\n\nYour certificate for {{.CourseTitle}} has been issued. You can find it under your certificates in SmartCourse.\n",
 		"<p>Hi {{.Name}},</p><p>Your certificate for <strong>{{.CourseTitle}}</strong> has been issued. You can find it under your certificates in SmartCourse.</p>",
 	),
-	KindPublishFailed: newTmpl(
+	domain.KindPublishFailed: newTmpl(
 		"Publishing {{SUBJECT_COURSE}} failed",
 		"Hi {{.Name}},\n\nPublishing {{.CourseTitle}} did not complete{{if .FailedActivity}} at step {{.FailedActivity}}{{end}}{{if .Reason}}: {{.Reason}}{{end}}.\n\nYour students are not affected: the version they see is unchanged. Fix the problem and publish again.\n",
 		"<p>Hi {{.Name}},</p><p>Publishing <strong>{{.CourseTitle}}</strong> did not complete{{if .FailedActivity}} at step {{.FailedActivity}}{{end}}{{if .Reason}}: {{.Reason}}{{end}}.</p><p>Your students are not affected: the version they see is unchanged. Fix the problem and publish again.</p>",
@@ -92,7 +92,7 @@ var templates = map[string]tmpl{
 func Render(kind string, d TemplateData) (subject, text, html string, err error) {
 	t, ok := templates[kind]
 	if !ok {
-		return "", "", "", fmt.Errorf("%w: no template for kind %q", ErrPermanent, kind)
+		return "", "", "", fmt.Errorf("%w: no template for kind %q", domain.ErrPermanent, kind)
 	}
 	// Every user-controlled value is reduced to a conservative allowlist
 	// first (sanitize.go, S-10): no URL, address, markup or control character
@@ -107,12 +107,17 @@ func Render(kind string, d TemplateData) (subject, text, html string, err error)
 	}
 	d.FailedActivity = sanitize.SafeActivity(d.FailedActivity)
 	d.Reason = sanitize.SafeReason(d.Reason)
+	switch d.WithdrawReason {
+	case "self", "removed", "archived", "deleted":
+	default:
+		d.WithdrawReason = "self"
+	}
 	var tb, hb bytes.Buffer
 	if err := t.text.Execute(&tb, d); err != nil {
-		return "", "", "", fmt.Errorf("%w: render text: %v", ErrPermanent, err)
+		return "", "", "", fmt.Errorf("%w: render text: %v", domain.ErrPermanent, err)
 	}
 	if err := t.html.Execute(&hb, d); err != nil {
-		return "", "", "", fmt.Errorf("%w: render html: %v", ErrPermanent, err)
+		return "", "", "", fmt.Errorf("%w: render html: %v", domain.ErrPermanent, err)
 	}
 	return strings.ReplaceAll(t.subject, "{{SUBJECT_COURSE}}", d.CourseTitle), tb.String(), hb.String(), nil
 }
