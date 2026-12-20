@@ -32,6 +32,7 @@ COPY libs/kafka ./libs/kafka
 COPY libs/logging ./libs/logging
 COPY libs/mongostore ./libs/mongostore
 COPY libs/eventing ./libs/eventing
+COPY libs/ratelimit ./libs/ratelimit
 COPY libs/router ./libs/router
 COPY libs/runtime ./libs/runtime
 COPY libs/telemetry ./libs/telemetry

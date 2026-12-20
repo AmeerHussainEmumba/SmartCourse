@@ -48,8 +48,8 @@ func topicOf(eventType string) string {
 //   - course.enrollments, course.lesson_progress rows exist for A; a
 //     certificate row exists for A exactly once (RFC 8.4) after the final lesson.
 //   - Kafka: one message per event on identity.events, course.events,
-//     enrollment.events (StudentEnrolled, StudentWithdrawn) and
-//     progress.events (CourseCompleted), each keyed as RFC 6.5 says (the
+//     enrollment.events (StudentEnrolled, StudentWithdrawn, and
+//     CourseCompleted, keyed by the enrollment), each keyed as RFC 6.5 says (the
 //     aggregate id), each carrying a schema id. LessonCompleted and
 //     CertificateIssued are in the spec but no service emits them yet (they
 //     are not in libs/events' catalogue): the subtest "lesson and certificate

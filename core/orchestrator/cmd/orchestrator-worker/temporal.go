@@ -36,9 +36,13 @@ type flowRegistry interface {
 // publish-flow worker. The steps are registered under the NAME the contract gives
 // them (libs/contracts/publishflow), not the Go method name: the workflow calls them
 // by those strings.
-func registerPublishFlow(r flowRegistry, a *activities.Publish) {
+func registerPublishFlow(r flowRegistry, a *activities.Publish, course *activities.Course) {
 	publishwf.Register(r)
 	registerPublishEventWorkflow(r)
+	// The recheck after a publish that removed lessons is the publish
+	// workflow's child, on this queue.
+	coursewf.RegisterRecheck(r)
+	r.RegisterActivityWithOptions(course.Recheck, activity.RegisterOptions{Name: courseflow.ActivityRecheck})
 	for _, e := range []struct {
 		name string
 		fn   any
@@ -78,9 +82,8 @@ func registerCourseFlows(r interface {
 	}{
 		{courseflow.ActivityEnroll, a.Enroll},
 		{courseflow.ActivityWithdraw, a.Withdraw},
-		{courseflow.ActivityCompleteLesson, a.CompleteLesson},
-		{courseflow.ActivityArchiveCourse, a.ArchiveCourse},
-		{courseflow.ActivityIssueCertificate, a.IssueCertificate},
+		{courseflow.ActivityCompleteCourse, a.CompleteCourse},
+		{courseflow.ActivityRecheck, a.Recheck},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}
@@ -150,7 +153,7 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 			return fmt.Errorf("build temporal client: %w", err)
 		}
 		flows := temporalworker.New(tc, cfg.Temporal.PublishFlowTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
-		registerPublishFlow(flows, acts)
+		registerPublishFlow(flows, acts, courseActs)
 		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerCourseFlows(courseFlows, courseActs)
 		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})

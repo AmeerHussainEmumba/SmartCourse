@@ -467,3 +467,8 @@ func (r *Repository) Now(ctx context.Context) (time.Time, error) {
 	err := r.q(ctx).Raw(`SELECT now()`).Scan(&t).Error
 	return t, err
 }
+
+// SetEnrollmentOpen sets enrollment_open.
+func (r *Repository) SetEnrollmentOpen(ctx context.Context, id uuid.UUID, open bool) error {
+	return r.q(ctx).Exec(`UPDATE courses SET enrollment_open = ?, updated_at = now() WHERE id = ?`, open, id).Error
+}

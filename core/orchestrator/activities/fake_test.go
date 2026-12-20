@@ -27,6 +27,9 @@ type fakeCourse struct {
 	// fail5xx makes the first n calls of a path answer 500 before it answers as
 	// configured (a step that fails and then succeeds on retry).
 	fail5xx map[string]int
+	// onCall runs (under the lock) after each call is recorded and before it
+	// is answered.
+	onCall func(path string)
 }
 
 type call struct {
@@ -80,6 +83,9 @@ func (f *fakeCourse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.calls = append(f.calls, call{Path: r.URL.Path, Body: body, Identity: internalapi.Identity{
 		WorkflowID: r.Header.Get(internalapi.HeaderWorkflowID), RunID: r.Header.Get(internalapi.HeaderRunID), ActivityID: r.Header.Get(internalapi.HeaderActivityID), Step: r.Header.Get(internalapi.HeaderStep),
 	}})
+	if f.onCall != nil {
+		f.onCall(r.URL.Path)
+	}
 	a, ok := f.answers[r.URL.Path]
 	if f.fail5xx[r.URL.Path] > 0 {
 		f.fail5xx[r.URL.Path]--

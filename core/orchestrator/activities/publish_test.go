@@ -12,7 +12,9 @@ import (
 	"go.temporal.io/sdk/testsuite"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
+	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
 	publishwf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/publish"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
@@ -39,6 +41,8 @@ func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, 
 	reg(publishflow.ActivityBuildOutline, a.BuildOutline)
 	reg(publishflow.ActivityPromote, a.Promote)
 	reg(publishflow.ActivityRelease, a.Release)
+	coursewf.RegisterRecheck(env)
+	reg(courseflow.ActivityRecheck, activities.NewCourse(c).Recheck)
 	var published []eventflow.EventInput
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error { published = append(published, e); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
@@ -76,7 +80,8 @@ func TestPublishWorkflow_HappyPath(t *testing.T) {
 	require.Equal(t, []string{publishflow.PathStart, publishflow.PathValidate}, got[:2])
 	require.ElementsMatch(t, []string{publishflow.PathVerifyAssets, publishflow.PathBuildOutline}, got[2:4])
 	require.Equal(t, publishflow.PathPromote, got[4])
-	require.Len(t, got, 5)
+	require.Equal(t, courseflow.PathRecheck, got[5], "lessons were removed: the recheck ran")
+	require.Len(t, got, 6)
 	seen := map[string]bool{}
 	for _, c := range f.calls {
 		require.True(t, c.Identity.Valid(), c.Path)
@@ -200,6 +205,28 @@ func TestPublishWorkflow_UnlistedRejectionTextIsNotShown(t *testing.T) {
 	var rel publishflow.ReleaseInput
 	require.NoError(t, json.Unmarshal(f.calls[len(f.calls)-1].Body, &rel))
 	require.Equal(t, "the publish was refused", rel.Reason)
+}
+
+// The recheck pages until a batch has no next cursor, handing each batch's
+// events off in order.
+func TestRecheckWorkflow_PagesUntilTheLastBatch(t *testing.T) {
+	next := uuid.New()
+	f, c := newFakeCourseClient(t, nil)
+	calls := 0
+	f.answers = map[string]answer{courseflow.PathRecheck: {200, outcome(t, courseflow.Rechecked{Next: &next, Completed: 1}, "progress.course_completed")}}
+	f.onCall = func(path string) {
+		calls++
+		if calls == 2 {
+			f.answers[courseflow.PathRecheck] = answer{200, outcome(t, courseflow.Rechecked{Completed: 1}, "progress.course_completed")}
+		}
+	}
+	_, env, published := runPublishWith(t, f, c, coursewf.RecheckWorkflow, courseflow.RecheckInput{CourseID: uuid.New()})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 2, len(f.paths()))
+	var second courseflow.RecheckInput
+	require.NoError(t, json.Unmarshal(f.calls[1].Body, &second))
+	require.Equal(t, next, *second.After)
+	require.Len(t, *published, 2)
 }
 
 // start is the test runs' start time; deadlines are set from it.

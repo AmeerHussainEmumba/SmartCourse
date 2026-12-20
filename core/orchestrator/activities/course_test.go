@@ -33,10 +33,8 @@ type flow struct {
 
 var flows = []flow{
 	{"enroll", coursewf.EnrollWorkflow, courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()}},
-	{"withdraw", coursewf.WithdrawWorkflow, courseflow.PathWithdraw, courseflow.WithdrawInput{StudentID: uuid.New(), EnrollmentID: uuid.New()}},
-	{"complete lesson", coursewf.CompleteLessonWorkflow, courseflow.PathCompleteLesson, courseflow.CompleteLessonInput{StudentID: uuid.New(), EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
-	{"archive", coursewf.ArchiveCourseWorkflow, courseflow.PathArchiveCourse, courseflow.ArchiveInput{CourseID: uuid.New(), InstructorID: uuid.New()}},
-	{"issue certificate", coursewf.IssueCertificateWorkflow, courseflow.PathIssueCertificate, courseflow.IssueCertificateInput{EnrollmentID: uuid.New(), StudentID: uuid.New()}},
+	{"withdraw", coursewf.WithdrawWorkflow, courseflow.PathWithdraw, courseflow.WithdrawInput{EnrollmentID: uuid.New(), Reason: courseflow.ReasonRemoved}},
+	{"complete course", coursewf.CompleteCourseWorkflow, courseflow.PathCompleteCourse, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()}},
 }
 
 func outcomeJSON(t *testing.T, result any, ev *eventflow.EventInput) string {
@@ -66,9 +64,8 @@ func run(t *testing.T, a *activities.Course, f flow) (*testsuite.TestWorkflowEnv
 	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
 	reg(courseflow.ActivityEnroll, a.Enroll)
 	reg(courseflow.ActivityWithdraw, a.Withdraw)
-	reg(courseflow.ActivityCompleteLesson, a.CompleteLesson)
-	reg(courseflow.ActivityArchiveCourse, a.ArchiveCourse)
-	reg(courseflow.ActivityIssueCertificate, a.IssueCertificate)
+	reg(courseflow.ActivityCompleteCourse, a.CompleteCourse)
+	reg(courseflow.ActivityRecheck, a.Recheck)
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	published := &atomic.Int32{}
 	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { published.Add(1); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})

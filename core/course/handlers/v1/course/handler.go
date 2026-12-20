@@ -355,3 +355,21 @@ func (h *Handler) PublishStatus(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, apiv1.PublishStatusResponse{Status: st.Status, StartedAt: st.StartedAt, FailedStep: st.Step, Reason: st.Reason})
 }
+
+// SetEnrollment is PUT /courses/{id}/enrollment.
+func (h *Handler) SetEnrollment(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	var req apiv1.EnrollmentSwitchRequest
+	if !httpx.BindJSON(c, &req) {
+		return
+	}
+	course, err := h.svc.SetEnrollmentOpen(c.Request.Context(), handlersv1.Caller(c), id, *req.Open)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, mappers.Course(course))
+}
