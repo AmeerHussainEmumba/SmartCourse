@@ -60,14 +60,14 @@ func QueueLink(ctx context.Context, q Enqueuer, l mail.Link) error {
 // window), so a failure:
 //   - never carries them: the error is scrubbed of both before it is returned,
 //     logged or parked;
-//   - ends, when it is the last attempt (or permanent), with asynqx.Discard: the
+//   - ends, when it is the last attempt (or permanent), with asynqx.ErrDiscard: the
 //     task is deleted, not kept in Asynq's archive, and the dead-letter sink
 //     parks only Redact's copy.
 func SendLink(sender mail.Sender) func(ctx context.Context, payload []byte) error {
 	return func(ctx context.Context, payload []byte) error {
 		var l mail.Link
 		if err := json.Unmarshal(payload, &l); err != nil {
-			return fmt.Errorf("%w: decode link mail: %s", asynqx.Discard, scrubJSONError(err))
+			return fmt.Errorf("%w: decode link mail: %s", asynqx.ErrDiscard, scrubJSONError(err))
 		}
 		err := sender.Send(ctx, l)
 		if err == nil {
@@ -76,7 +76,7 @@ func SendLink(sender mail.Sender) func(ctx context.Context, payload []byte) erro
 		msg := Scrub(payload, err.Error())
 		meta, inQueue := asynqx.MetaFrom(ctx)
 		if errors.Is(err, smtp.ErrPermanent) || (inQueue && meta.Retried >= meta.MaxRetry) {
-			return fmt.Errorf("%w: send %s link: %s", asynqx.Discard, l.Kind, msg)
+			return fmt.Errorf("%w: send %s link: %s", asynqx.ErrDiscard, l.Kind, msg)
 		}
 		return fmt.Errorf("send %s link: %s", l.Kind, msg)
 	}

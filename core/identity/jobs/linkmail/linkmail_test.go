@@ -46,12 +46,12 @@ func TestSendLink_FailuresCarryNoSecret(t *testing.T) {
 		if err == nil || leaks(err.Error()) {
 			t.Fatalf("%s: error %v leaks the link", name, err)
 		}
-		if got := errors.Is(err, asynqx.Discard); got != tc.discard {
+		if got := errors.Is(err, asynqx.ErrDiscard); got != tc.discard {
 			t.Errorf("%s: discard = %v, want %v", name, got, tc.discard)
 		}
 	}
 	h := linkmail.SendLink(mail.SenderFunc(func(context.Context, mail.Link) error { return nil }))
-	if err := h(context.Background(), []byte(`{"Email":"`+email)); !errors.Is(err, asynqx.Discard) || leaks(err.Error()) {
+	if err := h(context.Background(), []byte(`{"Email":"`+email)); !errors.Is(err, asynqx.ErrDiscard) || leaks(err.Error()) {
 		t.Errorf("undecodable payload: %v", err)
 	}
 }
