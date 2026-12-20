@@ -159,7 +159,6 @@ func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, e
 	}}, nil
 }
 
-
 // flowPruneBatch bounds one DELETE, like the other maintenance prunes.
 const flowPruneBatch = 1000
 
