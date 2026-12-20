@@ -120,19 +120,28 @@ func buildJobs(db *gorm.DB, cfg *config.Config, extra ...jobs.Job) ([]jobs.Job, 
 }
 
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool
-// sizes from cfg, and the scheduler that enqueues js on their ticks. Nothing is
-// started here.
+// sizes from cfg, and the scheduler that enqueues js on their ticks. Without a
+// sender the critical queue (the link mails) gets no server. Nothing is started
+// here.
 func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error, sender mail.Sender) (*asynqx.Servers, *asynqx.Scheduler, error) {
 	redis := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
+	pools := map[string]int{
+		asynqx.QueueCritical: a.CriticalConcurrency,
+		asynqx.QueueDefault:  a.DefaultConcurrency,
+		asynqx.QueueLow:      a.LowConcurrency,
+	}
+	if sender == nil {
+		// No mailer: the critical queue carries only the link mails, so it is
+		// not consumed at all and they wait there for a worker that has one.
+		// Pulling them with no handler would fail every attempt and, at the
+		// end, archive and park the raw token and the address.
+		delete(pools, asynqx.QueueCritical)
+	}
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
-		Redis:     redis,
-		Namespace: asynqNamespace,
-		Pools: map[string]int{
-			asynqx.QueueCritical: a.CriticalConcurrency,
-			asynqx.QueueDefault:  a.DefaultConcurrency,
-			asynqx.QueueLow:      a.LowConcurrency,
-		},
+		Redis:           redis,
+		Namespace:       asynqNamespace,
+		Pools:           pools,
 		ShutdownTimeout: a.ShutdownTimeout,
 		Backoff:         asynqx.BackoffConfig{Base: a.BackoffBase, Max: a.BackoffMax, Jitter: asynqx.DefaultBackoff.Jitter},
 		OnExhausted:     asynqx.ExhaustedHandler(logger, park),
