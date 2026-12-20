@@ -15,15 +15,15 @@ var ownEnv = map[string]string{
 	"INTERNAL_API_SIGNING_KEY": "bm90LWEtcmVhbC1pbnRlcm5hbC1rZXktMzJieXRlcyE=", // 32 bytes, base64
 	"POSTGRES_DSN":             "postgres://u:p@127.0.0.1:1/db",
 	"POSTGRES_SEARCH_PATH":     "x,public",
-	"REDIS_ADDR":               "127.0.0.1:1",
-	"MINIO_ENDPOINT":           "127.0.0.1:1",
-	"MINIO_ACCESS_KEY_ID":      "k",
-	"MINIO_SECRET_ACCESS_KEY":  "s",
-	"JWT_SIGNING_KEY":          "0123456789abcdef0123456789abcdef-test",
+	"REDIS_AUTH_ADDR":          "127.0.0.1:1", "REDIS_QUEUES_ADDR": "127.0.0.1:1", "REDIS_CACHE_ADDR": "127.0.0.1:1",
+	"MINIO_ENDPOINT":          "127.0.0.1:1",
+	"MINIO_ACCESS_KEY_ID":     "k",
+	"MINIO_SECRET_ACCESS_KEY": "s",
+	"JWT_SIGNING_KEY":         "0123456789abcdef0123456789abcdef-test",
 }
 
 // allGroupVars are the variables of every group some binary requires.
-var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_SIGNING_KEY", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY", "INTERNAL_API_SIGNING_KEY"}
+var allGroupVars = []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_SIGNING_KEY", "KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI", "TEMPORAL_PAYLOAD_KEY", "INTERNAL_API_SIGNING_KEY"}
 
 func setOnly(t *testing.T, env map[string]string, skip string) {
 	t.Helper()

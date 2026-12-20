@@ -129,7 +129,8 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		)
 	}
 	if sp.redis {
-		env = append(env, "REDIS_ADDR="+s.redisAddr)
+		// One test Redis stands in for the auth, queues and cache instances.
+		env = append(env, "REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr)
 	}
 	if sp.jwt {
 		env = append(env, "JWT_SIGNING_KEY="+s.jwtKey, "JWT_ISSUER=smartcourse-e2e")
@@ -173,7 +174,9 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = append(env, "INTERNAL_API_ADDR="+addr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.internalClient {
-		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_IDENTITY_URL=http://"+s.identityInternalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_IDENTITY_URL=http://"+s.identityInternalAddr,
+			"INTERNAL_API_COURSE_SIGNING_KEY="+s.internalKey, "INTERNAL_API_COURSE_KEY_ID=e2e",
+			"INTERNAL_API_IDENTITY_SIGNING_KEY="+s.internalKey, "INTERNAL_API_IDENTITY_KEY_ID=e2e")
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),

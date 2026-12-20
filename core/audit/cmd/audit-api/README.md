@@ -7,7 +7,7 @@ The audit service's admin HTTP surface (`GET/POST /api/v1/admin/failed-events...
 | `HTTP_PORT` | API port (default 8080; host 8093 in Compose) |
 | `METRICS_HTTP_ADDR` | internal listener: `/metrics`, `/health/*` (never the API port; host 9104 in Compose) |
 | `MONGO_URI`, `MONGO_DATABASE`, `MONGO_*_TIMEOUT` | the store (required) |
-| `REDIS_ADDR`, `REDIS_PASSWORD`, `REDIS_DB` | token-version check (required) |
+| `REDIS_AUTH_ADDR` (+ `_PASSWORD`, `_DB`; and the queues and cache addresses, every binary with Redis connects all three) | token-version check (required) |
 | `JWT_SIGNING_KEY`, `JWT_ISSUER` | same key as every service (required) |
 | `KAFKA_BROKERS`, `KAFKA_PRODUCE_TIMEOUT` | the replay producer (required); no Schema Registry needed |
 | `MAX_BODY_BYTES`, `HTTP_*_TIMEOUT`, `TRUSTED_PROXIES`, `HSTS_ENABLED` | as the other APIs |

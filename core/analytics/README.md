@@ -44,7 +44,7 @@ A handler that fails past `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked in MongoDB `fa
 
 ## Configuration
 
-Per `libs/config` and `env.example`: `POSTGRES_DSN` (the `svc_analytics` DSN), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_ADDR`, `JWT_*` (api), `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `KAFKA_CONSUMER_*` and `ASYNQ_*` (worker), `MONGO_URI` and its timeouts (optional), `METRICS_HTTP_ADDR`, `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `PROCESSED_EVENTS_RETENTION`.
+Per `libs/config` and `env.example`: `POSTGRES_DSN` (the `svc_analytics` DSN), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `JWT_*` (api), `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, `KAFKA_CONSUMER_*` and `ASYNQ_*` (worker), `MONGO_URI` and its timeouts (optional), `METRICS_HTTP_ADDR`, `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `PROCESSED_EVENTS_RETENTION`.
 
 ## Build and test
 

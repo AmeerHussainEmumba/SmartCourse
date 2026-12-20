@@ -40,7 +40,7 @@ func NewAssetWorld(t *testing.T) *AssetWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "").WithAssetStore(store).WithRunner(flowtest.Runner(env.DB))
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "").WithAssetStore(store).WithRunner(flowtest.Runner(env.DB))
 	instr := SeedInstructor(t, env)
 	courseID, draftID := NewCourse(t, svc, instr, "assets-"+uuid.NewString()[:8], "Assets")
 	mod, err := svc.AddModule(context.Background(), courseID, instr, apiv1.CreateModuleRequest{Title: "M", Position: 1})

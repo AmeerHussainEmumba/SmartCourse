@@ -6,10 +6,10 @@ import (
 )
 
 // audit-worker needs MongoDB and Kafka and nothing else: no POSTGRES_*, MINIO_*,
-// REDIS_ADDR, JWT_SIGNING_KEY or SCHEMA_REGISTRY_URL has to be set.
+// REDIS_AUTH_ADDR, JWT_SIGNING_KEY or SCHEMA_REGISTRY_URL has to be set.
 func TestLoadConfig_NeedsOnlyMongoAndKafka(t *testing.T) {
 	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID",
-		"MINIO_SECRET_ACCESS_KEY", "REDIS_ADDR", "JWT_SIGNING_KEY", "SCHEMA_REGISTRY_URL"} {
+		"MINIO_SECRET_ACCESS_KEY", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "JWT_SIGNING_KEY", "SCHEMA_REGISTRY_URL"} {
 		t.Setenv(k, "")
 	}
 	t.Setenv("MONGO_URI", "mongodb://u:topsecret@127.0.0.1:27017")

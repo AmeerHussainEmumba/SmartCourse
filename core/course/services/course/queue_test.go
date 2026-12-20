@@ -14,7 +14,7 @@ import (
 // that does not register it never runs and its caller times out with a 503
 // (found by E13 and F7: archive was started on the publish queue).
 func TestService_CourseFlowsUseTheCourseQueueAndPublishKeepsItsOwn(t *testing.T) {
-	s := NewService(nil, nil, mocks.NewClient(t), "publish-flows").WithCourseQueue("course-flows")
+	s := NewService(nil, nil, nil, mocks.NewClient(t), "publish-flows").WithCourseQueue("course-flows")
 
 	r, ok := s.flows().(eventflow.TemporalRunner)
 	require.True(t, ok)
@@ -23,7 +23,7 @@ func TestService_CourseFlowsUseTheCourseQueueAndPublishKeepsItsOwn(t *testing.T)
 }
 
 func TestService_WithoutACourseQueueFlowsFallBackToTheOnlyQueue(t *testing.T) {
-	s := NewService(nil, nil, mocks.NewClient(t), "only-queue")
+	s := NewService(nil, nil, nil, mocks.NewClient(t), "only-queue")
 
 	r, ok := s.flows().(eventflow.TemporalRunner)
 	require.True(t, ok)

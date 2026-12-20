@@ -54,7 +54,7 @@ func TestSchemaIsolation_AnalyticsHandlersAndReadsOnOwnSchemaOnly(t *testing.T) 
 	deliver(5, "enrollment.student_enrolled", map[string]any{"enrollment_id": e2, "student_id": uuid.New(), "course_id": course, "enrolled_at": at})
 	deliver(6, "enrollment.student_withdrawn", map[string]any{"enrollment_id": e2, "course_id": course})
 
-	svc := analytics.NewService(analytics.NewRepository(conn))
+	svc := analytics.NewService(analytics.NewRepository(conn), nil)
 	snap, err := svc.GetPlatformSnapshot(ctx)
 	if err != nil || snap.TotalStudents != 1 || snap.TotalCoursesPublished != 1 {
 		t.Fatalf("snapshot: %v %+v", err, snap)

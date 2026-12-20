@@ -28,7 +28,7 @@ type secEnv struct {
 
 func newSecEnv(t *testing.T) *secEnv {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB)).WithPopularCache(env.RDB)
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB).WithPopularCache(env.RDB)
 	return &secEnv{t: t, env: env, r: newTestEngine(t, svc)}
 }
 

@@ -27,7 +27,7 @@ import (
 func TestCourseDetail_RequestTraceCoversHTTPAndDatabase(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	deps := &infra.Dependencies{DB: env.DB, RDB: env.RDB}
+	deps := &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 	cfg := &config.Config{
 		Env: "test",
 		JWT: config.JWTConfig{SigningKey: "test-signing-key-at-least-32-bytes-long!!", Issuer: "smartcourse-test", AccessTokenTTL: 15 * time.Minute},

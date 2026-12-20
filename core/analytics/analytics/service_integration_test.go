@@ -25,7 +25,7 @@ import (
 func TestGetPlatformSnapshot_ReflectsRecompute(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 
 	// No events processed yet — zeros, not an error (repository.go's own
 	// documented behavior for "no row yet").
@@ -78,7 +78,7 @@ func TestGetPlatformSnapshot_ReflectsRecompute(t *testing.T) {
 func TestGetCourseStats_ReflectsRecompute(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	courseID := uuid.Must(uuid.NewV7())
 
 	// No course_stats row yet — zeros, not an error (same tradeoff
@@ -123,7 +123,7 @@ func TestGetCourseStats_ReflectsRecompute(t *testing.T) {
 func TestListDailyEnrollments_ReturnsTimeSeries(t *testing.T) {
 	env := setup(t)
 	ctx := context.Background()
-	svc := analytics.NewService(analytics.NewRepository(env.DB))
+	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB)
 	courseID := uuid.Must(uuid.NewV7())
 
 	empty, err := svc.ListDailyEnrollments(ctx, courseID)

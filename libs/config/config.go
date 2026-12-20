@@ -68,7 +68,21 @@ type PostgresConfig struct {
 	SearchPath string
 }
 
+// RedisConfig is the three Redis instances, each with its own job and settings
+// (system design, "Redis"): Auth holds the authorization entries and the login
+// rate limits (a standby, AOF, noeviction; deletes are confirmed with WAIT 1),
+// Queues holds the Asynq job queues (AOF, noeviction), Cache holds what can be
+// rebuilt from Postgres (allkeys-LRU). They never share an instance, so a cache
+// that fills up cannot evict a login entry or a queued job.
 type RedisConfig struct {
+	Auth   RedisEndpoint
+	Queues RedisEndpoint
+	Cache  RedisEndpoint
+}
+
+// RedisEndpoint is one Redis instance: REDIS_<ROLE>_ADDR, REDIS_<ROLE>_PASSWORD
+// and REDIS_<ROLE>_DB.
+type RedisEndpoint struct {
 	Addr     string
 	Password string
 	DB       int
@@ -207,7 +221,7 @@ type Requirements struct {
 	// Postgres requires POSTGRES_DSN and POSTGRES_SEARCH_PATH and checks the
 	// pool sizes.
 	Postgres bool
-	// Redis requires REDIS_ADDR.
+	// Redis requires REDIS_AUTH_ADDR, REDIS_QUEUES_ADDR and REDIS_CACHE_ADDR.
 	Redis bool
 	// MinIO requires MINIO_ENDPOINT, MINIO_ACCESS_KEY_ID and MINIO_SECRET_ACCESS_KEY.
 	MinIO bool
@@ -238,8 +252,9 @@ type Requirements struct {
 	// InternalAPIServer (":8191" when empty): each service has its own, so two
 	// services started on one machine do not collide.
 	InternalAPIAddr string
-	// InternalAPIClient requires INTERNAL_API_SIGNING_KEY, INTERNAL_API_COURSE_URL and INTERNAL_API_IDENTITY_URL
-	// and validates the other INTERNAL_API_* settings: the orchestrator.
+	// InternalAPIClient requires, for every service in InternalAPITargets,
+	// INTERNAL_API_<NAME>_URL and INTERNAL_API_<NAME>_SIGNING_KEY (that service's
+	// own key), and validates INTERNAL_API_TIMEOUT: the orchestrator.
 	InternalAPIClient bool
 }
 
@@ -346,9 +361,9 @@ func LoadWith(need Requirements) (*Config, error) {
 			SearchPath:   reqIf(need.Postgres, "POSTGRES_SEARCH_PATH"),
 		},
 		Redis: RedisConfig{
-			Addr:     reqIf(need.Redis, "REDIS_ADDR"),
-			Password: os.Getenv("REDIS_PASSWORD"),
-			DB:       optInt("REDIS_DB", 0),
+			Auth:   redisEndpoint(need.Redis, "AUTH", reqIf, optInt),
+			Queues: redisEndpoint(need.Redis, "QUEUES", reqIf, optInt),
+			Cache:  redisEndpoint(need.Redis, "CACHE", reqIf, optInt),
 		},
 		MinIO: MinIOConfig{
 			Endpoint:        reqIf(need.MinIO, "MINIO_ENDPOINT"),
@@ -520,4 +535,10 @@ func splitAndTrim(v string) []string {
 		}
 	}
 	return out
+}
+
+// redisEndpoint reads REDIS_<role>_ADDR (required when need), _PASSWORD and _DB.
+func redisEndpoint(need bool, role string, req func(bool, string) string, optInt func(string, int) int) RedisEndpoint {
+	p := "REDIS_" + role + "_"
+	return RedisEndpoint{Addr: req(need, p+"ADDR"), Password: os.Getenv(p + "PASSWORD"), DB: optInt(p+"DB", 0)}
 }

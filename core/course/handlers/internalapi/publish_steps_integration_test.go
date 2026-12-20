@@ -26,7 +26,7 @@ import (
 func TestActivities_FullGraph_PromotesIndexesAndCachesTheCourse(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-happy")
 
@@ -57,7 +57,7 @@ func TestActivities_FullGraph_PromotesIndexesAndCachesTheCourse(t *testing.T) {
 func TestActivities_PromoteAndPublish_RetryIsANoOp(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-retry")
 
@@ -80,7 +80,7 @@ func TestActivities_PromoteAndPublish_RetryIsANoOp(t *testing.T) {
 func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc)
 	instr := seedInstructor(t, env)
 	cResp, vResp, err := svc.CreateCourse(context.Background(), instr, apiv1.CreateCourseRequest{Title: "Empty", Slug: "acts-empty", Description: "d"})
@@ -113,7 +113,7 @@ func TestActivities_ValidateFailure_IsABoundedPublishFailureAndRecorded(t *testi
 func TestActivities_Publish_WarmsTheVersionScopedRedisKey(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	acts := newSteps(t, svc)
 	courseID, versionID, _ := draftWithOneLesson(t, env, svc, "acts-cache-key")
 	ctx := context.Background()

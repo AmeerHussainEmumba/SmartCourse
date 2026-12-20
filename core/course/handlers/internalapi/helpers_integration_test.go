@@ -34,7 +34,7 @@ var signingKey = []byte("0123456789abcdef0123456789abcdef")
 func newRouter(t *testing.T, svc *coursesvc.Service) (*gin.Engine, *internalapi.Verifier) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey})
+	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func newSteps(t *testing.T, svc *coursesvc.Service) *steps {
 	r, _ := newRouter(t, svc)
 	srv := httptest.NewServer(r)
 	t.Cleanup(srv.Close)
-	signer, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, 0)
+	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": {CurrentID: "k1", Current: signingKey}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,10 +71,10 @@ func (s *steps) withWorkflow(id string) *steps { s.wf = id; return s }
 
 func (s *steps) ctx(ctx context.Context) context.Context {
 	if s.wf != "" {
-		return internalapi.WithIdentity(ctx, internalapi.Identity{WorkflowID: s.wf, RunID: "run", ActivityID: "1"})
+		return internalapi.WithIdentity(ctx, internalapi.Identity{WorkflowID: s.wf, RunID: "run", ActivityID: "1", Step: "Step"})
 	}
 	n := s.nextID.Add(1)
-	return internalapi.WithIdentity(ctx, internalapi.Identity{WorkflowID: "wf-" + uuid.NewString(), RunID: "run", ActivityID: strconv.FormatInt(n, 10)})
+	return internalapi.WithIdentity(ctx, internalapi.Identity{WorkflowID: "wf-" + uuid.NewString(), RunID: "run", ActivityID: strconv.FormatInt(n, 10), Step: "Step"})
 }
 
 func (s *steps) ValidateMetadata(ctx context.Context, versionID uuid.UUID) error {

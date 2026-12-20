@@ -60,7 +60,9 @@ func startWorker(t *testing.T, env *testenv.Env) string {
 	intAddr := freeAddr(t)
 	t.Setenv("POSTGRES_DSN", env.ServiceDSN(t, "identity"))
 	t.Setenv("POSTGRES_SEARCH_PATH", "identity,public")
-	t.Setenv("REDIS_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_AUTH_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_QUEUES_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_CACHE_ADDR", env.RDB.Options().Addr)
 	t.Setenv("MINIO_ENDPOINT", "unused:9000")
 	t.Setenv("MINIO_ACCESS_KEY_ID", "unused")
 	t.Setenv("MINIO_SECRET_ACCESS_KEY", "unused")
@@ -143,7 +145,7 @@ func TestIdentityWorker_RunsReseederJobsAndAnUnreachableTemporalDoesNotStopThem(
 	// no Kafka check at all, the worker publishes nothing.
 	code, body := get(base + "/health/ready")
 	if code != 200 || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, `"temporal":"failed"`) ||
-		!strings.Contains(body, `"postgres":"ok"`) || !strings.Contains(body, `"redis":"ok"`) || strings.Contains(body, "kafka") {
+		!strings.Contains(body, `"postgres":"ok"`) || !strings.Contains(body, `"redis-auth":"ok"`) || strings.Contains(body, "kafka") {
 		t.Errorf("ready = %d %s", code, body)
 	}
 	// The worker hosts no workflow: no workflow counters on its /metrics.

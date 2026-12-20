@@ -11,7 +11,7 @@ import (
 func clearRequiredEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT",
+		"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "MINIO_ENDPOINT",
 		"MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_SIGNING_KEY",
 		"KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI",
 	} {
@@ -43,7 +43,7 @@ func TestLoad_StillRequiresEverything(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load with nothing set must fail")
 	}
-	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT", "JWT_SIGNING_KEY"} {
+	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "MINIO_ENDPOINT", "JWT_SIGNING_KEY"} {
 		if !strings.Contains(err.Error(), k+" is required") {
 			t.Errorf("Load error does not name %s: %v", k, err)
 		}
@@ -56,7 +56,7 @@ func TestLoadWith_RequestedGroupStillFails(t *testing.T) {
 		want string
 	}{
 		"postgres": {Requirements{Postgres: true}, "POSTGRES_DSN is required"},
-		"redis":    {Requirements{Redis: true}, "REDIS_ADDR is required"},
+		"redis":    {Requirements{Redis: true}, "REDIS_AUTH_ADDR is required"},
 		"minio":    {Requirements{MinIO: true}, "MINIO_ENDPOINT is required"},
 		"jwt":      {Requirements{JWT: true}, "JWT_SIGNING_KEY is required"},
 		"kafka":    {Requirements{Kafka: true}, "KAFKA_BROKERS is required"},

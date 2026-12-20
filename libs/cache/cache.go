@@ -13,7 +13,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
-func Open(cfg config.RedisConfig) (*redis.Client, error) {
+// Open connects to one Redis instance and pings it.
+func Open(cfg config.RedisEndpoint) (*redis.Client, error) {
 	client := redis.NewClient(&redis.Options{
 		Addr:     cfg.Addr,
 		Password: cfg.Password,

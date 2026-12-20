@@ -42,7 +42,7 @@ import (
 func TestAcceptedLimitation_S09_SuspendedInstructorWriteWindowAfterRedisFlush(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	coursecontroller.RegisterRoutes(r.Group("/api/v1"), svc, coursetest.TestJWTCfg())

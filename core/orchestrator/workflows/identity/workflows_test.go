@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -53,6 +54,8 @@ type stubs struct {
 	pub *recPub
 	mu  sync.Mutex
 	log []string // activity names, in the order they ran
+	// children counts the publish workflows started.
+	children int
 }
 
 func (s *stubs) ran(name string) { s.mu.Lock(); s.log = append(s.log, name); s.mu.Unlock() }
@@ -65,6 +68,7 @@ func newStubs(t *testing.T) *stubs {
 	ev := &eventflow.Activities{Pub: s.pub}
 	s.env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflow.RegisterOptions{Name: eventflow.PublishEventWorkflowName})
 	s.env.RegisterActivityWithOptions(ev.PublishEvent, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	s.env.SetOnChildWorkflowStartedListener(func(*workflow.Info, workflow.Context, converter.EncodedValues) { s.children++ })
 	return s
 }
 
@@ -229,7 +233,7 @@ func TestUpdateProfile_PublishesTheEvent(t *testing.T) {
 
 // The first-admin bootstrap runs its steps in order, one event each: the account is
 // registered, then promoted, then the token version is written (the activities run
-// in that order; the two events are published independently).
+// in that order), and the two events are handed to one publish in that order.
 func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) {
 	s := newStubs(t)
 	in := identityflow.BootstrapInput{UserID: uuid.New()}
@@ -252,9 +256,9 @@ func TestBootstrapAdmin_RegistersThenPromotesThenWritesTheVersion(t *testing.T) 
 	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
 	require.NoError(t, s.env.GetWorkflowError())
 	require.Equal(t, []string{identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivitySetSessionVersion}, s.log)
-	// Each event goes out through its own detached publish workflow, and the design
-	// does not order events across workflows (ADR-0037): compare as a set.
-	require.ElementsMatch(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	// Both events go out through ONE detached publish, in step order.
+	require.Equal(t, []string{"identity.user_registered", "identity.user_role_changed"}, s.pub.types())
+	require.Equal(t, 1, s.children)
 }
 
 func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
@@ -263,4 +267,27 @@ func TestWorkflowIDs_NameTheRequestOrTheUserToActivate(t *testing.T) {
 	require.NotEqual(t, identityflow.RoleChangeWorkflowID(u, "a"), identityflow.RoleChangeWorkflowID(u, "b"))
 	require.NotEqual(t, identityflow.ProfileWorkflowID(u, "a"), identityflow.ProfileWorkflowID(u, "b"))
 	require.Equal(t, "activate-"+u.String(), identityflow.ActivateWorkflowID(u))
+}
+
+// The activation commits in its own step: when the promotion then fails for good,
+// the activation event is still handed off, or consumers would never learn of
+// the active user. The promotion's error ends the workflow.
+func TestBootstrapAdmin_APromotionFailureStillPublishesTheActivation(t *testing.T) {
+	s := newStubs(t)
+	in := identityflow.BootstrapInput{UserID: uuid.New()}
+	s.activity(identityflow.ActivityActivateUser, func(_ context.Context, a identityflow.ActivateInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]any{"ID": a.UserID}, event("identity.user_registered", a.UserID))
+	})
+	s.activity(identityflow.ActivityChangeRole, func(context.Context, identityflow.RoleChangeInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, eventflow.Fail(apperrors.New(http.StatusNotFound, "user_not_found", "No such user."))
+	})
+	set := 0
+	s.activity(identityflow.ActivitySetSessionVersion, func(context.Context, identityflow.TokenVersionInput) error { set++; return nil })
+	s.env.ExecuteWorkflow(identity.BootstrapAdminWorkflow, in)
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(s.env.GetWorkflowError()), &ae)
+	require.Equal(t, "user_not_found", ae.Code)
+	require.Equal(t, []string{"identity.user_registered"}, s.pub.types())
+	require.Equal(t, 1, s.children)
+	require.Zero(t, set)
 }

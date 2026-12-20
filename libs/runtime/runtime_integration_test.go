@@ -26,7 +26,7 @@ func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.
 	cfg := &config.Config{
 		Env:       "test",
 		Postgres:  config.PostgresConfig{DSN: dsn, MaxOpenConns: 5, MaxIdleConns: 2, SearchPath: "platform,public"},
-		Redis:     config.RedisConfig{Addr: env.RDB.Options().Addr},
+		Redis:     config.RedisConfig{Auth: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: env.RDB.Options().Addr}},
 		Telemetry: config.TelemetryConfig{MetricsAddr: addr, MetricsEnabled: true, SampleRatio: 1},
 	}
 	h := &harness{t: t, addr: addr, done: make(chan struct{})}
@@ -36,7 +36,7 @@ func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.
 	go func() {
 		h.err = runtime.Run(ctx, "it-svc", func(p *runtime.Process) error {
 			d := infra.Of(p.Deps)
-			sawDeps = d != nil && d.DB != nil && d.RDB != nil && p.Obs != nil
+			sawDeps = d != nil && d.DB != nil && d.Auth != nil && d.Queues != nil && d.Cache != nil && p.Obs != nil
 			p.Go("idle", func(ctx context.Context) error { <-ctx.Done(); return nil })
 			return nil
 		}, runtime.WithConfig(func() (*config.Config, error) { return cfg, nil }), runtime.WithDependencies(infra.Connect), runtime.WithLogger(quiet))
@@ -47,7 +47,7 @@ func TestRun_ConnectsDependenciesAndReportsThemOnTheInternalListener(t *testing.
 	eventually(t, "ready with both dependencies", func() bool {
 		code, m := h.ready()
 		checks, _ := m["checks"].(map[string]any)
-		return code == 200 && checks["postgres"] == "ok" && checks["redis"] == "ok"
+		return code == 200 && checks["postgres"] == "ok" && checks["redis-auth"] == "ok" && checks["redis-queues"] == "ok" && checks["redis-cache"] == "ok"
 	})
 	if !sawDeps {
 		t.Fatal("the wiring function did not receive connected dependencies")

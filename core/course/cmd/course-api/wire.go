@@ -113,7 +113,7 @@ func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server
 	db := infra.Of(p.Deps).DB
 	cfg := p.Config
 	ring := internalapi.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
-	v, err := internalapi.NewVerifier("course", ring)
+	v, err := internalapi.NewVerifier("course", ring, cfg.InternalAPI.Issuers...)
 	if err != nil {
 		return nil, fmt.Errorf("internal API: %w", err)
 	}
@@ -145,7 +145,7 @@ func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
-	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.RDB, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
+	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.Cache, deps.Auth, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 	if store, err := objectstore.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -216,7 +216,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a
 	// minute like the identity module's other token-guessing surfaces.
 	certificateSvc := certificatesvc.NewService(certificaterepo.NewRepository(deps.DB))
-	limiter := ratelimit.New(deps.RDB)
+	limiter := ratelimit.New(deps.Auth)
 	certificatecontroller.RegisterRoutes(api, certificateSvc, cfg.JWT,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
 }

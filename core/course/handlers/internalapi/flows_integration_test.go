@@ -57,7 +57,7 @@ type flowCaller struct {
 
 func newFlowCaller(t *testing.T, env *testenv.Env, svc *coursesvc.Service) *flowCaller {
 	t.Helper()
-	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey})
+	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func newFlowCaller(t *testing.T, env *testenv.Env, svc *coursesvc.Service) *flow
 		Certificates: certificatesvc.NewService(certificaterepo.NewRepository(env.DB)),
 	}))
 	t.Cleanup(r.Close)
-	signer, err := internalapi.NewSigner("orchestrator", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, 0)
+	signer, err := internalapi.NewSigner("orchestrator", map[string]internalapi.KeyRing{"course": {CurrentID: "k1", Current: signingKey}}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func newFlowCaller(t *testing.T, env *testenv.Env, svc *coursesvc.Service) *flow
 func (f *flowCaller) as(workflowID string) *flowCaller { f.wf = workflowID; return f }
 
 func (f *flowCaller) call(path string, in any) (eventflow.Outcome, error) {
-	ctx := internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: f.wf, RunID: "run", ActivityID: "1"})
+	ctx := internalapi.WithIdentity(context.Background(), internalapi.Identity{WorkflowID: f.wf, RunID: "run", ActivityID: "1", Step: "Step"})
 	var out eventflow.Outcome
 	err := f.c.Call(ctx, path, in, &out)
 	return out, err
@@ -132,7 +132,7 @@ func publishViaService(t *testing.T, svc *coursesvc.Service, in publishflow.Publ
 func TestFlowSteps_LostAck_EveryStepChangesTheDataOnceAndReturnsTheSameEvent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	steps := newFlowCaller(t, env, svc)
 
 	// A published course with one lesson.
@@ -220,7 +220,7 @@ func TestFlowSteps_LostAck_EveryStepChangesTheDataOnceAndReturnsTheSameEvent(t *
 func TestFlowSteps_ARejectionIsANonRetryableFailureWithTheOriginalCode(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
 	steps := newFlowCaller(t, env, svc).as("reject-wf")
 
 	_, err := steps.call(courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()})
@@ -243,8 +243,8 @@ func TestFlowSteps_ARejectionIsANonRetryableFailureWithTheOriginalCode(t *testin
 func TestFlowSteps_RequireTheServiceToken(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
-	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey})
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
 	if err != nil {
 		t.Fatal(err)
 	}

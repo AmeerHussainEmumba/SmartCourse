@@ -59,16 +59,29 @@ func UpdateProfileWorkflow(ctx workflow.Context, in identityflow.ProfileInput) (
 }
 
 // BootstrapAdminWorkflow activates the first admin's pending, verified account,
-// then promotes it, in two steps with an event each, in that order.
+// then promotes it, in two steps with an event each, and hands both events to
+// one detached publish, in that order: a consumer never sees the role change of
+// a user it has not yet seen activated. If the promotion fails for good after the
+// activation committed, the activation event is still handed off on its own.
 func BootstrapAdminWorkflow(ctx workflow.Context, in identityflow.BootstrapInput) (json.RawMessage, error) {
 	// Both inputs are the user id alone, so the bootstrap input converts directly.
-	if _, err := eventflow.Change(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in)); err != nil {
-		return nil, err
-	}
-	res, err := eventflow.Change(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	activated, err := eventflow.RunStep(ctx, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
 	if err != nil {
 		return nil, err
 	}
+	promoted, err := eventflow.RunStep(ctx, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	if err != nil {
+		// The activation is committed: its event must still go out, or consumers
+		// never learn of an active user. A handoff failure wins, being the worse.
+		if herr := eventflow.HandOffOutcomes(ctx, activated); herr != nil {
+			return nil, herr
+		}
+		return nil, err
+	}
+	if err := eventflow.HandOffOutcomes(ctx, activated, promoted); err != nil {
+		return nil, err
+	}
+	res := promoted.Result
 	var changed identityflow.RoleChanged
 	if err := json.Unmarshal(res, &changed); err != nil {
 		return nil, err

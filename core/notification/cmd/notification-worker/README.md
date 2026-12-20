@@ -30,7 +30,7 @@ The service and flow are described in `core/notification/README.md`.
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_notification`), `POSTGRES_SEARCH_PATH=notification,public`, `REDIS_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, Kafka).
+**Required:** `POSTGRES_DSN` (`svc_notification`), `POSTGRES_SEARCH_PATH=notification,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, Kafka).
 
 **Optional:** `SMTP_*` (no delivery without `SMTP_HOST`), `MONGO_URI` and `MONGO_*` (dead-letter parking), `KAFKA_*` tuning, `ASYNQ_*`, `JOBS_PRUNE_INTERVAL`, `PROCESSED_EVENTS_RETENTION`, `METRICS_HTTP_ADDR`, `OTEL_*`.
 

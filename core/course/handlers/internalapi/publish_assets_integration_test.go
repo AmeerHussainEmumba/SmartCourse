@@ -121,7 +121,7 @@ func TestActivities_MissingAsset_FailsCleanly_LiveVersionUntouched(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "").WithAssetStore(store)
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "").WithAssetStore(store)
 	acts := newSteps(t, svc)
 	ctx := context.Background()
 	instr := seedInstructor(t, env)

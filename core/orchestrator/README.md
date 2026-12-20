@@ -24,8 +24,8 @@ No Postgres, no Redis, no driver, no connector package. `scripts/check-link-grap
 |---|---|
 | `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` | required: where events go |
 | `TEMPORAL_PAYLOAD_KEY` (+ `_KEY_ID`, `_PREVIOUS_KEYS`) | required: the payload codec (ADR-0038) |
-| `INTERNAL_API_SIGNING_KEY` (+ `INTERNAL_API_KEY_ID`, `INTERNAL_API_PREVIOUS_KEYS`) | required: signs the service tokens |
-| `INTERNAL_API_COURSE_URL` | required: the course internal listener, e.g. `http://course-api:8191` |
+| `INTERNAL_API_<SERVICE>_SIGNING_KEY` (+ `_KEY_ID`) for `COURSE` and `IDENTITY` | required: each service's own key; the token of a call is signed with the key of the service it goes to and bound to the request (method, path, body hash, flow identity headers, actor) |
+| `INTERNAL_API_COURSE_URL`, `INTERNAL_API_IDENTITY_URL` | required: the internal listeners, e.g. `http://course-api:8191`; no path, query or credentials |
 | `INTERNAL_API_TIMEOUT` | one call, default `20s` (below the 30 s activity limit) |
 | `TEMPORAL_COURSE_TASK_QUEUE`, `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, `TEMPORAL_PUBLISH_TASK_QUEUE`, `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, `TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES` | the three queues and the two pools (a queue must be served by a worker that registers all its workflow types) |
 | `MONGO_URI` | optional: dead-letter parking |

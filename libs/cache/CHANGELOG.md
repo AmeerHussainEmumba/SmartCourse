@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Redesign (2026-12-17): `Open` takes one `config.RedisEndpoint`.
+
 - Doc: README no longer mentions `publishing-worker` (folded into `course-worker`, ADR-0036). No code change.
 - README: states which service binaries use the module (microservices split). No code change.
 

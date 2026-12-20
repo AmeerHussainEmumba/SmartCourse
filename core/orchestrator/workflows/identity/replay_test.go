@@ -110,17 +110,17 @@ func (b *historyBuilder) complete(scheduled int64, result *commonpb.Payloads) {
 	})
 }
 
-// handOff records eventflow.HandOff: a detached child workflow is initiated and
-// then started.
-func (b *historyBuilder) handOff(wftCompleted int64, ev eventflow.EventInput) {
-	childID := "event-" + ev.EventID.String()
+// handOff records eventflow.HandOffAll of evs: one detached child workflow,
+// named after the first event, is initiated and then started.
+func (b *historyBuilder) handOff(wftCompleted int64, evs ...eventflow.EventInput) {
+	childID := "event-" + evs[0].EventID.String()
 	initiated := b.add(enumspb.EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED, func(e *historypb.HistoryEvent) {
 		e.Attributes = &historypb.HistoryEvent_StartChildWorkflowExecutionInitiatedEventAttributes{StartChildWorkflowExecutionInitiatedEventAttributes: &historypb.StartChildWorkflowExecutionInitiatedEventAttributes{
 			Namespace:                    "default",
 			WorkflowId:                   childID,
 			WorkflowType:                 &commonpb.WorkflowType{Name: eventflow.PublishEventWorkflowName},
 			TaskQueue:                    &taskqueuepb.TaskQueue{Name: queue},
-			Input:                        b.payloads(ev),
+			Input:                        b.payloads(eventflow.Events(evs)),
 			ParentClosePolicy:            enumspb.PARENT_CLOSE_POLICY_ABANDON,
 			WorkflowTaskCompletedEventId: wftCompleted,
 		}}
@@ -142,7 +142,7 @@ func (b *historyBuilder) completeWorkflow(wftCompleted int64, result *commonpb.P
 
 func replayEvent(typ string, id uuid.UUID) eventflow.EventInput {
 	return eventflow.EventInput{
-		EventID: eventflow.EventID(id.String(), typ), EventType: typ, AggregateType: "user", AggregateID: id, SchemaVersion: 1,
+		EventID: eventflow.EventID(id.String(), "Step", typ, id.String()), EventType: typ, AggregateType: "user", AggregateID: id, SchemaVersion: 1,
 		Payload: []byte(`{}`), OccurredAt: time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC), Seq: 1,
 	}
 }
@@ -184,12 +184,10 @@ func bootstrapHistory(t *testing.T) *historypb.History {
 	s1 := b.schedule(w1, identityflow.ActivityActivateUser, identityflow.ActivateInput(in))
 	b.complete(s1, outcome(b, map[string]string{"user_id": in.UserID.String()}, reg))
 	w2 := b.workflowTask()
-	b.handOff(w2, reg)
-	w3 := b.workflowTask()
-	s2 := b.schedule(w3, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
+	s2 := b.schedule(w2, identityflow.ActivityChangeRole, identityflow.RoleChangeInput{TargetUserID: in.UserID, Role: "admin", Status: "active"})
 	b.complete(s2, outcome(b, identityflow.RoleChanged{TokenVersion: 2}, role))
 	w4 := b.workflowTask()
-	b.handOff(w4, role)
+	b.handOff(w4, reg, role)
 	w5 := b.workflowTask()
 	s3 := b.schedule(w5, identityflow.ActivitySetSessionVersion, identityflow.TokenVersionInput{UserID: in.UserID, Version: 2})
 	b.complete(s3, nil)

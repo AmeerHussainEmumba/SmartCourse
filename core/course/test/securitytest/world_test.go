@@ -92,7 +92,7 @@ func newWorld(t *testing.T) *world {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
 	w := &world{t: t, env: env}
-	w.svc = coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fakeTemporal{}, "q").WithAssetStore(stubAssetStore{}).WithRunner(flowtest.Runner(env.DB))
+	w.svc = coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fakeTemporal{}, "q").WithAssetStore(stubAssetStore{}).WithRunner(flowtest.Runner(env.DB))
 	w.esvc = enrollmentsvc.NewService(enrollmentrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	w.psvc = progresssvc.NewService(progressrepo.NewRepository(env.DB)).WithRunner(flowtest.Runner(env.DB))
 	gin.SetMode(gin.TestMode)

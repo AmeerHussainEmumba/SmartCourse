@@ -57,7 +57,7 @@ func httpGet(t *testing.T, url, bearer string) (int, string) {
 // r.GET("/metrics", gin.WrapH(obs.MetricsHandler())) in buildRouter and this test fails.
 func TestAnalyticsAPI_PublicRouterHasNoMetrics(t *testing.T) {
 	env := setup(t)
-	deps := &infra.Dependencies{DB: env.DB, RDB: env.RDB}
+	deps := &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 	cfg := cfgFor("")
 	cfg.Env = "test"
 	cfg.Telemetry = config.TelemetryConfig{SampleRatio: 1, MetricsEnabled: true}
@@ -98,7 +98,7 @@ func TestAnalyticsAPI_RunsUnderRuntime_MetricsOnInternalListenerOnly(t *testing.
 	cfg.Env = "test"
 	cfg.HTTPPort = portNum
 	cfg.Postgres = config.PostgresConfig{DSN: env.ServiceDSN(t, "analytics"), MaxOpenConns: 5, MaxIdleConns: 2, SearchPath: "analytics,public"}
-	cfg.Redis = config.RedisConfig{Addr: env.RDB.Options().Addr}
+	cfg.Redis = config.RedisConfig{Auth: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Queues: config.RedisEndpoint{Addr: env.RDB.Options().Addr}, Cache: config.RedisEndpoint{Addr: env.RDB.Options().Addr}}
 	cfg.Telemetry = config.TelemetryConfig{SampleRatio: 1, MetricsEnabled: true, MetricsAddr: internal}
 
 	ctx, cancel := context.WithCancel(context.Background())

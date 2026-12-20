@@ -85,7 +85,7 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config)
 
 	// Redis serves the Most Popular Courses ranking the reconciler keeps; every
 	// read falls back to Postgres if it is empty or down.
-	analyticsSvc := analytics.NewService(analytics.NewRepository(deps.DB)).WithPopularCache(deps.RDB)
+	analyticsSvc := analytics.NewService(analytics.NewRepository(deps.DB), deps.Auth).WithPopularCache(deps.Cache)
 	closeFn = func(context.Context) {}
 
 	// GET /analytics/issues reads failed_events from MongoDB (ADR-0031; the one

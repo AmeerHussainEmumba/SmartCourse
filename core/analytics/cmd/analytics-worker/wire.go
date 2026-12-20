@@ -92,7 +92,7 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 	})
 	p.Ready("kafka", kafka.HealthCheck(cfg.Kafka.Brokers), runtime.NonFatal())
 
-	js, err := buildJobs(infra.Of(p.Deps).DB, infra.Of(p.Deps).RDB, cfg)
+	js, err := buildJobs(infra.Of(p.Deps).DB, infra.Of(p.Deps).Cache, cfg)
 	if err != nil {
 		return err
 	}
@@ -124,7 +124,7 @@ func wireWith(p *runtime.Process, prepare prepareFunc) error {
 	// course-worker do.
 	if m := p.Obs.Metrics; m != nil {
 		p.Go("queue-gauges", func(ctx context.Context) error {
-			inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB), asynqx.WithNamespace(asynqNamespace))
+			inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 			defer func() { _ = inspector.Close() }()
 			stop := telemetry.StartPoller(ctx, queueGaugeInterval, inspector.Gauges(m))
 			<-ctx.Done()
@@ -216,7 +216,7 @@ func buildJobs(db *gorm.DB, rdb *redis.Client, cfg *config.Config) ([]jobs.Job, 
 // sizes from cfg, and the scheduler that enqueues js on their ticks. Nothing is
 // started here.
 func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park func(context.Context, asynqx.FailedTask) error) (*asynqx.Servers, *asynqx.Scheduler, error) {
-	rc := asynqx.RedisClient(cfg.Redis.Addr, cfg.Redis.Password, cfg.Redis.DB)
+	rc := asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB)
 	a := cfg.Asynq
 	servers, err := asynqx.NewServers(asynqx.ServersConfig{
 		Redis:     rc,

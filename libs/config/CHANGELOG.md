@@ -4,6 +4,10 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fixes (2026-12-20): `INTERNAL_API_<NAME>_URL` must be `scheme://host:port` with no path, query, fragment or credentials (the token binds the request path, so a prefix meant 401 on every call). Key ids (`TEMPORAL_PAYLOAD_KEY_ID`, `INTERNAL_API_*_KEY_ID`, ids in `_PREVIOUS_KEYS`) no longer accept `.`, matching `libs/internalapi`, which refused such an id at start-up.
+
+- Redesign (2026-12-17): `RedisConfig` has three instances (`Auth`, `Queues`, `Cache`; `REDIS_<ROLE>_ADDR`, `_PASSWORD`, `_DB`) and `REDIS_ADDR` is gone; the internal API has a key per service (`INTERNAL_API_<NAME>_SIGNING_KEY` on the orchestrator, `Targets`) and `INTERNAL_API_ISSUERS` on the services.
+
 - `INTERNAL_API_IDENTITY_URL` is required by the orchestrator (`InternalAPIClient`), `Requirements.InternalAPIAddr` gives each service its own default `INTERNAL_API_ADDR` (`:8191` course-api, `:8190` identity-api). `identity-worker` no longer requires Kafka or the Schema Registry.
 
 - `INTERNAL_API_*` settings (`InternalAPIServer` and `InternalAPIClient` requirement groups; one shared key-ring loader with the payload key); `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE`, `TEMPORAL_PUBLISH_TASK_QUEUE`, `TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES` (ADR-0039).

@@ -39,7 +39,7 @@ func Runner(db *gorm.DB) *eventflowtest.Inline {
 	enr := enrollmentsvc.NewService(enrollmentrepo.NewRepository(db))
 	prog := progresssvc.NewService(progressrepo.NewRepository(db))
 	cert := certificatesvc.NewService(certificaterepo.NewRepository(db))
-	crs := coursesvc.NewService(courserepo.NewRepository(db), nil, nil, "")
+	crs := coursesvc.NewService(courserepo.NewRepository(db), nil, nil, nil, "")
 
 	return eventflowtest.NewInline().
 		On(courseflow.EnrollWorkflowName, func(ctx context.Context, f step.Flow, raw json.RawMessage) (eventflow.Outcome, error) {

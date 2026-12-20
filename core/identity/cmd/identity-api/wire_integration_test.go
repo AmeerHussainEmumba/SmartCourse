@@ -49,7 +49,9 @@ func startAPI(t *testing.T, env *testenv.Env) (public, internal string) {
 	_, port, _ := net.SplitHostPort(pubAddr)
 	t.Setenv("POSTGRES_DSN", env.ServiceDSN(t, "identity"))
 	t.Setenv("POSTGRES_SEARCH_PATH", "identity,public")
-	t.Setenv("REDIS_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_AUTH_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_QUEUES_ADDR", env.RDB.Options().Addr)
+	t.Setenv("REDIS_CACHE_ADDR", env.RDB.Options().Addr)
 	t.Setenv("MINIO_ENDPOINT", "unused:9000")
 	t.Setenv("MINIO_ACCESS_KEY_ID", "unused")
 	t.Setenv("MINIO_SECRET_ACCESS_KEY", "unused")
@@ -111,7 +113,7 @@ func TestIdentityAPI_MetricsOnlyOnTheInternalListener(t *testing.T) {
 		Status string            `json:"status"`
 		Checks map[string]string `json:"checks"`
 	}
-	if err := json.Unmarshal([]byte(body), &ready); err != nil || code != 200 || ready.Checks["postgres"] != "ok" || ready.Checks["redis"] != "ok" {
+	if err := json.Unmarshal([]byte(body), &ready); err != nil || code != 200 || ready.Checks["postgres"] != "ok" || ready.Checks["redis-auth"] != "ok" {
 		t.Errorf("internal ready = %d %s", code, body)
 	}
 	// The internal listener serves nothing of the API, and the public port keeps its routes.

@@ -62,7 +62,7 @@ func jobsConfig() *config.Config {
 		Asynq: config.AsynqConfig{
 			LowConcurrency: 3, MaxRetry: 5, BackoffBase: time.Second, BackoffMax: 10 * time.Second, ShutdownTimeout: time.Second,
 		},
-		Redis: config.RedisConfig{Addr: "127.0.0.1:1"},
+		Redis: config.RedisConfig{Auth: config.RedisEndpoint{Addr: "127.0.0.1:1"}, Queues: config.RedisEndpoint{Addr: "127.0.0.1:1"}, Cache: config.RedisEndpoint{Addr: "127.0.0.1:1"}},
 	}
 }
 

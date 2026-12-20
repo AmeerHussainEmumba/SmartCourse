@@ -20,7 +20,7 @@ A consumer that spends its retry budget, or an event the publish step can never 
 
 ## Configuration
 
-**Required:** `POSTGRES_DSN` (`svc_course`), `POSTGRES_SEARCH_PATH=course,public`, `REDIS_ADDR`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, MinIO, Kafka).
+**Required:** `POSTGRES_DSN` (`svc_course`), `POSTGRES_SEARCH_PATH=course,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, MinIO, Kafka).
 
 **Optional:** `MONGO_URI` and `MONGO_*` (dead-letter parking), `TEMPORAL_*` (`TEMPORAL_COURSE_TASK_QUEUE`: the one queue for the course workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES`, default 16: keep it below `POSTGRES_MAX_OPEN_CONNS` with room for the consumers' in-flight handlers), `KAFKA_*` tuning, `ASYNQ_*`, `PROCESSED_EVENTS_RETENTION` (`cfg.Jobs.ProcessedEventsRetention`, default `336h`; zero, negative or unparsable stops startup), the `JOBS_*_INTERVAL` settings (`JOBS_PRUNE_INTERVAL` is the shared prune cadence), `METRICS_HTTP_ADDR`, `OTEL_*`.
 

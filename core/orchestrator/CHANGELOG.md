@@ -4,6 +4,10 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fix (2026-12-20): `BootstrapAdminWorkflow` hands off the activation's event when `ChangeRole` fails for good after the activation committed (before, the event was lost: the handoff came only after both steps). Deploying: the failure path now issues a child-workflow command it did not before; nothing is deployed, so no `GetVersion` gate, but drain open bootstrap workflows before rolling it out. The internal API tokens now bind the flow identity and actor headers (`libs/internalapi`), so the orchestrator and the services must be deployed together.
+
+- Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.
+
 - Phase O3 (ADR-0039): the identity flows (ActivateUser, ChangeRole, UpdateProfile, BootstrapAdmin workflows) run here, on a fourth worker on `TEMPORAL_IDENTITY_TASK_QUEUE`; `activities.Identity` are HTTP clients of `identity-api`'s internal API (`INTERNAL_API_IDENTITY_URL`, now required). The orchestrator is the only process that hosts a Temporal worker and publishes events. The event-parking tests (unit and the poison-event integration test) moved here from `identity-worker`.
 
 - Phase O2 (ADR-0039): the course flows (enroll, withdraw, complete lesson, archive, issue certificate) run here: `activities.Course` (HTTP clients of `course-api`'s internal routes) and a third worker on `TEMPORAL_COURSE_TASK_QUEUE` that registers `courseflow.Register` and `PublishEventWorkflow`. `orchestrator-worker` is now the only publisher of course events.
