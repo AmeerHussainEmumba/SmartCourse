@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fix (2026-12-20): `BootstrapAdminWorkflow` hands off the activation's event when `ChangeRole` fails for good after the activation committed (before, the event was lost: the handoff came only after both steps). Deploying: the failure path now issues a child-workflow command it did not before; nothing is deployed, so no `GetVersion` gate, but drain open bootstrap workflows before rolling it out. The internal API tokens now bind the flow identity and actor headers (`libs/internalapi`), so the orchestrator and the services must be deployed together.
+
 - Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.
 
 - Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.
