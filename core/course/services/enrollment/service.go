@@ -215,11 +215,18 @@ var errLast = errors.New("the last lesson")
 // its own workflow (courseflow.CompleteWorkflowID has a request id), so a
 // refused or not-finished completion is never replayed for a later click; a
 // double click's second run answers the first one's certificate.
+//
+// A repeat after the completion has committed (the client retrying a 503, or a
+// click that lost the race) is answered like the successful completion, with
+// the existing certificate and no event, when the lesson is recorded for the
+// completed enrollment; a lesson it never recorded is still refused as
+// enrollment_not_active.
 func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey uuid.UUID) (courseflow.Completed, error) {
 	e, err := s.own(ctx, studentID, id)
 	if err != nil {
 		return courseflow.Completed{}, err
 	}
+	var done *courseflow.Completed
 	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo.WithTx(tx)
 		if err := repo.TakeCourseLock(ctx, e.CourseID); err != nil {
@@ -228,6 +235,22 @@ func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey u
 		cur, err := repo.Lock(ctx, e.ID)
 		if err != nil {
 			return err
+		}
+		if cur.Status() == domain.EnrollmentCompleted {
+			recorded, err := repo.HasProgress(ctx, e.ID, lessonKey)
+			if err != nil {
+				return err
+			}
+			if recorded {
+				certID, code, found, err := repo.CertificateOf(ctx, e.ID)
+				if err != nil {
+					return err
+				}
+				if found {
+					done = &courseflow.Completed{Completed: true, CertificateID: &certID, VerificationCode: code}
+					return nil
+				}
+			}
 		}
 		if cur.Status() != domain.EnrollmentActive {
 			return domain.ErrEnrollmentInactive
@@ -256,6 +279,9 @@ func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey u
 		err = s.run(ctx, courseflow.CompleteCourseWorkflowName, courseflow.CompleteWorkflowID(e.ID, lessonKey, uuid.Must(uuid.NewV7())),
 			courseflow.CompleteInput{EnrollmentID: e.ID, LessonKey: lessonKey}, &out)
 		return out, err
+	}
+	if err == nil && done != nil {
+		return *done, nil
 	}
 	return courseflow.Completed{}, unavailable(err)
 }

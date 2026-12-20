@@ -5,7 +5,6 @@ package enrollment_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -288,7 +287,23 @@ func TestCompleteLessonsAndCertificate(t *testing.T) {
 	p, err = e.svc.Progress(ctx, ann, got.EnrollmentID)
 	require.NoError(t, err)
 	require.Equal(t, 100, p.Percent)
-	_, err = e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, first.LessonKey)
+	n := len(e.runner.events)
+	// A repeat after the completion committed (a client retrying a 503)
+	// answers like the completion, with the same certificate and no event.
+	for _, key := range []uuid.UUID{second, first.LessonKey} {
+		again, err := e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, key)
+		require.NoError(t, err)
+		require.Equal(t, res, again)
+	}
+	require.Len(t, e.runner.events, n, "a repeat publishes nothing")
+	_, err = e.svc.CompleteLesson(as(e.student(t, "Bob")), uuid.New(), got.EnrollmentID, second)
+	require.ErrorIs(t, err, domain.ErrEnrollmentNotFound, "the ownership check stands for a repeat")
+	// A lesson the completed enrollment never recorded (added by a later
+	// publish) is still refused.
+	var third uuid.UUID
+	require.NoError(t, e.DB.Raw(`INSERT INTO lessons (id, module_id, version_id, lesson_key, position, title, content_type)
+		VALUES (gen_random_uuid(), ?, ?, gen_random_uuid(), 2, 'Three', 'text') RETURNING lesson_key::text`, first.ModuleID, first.VersionID).Row().Scan(&third))
+	_, err = e.svc.CompleteLesson(as(ann), ann, got.EnrollmentID, third)
 	require.ErrorIs(t, err, domain.ErrEnrollmentInactive)
 	_, err = e.svc.Enroll(ctx, ann, c.ID, "again")
 	require.ErrorIs(t, err, domain.ErrAlreadyEnrolled, "a completed course cannot be taken again")
@@ -533,8 +548,8 @@ func TestCompletion_DoubleClickIsHarmless(t *testing.T) {
 	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ?`, a.EnrollmentID).Scan(&certs).Error)
 	require.EqualValues(t, 1, certs)
 
-	// Through the public call, concurrently: every click that is not refused as
-	// already completed answers the same certificate.
+	// Through the public call, concurrently: every click answers the same
+	// certificate (a click after the commit is answered as a repeat).
 	bob := e.student(t, "Bob")
 	b, err := e.svc.Enroll(ctx, bob, c.ID, "k")
 	require.NoError(t, err)
@@ -551,9 +566,6 @@ func TestCompletion_DoubleClickIsHarmless(t *testing.T) {
 	wg.Wait()
 	var certID *uuid.UUID
 	for i, err := range errs {
-		if errors.Is(err, domain.ErrEnrollmentInactive) {
-			continue // the click came after the completion had committed
-		}
 		require.NoError(t, err)
 		require.True(t, results[i].Completed)
 		if certID == nil {

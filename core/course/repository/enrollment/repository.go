@@ -183,6 +183,14 @@ func (r *Repository) InsertProgress(ctx context.Context, enrollmentID, lessonKey
 	return r.q(ctx).Exec(`INSERT INTO lesson_progress (enrollment_id, lesson_key) VALUES (?, ?) ON CONFLICT DO NOTHING`, enrollmentID, lessonKey).Error
 }
 
+// HasProgress reports whether lessonKey is recorded as completed for the
+// enrollment.
+func (r *Repository) HasProgress(ctx context.Context, enrollmentID, lessonKey uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.q(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM lesson_progress WHERE enrollment_id = ? AND lesson_key = ?)`, enrollmentID, lessonKey).Scan(&ok).Error
+	return ok, err
+}
+
 // Remaining counts the live lessons of the course the enrollment has not
 // completed.
 func (r *Repository) Remaining(ctx context.Context, enrollmentID, courseID uuid.UUID) (int64, error) {
