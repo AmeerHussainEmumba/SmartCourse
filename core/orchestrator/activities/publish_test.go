@@ -3,6 +3,7 @@ package activities_test
 import (
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,9 +44,17 @@ func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, 
 	reg(publishflow.ActivityRelease, a.Release)
 	coursewf.RegisterRecheck(env)
 	reg(courseflow.ActivityRecheck, activities.NewCourse(c).Recheck)
+	// Publish activities of separate child workflows can run at once: the
+	// slice is appended under a lock.
 	var published []eventflow.EventInput
+	var mu sync.Mutex
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
-	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error { published = append(published, e); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error {
+		mu.Lock()
+		defer mu.Unlock()
+		published = append(published, e)
+		return nil
+	}, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
 	for _, fn := range setup {
 		fn(env)
 	}
