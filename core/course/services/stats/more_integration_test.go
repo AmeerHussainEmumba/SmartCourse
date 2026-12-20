@@ -105,7 +105,7 @@ func TestRepair_CourseStatesAndACompletedEnrollment(t *testing.T) {
 	require.Equal(t, []uuid.UUID{row}, res.Missing)
 	require.Len(t, evs, 1)
 	require.Contains(t, string(evs[0].Payload), `"status":"deleted"`)
-	require.NotContains(t, string(evs[0].Payload), "instructor_id")
+	require.Contains(t, string(evs[0].Payload), `"instructor_id":null`, "every contract field is present")
 
 	// A later page (After set) does not describe the course again.
 	_, evs, err = svc.Repair(ctx, step.Flow{Key: "a/3", WorkflowID: "w", Step: "repair"}, statsflow.RepairInput{

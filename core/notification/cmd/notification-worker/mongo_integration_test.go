@@ -117,7 +117,7 @@ func TestMongoSink_ParksEventsAndJobsOnARealMongo(t *testing.T) {
 	}
 }
 
-func TestRecipientsStep_CountsTheRecipientsCopy(t *testing.T) {
+func TestRecipientsStep_DigestsTheRecipientsCopy(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "notification")
 	for i, status := range []string{"active", "suspended", "deleted"} {
@@ -129,7 +129,7 @@ func TestRecipientsStep_CountsTheRecipientsCopy(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	call := func(r *gin.Engine) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, statsflow.PathRecipients, bytes.NewReader(nil)))
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, statsflow.PathRecipients, bytes.NewReader([]byte(`{"salt":"s","limit":10}`))))
 		return w
 	}
 	r := gin.New()
@@ -139,13 +139,13 @@ func TestRecipientsStep_CountsTheRecipientsCopy(t *testing.T) {
 		t.Fatalf("status %d: %s", w.Code, w.Body.String())
 	}
 	var out struct {
-		Result statsflow.Total `json:"Result"`
+		Result statsflow.Digests `json:"Result"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
-	if out.Result.Total != 3 {
-		t.Fatalf("total = %d, want 3 (every recipient, whatever its status)", out.Result.Total)
+	if len(out.Result.Rows) != 3 {
+		t.Fatalf("rows = %d, want 3 (every recipient, whatever its status)", len(out.Result.Rows))
 	}
 
 	broken := env.ServiceDB(t, "notification")

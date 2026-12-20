@@ -180,7 +180,8 @@ func TestRoutes_AdminUsers(t *testing.T) {
 		require.NoError(t, db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, 1)`, id).Error)
 		ids = append(ids, id)
 	}
-	admin := authtest.Token(t, env.RDB, uuid.Must(uuid.NewV7()), "admin")
+	adminID := uuid.Must(uuid.NewV7())
+	admin := authtest.Token(t, env.RDB, adminID, "admin")
 	student := authtest.Token(t, env.RDB, ids[0], "student")
 
 	require.Equal(t, http.StatusUnauthorized, f.do("GET", "/api/v1/admin/users", "", "").Code)
@@ -208,7 +209,11 @@ func TestRoutes_AdminUsers(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, f.do("GET", "/api/v1/admin/users?q="+strings.Repeat("a", 201), admin, "").Code)
 	require.Equal(t, http.StatusBadRequest, f.do("GET", "/api/v1/admin/users?cursor=%21%21", admin, "").Code)
 
-	// Role changes: the path id and the body are checked before the workflow.
+	// Role changes: the deciding step re-reads the acting admin's row (PR #61
+	// review fix), so the admin is a real active admin row from here on.
+	require.NoError(t, db.Exec(`INSERT INTO users (id, email, status, full_name, password_hash) VALUES (?, 'admin@example.com', 'active', 'A', 'x')`, adminID).Error)
+	require.NoError(t, db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, 3)`, adminID).Error)
+	// The path id and the body are checked before the workflow.
 	require.Equal(t, http.StatusForbidden, f.do("PATCH", "/api/v1/admin/users/"+ids[1].String()+"/role", student, `{"role":"admin","status":"active"}`).Code)
 	require.Equal(t, http.StatusBadRequest, f.do("PATCH", "/api/v1/admin/users/not-a-uuid/role", admin, `{"role":"instructor","status":"active"}`).Code)
 	require.Equal(t, http.StatusBadRequest, f.do("PATCH", "/api/v1/admin/users/"+ids[1].String()+"/role", admin, `{"role":"owner","status":"active"}`).Code)
@@ -224,7 +229,7 @@ func TestRoutes_AdminUsers(t *testing.T) {
 }
 
 // With Postgres gone every route that needs it answers 503 (the error the
-// services map a database failure to), never 500, except login (see below).
+// services map a database failure to), never 500.
 func TestRoutes_ADatabaseOutageIs503(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
@@ -249,12 +254,10 @@ func TestRoutes_ADatabaseOutageIs503(t *testing.T) {
 		w := f.do(c.method, c.path, c.token, c.body)
 		require.Equal(t, http.StatusServiceUnavailable, w.Code, "%s %s: %s", c.method, c.path, w.Body.String())
 	}
-	// Login is the exception: its first read of the user maps a database
-	// failure to 500 internal_error (services/session/service.go, the ByEmail
-	// error in Login), not 503. Reported as a finding; this pins today's
-	// answer so a fix shows up here as a deliberate test change.
+	// Login too: its first read of the user maps a database failure to 503
+	// (fixed in the PR #61 follow-up; before it answered 500).
 	w := f.do("POST", "/api/v1/auth/login", "", `{"email":"x@example.com","password":"long enough pw"}`)
-	require.Equal(t, http.StatusInternalServerError, w.Code, w.Body.String())
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
 
 	// A refresh that cannot reach the database asks the client to retry soon.
 	w = f.do("POST", "/api/v1/auth/refresh", "", `{"refresh_token":"`+refreshShaped(t)+`"}`)

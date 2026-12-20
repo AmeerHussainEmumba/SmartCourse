@@ -145,8 +145,8 @@ func TestService_Edges(t *testing.T) {
 		_, err = svc.Issues(ctx, time.Now().Add(-time.Hour), time.Now())
 		requireUnavailable(t, err)
 		requireUnavailable(t, svc.MayRead(ctx, auth.Identity{UserID: inst, Role: "instructor"}, courses[1]))
-		// An admin needs no lookup, so it is not affected.
-		require.NoError(t, svc.MayRead(ctx, auth.Identity{UserID: uuid.New(), Role: "admin"}, courses[1]))
+		// An admin's read looks the course up too (unknown is 404), so it fails as well.
+		requireUnavailable(t, svc.MayRead(ctx, auth.Identity{UserID: uuid.New(), Role: "admin"}, courses[1]))
 
 		// The consumer returns the error (the event is retried), whatever the
 		// event: no write is half applied and reported as done.

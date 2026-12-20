@@ -114,10 +114,10 @@ func TestInternalAPI_RoutesTheE2ESuiteRarelyDrives(t *testing.T) {
 	var counts statsflow.Counts
 	require.NoError(t, json.Unmarshal(o.Result, &counts))
 	require.Equal(t, int64(1), counts.Courses[0].Completed)
-	o = outcome(t, post(r, statsflow.PathCourseDirectory, "stats", nil, struct{}{}))
-	var total statsflow.Total
-	require.NoError(t, json.Unmarshal(o.Result, &total))
-	require.EqualValues(t, 1, total.Total)
+	o = outcome(t, post(r, statsflow.PathCourseDirectory, "stats", nil, statsflow.DigestInput{Salt: "s", Limit: 10}))
+	var digests statsflow.Digests
+	require.NoError(t, json.Unmarshal(o.Result, &digests))
+	require.Len(t, digests.Rows, 1, "the one directory row")
 	o = outcome(t, post(r, statsflow.PathCourseRepair, "stats", nil, statsflow.RepairInput{CourseID: c.ID, AnalyticsStatus: "archived", Last: true}))
 	require.Len(t, o.Events, 3, "the course state and both enrollments")
 

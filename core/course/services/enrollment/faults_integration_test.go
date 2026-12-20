@@ -435,7 +435,7 @@ func TestBatches_MoreThanOneBatch(t *testing.T) {
 	require.Equal(t, courseflow.LifecycleBatch, b.Done)
 	require.True(t, b.More)
 	require.Len(t, evs, courseflow.LifecycleBatch)
-	b, _, err = e.svc.StepWithdrawBatch(ctx, step.Flow{Key: "b/2", WorkflowID: "archive-big", Step: "s"}, courseflow.BatchInput{CourseID: c.ID, Reason: courseflow.ReasonArchived})
+	b, _, err = e.svc.StepWithdrawBatch(ctx, step.Flow{Key: "b/2", WorkflowID: "archive-big", Step: "s"}, courseflow.BatchInput{CourseID: c.ID, Reason: courseflow.ReasonArchived, Batch: 1})
 	require.NoError(t, err)
 	require.Equal(t, 1, b.Done)
 	require.False(t, b.More)

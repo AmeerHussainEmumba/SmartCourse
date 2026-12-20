@@ -384,14 +384,16 @@ func TestDatabaseFaults_Lifecycle(t *testing.T) {
 		e.sweep(t, true, func() error { _, err := e.faulty.StaleLifecycles(ctx, time.Hour, 10); return err })
 	})
 	t.Run("clean unused files", func(t *testing.T) {
-		e.objects["courses/"+uuid.NewString()+"/assets/"+uuid.NewString()+".png"] = true
+		key := "courses/" + uuid.NewString() + "/assets/" + uuid.NewString() + ".png"
+		e.objects[key] = true
+		// The files are deleted inside each course's transaction (under its
+		// locks), so a faulted run whose commit fails may already have deleted
+		// the unused file; what matters is that it is gone at the end.
 		e.sweep(t, true, func() error {
-			n, err := e.faulty.CleanUnusedFiles(ctx, time.Hour)
-			if err == nil && n != 1 {
-				t.Errorf("deleted %d, want the one unused file", n)
-			}
+			_, err := e.faulty.CleanUnusedFiles(ctx, time.Hour)
 			return err
 		})
+		require.False(t, e.objects[key], "the unused file is deleted")
 	})
 
 	// The role change's course steps (flow 3, DR-036).
