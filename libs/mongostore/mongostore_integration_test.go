@@ -167,9 +167,15 @@ func TestOpenCreatesIndexesIdempotently_WithTheRetentionTTLs(t *testing.T) {
 				}
 				gotTTL = n
 				if coll == mongostore.CollFailedEvents {
-					pf, _ := sp["partialFilterExpression"].(bson.M)
-					key, _ := sp["key"].(bson.M)
-					if pf["status"] != string(mongostore.StatusReplayed) || key["replayed_at"] == nil {
+					raw, _ := bson.Marshal(sp)
+					var ix struct {
+						Key     map[string]any `bson:"key"`
+						Partial struct {
+							Status string `bson:"status"`
+						} `bson:"partialFilterExpression"`
+					}
+					_ = bson.Unmarshal(raw, &ix)
+					if ix.Partial.Status != string(mongostore.StatusReplayed) || ix.Key["replayed_at"] == nil {
 						t.Errorf("failed_events TTL index = %v, want on replayed_at for status=replayed only", sp)
 					}
 				}
