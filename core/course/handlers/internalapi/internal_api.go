@@ -6,8 +6,9 @@
 // first answer.
 //
 // The publish steps (sequence doc, flows 7 and 8) and the enrollment steps
-// (flows 11, 12 and 14, and the recheck after a publish) are here; archive,
-// unarchive and delete follow (redesign PR 6).
+// (flows 11, 12 and 14, and the recheck after a publish) and the course
+// lifecycle (archive, unarchive, delete: flows 15 to 17) and an admin's
+// category delete (flow 9) are here.
 package internalapi
 
 import (
@@ -16,6 +17,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	categorysvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/category"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	enrollmentsvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/enrollment"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
@@ -83,6 +85,66 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 			return eventflow.Outcome{}, err
 		}
 		return events(res, evs)
+	}))
+
+	// The course lifecycle (flows 15 to 17).
+	r.POST(courseflow.PathArchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.LifecycleInput) (eventflow.Outcome, error) {
+		res, ev, err := svc.StepArchive(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, ev)
+	}))
+	r.POST(courseflow.PathWithdrawBatch, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.BatchInput) (eventflow.Outcome, error) {
+		res, evs, err := enroll.StepWithdrawBatch(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return events(res, evs)
+	}))
+	r.POST(courseflow.PathDeleteEnrollments, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.BatchInput) (eventflow.Outcome, error) {
+		res, err := enroll.StepDeleteEnrollments(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(res, nil)
+	}))
+	r.POST(courseflow.PathDeleteCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
+		ev, err := svc.StepDeleteCourse(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(struct{}{}, ev)
+	}))
+	r.POST(courseflow.PathDeleteFiles, server.Handle(func(ctx context.Context, _ step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
+		if err := svc.StepDeleteFiles(ctx, in); err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(struct{}{}, nil)
+	}))
+	r.POST(courseflow.PathEndLifecycle, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
+		if err := svc.StepEndLifecycle(ctx, f, in); err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(struct{}{}, nil)
+	}))
+	r.POST(courseflow.PathUnarchiveCourse, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.CourseInput) (eventflow.Outcome, error) {
+		ev, err := svc.StepUnarchive(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(struct{}{}, ev)
+	}))
+}
+
+// RegisterCategory mounts the category delete's deciding step (flow 9, DR-031).
+func RegisterCategory(r gin.IRoutes, cat *categorysvc.Service) {
+	r.POST(courseflow.PathDeleteCategory, server.Handle(func(ctx context.Context, f step.Flow, in courseflow.DeleteCategoryInput) (eventflow.Outcome, error) {
+		ev, err := cat.StepDelete(ctx, f, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(struct{}{}, ev)
 	}))
 }
 

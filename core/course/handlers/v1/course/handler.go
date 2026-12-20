@@ -93,12 +93,12 @@ func (h *Handler) CreateDraft(c *gin.Context) {
 	if !ok {
 		return
 	}
-	v, err := h.svc.CreateDraft(c.Request.Context(), handlersv1.Caller(c), id)
+	o, err := h.svc.CreateDraft(c.Request.Context(), handlersv1.Caller(c), id)
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusCreated, mappers.Version(v))
+	c.JSON(http.StatusCreated, mappers.Outline(o, true))
 }
 
 // UpdateDraft is PATCH /courses/{id}/draft.
@@ -372,4 +372,46 @@ func (h *Handler) SetEnrollment(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, mappers.Course(course))
+}
+
+// Archive is POST /courses/{id}/archive: 202 archiving.
+func (h *Handler) Archive(c *gin.Context) {
+	h.lifecycle(c, false)
+}
+
+// Delete is DELETE /courses/{id}: 202 deleting; 409 while another course lists
+// it as a prerequisite.
+func (h *Handler) Delete(c *gin.Context) {
+	h.lifecycle(c, true)
+}
+
+func (h *Handler) lifecycle(c *gin.Context, del bool) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	run := h.svc.Archive
+	status := "archiving"
+	if del {
+		run, status = h.svc.Delete, "deleting"
+	}
+	started, err := run(c.Request.Context(), handlersv1.Caller(c), id)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, apiv1.LifecycleResponse{Status: status, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
+}
+
+// Unarchive is POST /courses/{id}/unarchive.
+func (h *Handler) Unarchive(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	if err := h.svc.Unarchive(c.Request.Context(), handlersv1.Caller(c), id); err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, apiv1.LifecycleResponse{Status: "live"})
 }

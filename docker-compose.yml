@@ -542,9 +542,9 @@ services:
         condition: service_completed_successfully
 
   # course-worker: the consumers (instructor mirror, enrollment archival,
-  # certificate issuer), the jobs, and the Temporal worker that runs the course
-  # flows (enroll, withdraw, complete lesson, archive, issue certificate) on
-  # TEMPORAL_COURSE_TASK_QUEUE. The publish flow runs in orchestrator-worker.
+  # user directory), the jobs (housekeeping, stale-publish release, restart of
+  # stopped archives and deletes, unused-file cleanup in MinIO). It starts
+  # workflows; orchestrator-worker runs them.
   course-worker:
     build:
       context: .
@@ -552,13 +552,11 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal]
+      <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal, *env-minio]
       POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       FLOW_RESULTS_RETENTION: 168h
-      PROCESSED_EVENTS_RETENTION: 336h
       JOBS_RECONCILE_PUBLISHES_INTERVAL: 1m
-      JOBS_ENROLLMENT_COUNT_INTERVAL: 1h
       JOBS_IDEMPOTENCY_PRUNE_INTERVAL: 1h
       JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9112:9100"]

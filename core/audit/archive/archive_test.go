@@ -62,8 +62,8 @@ func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.
 // side is a deliberate one.
 func TestAuditTypes_MatchTheRFC(t *testing.T) {
 	want := []string{
-		"course.course_archived", "course.course_published", "course.publish_failed",
-		"identity.user_role_changed", "progress.certificate_issued",
+		"course.category_deleted", "course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
+		"course.publish_failed", "identity.user_role_changed", "progress.certificate_issued",
 	}
 	got := archive.AuditTypes()
 	sort.Strings(got)
@@ -84,7 +84,10 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 		{"identity.user_role_changed", "user_id", "user"},
 		{"course.course_published", "course_id", "course"},
 		{"course.course_archived", "course_id", "course"},
+		{"course.course_unarchived", "course_id", "course"},
+		{"course.course_deleted", "course_id", "course"},
 		{"course.publish_failed", "course_id", "course"},
+		{"course.category_deleted", "category_id", "category"},
 		{"progress.certificate_issued", "certificate_id", "certificate"},
 	}
 	if len(cases) != len(archive.AuditTypes()) {
@@ -163,5 +166,24 @@ func TestArchive_InProcessStoresNoSource(t *testing.T) {
 		archive.WithSchemaResolver(func(string, int) int32 { return 5 }))
 	if d := store.events[1]; d.SchemaID != 5 || d.Headers["schema_id_source"] != "resolver" {
 		t.Errorf("with a resolver: schema id %d (%s), want 5 (resolver)", d.SchemaID, d.Headers["schema_id_source"])
+	}
+}
+
+// An admin's category delete (DR-031) is audited against the category with the
+// admin as actor, and a redelivery writes under the same event id
+// (AppendAuditOnce keeps one).
+func TestCategoryDeleted_AuditedOnceAgainstTheCategory(t *testing.T) {
+	store := &fakeStore{}
+	cat, admin := uuid.New(), uuid.New()
+	evt := eventOf("course.category_deleted", "category_id", cat)
+	evt.AggregateType, evt.AggregateID, evt.ActorID = "category", cat, &admin
+	deliver(t, context.Background(), store, evt)
+	deliver(t, context.Background(), store, evt)
+	if len(store.audits) != 2 || store.audits[0].EventID != store.audits[1].EventID || store.audits[0].EventID != evt.EventID.String() {
+		t.Fatalf("audits = %+v, want both writes keyed by the event id", store.audits)
+	}
+	a := store.audits[0]
+	if a.Action != "course.category_deleted" || a.ResourceType != "category" || a.ResourceID != cat.String() || a.ActorID != admin.String() {
+		t.Errorf("audit entry = %+v", a)
 	}
 }

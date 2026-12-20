@@ -295,7 +295,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	}
 	if rows, err := s.EventRows(); err == nil {
 		for _, r := range rows {
-			if r.EventType == "enrollment.student_enrolled" && containsID(courseIDs, r.AggregateID) {
+			if r.EventType == "enrollment.student_enrolled" && containsID(courseIDs, fmt.Sprint(r.Payload["course_id"])) {
 				t.Errorf("a StudentEnrolled event of the test is on a topic while Kafka is down")
 			}
 		}
@@ -439,12 +439,12 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		return nil
 	})
 	// Every consumer recovered, not only analytics and notification: the
-	// identity events of the outage reached course-worker's instructor mirror
-	// (a course consumer) and the audit archiver wrote every event once.
-	harness.Eventually(t, time.Minute, "course-worker's mirror and audit-worker's archive to have caught up", func() error {
+	// identity events of the outage reached course-worker's user directory
+	// (course-user-directory) and the audit archiver wrote every event once.
+	harness.Eventually(t, time.Minute, "course-worker's user directory and audit-worker's archive to have caught up", func() error {
 		for _, u := range outageUsers {
-			if n, err := s.Count(`SELECT count(*) FROM course.instructor_mirror WHERE user_id = ?`, u.ID); err != nil || n != 1 {
-				return harness.Errf("instructor_mirror rows for %s: %d (err %v), want 1", u.Email, n, err)
+			if n, err := s.Count(`SELECT count(*) FROM course.user_directory WHERE user_id = ?`, u.ID); err != nil || n != 1 {
+				return harness.Errf("user_directory rows for %s: %d (err %v), want 1", u.Email, n, err)
 			}
 			if msgs, err := s.Mailpit.MessagesToWithSubject(u.Email, "welcome"); err != nil || len(msgs) != 1 {
 				return harness.Errf("welcome mails for %s: %d (err %v), want 1", u.Email, len(msgs), err)

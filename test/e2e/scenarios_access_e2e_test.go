@@ -92,15 +92,19 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //   - Per-course analytics: the owning instructor 200, an instructor who does
 //     not own it 404, an enrolled student 200, another student 404, the admin
 //     200, a malformed id 400.
-//   - Certificates: the owner 200 on its list and by id, a non-owner 404 on the
-//     id, no token 401; the public verification returns 200 with only the
-//     course title, the student name and the issue date, 400 for a malformed
-//     code, 404 for an unknown one, and answers 429 (rate_limited) after 30
+//   - Certificates (student routes): the owner 200 on its list and by id,
+//     another student 404 on the id, an instructor or admin 403, no token 401;
+//     the public verification returns 200 with only valid, the course title,
+//     the student name and the issue date, reads the code case-insensitively,
+//     404 for an unknown or over-long code, and answers 429 (rate_limited) after 30
 //     requests a minute from one address while another address is unaffected.
 //   - Idempotency-Key: the same key and body replays the stored 201 with
 //     Idempotent-Replayed: true; the same key with another body is 422
 //     idempotency_key_reused; an invalid key is 400; another user's identical
-//     key is independent; a refused request (4xx) does not store the key.
+//     key is independent. POST /enrollments requires a key (400 without one);
+//     the key names the enroll workflow, so a repeated key gets the same
+//     answer: the same 201 enrollment, or the same 409 course_unavailable for
+//     an unknown course.
 //   - A role change deletes the user's authorization entry, so the user's
 //     existing token is refused with 401 auth_entry_missing on the instructor's
 //     course write, the admin role route and the audit-api failed-events API
@@ -296,12 +300,13 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			{"by id, no token", "GET", C + "/certificates/" + cert.ID, "", nil, 401, "unauthorized"},
 			{"by id, owner", "GET", C + "/certificates/" + cert.ID, enrolled.Token, nil, 200, ""},
 			{"by id, other student", "GET", C + "/certificates/" + cert.ID, outsider.Token, nil, 404, "not_found"},
-			{"by id, instructor", "GET", C + "/certificates/" + cert.ID, owner.Token, nil, 404, "not_found"},
-			{"by id, admin", "GET", C + "/certificates/" + cert.ID, admin.Token, nil, 404, "not_found"},
+			{"by id, instructor", "GET", C + "/certificates/" + cert.ID, owner.Token, nil, 403, "forbidden"},
+			{"by id, admin", "GET", C + "/certificates/" + cert.ID, admin.Token, nil, 403, "forbidden"},
 			{"by id, unknown", "GET", C + "/certificates/" + unknown, enrolled.Token, nil, 404, "not_found"},
 			{"by id, malformed", "GET", C + "/certificates/not-a-uuid", enrolled.Token, nil, 400, "validation_failed"},
 			{"verify, no token", "GET", C + "/certificates/verify/" + cert.Code, "", nil, 200, ""},
-			{"verify, malformed code", "GET", C + "/certificates/verify/" + strings.ToLower(cert.Code), "", nil, 400, "validation_failed"},
+			{"verify, lower-case code", "GET", C + "/certificates/verify/" + strings.ToLower(cert.Code), "", nil, 200, ""},
+			{"verify, over-long code", "GET", C + "/certificates/verify/" + strings.Repeat("A", 40), "", nil, 404, "not_found"},
 			{"verify, unknown code", "GET", C + "/certificates/verify/ABCDEFGHIJKLMNOPQRSTUVWXYZ", "", nil, 404, "not_found"},
 		}
 		failures += runMatrix(t, rows)
@@ -314,8 +319,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		_ = json.Unmarshal(resp.Body, &fields)
 		keys := keysOf(fields)
 		sort.Strings(keys)
-		if strings.Join(keys, ",") != "course_title,issued_at,student_name" {
-			t.Errorf("the public verification returns fields %v, want exactly course_title, issued_at and student_name", keys)
+		if strings.Join(keys, ",") != "course_title,issued_at,student_name,valid" {
+			t.Errorf("the public verification returns fields %v, want exactly course_title, issued_at, student_name and valid", keys)
 		}
 
 		// 30 a minute per address: the 31st from one address is refused, another
@@ -348,8 +353,10 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 	})
 
 	t.Run("idempotency keys", func(t *testing.T) {
+		// The server makes the slug from the title; slug here is the title's tail.
 		body := func(slug string) map[string]any {
-			return map[string]any{"title": "Idem " + slug, "slug": slug, "description": "d", "enrollment_limit": 5}
+			return map[string]any{"title": "Idem " + slug, "description": "d", "level": "beginner",
+				"category_id": harness.EngineeringCategory, "enrollment_limit": 5}
 		}
 		slug := "idem-" + uuid.NewString()[:8]
 		key := "e14-" + uuid.NewString()
@@ -372,8 +379,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		if a.Course.ID == "" || a.Course.ID != b.Course.ID {
 			t.Errorf("the replay returned course %q, the first request created %q", b.Course.ID, a.Course.ID)
 		}
-		if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE slug = ?`, slug); n != 1 {
-			t.Errorf("%d courses with the slug after a replayed create, want 1", n)
+		if n := s.MustCount(t, `SELECT count(*) FROM course.course_versions WHERE title = ?`, "Idem "+slug); n != 1 {
+			t.Errorf("%d courses with the title after a replayed create, want 1", n)
 		}
 		if r, err := harness.DoFull("POST", C+"/courses", owner.Token, body(slug+"-changed"), hdr); err != nil || r.Status != 422 || r.ErrorCode() != "idempotency_key_reused" {
 			t.Errorf("same key, different body: %+v (err %v), want 422 idempotency_key_reused", r, err)
@@ -385,34 +392,31 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		if r, err := harness.DoFull("POST", C+"/courses", other.Token, body(slug+"-other"), hdr); err != nil || r.Status != 201 || r.Header.Get("Idempotent-Replayed") == "true" {
 			t.Errorf("another user's identical key: %+v (err %v), want a fresh 201", r, err)
 		}
-		// A refused request does not store the key: the retry runs again.
-		refusedKey := map[string]string{"Idempotency-Key": "e14-refused-" + uuid.NewString()}
+		// Enrollment does not use the key store: the key names the enroll
+		// workflow, so a repeated key gets that workflow's answer, a refusal
+		// as much as an enrollment.
+		if r, err := harness.DoFull("POST", C+"/enrollments", outsider.Token, map[string]string{"course_id": course.ID.String()}, nil); err != nil || r.Status != 400 {
+			t.Errorf("enrollment without an Idempotency-Key: %+v (err %v), want 400", r, err)
+		}
+		refusedKey := uuid.NewString()
 		for i := 0; i < 2; i++ {
-			if r, err := harness.DoFull("POST", C+"/enrollments", outsider.Token, map[string]string{"course_id": unknown}, refusedKey); err != nil || r.Status != 404 || r.Header.Get("Idempotent-Replayed") == "true" {
-				t.Errorf("enrollment in an unknown course with a key, attempt %d: %+v (err %v), want a fresh 404", i+1, r, err)
+			if r, err := s.TryEnroll(outsider, &harness.Course{ID: uuid.MustParse(unknown)}, refusedKey); err != nil || r.HTTP != 409 || r.Code != "course_unavailable" {
+				t.Errorf("enrollment in an unknown course with a key, attempt %d: %+v (err %v), want 409 course_unavailable", i+1, r, err)
 			}
 		}
-		enrollKey := map[string]string{"Idempotency-Key": "e14-enroll-" + uuid.NewString()}
-		var enrollmentID string
-		for i, wantReplay := range []bool{false, true} {
-			r, err := harness.DoFull("POST", C+"/enrollments", outsider.Token, map[string]string{"course_id": course.ID.String()}, enrollKey)
-			if err != nil || r.Status != 202 || (r.Header.Get("Idempotent-Replayed") == "true") != wantReplay {
-				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 202 (replayed: %v)", i+1, r, err, wantReplay)
+		enrollKey := uuid.NewString()
+		var enrollmentID uuid.UUID
+		for i := 0; i < 2; i++ {
+			r, err := s.TryEnroll(outsider, course, enrollKey)
+			if err != nil || r.HTTP != 201 {
+				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 201", i+1, r, err)
 				continue
 			}
-			var body struct {
-				ID string `json:"id"`
-			}
-			_ = json.Unmarshal(r.Body, &body)
 			if i == 0 {
-				enrollmentID = body.ID
-			} else if body.ID != enrollmentID {
-				t.Errorf("the replayed 202 names enrollment %s, the first named %s", body.ID, enrollmentID)
+				enrollmentID = r.ID
+			} else if r.ID != enrollmentID {
+				t.Errorf("the repeated key names enrollment %s, the first named %s", r.ID, enrollmentID)
 			}
-		}
-		// Accepted is not enrolled: wait for the workflow before counting rows.
-		if id, err := uuid.Parse(enrollmentID); err == nil {
-			s.WaitEnrollment(t, outsider, id, "active")
 		}
 		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, outsider.ID); n != 1 {
 			t.Errorf("%d enrollment rows for the student after a replayed enroll, want 1", n)
@@ -422,7 +426,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 	t.Run("an old token after a role change", func(t *testing.T) {
 		rows := []accessRow{
 			{"stale instructor creates a course", "POST", C + "/courses", staleInstructor.Token,
-				map[string]any{"title": "x", "slug": "stale-" + uuid.NewString()[:8], "description": "d"}, 401, "auth_entry_missing"},
+				map[string]any{"title": "x " + uuid.NewString()[:8], "description": "d", "level": "beginner", "category_id": harness.EngineeringCategory}, 401, "auth_entry_missing"},
 			{"stale admin changes a role", "PATCH", I + "/admin/users/" + outsider.ID.String() + "/role", staleAdmin.Token,
 				map[string]string{"role": "instructor", "status": "active"}, 403, "forbidden"},
 			{"stale admin reads /me", "GET", I + "/me", staleAdmin.Token, nil, 200, ""},

@@ -109,3 +109,19 @@ func TestRegisterRoutes_EnrollmentAndCertificateRoutes(t *testing.T) {
 		t.Errorf("remove from someone else's course = %d, want 404", w.Code)
 	}
 }
+
+// Archive, unarchive and delete are the owner's; without a runner they are 503.
+func TestRegisterRoutes_LifecycleRoutes(t *testing.T) {
+	r, env := bootEngine(t)
+	student := authtest.Token(t, env.RDB, uuid.New(), "student")
+	instructor := authtest.Token(t, env.RDB, uuid.New(), "instructor")
+	id := uuid.NewString()
+	for _, c := range []struct{ method, path string }{{"POST", "/api/v1/courses/" + id + "/archive"}, {"POST", "/api/v1/courses/" + id + "/unarchive"}, {"DELETE", "/api/v1/courses/" + id}} {
+		if w := call(r, c.method, c.path, student, ""); w.Code != http.StatusForbidden {
+			t.Errorf("%s %s as a student = %d, want 403", c.method, c.path, w.Code)
+		}
+		if w := call(r, c.method, c.path, instructor, ""); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s %s without a runner = %d, want 503", c.method, c.path, w.Code)
+		}
+	}
+}

@@ -38,7 +38,9 @@ type Publishing struct {
 	Starter eventflow.Starter // starts PublishCourseWorkflow (course-api)
 	Entries *auth.Entries     // Promote re-checks the instructor's entry
 	Cache   *redis.Client     // outline cache
-	Store   objectstore.Store // VerifyAssets
+	Store   objectstore.Store // VerifyAssets, delete's files and the cleanup
+	// Lifecycle starts archive and delete and runs unarchive (course queue).
+	Lifecycle FlowRunner
 }
 
 // WithPublishing sets the publish dependencies.
@@ -379,7 +381,7 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 		// is not re-checked.
 		owner, err := repo.Course(ctx, in.CourseID)
 		if errors.Is(err, courserepo.ErrNotFound) {
-			return promoteResult{}, errPublishSuperseded // the course is gone: not retried
+			return promoteResult{}, errPublishSuperseded // the course was deleted
 		}
 		if err != nil {
 			return promoteResult{}, err

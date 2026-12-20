@@ -57,9 +57,9 @@ func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 		traceID := strings.ReplaceAll(uuid.NewString(), "-", "") // 32 hex digits, fresh per run
 		resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", student.Token,
 			map[string]string{"course_id": course.ID.String()},
-			map[string]string{"traceparent": "00-" + traceID + "-" + parent + "-01"})
-		if err != nil || resp.Status != 202 {
-			t.Fatalf("enroll with a traceparent: %+v (err %v), want 202", resp, err)
+			map[string]string{"traceparent": "00-" + traceID + "-" + parent + "-01", "Idempotency-Key": uuid.NewString()})
+		if err != nil || resp.Status != 201 {
+			t.Fatalf("enroll with a traceparent: %+v (err %v), want 201", resp, err)
 		}
 		enrollmentID := ""
 		{

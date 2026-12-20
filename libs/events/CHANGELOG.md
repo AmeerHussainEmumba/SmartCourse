@@ -4,6 +4,10 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- `progress.lesson_completed` leaves the catalogue (lesson completion is a direct transaction with no event since the redesign); the `LessonCompleted` message stays in the proto for history.
+
+- New events `course.course_unarchived` and `course.course_deleted` (schema redesign PR 6). `course.category_deleted` (`course.v1.CategoryDeleted`, the category id only; on `course.events`, keyed by the category id) records an admin's category delete for the audit log (owner's decision on DR-031); it is declared last in `course/v1/events.proto`. **Breaking (wire, fresh deploy only):** `CourseUnarchived` and `CourseDeleted` are declared before `CoursePublishFailed`, whose message index moved from 2 to 4; a record framed by the earlier code would not decode, and none exists (nothing is deployed). 15 subjects (3 envelope, 12 payload).
+
 - Additive: `StudentEnrolled.course_title`, `StudentWithdrawn.course_title/reason/withdrawn_at`, `CourseCompleted.course_id/course_title` (the mails need the title; schema redesign PR 5). Goldens updated. **Breaking:** `TopicProgress` is removed and the `progress.*` events are on `TopicEnrollment` (keyed by the enrollment id, ordered with the enrollment's other events); `Topics()` and the envelope subjects drop `progress.events`.
 
 - Redesign (2026-12-18): `identity.user_registered` becomes `identity.user_activated` (`UserActivated`); `identity.user_profile_updated` is removed; both identity events are full-state (user id, email, full name, role, status).

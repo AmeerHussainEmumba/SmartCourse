@@ -48,6 +48,8 @@ profile.cov
 # Compiled binaries built inside cmd/<binary> (go build without -o): never commit them.
 /core/*/cmd/*/identity-api
 /core/*/cmd/*/identity-worker
+/core/*/*-api
+/core/*/*-worker
 /core/*/cmd/*/identity-admin
 /core/*/cmd/*/course-api
 /core/*/cmd/*/course-worker

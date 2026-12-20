@@ -384,3 +384,53 @@ func TestRecheckRetryDelay_DoublesUpToAnHour(t *testing.T) {
 	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(1000))
 	require.Less(t, courseflow.RecheckRunTimeout, 7*24*time.Hour, "a run must end inside the flow_results prune")
 }
+
+// Review fix (PR 6, A2): every batch carries its number within its phase,
+// from 0, so a restarted run (which starts from the first phase and batch 0)
+// asks the steps for the same batches the stopped run did and gets their
+// stored results; every batch's events are handed off.
+func TestLifecycle_NumbersEachPhasesBatchesFromZero(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	var mu sync.Mutex
+	calls := map[string][]int{}
+	batches := func(name string, more int) func(context.Context, courseflow.BatchInput) (eventflow.Outcome, error) {
+		return func(_ context.Context, in courseflow.BatchInput) (eventflow.Outcome, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls[name] = append(calls[name], in.Batch)
+			var ev *eventflow.EventInput
+			if name == courseflow.ActivityWithdrawBatch {
+				w := event("enrollment.student_withdrawn")
+				ev = &w
+			}
+			return eventflow.NewOutcome(courseflow.Batch{Done: 1, More: len(calls[name]) <= more}, ev)
+		}
+	}
+	archived := event("course.course_archived")
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.LifecycleInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]bool{"refused": false}, &archived)
+	}, activity.RegisterOptions{Name: courseflow.ActivityArchiveCourse})
+	e.RegisterActivityWithOptions(batches(courseflow.ActivityWithdrawBatch, 2), activity.RegisterOptions{Name: courseflow.ActivityWithdrawBatch})
+	e.RegisterActivityWithOptions(batches(courseflow.ActivityDeleteEnrollments, 1), activity.RegisterOptions{Name: courseflow.ActivityDeleteEnrollments})
+	deleted := event("course.course_deleted")
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.CourseInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(nil, &deleted)
+	}, activity.RegisterOptions{Name: courseflow.ActivityDeleteCourse})
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.CourseInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, nil
+	}, activity.RegisterOptions{Name: courseflow.ActivityDeleteFiles})
+
+	e.ExecuteWorkflow(course.DeleteCourseWorkflow, courseflow.LifecycleInput{CourseID: uuid.New()})
+	require.NoError(t, e.GetWorkflowError())
+	require.Equal(t, []int{0, 1, 2}, calls[courseflow.ActivityWithdrawBatch])
+	require.Equal(t, []int{0, 1}, calls[courseflow.ActivityDeleteEnrollments])
+	types := []string{}
+	for _, ev := range rec.seen {
+		types = append(types, ev.EventType)
+	}
+	require.ElementsMatch(t, []string{"course.course_archived", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "course.course_deleted"}, types)
+}

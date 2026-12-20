@@ -48,6 +48,8 @@ type CourseFacts struct {
 	Limit        *int
 	LiveTitle    *string // nil: never published
 	LessonCount  int64   // lessons in the live version
+	// LifecycleWorkflowID is the archive or delete run holding the course.
+	LifecycleWorkflowID *string
 }
 
 // LockCourseRow locks the course row (FOR UPDATE), in its own statement.
@@ -65,9 +67,9 @@ func (r *Repository) Course(ctx context.Context, courseID uuid.UUID) (CourseFact
 	var f CourseFacts
 	var archived *time.Time
 	err := r.q(ctx).Raw(`SELECT c.instructor_id, c.archived_at, c.enrollment_open, c.enrollment_limit, v.title,
-		  (SELECT count(*) FROM lessons l WHERE l.version_id = v.id)
+		  (SELECT count(*) FROM lessons l WHERE l.version_id = v.id), c.lifecycle_workflow_id
 		FROM courses c LEFT JOIN course_versions v ON v.course_id = c.id AND v.slot = 'live' WHERE c.id = ?`, courseID).
-		Row().Scan(&f.InstructorID, &archived, &f.Open, &f.Limit, &f.LiveTitle, &f.LessonCount)
+		Row().Scan(&f.InstructorID, &archived, &f.Open, &f.Limit, &f.LiveTitle, &f.LessonCount, &f.LifecycleWorkflowID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CourseFacts{}, ErrNotFound
 	}
@@ -289,6 +291,7 @@ func scanIDs(q *gorm.DB) ([]uuid.UUID, error) {
 // Row is one enrollment of a student's list, with progress counts.
 type Row struct {
 	domain.Enrollment
+	CourseSlug  string
 	CourseTitle string
 	Done        int64
 	Total       int64
@@ -303,10 +306,11 @@ type Cursor struct {
 // ListForStudent lists the student's enrollments newest first, with the live
 // title and progress counts.
 func (r *Repository) ListForStudent(ctx context.Context, studentID uuid.UUID, after *Cursor, limit int) ([]Row, error) {
-	q := `SELECT e.id, e.student_id, e.course_id, e.enrolled_at, e.completed_at, e.withdrawn_at, coalesce(v.title, ''),
+	q := `SELECT e.id, e.student_id, e.course_id, e.enrolled_at, e.completed_at, e.withdrawn_at, c.slug, coalesce(v.title, ''),
 		  (SELECT count(*) FROM lesson_progress p JOIN lessons l ON l.lesson_key = p.lesson_key AND l.version_id = v.id WHERE p.enrollment_id = e.id),
 		  (SELECT count(*) FROM lessons l WHERE l.version_id = v.id)
-		FROM enrollments e LEFT JOIN course_versions v ON v.course_id = e.course_id AND v.slot = 'live'
+		FROM enrollments e JOIN courses c ON c.id = e.course_id
+		LEFT JOIN course_versions v ON v.course_id = e.course_id AND v.slot = 'live'
 		WHERE e.student_id = ?`
 	args := []any{studentID}
 	if after != nil {
@@ -323,10 +327,18 @@ func (r *Repository) ListForStudent(ctx context.Context, studentID uuid.UUID, af
 	var out []Row
 	for rows.Next() {
 		var x Row
-		if err := rows.Scan(&x.ID, &x.StudentID, &x.CourseID, &x.EnrolledAt, &x.CompletedAt, &x.WithdrawnAt, &x.CourseTitle, &x.Done, &x.Total); err != nil {
+		if err := rows.Scan(&x.ID, &x.StudentID, &x.CourseID, &x.EnrolledAt, &x.CompletedAt, &x.WithdrawnAt, &x.CourseSlug, &x.CourseTitle, &x.Done, &x.Total); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+// DeleteBatch deletes up to limit enrollments of the course (any state; their
+// progress goes with them), locking them in id order, and returns how many.
+func (r *Repository) DeleteBatch(ctx context.Context, courseID uuid.UUID, limit int) (int64, error) {
+	res := r.q(ctx).Exec(`DELETE FROM enrollments WHERE id IN (
+		SELECT id FROM enrollments WHERE course_id = ? ORDER BY id LIMIT ? FOR UPDATE)`, courseID, limit)
+	return res.RowsAffected, res.Error
 }

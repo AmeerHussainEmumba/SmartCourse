@@ -134,7 +134,8 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 	// The steps run the service's own database steps: no starter (a step never
 	// starts a workflow), the same repositories the public routes use.
 	deps := infra.Of(p.Deps)
-	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(deps, cfg, newStore(cfg), nil), newEnrollmentService(deps, cfg, nil))
+	courseia.Register(r.Group("/", iaserver.RequireToken(v)), newCourseService(deps, cfg, newStore(cfg), nil, nil), newEnrollmentService(deps, cfg, nil))
+	courseia.RegisterCategory(r.Group("/", iaserver.RequireToken(v)), newCategoryService(deps, cfg, nil))
 	return router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 25 * time.Second, // above the orchestrator's 20 s call timeout
@@ -147,12 +148,13 @@ func newInternalServer(p *runtime.Process) (*http.Server, error) {
 // the authorization entries Promote re-checks, the outline cache and the asset
 // store. Without a store, uploads answer 503 and a publish whose lessons name
 // an asset fails VerifyAssets (fail closed).
-func newCourseService(deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter) *coursesvc.Service {
+func newCourseService(deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter, lifecycle coursesvc.FlowRunner) *coursesvc.Service {
 	return coursesvc.NewService(deps.DB).WithPublishing(coursesvc.Publishing{
-		Starter: starter,
-		Entries: auth.NewEntries(deps.Auth, cfg.AuthRedis),
-		Cache:   deps.Cache,
-		Store:   store,
+		Starter:   starter,
+		Lifecycle: lifecycle,
+		Entries:   auth.NewEntries(deps.Auth, cfg.AuthRedis),
+		Cache:     deps.Cache,
+		Store:     store,
 	})
 }
 
@@ -160,6 +162,13 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, store object
 // internal listener) and the authorization entries its deciding steps re-read.
 func newEnrollmentService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *enrollmentsvc.Service {
 	return enrollmentsvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
+}
+
+// newCategoryService builds the category service: the runner its delete waits
+// on (nil on the internal listener) and the authorization entries the delete
+// step re-reads.
+func newCategoryService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *categorysvc.Service {
+	return categorysvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
 }
 
 func requestActor(ctx context.Context) (uuid.UUID, bool) {
@@ -215,11 +224,11 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(categorysvc.NewService(deps.DB)), authn)
+	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(newCategoryService(deps, cfg, runner)), authn)
 	catalogue := cataloguesvc.NewService(deps.DB).WithCache(deps.Cache)
 	coursecontroller.RegisterRoutes(api,
 		cataloguehandler.NewHandler(catalogue),
-		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter), store),
+		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter, lifecycleRunner(runner)), store),
 		authn, idem)
 
 	// Enrollments, progress and certificates; the public verification has a
@@ -232,3 +241,12 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 
 // requestActor is the authenticated user of the request, which the flows' events
 // carry as actor_id (eventflow.ActorPropagator).
+
+// lifecycleRunner is runner as the course service's FlowRunner (archive and
+// delete start on the course queue, unarchive waits), or nil.
+func lifecycleRunner(runner eventflow.Runner) coursesvc.FlowRunner {
+	if fr, ok := runner.(coursesvc.FlowRunner); ok {
+		return fr
+	}
+	return nil
+}

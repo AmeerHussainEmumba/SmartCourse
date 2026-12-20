@@ -2,7 +2,7 @@
 
 The course service: categories, courses and their versions, the public catalogue, enrollment, progress and certificates. One Go module, two binaries, one Postgres schema.
 
-> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3), publishing (PR 4), enrollment, progress and certificates (PR 5) are back. Archive, unarchive and delete return in PR 6. Until then those routes and workflows do not exist.
+> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3), publishing (PR 4), enrollment, progress and certificates (PR 5), archive, unarchive and delete (PR 6) are back. Until then those routes and workflows do not exist.
 
 | Binary | What it is |
 |---|---|
@@ -16,7 +16,7 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | Route | Who | What |
 |---|---|---|
 | `GET /categories` | anyone | the categories, by name |
-| `POST /admin/categories`, `DELETE /admin/categories/{id}` | admin | create (names unique ignoring case); delete moves the courses to `Misc`, which cannot be deleted |
+| `POST /admin/categories`, `DELETE /admin/categories/{id}` | admin | create (names unique ignoring case); delete moves the courses to `Misc`, which cannot be deleted (409), through `DeleteCategoryWorkflow`: 204, 404, 409 `not_authorized` when the admin may no longer act, 503 after about 5 s |
 | `GET /courses`, `GET /courses/search?q=` | anyone | live, unarchived courses as cards with seat counts; keyset cursors; filters `category_id`, `level` |
 | `GET /courses/{id-or-slug}` | anyone / owner / admin | a UUID from a signed-in instructor or admin is the owner's view (live and draft, with ids); anything else is the public outline, with lesson content and asset keys only for the owner, admins and enrolled (not withdrawn) students. Slugs never parse as UUIDs and are never `search` (made `search-course`). |
 | `POST /courses` (Idempotency-Key) | instructor | a course and its first draft; the slug comes from the title. The answer is read inside the creating transaction, so a course that committed always answers 201 (and its Idempotency-Key is kept) |
@@ -29,6 +29,9 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | `POST /courses/{id}/publish[?confirm_removals=true]` | owner | 202 with the run; a second click gets the running one; 409 `removals_not_confirmed` with the counts when lessons are removed unconfirmed |
 | `GET /courses/{id}/publish-status` | owner | `draft` (never published), `publishing`, `live`, or `failed` with the step and reason |
 | `PUT /courses/{id}/enrollment` | owner | open or close enrollment (a closed course shows as full) |
+| `POST /courses/{id}/archive` | owner | 202 archiving (a second click gets the running run) |
+| `POST /courses/{id}/unarchive` | owner | 200, or 409 while an archive or delete runs |
+| `DELETE /courses/{id}` | owner | 202 deleting; 409 while another course lists it as a prerequisite |
 | `DELETE /courses/{id}/students/{studentId}` | owner | withdraws the student (reason `removed`) |
 | `POST /enrollments` (Idempotency-Key required) | student | the enroll workflow, waited on for 5 s: 201, 409 (`course_full`, `enrollment_closed`, `course_unavailable`, `already_enrolled`, `prerequisite_not_met`), or 202 `pending` (retry with the same key) |
 | `GET /enrollments`, `GET /enrollments/{id}`, `GET /enrollments/{id}/progress` | student (own) | newest first with title and lesson counts; progress is completed lesson keys of the live version and a percent (100 once completed) |
@@ -67,11 +70,17 @@ course-worker's stale-publish job (`JOBS_RECONCILE_PUBLISHES_INTERVAL`, 1 m) sta
 - **Lessons:** an ordinary lesson is one transaction (shared advisory lock, enrollment row lock, the key must be in the live version; no event). The lesson that finishes the course rolls back and runs `CompleteCourseWorkflow` (`complete-<enrollment>-<lesson>-<request>`: each click is its own run, so a refusal or a `completed:false` is never replayed for a later click), whose step records it, counts again (a publish may have added a lesson) and completes the enrollment with its certificate (name and title copies, a 12 character code). A double click's second run finds the enrollment completed and answers the same certificate, with no event. A repeat after the completion has committed (a client retrying a 503) is answered the same way by course-api itself, with no workflow, when the lesson is recorded for the completed enrollment; a lesson it never recorded is refused with 409 `enrollment_not_active`. A student whose name is not in `user_directory` yet is refused with `409 name_pending`, writing nothing (the workflow retries that for about 15 s first).
 - **Recheck:** after a publish that removed lessons, `RecheckCompletionsWorkflow` completes, 500 enrollments a step, every active student who has now done every live lesson. A student whose name is not in `user_directory` yet is skipped and counted as waiting; the workflow then runs another pass over the course (30 s later, doubling to at most 1 h) until nobody is waiting.
 
+## Lifecycle (sequence doc, flows 15 to 17)
+
+Archive and delete claim `courses.lifecycle_workflow_id` (only if empty, course row locked) and start their run on the course queue; a second click starts the same run again (joining it while it runs, starting it anew if it failed, was terminated or timed out). The first step decides, on every first run, also for a delete of a course archived earlier: it re-reads the instructor's entry unless a role change started the run (`archive-<course>-system-<request>`; a refusal clears the claim), then under the course's exclusive advisory lock checks the run still holds the course, refuses a delete of a required course, and sets `archived_at` (`course_archived`). Every later step re-checks the claim under the shared advisory lock: withdraw batches of 500 (`student_withdrawn`, reason `archived` or `deleted`), then for a delete batches of enrollment deletes, the course row (`course_deleted`; certificates stay) and its MinIO files; an archive ends by clearing the claim. Unarchive is one step, waited on (`course_unarchived`); withdrawn students stay withdrawn. The archive, withdraw-batch, enrollment-delete-batch and course-delete steps store their results per workflow id (and batch number within the phase), not per run: a run started again from the start gets the stopped run's decision and committed batches back, events included, and hands those events off again (same event ids; consumers are idempotent). course-worker restarts a run whose course row has not been written for 10 minutes (by its own id; a run still going is joined, so a long run is merely re-joined each tick) and deletes, hourly, uploaded files older than a day that no lesson names, checking each course's files under the course's advisory lock, row and draft row so a lesson edit naming one meanwhile keeps it. A run stopped after the course row was deleted (`course_deleted` committed, not handed off) is found by no job; see DR-039.
+
 ## Events
 
 | Direction | Event | Where |
 |---|---|---|
 | produces | `course.course_published` (course, version, title, instructor), `course.publish_failed` (also the step and reason) | described by the Promote and Release steps, published by the orchestrator |
+| produces | `course.course_archived`, `course.course_unarchived`, `course.course_deleted` | the lifecycle steps |
+| produces | `course.category_deleted` (category id; the admin is the actor), keyed by the category id | the category delete step (`DeleteCategoryWorkflow`) |
 | produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) and writes no `processed_events` marker; the course schema has no `processed_events` table. A suspended or deleted user's row stays (certificates still need the name). |
 
@@ -84,6 +93,8 @@ The course events come back with their workflows (PRs 4 to 6). Each consumer nam
 | Idempotency-Key pruning (24 h after `created_at`, 5000 rows a batch) | `JOBS_IDEMPOTENCY_PRUNE_INTERVAL` (1 h) |
 | `flow_results` pruning | `JOBS_PRUNE_INTERVAL` (1 h); `FLOW_RESULTS_RETENTION` |
 | stale-publish release (`ReleasePublishWorkflow` for drafts locked past `publishflow.ReleaseAfter`) | `JOBS_RECONCILE_PUBLISHES_INTERVAL` (1 m) |
+| restart of stopped archives and deletes (claim unchanged for 10 minutes) | `JOBS_RECONCILE_PUBLISHES_INTERVAL` (1 m) |
+| unused-file cleanup (MinIO objects older than a day that no lesson names) | `JOBS_PRUNE_INTERVAL` (1 h) |
 
 ## Layout
 

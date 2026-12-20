@@ -147,3 +147,48 @@ func TestStore_PresignUsesPublicEndpoint(t *testing.T) {
 		t.Fatalf("Stat via internal endpoint: %v", err)
 	}
 }
+
+// List pages objects under a prefix; Delete removes them (missing keys are fine).
+func TestStore_ListAndDelete(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	put := func(k string) {
+		up, err := st.PresignUpload(ctx, k, "application/pdf", 3, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := miniotest.Upload(t, up.URL, up.Headers, []byte("pdf")); got != 200 {
+			t.Fatalf("upload %s = %d", k, got)
+		}
+	}
+	a := "courses/a/assets/1.pdf"
+	b := "courses/a/assets/2.pdf"
+	other := "courses/b/assets/3.pdf"
+	for _, k := range []string{a, b, other} {
+		put(k)
+	}
+	var keys []string
+	if err := st.List(ctx, "courses/a/", func(objs []objectstore.Object) (bool, error) {
+		for _, o := range objs {
+			keys = append(keys, o.Key)
+			if o.LastModified.IsZero() {
+				t.Errorf("%s has no LastModified", o.Key)
+			}
+		}
+		return true, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(keys, ",") != a+","+b {
+		t.Fatalf("listed %v", keys)
+	}
+	if err := st.Delete(ctx, []string{a, b, "courses/a/assets/missing.pdf"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Stat(ctx, a); !errors.Is(err, objectstore.ErrNotFound) {
+		t.Errorf("a still there: %v", err)
+	}
+	if _, err := st.Stat(ctx, other); err != nil {
+		t.Errorf("another course's object went too: %v", err)
+	}
+}

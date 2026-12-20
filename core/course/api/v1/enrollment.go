@@ -15,6 +15,7 @@ type EnrollRequest struct {
 type EnrollmentResponse struct {
 	ID          uuid.UUID  `json:"id"`
 	CourseID    uuid.UUID  `json:"course_id"`
+	CourseSlug  string     `json:"course_slug,omitempty"`
 	CourseTitle string     `json:"course_title,omitempty"`
 	Status      string     `json:"status"`
 	EnrolledAt  time.Time  `json:"enrolled_at"`
