@@ -36,10 +36,19 @@ type fixture struct {
 
 func setup(t *testing.T) fixture {
 	t.Helper()
+	f := setupNoAdmin(t)
+	f.actor = f.kit.ActingAdmin(t)
+	return f
+}
+
+// setupNoAdmin is setup without the acting admin: no active admin exists (the
+// bootstrap's starting point).
+func setupNoAdmin(t *testing.T) fixture {
+	t.Helper()
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 	kit := identitytest.New(t, db, env.RDB)
-	return fixture{db: db, rdb: env.RDB, kit: kit, actor: kit.ActingAdmin(t)}
+	return fixture{db: db, rdb: env.RDB, kit: kit}
 }
 
 func (f fixture) user(t *testing.T, email string, role domain.Role, status domain.Status) uuid.UUID {
@@ -109,7 +118,9 @@ func TestDoChangeRole_DeletesTheEntryAndDescribesTheFullRow(t *testing.T) {
 func TestDoChangeRole_Refusals(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	admin := f.user(t, "admin@example.com", domain.RoleAdmin, domain.StatusActive)
+	// The acting admin is the only active admin: the last-admin cases are that
+	// admin changing themselves.
+	admin := f.actor
 	pending := f.user(t, "pending@example.com", domain.RoleStudent, domain.StatusPending)
 	for name, tc := range map[string]struct {
 		in   identityflow.RoleChangeInput
@@ -131,32 +142,85 @@ func TestDoChangeRole_Refusals(t *testing.T) {
 // Two admins demoting each other at once: the admin-set lock serialises them,
 // so exactly one succeeds and one active admin remains.
 func TestDoChangeRole_TwoAdminsCannotDemoteEachOtherToNone(t *testing.T) {
-	f := setup(t)
+	f := setupNoAdmin(t)
 	ctx := context.Background()
 	a := f.user(t, "a@example.com", domain.RoleAdmin, domain.StatusActive)
 	b := f.user(t, "b@example.com", domain.RoleAdmin, domain.StatusActive)
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i, target := range []uuid.UUID{a, b} {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			_, errs[i] = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: f.actor, TargetUserID: target, Role: "student", Status: "active"})
-		}()
-	}
-	wg.Wait()
-	failed := 0
-	for _, err := range errs {
-		if errors.Is(err, domain.ErrLastAdmin) {
-			failed++
-		} else {
-			require.NoError(t, err)
-		}
-	}
-	require.Equal(t, 1, failed)
+	errs := f.atOnce(t, []identityflow.RoleChangeInput{
+		{ActorID: a, TargetUserID: b, Role: "student", Status: "active"},
+		{ActorID: b, TargetUserID: a, Role: "student", Status: "active"},
+	})
+	require.Equal(t, 1, f.oneSucceeded(t, errs, domain.ErrNotAuthorized, domain.ErrLastAdmin))
 	n, err := userrepo.New(f.db).CountActiveAdmins(ctx)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, n)
+}
+
+// Two of three admins suspending each other at once: both pass the check made
+// before the admin-set lock; the second to get the lock re-reads its own row,
+// finds itself suspended, and is refused (409 not_authorized). A suspended admin
+// never suspends anyone.
+func TestDoChangeRole_MutualSuspendOnlyTheFirstCommits(t *testing.T) {
+	f := setup(t) // the acting admin is the third, so neither change is the last admin
+	ctx := context.Background()
+	a := f.user(t, "a@example.com", domain.RoleAdmin, domain.StatusActive)
+	b := f.user(t, "b@example.com", domain.RoleAdmin, domain.StatusActive)
+	errs := f.atOnce(t, []identityflow.RoleChangeInput{
+		{ActorID: a, TargetUserID: b, Role: "admin", Status: "suspended"},
+		{ActorID: b, TargetUserID: a, Role: "admin", Status: "suspended"},
+	})
+	require.Equal(t, 1, f.oneSucceeded(t, errs, domain.ErrNotAuthorized))
+	require.Equal(t, "1", f.scalar(t, `SELECT count(*) FROM users WHERE id IN (?, ?) AND status = 'suspended'`, a, b))
+	n, err := userrepo.New(f.db).CountActiveAdmins(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, n, "the acting admin and the admin who acted first")
+}
+
+// atOnce runs the changes at the same time, each past the check made before
+// the admin-set lock: the lock is held until every change waits on it.
+func (f fixture) atOnce(t *testing.T, ins []identityflow.RoleChangeInput) []error {
+	t.Helper()
+	ctx := context.Background()
+	tx := f.db.Begin()
+	defer tx.Rollback()
+	require.NoError(t, userrepo.New(tx).LockAdminSet(ctx))
+	var wg sync.WaitGroup
+	errs := make([]error, len(ins))
+	for i, in := range ins {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, errs[i] = f.kit.Users.DoChangeRole(ctx, flow(), in)
+		}()
+	}
+	require.Eventually(t, func() bool {
+		var n int
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Row().Scan(&n))
+		return n == len(ins)
+	}, 10*time.Second, 20*time.Millisecond, "every change waits on the admin-set lock")
+	require.NoError(t, tx.Rollback().Error)
+	wg.Wait()
+	return errs
+}
+
+// oneSucceeded counts the errors that are one of refusals and requires the
+// others to be nil.
+func (f fixture) oneSucceeded(t *testing.T, errs []error, refusals ...error) int {
+	t.Helper()
+	failed := 0
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		refused := false
+		for _, r := range refusals {
+			refused = refused || errors.Is(err, r)
+		}
+		require.True(t, refused, "unexpected error: %v", err)
+		failed++
+	}
+	return failed
 }
 
 // With a standby configured but not confirming, the delete fails and nothing
@@ -193,7 +257,7 @@ func TestChangeRole_ThroughTheWorkflow(t *testing.T) {
 }
 
 func TestList_KeysetPagesAndFilter(t *testing.T) {
-	f := setup(t)
+	f := setupNoAdmin(t) // the acting admin would be one more listed user
 	ctx := context.Background()
 	for _, e := range []string{"ann@example.com", "bob@example.com", "cat@example.com"} {
 		f.user(t, e, domain.RoleStudent, domain.StatusActive)
@@ -214,7 +278,7 @@ func TestList_KeysetPagesAndFilter(t *testing.T) {
 }
 
 func TestBootstrap_CreatesTheFirstAdminOnce(t *testing.T) {
-	f := setup(t)
+	f := setupNoAdmin(t)
 	ctx := context.Background()
 	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
 	id, created, err := f.kit.Users.Bootstrap(ctx, "Root@Example.com", hash, "Root")
@@ -242,7 +306,7 @@ func TestBootstrap_CreatesTheFirstAdminOnce(t *testing.T) {
 // email is refused; a bootstrap that stopped halfway (pending, with the
 // password) is resumed.
 func TestBootstrap_ExistingEmails(t *testing.T) {
-	f := setup(t)
+	f := setupNoAdmin(t)
 	ctx := context.Background()
 	f.user(t, "student@example.com", domain.RoleStudent, domain.StatusActive)
 	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
@@ -313,6 +377,13 @@ func TestDoChangeRole_ReReadsTheActingAdmin(t *testing.T) {
 	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: root, TargetUserID: target, Role: "student", Status: "active"})
 	require.NoError(t, err)
 
+	// A stale entry still saying active admin, over a row suspended since:
+	// the row, re-read under the admin-set lock, refuses.
+	stale := f.user(t, "stale@example.com", domain.RoleAdmin, domain.StatusSuspended)
+	require.NoError(t, f.kit.Entries.Write(ctx, stale, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Minute))
+	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{ActorID: stale, TargetUserID: target, Role: "admin", Status: "active"})
+	require.ErrorIs(t, err, domain.ErrNotAuthorized, "a suspended admin row behind a stale entry")
+
 	// No actor: not a way around the check.
 	_, err = f.kit.Users.DoChangeRole(ctx, flow(), identityflow.RoleChangeInput{TargetUserID: target, Role: "instructor", Status: "active"})
 	require.ErrorIs(t, err, domain.ErrNotAuthorized)
@@ -334,7 +405,7 @@ func TestDoChangeRole_ReReadsTheActingAdmin(t *testing.T) {
 // link), and running the CLI again resumes the bootstrap. A clicked signup
 // (pending, with a password and its link) is someone else's account.
 func TestBootstrap_TheSweeperLeavesAHalfDoneBootstrapToTheCLI(t *testing.T) {
-	f := setup(t)
+	f := setupNoAdmin(t)
 	ctx := context.Background()
 	hash, _ := auth.HashPassword(identitytest.Argon(), "password123")
 	id := uuid.Must(uuid.NewV7())

@@ -81,18 +81,8 @@ func (s *Service) Register(ctx context.Context, email string) error {
 	var token string
 	err := s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.users.WithTx(tx)
-		id := uuid.Must(uuid.NewV7())
-		switch err := repo.InsertPending(ctx, id, email); {
-		case errors.Is(err, userrepo.ErrEmailTaken):
-			u, err := repo.ByEmail(ctx, email, userrepo.ForUpdate)
-			if err != nil {
-				return err
-			}
-			if u.Status != domain.StatusPending || u.PasswordHash != nil {
-				return nil // nothing to send; the answer stays the same
-			}
-			id = u.ID
-		case err != nil:
+		id, send, err := s.pendingUser(ctx, repo, email)
+		if err != nil || !send {
 			return err
 		}
 		var lerr error
@@ -104,6 +94,34 @@ func (s *Service) Register(ctx context.Context, email string) error {
 	}
 	s.send(ctx, mail.Link{Kind: mail.KindVerify, Email: email, Token: token})
 	return nil
+}
+
+// pendingUser saves a new pending user for email, or finds the pending signup
+// that already holds it; send is false when the address belongs to an account
+// that gets no link. The signup cleanup may delete the holder between the
+// refused insert and the read: the insert is then tried once more.
+func (s *Service) pendingUser(ctx context.Context, repo *userrepo.Repository, email string) (id uuid.UUID, send bool, err error) {
+	for attempt := 0; ; attempt++ {
+		id = uuid.Must(uuid.NewV7())
+		err = repo.InsertPending(ctx, id, email)
+		if err == nil {
+			return id, true, nil
+		}
+		if !errors.Is(err, userrepo.ErrEmailTaken) {
+			return uuid.Nil, false, err
+		}
+		u, err := repo.ByEmail(ctx, email, userrepo.ForUpdate)
+		if errors.Is(err, userrepo.ErrNotFound) && attempt == 0 {
+			continue // the holder was deleted since the insert: insert again
+		}
+		if err != nil {
+			return uuid.Nil, false, err
+		}
+		if u.Status != domain.StatusPending || u.PasswordHash != nil {
+			return uuid.Nil, false, nil // nothing to send; the answer stays the same
+		}
+		return u.ID, true, nil
+	}
 }
 
 // Resend replaces the link of a pending signup and restarts its day.
@@ -144,6 +162,12 @@ func (s *Service) Resend(ctx context.Context, email string) error {
 // the same link while activation runs joins it (and answers 202 or 200) instead
 // of failing. A second click never changes the password already set.
 func (s *Service) Verify(ctx context.Context, token, password, fullName string) (Activation, error) {
+	// The binding's min=1 counts spaces: a name of spaces only would be stored
+	// as "" once trimmed.
+	fullName = strings.TrimSpace(fullName)
+	if fullName == "" {
+		return 0, apperrors.ErrValidation.Wrap(errors.New("full_name is empty"))
+	}
 	tokenHash := auth.HashOpaqueToken(token)
 	found, err := s.users.FindLink(ctx, userrepo.VerificationLinks, tokenHash)
 	if err != nil {
@@ -184,7 +208,7 @@ func (s *Service) Verify(ctx context.Context, token, password, fullName string) 
 		if u.PasswordHash != nil {
 			return nil // a second click: join the activation
 		}
-		return repo.SetCredentials(ctx, u.ID, hash, strings.TrimSpace(fullName))
+		return repo.SetCredentials(ctx, u.ID, hash, fullName)
 	})
 	if err != nil {
 		return 0, mapErr(err)

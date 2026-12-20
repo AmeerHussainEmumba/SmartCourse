@@ -13,6 +13,7 @@ import (
 	cataloguerepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/catalogue"
 	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
 
 // Only live, unarchived courses are listed, newest first, page by page, with
@@ -96,12 +97,16 @@ func TestOutline_ContentOnlyForThoseWhoMayRead(t *testing.T) {
 	env := coursetest.Setup(t)
 	ctx := context.Background()
 	svc := cataloguesvc.NewService(env.DB)
-	owner, student, stranger := uuid.New(), uuid.New(), uuid.New()
-	c, _ := coursetest.Course(t, env.DB, owner, "Gated")
+	owner, student, stranger, withdrawn := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	c, lesson := coursetest.Course(t, env.DB, owner, "Gated")
+	key := "courses/" + c.ID.String() + "/assets/" + uuid.NewString() + ".pdf"
+	require.NoError(t, env.DB.Exec(`UPDATE lessons SET asset_key = ? WHERE id = ?`, key, lesson.ID).Error)
 	_, err := svc.Outline(ctx, c.Slug, cataloguesvc.Viewer{})
 	require.ErrorIs(t, err, domain.ErrCourseNotFound, "not live yet")
 	coursetest.GoLive(t, env.DB, c.ID)
 	coursetest.Enroll(t, env.DB, c.ID, student)
+	gone := coursetest.Enroll(t, env.DB, c.ID, withdrawn)
+	require.NoError(t, env.DB.Exec(`UPDATE enrollments SET withdrawn_at = now() WHERE id = ?`, gone).Error)
 
 	for name, tc := range map[string]struct {
 		v    cataloguesvc.Viewer
@@ -109,16 +114,35 @@ func TestOutline_ContentOnlyForThoseWhoMayRead(t *testing.T) {
 	}{
 		"visitor":  {cataloguesvc.Viewer{}, false},
 		"stranger": {cataloguesvc.Viewer{UserID: &stranger}, false},
-		"student":  {cataloguesvc.Viewer{UserID: &student}, true},
-		"owner":    {cataloguesvc.Viewer{UserID: &owner}, true},
-		"admin":    {cataloguesvc.Viewer{UserID: &stranger, Admin: true}, true},
+		// A withdrawn student is a stranger again.
+		"withdrawn": {cataloguesvc.Viewer{UserID: &withdrawn}, false},
+		"student":   {cataloguesvc.Viewer{UserID: &student}, true},
+		"owner":     {cataloguesvc.Viewer{UserID: &owner}, true},
+		"admin":     {cataloguesvc.Viewer{UserID: &stranger, Admin: true}, true},
 	} {
 		d, err := svc.Outline(ctx, c.Slug, tc.v)
 		require.NoError(t, err, name)
 		require.Equal(t, tc.want, d.WithContent, name)
 		l := d.Outline.Modules[0].Lessons[0]
 		require.Equal(t, tc.want, l.Content != nil, name)
+		require.Equal(t, tc.want, l.AssetKey != nil, name+": the asset key is gated with the content")
 	}
 	_, err = svc.Outline(ctx, "nope", cataloguesvc.Viewer{})
 	require.ErrorIs(t, err, domain.ErrCourseNotFound)
+}
+
+// Review fix (PR #62, B1): a NUL or bytes that are not UTF-8 in a public query
+// are a 400 (search) or a 404 (slug), never a 503.
+func TestPublicReads_BadTextIsRefusedNotUnavailable(t *testing.T) {
+	env := coursetest.Setup(t)
+	ctx := context.Background()
+	svc := cataloguesvc.NewService(env.DB)
+	for _, bad := range []string{"go\x00lang", "go\xfflang"} {
+		_, err := svc.Search(ctx, bad, cataloguerepo.Filter{Limit: 10}, nil)
+		ae, ok := apperrors.As(err)
+		require.True(t, ok, err)
+		require.Equal(t, 400, ae.HTTPStatus, err)
+		_, err = svc.Outline(ctx, bad, cataloguesvc.Viewer{})
+		require.ErrorIs(t, err, domain.ErrCourseNotFound)
+	}
 }

@@ -8,12 +8,23 @@ import (
 )
 
 // ClaimPublish sets the draft's publish lock (workflow_id, publish_started_at)
-// and clears the last failure, only if no run holds it. ok is false when one
-// does. Call it with the draft row locked.
-func (r *Repository) ClaimPublish(ctx context.Context, versionID uuid.UUID, workflowID string) (ok bool, err error) {
-	res := r.q(ctx).Exec(`UPDATE course_versions SET workflow_id = ?, publish_started_at = clock_timestamp(), publish_error = NULL, updated_at = now()
-		WHERE id = ? AND slot = 'draft' AND workflow_id IS NULL`, workflowID, versionID)
-	return res.RowsAffected == 1, res.Error
+// and clears the last failure, only if no run holds it, and returns the
+// publish_started_at it wrote. ok is false when a run holds it. Call it with
+// the draft row locked.
+func (r *Repository) ClaimPublish(ctx context.Context, versionID uuid.UUID, workflowID string) (startedAt time.Time, ok bool, err error) {
+	rows, err := r.q(ctx).Raw(`UPDATE course_versions SET workflow_id = ?, publish_started_at = clock_timestamp(), publish_error = NULL, updated_at = now()
+		WHERE id = ? AND slot = 'draft' AND workflow_id IS NULL RETURNING publish_started_at`, workflowID, versionID).Rows()
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return time.Time{}, false, rows.Err()
+	}
+	if err := rows.Scan(&startedAt); err != nil {
+		return time.Time{}, false, err
+	}
+	return startedAt, true, rows.Err()
 }
 
 // ReleasePublish clears the draft's publish lock, only while workflowID still

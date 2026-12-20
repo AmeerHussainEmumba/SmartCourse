@@ -14,6 +14,7 @@ import (
 	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
 	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
 	sessionsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/session"
 	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
@@ -71,13 +72,14 @@ type Kit struct {
 	Accounts *accountsvc.Service
 	Sessions *sessionsvc.Service
 	Users    *usersvc.Service
+	db       *gorm.DB
 }
 
 // New builds a Kit on db (the identity role's connection) and rdb (the auth
 // Redis, also used for limits).
 func New(t testing.TB, db *gorm.DB, rdb *redis.Client) *Kit {
 	t.Helper()
-	k := &Kit{JWT: JWT(t), Session: Session(), Entries: auth.NewEntries(rdb, config.AuthRedisConfig{}), Queue: &Queue{}}
+	k := &Kit{JWT: JWT(t), Session: Session(), Entries: auth.NewEntries(rdb, config.AuthRedisConfig{}), Queue: &Queue{}, db: db}
 	argon := Argon()
 	k.Flows = eventflowtest.NewInline()
 	k.Users = usersvc.NewService(db, k.Entries, k.Flows)
@@ -87,12 +89,20 @@ func New(t testing.TB, db *gorm.DB, rdb *redis.Client) *Kit {
 	return k
 }
 
-// ActingAdmin is the id of an admin who may act: it has an active admin
-// authorization entry in Redis (what a role change's deciding step re-reads),
-// and no row in Postgres, which the check does not read.
+// ActingAdmin is the id of an admin who may act: an active admin row in
+// Postgres (what a role change's deciding step re-reads under the admin-set
+// lock) and an active admin authorization entry in Redis (what it reads before
+// that lock). It counts as an active admin.
 func (k *Kit) ActingAdmin(t testing.TB) uuid.UUID {
 	t.Helper()
 	id := uuid.Must(uuid.NewV7())
+	adminID, _ := domain.RoleAdmin.ID()
+	if err := k.db.Exec(`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, ?, 'h', 'Acting admin', 'active')`, id, id.String()+"@acting.example.com").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := k.db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, id, adminID).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := k.Entries.Write(context.Background(), id, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
