@@ -21,7 +21,7 @@ func TestServe_ABindFailureIsReturned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
+	defer func() { _ = l.Close() }()
 	err = serve(context.Background(), quiet(), &http.Server{Addr: l.Addr().String()})
 	if err == nil {
 		t.Fatal("serve on a taken address returned nil")

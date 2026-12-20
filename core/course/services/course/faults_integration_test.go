@@ -93,7 +93,7 @@ func (e faultEnv) snapshot(t *testing.T) string {
 func (e faultEnv) sweep(t *testing.T, atomic bool, op func() error, allowed ...string) int {
 	t.Helper()
 	before := e.snapshot(t)
-	err, n := e.faults.Sweep(t, op, func(n int, err error) {
+	n, err := e.faults.Sweep(t, op, func(n int, err error) {
 		require.Error(t, err, "call %d failed but the flow reported success", n)
 		if ae, ok := apperrors.As(err); ok && ae.HTTPStatus != 503 {
 			require.Contains(t, allowed, ae.Code, "call %d: %v", n, err)
@@ -281,7 +281,7 @@ func TestDatabaseFaults_PublishSteps(t *testing.T) {
 		// every fault fails the step and changes nothing.
 		before := e.snapshot(t)
 		committed := false
-		err, n := e.faults.Sweep(t, func() error {
+		n, err := e.faults.Sweep(t, func() error {
 			res, ev, err := e.faulty.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
 			if err == nil {
 				require.False(t, res.RemovedLessons, "the draft kept every live lesson")

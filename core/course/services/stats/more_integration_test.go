@@ -160,7 +160,7 @@ func TestRepair_AFailedCallWritesNothing(t *testing.T) {
 	f := step.Flow{Key: "f/1", WorkflowID: "w", Step: "repair"}
 
 	before := coursetest.Snapshot(t, e.DB, "flow_results")
-	err, runs := faults.Sweep(t, func() error {
+	runs, err := faults.Sweep(t, func() error {
 		_, _, err := svc.Repair(context.Background(), f, in)
 		return err
 	}, func(n int, err error) {
@@ -172,7 +172,7 @@ func TestRepair_AFailedCallWritesNothing(t *testing.T) {
 
 	// The reads return the failure too.
 	sweepRead := func(op func() error) {
-		err, runs := faults.Sweep(t, op, func(n int, err error) { require.Errorf(t, err, "call %d", n) })
+		runs, err := faults.Sweep(t, op, func(n int, err error) { require.Errorf(t, err, "call %d", n) })
 		require.NoError(t, err)
 		require.Positive(t, runs)
 	}

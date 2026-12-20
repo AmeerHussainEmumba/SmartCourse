@@ -100,7 +100,7 @@ func TestFaults_PublicReadsAre503(t *testing.T) {
 		"outline": func() error { _, err := svc.Outline(ctx, c.Slug, cataloguesvc.Viewer{UserID: &student}); return err },
 	} {
 		t.Run(name, func(t *testing.T) {
-			err, runs := faults.Sweep(t, op, is503)
+			runs, err := faults.Sweep(t, op, is503)
 			require.NoError(t, err)
 			require.Positive(t, runs)
 		})

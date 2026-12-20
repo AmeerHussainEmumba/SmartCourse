@@ -78,22 +78,22 @@ func (f *Faults) fail() bool {
 
 // Sweep runs op once with each of its database calls failing in turn (call 1,
 // then call 2, ...) and hands every faulted run's error to check, until a run
-// ends before reaching the chosen call. It returns that last, unfaulted run's
-// error and the number of faulted runs. op must leave the database as it found
+// ends before reaching the chosen call. It returns the number of faulted runs and
+// that last, unfaulted run's error. op must leave the database as it found
 // it when it fails, so that every run starts from the same state.
-func (f *Faults) Sweep(t *testing.T, op func() error, check func(n int, err error)) (error, int) {
+func (f *Faults) Sweep(t *testing.T, op func() error, check func(n int, err error)) (int, error) {
 	t.Helper()
 	defer f.FailAt(0)
 	for n := 1; n < 1000; n++ {
 		f.FailAt(n)
 		err := op()
 		if !f.Hit() {
-			return err, n - 1
+			return n - 1, err
 		}
 		check(n, err)
 	}
 	t.Fatal("faults: op never finished below 1000 calls")
-	return nil, 0
+	return 0, nil
 }
 
 func cancelled(ctx context.Context) context.Context {

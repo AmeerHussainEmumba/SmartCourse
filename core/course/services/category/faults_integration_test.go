@@ -40,7 +40,7 @@ func TestFaults_StepDeleteWritesNothingOnAFailedCall(t *testing.T) {
 	f := step.Flow{Key: "del/1", WorkflowID: "delete-cat", Step: courseflow.ActivityDeleteCategory}
 	tables := []string{"categories", "courses", "flow_results"}
 	before := coursetest.Snapshot(t, e.DB, tables...)
-	err, runs := faults.Sweep(t, func() error {
+	runs, err := faults.Sweep(t, func() error {
 		_, err := svc.StepDelete(ctx, f, in)
 		return err
 	}, func(n int, err error) {
@@ -64,9 +64,9 @@ func TestFaults_PublicCallsAre503(t *testing.T) {
 		status, _ := code(t, err)
 		require.Equalf(t, http.StatusServiceUnavailable, status, "call %d", n)
 	}
-	err, _ := faults.Sweep(t, func() error { _, err := svc.List(ctx); return err }, is503)
+	_, err := faults.Sweep(t, func() error { _, err := svc.List(ctx); return err }, is503)
 	require.NoError(t, err)
-	err, _ = faults.Sweep(t, func() error { _, err := svc.Create(ctx, "Fresh"); return err }, is503)
+	_, err = faults.Sweep(t, func() error { _, err := svc.Create(ctx, "Fresh"); return err }, is503)
 	require.NoError(t, err)
 	cat, err := e.svc.Create(ctx, "To delete")
 	require.NoError(t, err)

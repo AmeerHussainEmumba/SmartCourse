@@ -64,7 +64,7 @@ func injected(err error) bool {
 func (e faultEnv) sweepStep(t *testing.T, op func() error) error {
 	t.Helper()
 	before := coursetest.Snapshot(t, e.DB, stepTables...)
-	err, runs := e.faults.Sweep(t, op, func(n int, err error) {
+	runs, err := e.faults.Sweep(t, op, func(n int, err error) {
 		require.Truef(t, injected(err), "call %d failed but the step answered %v", n, err)
 		require.Equalf(t, before, coursetest.Snapshot(t, e.DB, stepTables...), "call %d failed but something was written", n)
 	})
@@ -76,7 +76,7 @@ func (e faultEnv) sweepStep(t *testing.T, op func() error) error {
 // or a wrong answer.
 func (e faultEnv) sweepRead(t *testing.T, op func() error) error {
 	t.Helper()
-	err, runs := e.faults.Sweep(t, op, func(n int, err error) {
+	runs, err := e.faults.Sweep(t, op, func(n int, err error) {
 		ae, ok := apperrors.As(err)
 		require.Truef(t, ok && ae.HTTPStatus == http.StatusServiceUnavailable, "call %d failed: got %v, want a 503", n, err)
 	})
@@ -163,7 +163,7 @@ func TestFaults_CompleteLesson(t *testing.T) {
 	// An ordinary lesson: every failure is a 503 around the fault, nothing kept.
 	before := coursetest.Snapshot(t, e.DB, stepTables...)
 	var got courseflow.Completed
-	err, runs := e.faults.Sweep(t, func() (err error) {
+	runs, err := e.faults.Sweep(t, func() (err error) {
 		got, err = e.fsvc.CompleteLesson(as(ann), ann, id, l1.LessonKey)
 		return err
 	}, func(n int, err error) {
@@ -294,7 +294,7 @@ func TestFaults_PublicReadsAreA503(t *testing.T) {
 	// Remove's reads fail as 503 before the flow starts; the unfaulted run
 	// withdraws the student.
 	authtest.Token(t, e.RDB, c.InstructorID, "instructor")
-	err, _ := e.faults.Sweep(t, func() error {
+	_, err := e.faults.Sweep(t, func() error {
 		_, err := e.fsvc.Remove(as(c.InstructorID), c.InstructorID, c.ID, ann)
 		return err
 	}, func(n int, err error) { require.Errorf(t, err, "call %d", n) })
@@ -403,7 +403,7 @@ func TestCertificates_PagesAndFaults(t *testing.T) {
 		func() error { _, err := fc.Get(ctx, ann, want[0]); return err },
 		func() error { _, err := fc.Verify(ctx, "ABCDEFGHJKLM"); return err },
 	} {
-		err, runs := faults.Sweep(t, op, is503)
+		runs, err := faults.Sweep(t, op, is503)
 		require.Positive(t, runs)
 		if err != nil {
 			require.ErrorIs(t, err, domain.ErrCertificateNotFound, "only Verify of an unknown code fails unfaulted")
