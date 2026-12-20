@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- PR 9b review fix (2026-12-20): the stats resend (`resync.user_state`) sends a deleted user without email or name, as the README says; it can also re-send only given users (`ResendInput.IDs`). New step `StatsIdentityUserDigests` (`/internal/v1/stats/user-digests`): a page of users who are not pending, or given ids, as what course's user_directory and notification's recipients should hold, salted digests (no email or name leaves the service).
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 
 - Pre-merge review fixes for PR #61 (2026-12-20):
   - Role change: the `ChangeRole` step re-reads the acting admin's row after it takes the admin-set lock, and refuses with 409 `not_authorized` unless it is still an active admin. Two admins suspending or demoting each other at once both passed the check made before the lock, and both changes committed. Test: `TestDoChangeRole_MutualSuspendOnlyTheFirstCommits`, and a stale-entry case in `TestDoChangeRole_ReReadsTheActingAdmin`. `identitytest.Kit.ActingAdmin` now also inserts an active admin row, so it counts as an active admin.
@@ -15,7 +15,9 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
   - Login answers 503 `temporarily_unavailable` instead of 500 when the user read fails (Postgres down), as every other identity route does; a missing user still answers like a wrong password. Test: `TestLogin_PostgresDownIs503`.
   - Tests: the password-reset test checks that the session's Redis entry is deleted. The refresh test that claimed a cap case is renamed `TestRefresh_EndedByIdleTimeOrASuspension`; the cap is covered by `TestLogin_CapEndsTheOldestSession`.
 
-- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+- PR 9b review fix (2026-12-20): the stats resend (`resync.user_state`) sends a deleted user without email or name, as the README says; it can also re-send only given users (`ResendInput.IDs`). New step `StatsIdentityUserDigests` (`/internal/v1/stats/user-digests`): a page of users who are not pending, or given ids, as what course's user_directory and notification's recipients should hold, salted digests (no email or name leaves the service).
+
+- Schema redesign PR 12: identity-worker's "mongodb unavailable" log says the jobs and the link mails keep running (there is no relay).
 
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 

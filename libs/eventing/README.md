@@ -4,7 +4,7 @@ The seam between Kafka and the handlers that act on events (ADR-0033, ADR-0037).
 
 ## What is here
 
-- `DecodedEvent`: one event as a handler sees it (`Seq`, `EventID`, `AggregateType`, `AggregateID`, `EventType`, `SchemaVersion`, JSON `Payload`, `OccurredAt`, `TraceID`, `SpanID`, `ActorID`). `Seq` is the producer's `event_seq` (the `event_seq` Kafka header), the number a mirror's `last_event_id` guard compares.
+- `DecodedEvent`: one event as a handler sees it (`Seq`, `EventID`, `AggregateType`, `AggregateID`, `EventType`, `SchemaVersion`, JSON `Payload`, `OccurredAt`, `TraceID`, `SpanID`, `ActorID`). `Seq` is the producer's `event_seq` (the `event_seq` Kafka header), the number a mirror's `last_event_seq` guard compares.
 - `delivery.Handler` / `delivery.NewHandler` / `delivery.NewKeyedHandler` / `delivery.HandlerFunc` (package `libs/eventing/delivery`): the unit a consumer runs. `NewKeyedHandler` is for a handler that is idempotent by itself (for example an upsert guarded by the event's `seq`): it is the same as `NewHandler` now (no handler writes a marker). `consume.NewConsumers` (or `NewStreamConsumers`) builds one Kafka consumer group per `ConsumerName` and calls `Deliver` / `DeliverEvent` per record.
 - `delivery.Deliver` / `delivery.DeliverEvent`: RFC §6.6's idempotency rule in one transaction: run the handler in one transaction; there is no marker, so every handler is idempotent by its own keys (a mirror skips an event whose `event_seq` is not newer than the row's `last_event_seq`; an insert is `ON CONFLICT DO NOTHING`). `DeliverEvent`'s duplicate result is always false. A handler panic is recovered and returned as an error.
 - `Publisher`: `Publish(ctx, DecodedEvent) error`, implemented by `libs/eventbus` (Kafka). It returns nil only after the broker acknowledged the record. `Transient(err)` / `IsTransient` mark a failure of the transport rather than of the event; `libs/eventflow`'s publish activity retries a transient error without limit and parks any other.
@@ -27,7 +27,7 @@ Multiple handlers can handle the same event type (the fan-out RFC §6.5's consum
 
 ## Who imports it
 
-Every binary with Kafka consumers (`course-worker`, `analytics-worker`, `notification-worker`, `audit-worker`, `audit-api`) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
+Every binary with Kafka consumers (`course-worker`, `analytics-worker`, `notification-worker`, `audit-worker`), `audit-api` (replay), `orchestrator-worker` (the publisher and its dead-letter sink; root package only) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
 
 ## What was removed (ADR-0037)
 

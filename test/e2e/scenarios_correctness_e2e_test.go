@@ -211,6 +211,12 @@ func TestE2E_E08_CounterDrift(t *testing.T) {
 			t.Errorf("enrollment %s in the mirror: %q, want %q", id, got[id], st)
 		}
 	}
+	// The resync overwrites every column (PR #69 review): B is active again
+	// and its corrupted completed_at is gone, so the average completion time
+	// is not skewed.
+	if n := s.MustCount(t, `SELECT count(*) FROM analytics.enrollment_mirror WHERE enrollment_id = ? AND completed_at IS NOT NULL`, enrB); n != 0 {
+		t.Errorf("enrollment B still has the corrupted completed_at after the repair")
+	}
 	if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE course_id = ? AND status = 'live'`, course.ID); n != 1 {
 		t.Errorf("course_mirror: the course is not live again (%d live rows)", n)
 	}

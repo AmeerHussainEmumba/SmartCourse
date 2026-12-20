@@ -162,8 +162,8 @@ func TestAnalyticsWorker_ReadyWithKafkaNonFatal_MetricsOnInternalListener(t *tes
 	if code != 200 || !strings.Contains(body, "db_connections_in_use") {
 		t.Fatalf("internal /metrics = %d, lacks db_connections_in_use", code)
 	}
-	if strings.Contains(body, "outbox_backlog") {
-		t.Error("analytics-worker exports outbox_backlog although it has no outbox")
+	if strings.Contains(body, "event_publish_total") {
+		t.Error("analytics-worker exports event_publish_total: only the orchestrator publishes events (ADR-0039)")
 	}
 	if code, _ := s.get("/health/live"); code != 200 {
 		t.Errorf("/health/live = %d", code)
@@ -179,8 +179,8 @@ func TestAnalyticsWorker_ReadyWithKafkaNonFatal_MetricsOnInternalListener(t *tes
 }
 
 // The consumers really consume: a record on a source topic and one on the
-// group's retry topic are both applied, through the idempotent path
-// (analytics.processed_events), and a retry replay of an applied event is absorbed.
+// group's retry topic are both applied, through the keyed mirror path
+// (user_mirror, guarded by last_event_seq), and a retry replay of an applied event is absorbed.
 func TestAnalyticsWorker_ConsumesSourceAndRetryTopics(t *testing.T) {
 	s := start(t, "")
 	ctx := context.Background()

@@ -4,13 +4,15 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- PR 9b review fix (2026-12-20): `resync.enrollment_state` is applied by `ApplyEnrollmentState`, which overwrites every column (course, student, status, dates; a missing `completed_at` clears it) when the event is newer, so a repair also fixes a wrong date or student; enrollment events keep the fill-in rule.
-
-- Pre-merge review fix (2026-12-20): **breaking (API)**: `analytics.NewService(repo, authRDB)` takes the auth Redis as a required argument and `WithAuthRedis` is gone. The admin routes' fresh-privilege check no longer falls back to the popular-courses cache client; with no auth client they answer 503.
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 
 - Fixed (redesign PR 9a pre-merge review): an archive or unarchive event that arrives before the course's publish (a late or replayed publish) is recorded with its seq instead of dropped, so the older publish can no longer make an archived course live. `course_mirror` gains `published` (set only by `course_published`): a course the course service archived or unarchived while still a draft has a row but is never counted, listed or readable until its first publish. A course's figures (and daily enrollments) are a 404 for an admin too when the course is unknown, deleted or never published (was 200 with zeros), and the owner must still hold the instructor role (a demoted owner gets 404). Tests: status-before-publish (archived(6) then published(5)), the tombstone guard against events newer than the deletion, `PruneTombstones`, and the no-MongoDB issues test now asserts the failed workflow is listed.
 
-- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+- Pre-merge review fix (2026-12-20): **breaking (API)**: `analytics.NewService(repo, authRDB)` takes the auth Redis as a required argument and `WithAuthRedis` is gone. The admin routes' fresh-privilege check no longer falls back to the popular-courses cache client; with no auth client they answer 503.
+
+- PR 9b review fix (2026-12-20): `resync.enrollment_state` is applied by `ApplyEnrollmentState`, which overwrites every column (course, student, status, dates; a missing `completed_at` clears it) when the event is newer, so a repair also fixes a wrong date or student; enrollment events keep the fill-in rule.
+
+- Schema redesign PR 12: the analytics-api and analytics-worker metrics tests assert that `event_publish_total` is absent (only the orchestrator publishes) instead of the long-removed `outbox_backlog`.
 
 - PR 9b: an internal listener on analytics-api (`INTERNAL_API_ADDR`, default :8192, `INTERNAL_API_SIGNING_KEY`) with the stats check steps (course figures and rows, deletes of rows the owner lacks, user counts); the consumer applies `resync.user_state`, `resync.course_state` and `resync.enrollment_state`.
 

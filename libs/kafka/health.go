@@ -40,8 +40,9 @@ func Ping(ctx context.Context, brokers []string) error {
 
 // HealthCheck returns a readiness probe with the shape of router.Checker
 // (func(context.Context) error) for Kafka. Register it as a NON-FATAL check:
-// the API keeps serving when Kafka is down because the outbox buffers events
-// (RFC §6.2), so an unreachable broker should degrade, not fail, readiness.
+// a process keeps working when Kafka is down (a workflow's publish step retries
+// until the broker is back, ADR-0037), so an unreachable broker should degrade,
+// not fail, readiness.
 func HealthCheck(brokers []string) func(ctx context.Context) error {
 	return func(ctx context.Context) error { return Ping(ctx, brokers) }
 }

@@ -32,13 +32,13 @@ MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
 # Profiles are cumulative:
 #   dev-core           Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry,
-#                      MongoDB, Temporal, Swagger UI and all nine binaries
+#                      MongoDB, Temporal, Swagger UI and all ten long-running binaries
 #                      (Temporal is in core: every write that publishes an event
 #                      is a workflow, ADR-0037).
 #   dev-workflow       core + Temporal UI.
@@ -84,7 +84,7 @@ register-schemas:
 
 # Optional first-run convenience on a FRESH stack: starts the infrastructure,
 # applies the migrations and the per-service roles, registers the schemas, starts
-# every service of STACK_PROFILE (default workflow: all nine long-running binaries), then
+# every service of STACK_PROFILE (default workflow: all ten long-running binaries), then
 # creates the first admin when IDENTITY_ADMIN_EMAIL and IDENTITY_ADMIN_PASSWORD
 # are set (env or .env). It runs against the compose project's published ports
 # with the dev DSN unless .env overrides POSTGRES_DSN. Safe to repeat: migrations,
@@ -250,6 +250,27 @@ E2E_RUN ?= TestE2E_
 test-e2e:
 	cd test/e2e && GOWORK=off go test -tags=e2e -count=1 -timeout 40m -v -run '$(E2E_RUN)' ./...
 
+# The same scenarios with the service binaries built for coverage
+# (go build -cover -coverpkg=<the module's packages>, test/e2e/harness/cover.go):
+# each binary writes its counters to E2E_COVERDIR when it exits on SIGTERM, and
+# scripts/e2e-coverage-report.sh merges them into a per-module and per-package
+# report (summary.txt, <module>.func.txt, <module>.html) under
+# $(E2E_COVERDIR)/report. Only its counters/ and report/ subdirectories are
+# removed first (never the directory itself or anything else in it), so the
+# report is of this run only. E2E_COVERDIR must be an absolute path.
+# docs/guides/testing.md "E2E coverage".
+E2E_COVERDIR ?= $(CURDIR)/test/e2e/.cover
+test-e2e-cover:
+	@case '$(E2E_COVERDIR)' in \
+	  /?*) ;; \
+	  *) echo "test-e2e-cover: E2E_COVERDIR must be an absolute path other than / (got '$(E2E_COVERDIR)')" >&2; exit 1 ;; \
+	esac
+	for d in counters report; do \
+	  if [ -e '$(E2E_COVERDIR)'/$$d ]; then rm -r '$(E2E_COVERDIR)'/$$d || exit 1; fi; \
+	done; mkdir -p '$(E2E_COVERDIR)/counters'
+	cd test/e2e && E2E_COVER=1 E2E_COVERDIR='$(E2E_COVERDIR)/counters' GOWORK=off go test -tags=e2e -count=1 -timeout 90m -v -run '$(E2E_RUN)' ./... ; \
+	  status=$$?; cd '$(CURDIR)' && scripts/e2e-coverage-report.sh '$(E2E_COVERDIR)/counters' '$(E2E_COVERDIR)/report'; exit $$status
+
 # The adversarial scenarios (certificate mirror stall, MongoDB outage, two
 # replicas killed in turn) are slow and outage-shaped, so CI runs them on pushes
 # to main only (docs/guides/ci.md), not on every PR.
@@ -281,7 +302,8 @@ BINARIES := identity/identity-api identity/identity-worker identity/identity-adm
             course/course-api course/course-worker \
             analytics/analytics-api analytics/analytics-worker \
             notification/notification-worker \
-            audit/audit-api audit/audit-worker
+            audit/audit-api audit/audit-worker \
+            orchestrator/orchestrator-worker
 
 # `make build` builds every binary into bin/; `make build-course-api` builds one.
 build:

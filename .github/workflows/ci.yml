@@ -414,8 +414,9 @@ jobs:
             make test-e2e E2E_RUN="$E2E_RUN"
           fi
 
-  # The three outage-shaped scenarios (TestAdversarial_*: certificate mirror
-  # stall, MongoDB outage, two replicas killed in turn) are slow, so they run
+  # The four TestAdversarial_* tests (three outage-shaped scenarios: certificate
+  # mirror stall, MongoDB outage, two replicas killed in turn; plus the check
+  # that every published Compose port is loopback-only) are slow, so they run
   # after a merge, not on every PR. A failure here is a regression on main.
   e2e-adversarial:
     needs: [select]

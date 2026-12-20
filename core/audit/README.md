@@ -7,7 +7,7 @@ The audit service (`docs/plans/microservices-split.md` §2, §4.1; ADR-0031). On
 | `audit-worker` | the `audit-archiver` consumer: archives every event except `resync.*`, writes `audit_log`, parks its own failures | no API; internal listener (`METRICS_HTTP_ADDR`, host 9116) |
 | `audit-api` | admin surface: failed events (list, inspect, **replay by republish**) and the audit log (list) | 8080 in the container, host 8093; internal listener host 9104 |
 
-It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The archive keeps 90 days (TTL index on `occurred_at`) and `audit_log` 120 days (on `at`). `failed_events` keeps nothing forever (see [Retention of failed events](#retention-of-failed-events)). It has **no Postgres tables**; Redis is used by `audit-api` only for the token-version freshness check.
+It owns the MongoDB store (`events` archive, `audit_log`, `failed_events`). The archive keeps 90 days (TTL index on `occurred_at`) and `audit_log` 120 days (on `at`). `failed_events` keeps nothing forever (see [Retention of failed events](#retention-of-failed-events)). It has **no Postgres tables**; Redis (the auth Redis) is used by `audit-api` only to read the caller's authorization entry (role and status) on each request (ADR-0042).
 
 ## Why it is its own service
 

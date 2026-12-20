@@ -10,9 +10,10 @@
 // lesson progress. The one account the API cannot create, the first admin, is
 // created beforehand by the identity-admin CLI (the Makefile target does).
 //
-// Idempotent: every account is found by logging in, every course by its slug,
-// every enrollment by listing the student's own, so a second run creates
-// nothing new and a partial run is topped up.
+// Idempotent: every account is found by logging in, a published course by its
+// slug in the catalogue, any other course by replaying its creation with a fixed
+// Idempotency-Key, every enrollment by its fixed key or the student's own list,
+// so a second run creates nothing new and a partial run is topped up.
 package main
 
 import (

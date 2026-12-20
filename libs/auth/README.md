@@ -2,7 +2,7 @@
 
 Access tokens, refresh tokens, the authorization entries in the auth Redis, the middleware every API runs, argon2id password hashing and the opaque one-time tokens of the email links. `core/identity` owns the login, refresh, logout and reset flows; this package is the toolkit.
 
-**Used by** the API binaries: `identity-api` signs tokens and writes and deletes entries; `course-api`, `analytics-api` and `audit-api` verify tokens and read entries. Workers do not import it.
+**Used by** the API binaries: `identity-api` signs tokens and writes and deletes entries; `course-api`, `analytics-api` and `audit-api` verify tokens and read entries; `course-api`'s steps (enroll, publish Promote) re-read the user entry (`Entries.ReadUser`). Of the workers, `identity-worker` builds `Entries` for the user and session services its jobs call, and `course-worker` links the package only through the course service packages; the others do not import it.
 
 ## The model (system design, "Security and operations"; sequence doc, flow 2)
 

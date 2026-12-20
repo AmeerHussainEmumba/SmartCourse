@@ -1,8 +1,7 @@
 // Replay (determinism) tests for the registration workflows. Temporal's test
 // environment does not expose the history it generates and no Temporal server is
 // available to this module's tests, so the histories are BUILT here, event by
-// event, the way a server records them (same approach and caveat as
-// core/course/publishflow/replay_test.go: hand-built, not recorded). The SDK's
+// event, the way a server records them (hand-built, not recorded). The SDK's
 // replayer then re-executes the workflow against them and fails on nondeterminism.
 //
 // ADR-0038 replaced RegisterUserWorkflow (input: email, password hash...) with

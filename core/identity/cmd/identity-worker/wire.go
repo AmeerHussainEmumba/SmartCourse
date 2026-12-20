@@ -41,8 +41,8 @@ const (
 
 // wire registers the worker's components and readiness checks. identity-worker
 // runs no workflow and publishes no event (ADR-0039): the orchestrator hosts the
-// identity workflows and owns the Kafka producer. What is left is the token-version
-// re-seeder, the housekeeping jobs and the pending-user sweeper.
+// identity workflows and owns the Kafka producer. What is left is the housekeeping
+// jobs, the link mails and the pending-user sweeper (the activation restart).
 func wire(p *runtime.Process) error {
 	cfg := p.Config
 

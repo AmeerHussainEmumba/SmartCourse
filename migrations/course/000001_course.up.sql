@@ -145,7 +145,9 @@ CREATE TABLE certificates (
 );
 CREATE INDEX idx_certificates_student ON certificates (student_id, issued_at DESC, id);
 
--- user_directory: every active user's name, from identity's events.
+-- user_directory: every user's name, from identity's events. A row is kept
+-- when the user is suspended or deleted (certificates and student lists still
+-- name them); only the event guard below updates it.
 -- last_event_seq skips an event whose event_seq is not greater.
 CREATE TABLE user_directory (
     user_id        UUID        PRIMARY KEY,

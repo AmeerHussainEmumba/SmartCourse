@@ -13,7 +13,7 @@ import (
 // PublishRetry is the retry policy of the publish activity: no attempt limit,
 // because a broker outage has no known end and the event must survive it, with a
 // delay that starts at one second, doubles and stops growing at 30 seconds
-// (the relay's own ceiling), so the backlog drains within about 30 seconds of
+// (the ceiling the removed relay used), so the backlog drains within about 30 seconds of
 // Kafka coming back. Temporal records no history event per failed attempt, so
 // a long outage does not grow the workflow's history.
 var PublishRetry = &temporal.RetryPolicy{

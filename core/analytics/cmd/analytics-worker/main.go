@@ -1,9 +1,8 @@
 // Command analytics-worker runs the analytics service's background work: the
-// Kafka consumers that feed its mirrors and aggregates (analytics.Handlers,
-// consumer group "analytics-aggregator", with its retry topic), the scheduled
-// reconciler
-// (docs/plans/microservices-split.md §6). Analytics produces no events, so
-// there is no outbox and no relay here. A thin main over libs/runtime; the
+// Kafka consumers that feed its mirrors (aggregator.Handlers, consumer group
+// "analytics-aggregator", with its retry topic) and the scheduled course
+// tombstone prune (docs/plans/microservices-split.md §6). Analytics produces no
+// events, so there is no producer here. A thin main over libs/runtime; the
 // wiring is in wire.go.
 package main
 
@@ -18,7 +17,7 @@ func main() {
 }
 
 // requirements are the configuration groups this binary needs; it starts without
-// the variables of any other group. It consumes Kafka and runs the Asynq reconciler; MONGO_URI stays optional (dead-letter parking).
+// the variables of any other group. It consumes Kafka and runs the Asynq prune job; MONGO_URI stays optional (dead-letter parking).
 var requirements = config.Requirements{Postgres: true, Redis: true, Kafka: true}
 
 // loadConfig is the runtime's configuration loader for this binary.

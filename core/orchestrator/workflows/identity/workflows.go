@@ -30,11 +30,12 @@ func Register(r Registry) {
 	r.RegisterWorkflowWithOptions(CourseStepsWorkflow, workflow.RegisterOptions{Name: CourseStepsWorkflowName})
 }
 
-// ActivateUserWorkflow completes a registration: the API has saved the user as
-// pending (with its email-verification token) and started this workflow with the
-// user id alone. ActivateUser moves the user to active and returns
-// identity.user_registered, which is handed to a detached publish. Nobody waits on
-// it: the sweeper starts it again for a user that stays pending.
+// ActivateUserWorkflow completes a registration: when the emailed link is
+// clicked, the API saves the password hash and name on the pending user in its
+// own transaction and starts this workflow with the user id alone (the password
+// never passes through Temporal). ActivateUser moves the user to active and
+// returns identity.user_activated, which is handed to a detached publish. If
+// the start fails, the pending-user sweeper starts it again.
 func ActivateUserWorkflow(ctx workflow.Context, in identityflow.ActivateInput) (json.RawMessage, error) {
 	return eventflow.Change(ctx, identityflow.ActivityActivateUser, in)
 }

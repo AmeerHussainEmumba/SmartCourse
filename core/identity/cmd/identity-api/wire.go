@@ -47,8 +47,8 @@ const asynqNamespace = "identity"
 
 // wire registers the two components identity-api runs: the public HTTP server and
 // the internal listener the orchestrator calls (ADR-0039). Both are critical (an
-// API that is not serving must not look alive). The token-version re-seeder is NOT
-// here: it runs in identity-worker.
+// API that is not serving must not look alive). The scheduled jobs are NOT
+// here: they run in identity-worker.
 func wire(p *runtime.Process) error {
 	// A lazy Temporal client: building it never fails because Temporal is down. A
 	// request that needs a workflow answers 503 until it is reachable. The tracing
@@ -166,7 +166,7 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 	return r, nil
 }
 
-// registerRoutes wires core/identity/identity's HTTP routes onto r. Fully
+// registerRoutes wires core/identity's HTTP routes onto r. Fully
 // self-contained: no other module reads identity's tables directly; everyone
 // else gets the caller's identity from the JWT claims (auth.FromContext), never
 // a lookup into `users`. See ADR-0023.

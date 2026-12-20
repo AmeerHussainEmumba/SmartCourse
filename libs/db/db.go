@@ -1,8 +1,9 @@
 // Package db owns the PostgreSQL connection (RFC §5.1 — PostgreSQL is the
-// single system of record). GORM is used here for single-entity CRUD and
-// simple associations; modules needing non-trivial joins or window functions
-// use db.Raw / db.Exec directly rather than GORM associations (RFC §5.9,
-// differences-from-requirements.md DR-004).
+// single system of record). GORM provides the connection pool, transactions
+// (db.Transaction) and query logging; every query in core/ is hand-written SQL
+// through tx.Raw / tx.Exec inside those transactions, and none uses GORM's
+// model CRUD or associations (RFC §5.9, differences-from-requirements.md
+// DR-004 and its 2026-12-18 update).
 package db
 
 import (

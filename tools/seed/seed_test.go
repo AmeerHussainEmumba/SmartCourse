@@ -53,7 +53,7 @@ func (h *harness) state(slug string) string {
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
 	if c := h.f.courses[slug]; c != nil {
-		return c.state
+		return c.state()
 	}
 	return "(absent)"
 }
@@ -82,8 +82,8 @@ func TestRun_BuildsTheWholeDatasetOverHTTP(t *testing.T) {
 		t.Errorf("roles: %v", roles)
 	}
 	want := map[string]string{
-		"introduction-to-go": "ready", "advanced-postgresql": "ready", "distributed-systems-essentials": "ready",
-		"security-fundamentals": "ready", "kubernetes-in-production": "draft", "legacy-shell-scripting": "archived",
+		"introduction-to-go": "live", "advanced-postgresql": "live", "distributed-systems-essentials": "live",
+		"security-fundamentals": "live", "kubernetes-in-production": "draft", "legacy-shell-scripting": "archived",
 	}
 	for slug, st := range want {
 		if got := h.state(slug); got != st {
@@ -134,8 +134,20 @@ func TestRun_SecondRunCreatesNothing(t *testing.T) {
 	if n := h.f.counts["POST /api/v1/auth/register"]; n != 0 {
 		t.Errorf("second run registered %d users, want 0", n)
 	}
-	if n := h.f.counts["POST /api/v1/courses"]; n != len(dataset) {
-		t.Errorf("second run attempted %d course creates, want %d (each answered 409)", n, len(dataset))
+	// The published courses are found in the catalogue; the draft and the
+	// archived one are created again with the same Idempotency-Key, which
+	// replays the first run's course.
+	if n := h.f.counts["POST /api/v1/courses"]; n != 2 {
+		t.Errorf("second run sent %d course creates, want 2 (the draft and the archived course, replayed by their key)", n)
+	}
+	completes := 0
+	for k, n := range h.f.counts {
+		if strings.HasSuffix(k, "/complete") {
+			completes += n
+		}
+	}
+	if completes != 0 {
+		t.Errorf("second run sent %d lesson completions, want 0 (the progress already lists them)", completes)
 	}
 	if !strings.Contains(h.out.String(), "0 created, 15 already existed") {
 		t.Errorf("summary does not report the no-op:\n%s", h.out)
@@ -147,15 +159,50 @@ func TestRun_TopsUpAPartialDataset(t *testing.T) {
 	if code := h.run(t); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	// An enrollment lost between runs is restored; nothing else is duplicated.
+	// A completion lost between runs is sent again; nothing else is duplicated.
 	h.f.mu.Lock()
-	h.f.enrollments = h.f.enrollments[1:]
+	var lost string
+	for k := range h.f.enrollments[0].done {
+		lost = k
+		break
+	}
+	delete(h.f.enrollments[0].done, lost)
 	h.f.mu.Unlock()
 	if code := h.run(t); code != 0 {
 		t.Fatalf("second run exit %d\n%s", code, h.logs)
 	}
-	if _, _, e, _ := h.totals(); e != 6 {
-		t.Errorf("enrollments = %d, want 6", e)
+	if _, c, e, d := h.totals(); c != 6 || e != 6 || d != 9 {
+		t.Errorf("courses=%d enrollments=%d completions=%d, want 6/6/9", c, e, d)
+	}
+}
+
+// A run that created a course but could not publish it leaves a draft; the next
+// run gets the same course back (same Idempotency-Key), does not add its content
+// twice, and publishes it.
+func TestRun_NextRunPublishesWhatAnEarlierRunLeftAsADraft(t *testing.T) {
+	h := newHarness(t)
+	h.f.publish503 = true
+	if code := h.run(t); code != 2 {
+		t.Fatalf("first run exit %d, want 2\n%s", code, h.logs)
+	}
+	h.f.publish503 = false
+	if code := h.run(t); code != 0 {
+		t.Fatalf("second run exit %d\n%s", code, h.logs)
+	}
+	if got := h.state("introduction-to-go"); got != "live" {
+		t.Errorf("state = %s, want live", got)
+	}
+	h.f.mu.Lock()
+	lessons := 0
+	for _, m := range h.f.courses["introduction-to-go"].modules {
+		lessons += len(m)
+	}
+	h.f.mu.Unlock()
+	if lessons != 5 {
+		t.Errorf("introduction-to-go has %d lessons, want 5 (content added once)", lessons)
+	}
+	if _, c, e, d := h.totals(); c != 6 || e != 6 || d != 9 {
+		t.Errorf("courses=%d enrollments=%d completions=%d, want 6/6/9", c, e, d)
 	}
 }
 
@@ -165,11 +212,24 @@ func TestRun_WaitsForThePublishWorkflowToBeReady(t *testing.T) {
 	if code := h.run(t); code != 0 {
 		t.Fatalf("exit %d\n%s", code, h.logs)
 	}
-	if got := h.state("introduction-to-go"); got != "ready" {
+	if got := h.state("introduction-to-go"); got != "live" {
 		t.Errorf("state = %s", got)
 	}
 	if _, _, e, _ := h.totals(); e != 6 {
 		t.Errorf("enrollments = %d: students were enrolled before the course was ready", e)
+	}
+}
+
+// A publish start that finds a publish already running (409 publish_running,
+// the code course-api answers) waits for that run instead of failing.
+func TestRun_PublishAlreadyRunningWaitsForIt(t *testing.T) {
+	h := newHarness(t)
+	h.f.publishRunning = true
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\n%s", code, h.logs)
+	}
+	if got := h.state("introduction-to-go"); got != "live" {
+		t.Errorf("state = %s", got)
 	}
 }
 
@@ -330,44 +390,34 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	}
 }
 
-// Enrolling answers 202: the seed must read the enrollment until it settles
-// before it marks lessons complete, not assume the seat is taken.
-func TestRun_WaitsForEveryEnrollmentToSettle(t *testing.T) {
+// A slow enroll answers 202: the seed repeats the same request with the same
+// Idempotency-Key until it is decided (DR-037), and never sends a second key.
+func TestRun_RepeatsAPendingEnrollWithTheSameKey(t *testing.T) {
 	h := newHarness(t)
 	if code := h.run(t); code != 0 {
 		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
 	}
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	if len(h.f.enrollments) == 0 {
-		t.Fatal("no enrollments were made")
+	if len(h.f.enrollKeys) != 6 {
+		t.Errorf("%d enrollment keys used, want 6 (one per planned enrollment)", len(h.f.enrollKeys))
 	}
-	for _, e := range h.f.enrollments {
-		if e.polls <= enrollPendingPolls {
-			t.Errorf("enrollment %s was read %d time(s); the seed must poll until it is no longer pending (more than %d reads)", e.id, e.polls, enrollPendingPolls)
+	for k, ks := range h.f.enrollKeys {
+		if !ks.decided || ks.posts != enrollPendingPolls+1 {
+			t.Errorf("key %s: %d requests, decided %v; want %d (repeated through the 202s)", k, ks.posts, ks.decided, enrollPendingPolls+1)
 		}
 	}
 }
 
-// Marking a lesson complete answers 202: the seed must read the progress until
-// every completion it sent is recorded, not assume the 202 recorded it.
-func TestRun_WaitsForEveryLessonCompletionToBeRecorded(t *testing.T) {
+// The last lesson waits for the completion workflow and can answer 503: the
+// seed retries it.
+func TestRun_RetriesALessonCompletionThatAnswers503(t *testing.T) {
 	h := newHarness(t)
+	h.f.complete503 = 2
 	if code := h.run(t); code != 0 {
 		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
 	}
-	h.f.mu.Lock()
-	defer h.f.mu.Unlock()
-	sent := 0
-	for _, e := range h.f.enrollments {
-		sent += len(e.queued)
-		for k := range e.queued {
-			if !e.done[k] {
-				t.Errorf("enrollment %s: completion of %s was sent but the seed finished before it was recorded", e.id, k)
-			}
-		}
-	}
-	if sent == 0 {
-		t.Fatal("no lesson completions were sent")
+	if _, _, _, d := h.totals(); d != 9 {
+		t.Errorf("completions = %d, want 9", d)
 	}
 }

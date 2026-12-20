@@ -1,23 +1,9 @@
-// Package notification is the notification-dispatcher (RFC §6.5, §6.7,
-// ADR-0014): relay handlers that turn enrollment, progress, course and
-// identity events into delivery records, and the delivery task that sends
-// them through a Provider.
-//
-// Three stages, deliberately separate:
-//
-//  1. Handlers (consumer.go) run inside the relay's per-event transaction
-//     and only write rows: the recipient mirror and a delivery record
-//     (UNIQUE per event, kind, recipient). No network, nothing to undo if
-//     the transaction rolls back.
-//  2. EnqueuePending (dispatcher.go) hands rows that still need work to an
-//     Enqueuer. The delivery row, not the queue, is the source of truth, so
-//     a crash anywhere between commit and enqueue is repaired by the next
-//     sweep rather than lost.
-//  3. NewDeliveryHandler (delivery.go) is the queue task: claim the row,
-//     send, mark it sent.
-//
-// Schema-per-service (ADR-0024): every query here is qualified with the
-// `notification` schema and nothing reads identity or course tables.
+// Package smtp is the SMTP client both mail senders use (ADR-0014):
+// notification-worker sends event mail and identity-worker sends the
+// verification and reset links. It holds the Message, the Provider interface
+// and Client, a pooled net/smtp provider; header values are cleaned by
+// sanitize. It moved here from core/notification/clients/smtp because services
+// may not import each other.
 package smtp
 
 import (

@@ -26,7 +26,7 @@ import (
 // DefaultParkTimeout bounds one Park call.
 const DefaultParkTimeout = 5 * time.Second
 
-// maxErrorLen caps one stored error message, like the relay's last_error.
+// maxErrorLen caps one stored error message.
 const maxErrorLen = 2000
 
 // ErrNoStore is returned when a Sink has no MongoDB store.

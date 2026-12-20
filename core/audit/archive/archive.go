@@ -9,7 +9,7 @@
 // event if the outage outlasts the retry budget), never a panic and never a
 // silent drop.
 //
-// Events always arrive over Kafka (the relay only publishes, ADR-0033; there
+// Events always arrive over Kafka (the orchestrator only publishes, ADR-0033, ADR-0039; there
 // is no in-process mode). Each consumer has its own consumer group, so a
 // MongoDB outage holds back the archiver's partitions and not other
 // consumers' (see the ADR-0031 amendment of 2026-11-27 and core/audit/README.md).
@@ -65,7 +65,7 @@ type archiver struct {
 	now      func() time.Time
 }
 
-// Handlers returns the audit-archiver's relay handlers: one that consumes
+// Handlers returns the audit-archiver's handlers: one that consumes
 // every event type in the catalogue (libs/events) except the resync ones. A nil store yields a
 // handler that fails every event with ErrNoStore instead of panicking.
 func Handlers(store Store, opts ...Option) []delivery.Handler {

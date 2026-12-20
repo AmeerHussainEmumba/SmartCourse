@@ -22,10 +22,24 @@ type fakeUser struct {
 
 type fakeCourse struct {
 	id, slug, owner string
-	state           string // draft, publishing, ready, archived
+	publishing      bool
+	live            bool
+	archiveReads    int // owner-view reads left before an asked archive takes effect (-1: none asked)
+	archived        bool
 	limit           int
-	modules         [][]string // lesson keys per module
+	modules         [][]string // lesson keys per module (the draft; a publish makes them live)
 	statusCalls     int
+}
+
+// state is the course's lifecycle state as the tests name it.
+func (c *fakeCourse) state() string {
+	switch {
+	case c.archived:
+		return "archived"
+	case c.live:
+		return "live"
+	}
+	return "draft"
 }
 
 type moduleRef struct {
@@ -36,16 +50,24 @@ type moduleRef struct {
 type fakeEnrollment struct {
 	id, student, course string
 	done                map[string]bool
-	queued              map[string]bool // completions accepted (202) but not yet recorded by the "workflow"
-	progressReads       int
-	// polls counts the status reads of the enrollment: it is pending for the first
-	// enrollPendingPolls of them, as a workflow that has not run yet would be.
-	polls int
 }
 
-// enrollPendingPolls is how many status reads answer pending before the
-// enrollment settles (active, or rejected when the course was full).
+// enrollKeyState is one Idempotency-Key of POST /enrollments: undecided for
+// the first enrollPendingPolls requests (202), as a slow workflow would be,
+// then the decision, which every repeat replays.
+type enrollKeyState struct {
+	posts    int
+	decided  bool
+	status   int
+	code, id string
+}
+
+// enrollPendingPolls is how many requests with one key answer 202 before the
+// enrollment is decided.
 const enrollPendingPolls = 2
+
+// engineering is the fake's one category.
+const engineering = "cat-engineering"
 
 // fake is an in-memory stand-in for identity-api, course-api and analytics-api.
 type fake struct {
@@ -57,13 +79,16 @@ type fake struct {
 	courses     map[string]*fakeCourse // by slug
 	byID        map[string]*fakeCourse
 	enrollments []*fakeEnrollment
-	rejected    map[string]string // enrollment id -> the code of its rejection (course_full)
+	enrollKeys  map[string]*enrollKeyState // user id + key
+	courseKeys  map[string]string          // user id + key -> course id (POST /courses replay)
 	moduleOf    map[string]moduleRef
 	seq         int
 
 	publish503     bool // publish start answers 503
+	publishRunning bool // publish start answers 409 publish_running: an earlier run's publish is still going
 	pendingPolls   int  // publish-status answers publishing this many times first
 	registerLimits int  // the first N register calls answer 429
+	complete503    int  // the next N lesson completions answer 503
 	counts         map[string]int
 	xff            map[string]bool
 	seenXFF        int
@@ -109,7 +134,7 @@ func init() { enrollPoll = time.Millisecond }
 func newFake(t *testing.T) *fake {
 	f := &fake{t: t, users: map[string]*fakeUser{}, tokens: map[string]*fakeUser{}, courses: map[string]*fakeCourse{},
 		byID: map[string]*fakeCourse{}, moduleOf: map[string]moduleRef{}, counts: map[string]int{}, xff: map[string]bool{},
-		pendingTokens: map[string]string{}}
+		pendingTokens: map[string]string{}, enrollKeys: map[string]*enrollKeyState{}, courseKeys: map[string]string{}}
 	f.addUser(testAdminEmail, "Admin", testAdminPW, "admin")
 	f.identity = httptest.NewServer(http.HandlerFunc(f.serveIdentity))
 	f.course = httptest.NewServer(http.HandlerFunc(f.serveCourse))
@@ -228,6 +253,34 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// slugify is the API's slug rule for the dataset's plain titles.
+func slugify(title string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(title) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func outline(mods [][]string) []map[string]any {
+	out := []map[string]any{}
+	for _, m := range mods {
+		ls := []map[string]string{}
+		for _, k := range m {
+			ls = append(ls, map[string]string{"lesson_key": k})
+		}
+		out = append(out, map[string]any{"lessons": ls})
+	}
+	return out
+}
+
 func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -238,101 +291,99 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "/health/ready":
 		w.WriteHeader(200)
+	case p == "/api/v1/categories" && r.Method == http.MethodGet:
+		writeJSON(w, 200, map[string]any{"items": []map[string]string{{"id": engineering, "name": "Engineering"}, {"id": "cat-misc", "name": "Misc"}}})
 	case p == "/api/v1/courses" && r.Method == http.MethodPost:
-		if caller == nil || caller.role != "instructor" {
-			apiErr(w, 403, "forbidden")
-			return
-		}
-		b := decode(r)
-		slug := fmt.Sprint(b["slug"])
-		if f.courses[slug] != nil {
-			apiErr(w, 409, "slug_taken")
-			return
-		}
-		c := &fakeCourse{id: f.id("c"), slug: slug, owner: caller.id, state: "draft"}
-		if l, ok := b["enrollment_limit"].(float64); ok {
-			c.limit = int(l)
-		}
-		f.courses[slug], f.byID[c.id] = c, c
-		writeJSON(w, 201, map[string]any{"course": map[string]string{"id": c.id, "slug": slug}, "version": map[string]string{"state": "draft"}})
-	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "modules":
+		f.createCourse(w, r, caller)
+	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "modules" && r.Method == http.MethodPost:
 		c := f.byID[parts[3]]
 		if c == nil || caller == nil || c.owner != caller.id {
 			apiErr(w, 404, "not_found")
+			return
+		}
+		if b := decode(r); b["position"] == nil || b["position"].(float64) < 0 {
+			apiErr(w, 400, "validation_failed")
 			return
 		}
 		c.modules = append(c.modules, nil)
 		mid := f.id("m")
 		f.moduleOf[mid] = moduleRef{c, len(c.modules) - 1}
 		writeJSON(w, 201, map[string]string{"id": mid})
-	case len(parts) == 5 && parts[2] == "modules" && parts[4] == "lessons":
+	case len(parts) == 5 && parts[2] == "modules" && parts[4] == "lessons" && r.Method == http.MethodPost:
 		ref, ok := f.moduleOf[parts[3]]
 		if !ok || caller == nil || ref.c.owner != caller.id {
 			apiErr(w, 404, "not_found")
 			return
 		}
+		b := decode(r)
+		if b["content_type"] != "text" || b["title"] == nil {
+			apiErr(w, 400, "validation_failed")
+			return
+		}
 		key := f.id("key")
 		ref.c.modules[ref.idx] = append(ref.c.modules[ref.idx], key)
 		writeJSON(w, 201, map[string]string{"id": f.id("l"), "lesson_key": key})
-	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "publish":
+	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "publish" && r.Method == http.MethodPost:
 		c := f.byID[parts[3]]
 		if f.publish503 {
 			apiErr(w, 503, "temporarily_unavailable")
 			return
 		}
-		c.state = "publishing"
-		writeJSON(w, 202, map[string]string{"state": "publishing"})
-	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "publish-status":
+		c.publishing = true
+		if f.publishRunning {
+			apiErr(w, 409, "publish_running")
+			return
+		}
+		writeJSON(w, 202, map[string]string{"status": "publishing", "workflow_id": "publish-" + c.id})
+	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "publish-status" && r.Method == http.MethodGet:
 		c := f.byID[parts[3]]
 		c.statusCalls++
-		if c.state == "publishing" && c.statusCalls > f.pendingPolls {
-			c.state = "ready"
+		if c.publishing && c.statusCalls > f.pendingPolls {
+			c.publishing, c.live = false, true
 		}
-		st := c.state
-		if st == "archived" {
-			st = "ready"
+		st := "draft"
+		switch {
+		case c.publishing:
+			st = "publishing"
+		case c.live:
+			st = "live"
 		}
-		writeJSON(w, 200, map[string]string{"state": st})
-	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "archive":
-		f.byID[parts[3]].state = "archived"
-		w.WriteHeader(204)
+		writeJSON(w, 200, map[string]string{"status": st})
+	case len(parts) == 5 && parts[2] == "courses" && parts[4] == "archive" && r.Method == http.MethodPost:
+		c := f.byID[parts[3]]
+		c.archiveReads = 1 // the workflow finishes after one more read
+		writeJSON(w, 202, map[string]string{"status": "archiving"})
 	case len(parts) == 4 && parts[2] == "courses" && r.Method == http.MethodGet:
+		if c := f.byID[parts[3]]; c != nil && caller != nil && c.owner == caller.id {
+			f.ownerView(w, c)
+			return
+		}
 		c := f.courses[parts[3]]
-		if c == nil || c.state != "ready" {
+		if c == nil || !c.live || c.archived {
 			apiErr(w, 404, "not_found")
 			return
 		}
-		var mods []map[string]any
-		for _, m := range c.modules {
-			var ls []map[string]string
-			for _, k := range m {
-				ls = append(ls, map[string]string{"lesson_key": k})
-			}
-			mods = append(mods, map[string]any{"lessons": ls})
-		}
-		writeJSON(w, 200, map[string]any{"course": map[string]string{"id": c.id}, "modules": mods})
+		writeJSON(w, 200, map[string]any{"id": c.id, "slug": c.slug, "modules": outline(c.modules)})
 	case p == "/api/v1/enrollments" && r.Method == http.MethodPost:
 		f.enroll(w, r, caller)
-	case len(parts) == 4 && parts[2] == "enrollments" && r.Method == http.MethodGet:
-		f.enrollmentStatus(w, parts[3], caller)
 	case p == "/api/v1/enrollments" && r.Method == http.MethodGet:
-		var items []map[string]string
+		items := []map[string]string{}
 		for _, e := range f.enrollments {
 			if e.student == caller.id {
 				items = append(items, map[string]string{"id": e.id, "course_id": e.course})
 			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
-	case len(parts) == 7 && parts[2] == "enrollments" && parts[4] == "lessons":
+	case len(parts) == 7 && parts[2] == "enrollments" && parts[4] == "lessons" && r.Method == http.MethodPost:
 		for _, e := range f.enrollments {
 			if e.id == parts[3] && e.student == caller.id {
-				// Accepted: the workflow records the completion later, on a progress read.
-				if e.queued == nil {
-					e.queued = map[string]bool{}
+				if f.complete503 > 0 {
+					f.complete503--
+					apiErr(w, 503, "temporarily_unavailable")
+					return
 				}
-				e.queued[parts[5]] = true
-				w.Header().Set("Location", "/api/v1/enrollments/"+e.id+"/progress")
-				writeJSON(w, 202, map[string]string{"enrollment_id": e.id, "lesson_key": parts[5]})
+				e.done[parts[5]] = true
+				writeJSON(w, 200, map[string]bool{"course_completed": false})
 				return
 			}
 		}
@@ -342,25 +393,11 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 			if e.id != parts[3] || e.student != caller.id {
 				continue
 			}
-			e.progressReads++
-			if e.progressReads > 1 { // the first read still sees the completions as not yet recorded
-				for k := range e.queued {
-					e.done[k] = true
-				}
+			keys := []string{}
+			for k := range e.done {
+				keys = append(keys, k)
 			}
-			var items []map[string]string
-			if c := f.byID[e.course]; c != nil {
-				for _, m := range c.modules {
-					for _, k := range m {
-						it := map[string]string{"lesson_key": k}
-						if e.done[k] {
-							it["completed_at"] = "2026-01-01T00:00:00Z"
-						}
-						items = append(items, it)
-					}
-				}
-			}
-			writeJSON(w, 200, map[string]any{"items": items})
+			writeJSON(w, 200, map[string]any{"completed_lesson_keys": keys, "lessons_completed": len(keys)})
 			return
 		}
 		apiErr(w, 404, "not_found")
@@ -369,56 +406,101 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fake) enroll(w http.ResponseWriter, r *http.Request, caller *fakeUser) {
-	cid := fmt.Sprint(decode(r)["course_id"])
-	c := f.byID[cid]
-	if c == nil || c.state != "ready" {
-		apiErr(w, 409, "course_not_published")
+func (f *fake) ownerView(w http.ResponseWriter, c *fakeCourse) {
+	if c.archiveReads > 0 {
+		c.archiveReads--
+	} else if c.archiveReads == 0 {
+		c.archived = true
+	}
+	v := map[string]any{"course": map[string]any{"id": c.id, "slug": c.slug, "archived": c.archived}}
+	if c.live {
+		v["live"] = map[string]any{"modules": outline(c.modules)}
+	} else {
+		v["draft"] = map[string]any{"modules": outline(c.modules)}
+	}
+	writeJSON(w, 200, v)
+}
+
+func (f *fake) createCourse(w http.ResponseWriter, r *http.Request, caller *fakeUser) {
+	if caller == nil || caller.role != "instructor" {
+		apiErr(w, 403, "forbidden")
 		return
+	}
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		apiErr(w, 400, "idempotency_key_required")
+		return
+	}
+	if id, ok := f.courseKeys[caller.id+"|"+key]; ok {
+		c := f.byID[id]
+		writeJSON(w, 201, map[string]any{"course": map[string]string{"id": c.id, "slug": c.slug}})
+		return
+	}
+	b := decode(r)
+	if b["category_id"] != engineering || b["level"] == nil || b["slug"] != nil || b["category"] != nil {
+		apiErr(w, 400, "validation_failed")
+		return
+	}
+	slug := slugify(fmt.Sprint(b["title"]))
+	if f.courses[slug] != nil {
+		slug += "-" + f.id("x")
+	}
+	c := &fakeCourse{id: f.id("c"), slug: slug, owner: caller.id, archiveReads: -1}
+	if l, ok := b["enrollment_limit"].(float64); ok {
+		c.limit = int(l)
+	}
+	f.courses[slug], f.byID[c.id] = c, c
+	f.courseKeys[caller.id+"|"+key] = c.id
+	writeJSON(w, 201, map[string]any{"course": map[string]string{"id": c.id, "slug": slug}, "draft": map[string]any{"modules": []any{}}})
+}
+
+// enroll is POST /enrollments: 202 for the first enrollPendingPolls requests of
+// a key, then the decision (201 or a 409), which every repeat of the key replays.
+func (f *fake) enroll(w http.ResponseWriter, r *http.Request, caller *fakeUser) {
+	key := r.Header.Get("Idempotency-Key")
+	if key == "" {
+		apiErr(w, 400, "idempotency_key_required")
+		return
+	}
+	ks := f.enrollKeys[caller.id+"|"+key]
+	if ks == nil {
+		ks = &enrollKeyState{}
+		f.enrollKeys[caller.id+"|"+key] = ks
+	}
+	ks.posts++
+	if !ks.decided && ks.posts <= enrollPendingPolls {
+		writeJSON(w, 202, map[string]string{"status": "pending", "message": "Still being decided."})
+		return
+	}
+	if !ks.decided {
+		ks.decided = true
+		ks.status, ks.code, ks.id = f.decide(fmt.Sprint(decode(r)["course_id"]), caller)
+	}
+	if ks.status != 201 {
+		apiErr(w, ks.status, ks.code)
+		return
+	}
+	writeJSON(w, 201, map[string]string{"id": ks.id, "status": "active"})
+}
+
+func (f *fake) decide(cid string, caller *fakeUser) (int, string, string) {
+	c := f.byID[cid]
+	if c == nil || !c.live || c.archived {
+		return 404, "not_found", ""
 	}
 	n := 0
 	for _, e := range f.enrollments {
 		if e.course == cid {
 			n++
 			if e.student == caller.id {
-				apiErr(w, 409, "already_enrolled")
-				return
+				return 409, "already_enrolled", ""
 			}
 		}
 	}
-	id := f.id("e")
 	if c.limit > 0 && n >= c.limit {
-		// The API cannot see the seat limit: the workflow refuses later, and the
-		// status read reports it.
-		if f.rejected == nil {
-			f.rejected = map[string]string{}
-		}
-		f.rejected[id] = "course_full"
-		f.enrollments = append(f.enrollments, &fakeEnrollment{id: id, student: caller.id, course: "rejected:" + cid, done: map[string]bool{}})
-	} else {
-		f.enrollments = append(f.enrollments, &fakeEnrollment{id: id, student: caller.id, course: cid, done: map[string]bool{}})
+		return 409, "course_full", ""
 	}
-	w.Header().Set("Location", "/api/v1/enrollments/"+id)
-	writeJSON(w, 202, map[string]string{"id": id, "status": "pending"})
-}
-
-// enrollmentStatus answers GET /enrollments/{id}: pending for the first reads, then
-// active (or rejected with the code of the refusal).
-func (f *fake) enrollmentStatus(w http.ResponseWriter, id string, caller *fakeUser) {
-	for _, e := range f.enrollments {
-		if e.id != id || e.student != caller.id {
-			continue
-		}
-		e.polls++
-		switch {
-		case e.polls <= enrollPendingPolls:
-			writeJSON(w, 200, map[string]string{"id": id, "status": "pending"})
-		case f.rejected[id] != "":
-			writeJSON(w, 200, map[string]string{"id": id, "status": "rejected", "code": f.rejected[id]})
-		default:
-			writeJSON(w, 200, map[string]string{"id": id, "status": "active", "course_id": e.course})
-		}
-		return
-	}
-	apiErr(w, 404, "not_found")
+	e := &fakeEnrollment{id: f.id("e"), student: caller.id, course: cid, done: map[string]bool{}}
+	f.enrollments = append(f.enrollments, e)
+	return 201, "", e.id
 }

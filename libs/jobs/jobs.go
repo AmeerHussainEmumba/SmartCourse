@@ -39,8 +39,8 @@ const (
 	HourlyTimeout      = 10 * time.Minute
 )
 
-// Runner is one run of a reconciliation owned by a service package (for
-// example analytics.NewReconciler(db, rdb)).
+// Runner is one run of a scheduled task owned by a service package (a
+// type with a Run method, wrapped by RunnerJob).
 type Runner interface {
 	Run(ctx context.Context) error
 }

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-12-10 |
+| Last updated | 2026-12-18 |
 | Related | `smartcourse-rfc.md` |
 | Audience | Engineers and reviewers who want to know why a design choice was made, what was rejected, and what would reverse it. Each record is meant to be read on its own; the RFC gives the surrounding design |
 
@@ -31,6 +31,8 @@ The distinction matters when something changes. Six months from now, a contribut
 - Records dated before ADR-0033 (2026-11-25) that mention `services/worker`, `cmd/worker`, `platform.outbox` or a shared worker describe the layout at the time; since ADR-0033 there is no `services/worker` and each service has its own outbox. See `docs/plans/microservices-split.md`.
 - Records that mention the outbox, the relay, `libs/outbox` or `libs/relay` (in the live list or in LEGACY OR NOT ACCEPTED) describe the design before ADR-0037 (2026-12-09): there is no outbox or relay now (events are published by Temporal workflows) and `libs/relay` is `libs/eventing`.
 
+- Records superseded by ADR-0040 to ADR-0047 (schema redesign, 2026-12-18) are marked in their `Status` line and in the index but have not been moved to LEGACY OR NOT ACCEPTED yet.
+
 **Statuses:** `Accepted` · `Superseded by ADR-NNNN` · `Deprecated` · `Proposed`
 
 **Live and legacy (2026-12-10).** The index and the records below are the live decisions: everything still in force. A decision that was superseded or deprecated, or was never accepted, is moved with its number and its text to the section **LEGACY OR NOT ACCEPTED** at the end of the register (before the template), and ends with one line, `Why it is legacy:`. When only part of a decision still holds, that part stays in the live list, rewritten to say only what holds, and the dead part moves as `ADR-NNNN (legacy part)`. Read the legacy section only to learn why a solution was dropped. The qualified status forms below describe the records as they were before the move; a record with a `Superseded` status is now in the legacy section.
@@ -56,35 +58,43 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0003](#adr-0003--course-content-in-postgresql-with-jsonb) | Course content in PostgreSQL with JSONB | Accepted | §5.5 |
 | [0004](#adr-0004--mongodb-for-event-archive-and-audit-only) | MongoDB for event archive and audit only | Accepted | §3.4, §5.1, §5.4, §19.9 |
 | [0005](#adr-0005--uuidv7-for-primary-keys) | UUIDv7 for primary keys | Accepted | §5.2 |
-| [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted | §6.5 |
+| [0007](#adr-0007--topic-per-aggregate-partition-by-aggregate-id) | Topic per aggregate, partition by aggregate ID | Accepted; the `course_id` key of `enrollment.events` superseded by the redesign (keyed by `enrollment_id`) | §6.5 |
 | [0008](#adr-0008--protobuf-with-schema-registry-backward-compatibility) | Protobuf with Schema Registry, BACKWARD compatibility | Accepted | §6.8 |
-| [0010](#adr-0010--immutable-course-versions-with-blue-green-promotion) | Immutable course versions with blue-green promotion | Accepted | §7.2 |
+| [0010](#adr-0010--immutable-course-versions-with-blue-green-promotion) | Immutable course versions with blue-green promotion | Accepted; superseded in part by ADR-0040 (two slots, no pointers) | §7.2 |
 | [0011](#adr-0011--lesson_key-stable-across-versions) | `lesson_key` stable across versions | Accepted | §5.3.3 |
-| [0012](#adr-0012--row-level-locking-for-enrollment-limits) | Row-level locking for enrollment limits | Accepted | §8.1 |
-| [0013](#adr-0013--asynq-over-rabbitmq) | Asynq over RabbitMQ | Accepted | §5.7, §6.7, §19.3 |
+| [0012](#adr-0012--row-level-locking-for-enrollment-limits) | Row-level locking for enrollment limits | Accepted — amended by ADR-0040 | §8.1 |
+| [0013](#adr-0013--asynq-over-rabbitmq) | Asynq over RabbitMQ | Accepted — amended by ADR-0045 | §5.7, §6.7, §19.3 |
 | [0014](#adr-0014--kafka-to-asynq-handoff-for-notifications-only) | Kafka to Asynq handoff for notifications only | Accepted | §6.7 |
-| [0015](#adr-0015--jwt-access-tokens-with-rotating-refresh-tokens) | JWT access tokens with rotating refresh tokens | Accepted | §11.2 |
-| [0016](#adr-0016--postgresql-full-text-search-over-a-dedicated-engine) | PostgreSQL full-text search over a dedicated engine | Accepted | §19.2 |
-| [0017](#adr-0017--analytics-aggregates-in-postgresql-with-scheduled-reconciliation) | Analytics aggregates in PostgreSQL with scheduled reconciliation | Accepted | §9.3 |
+| [0015](#adr-0015--jwt-access-tokens-with-rotating-refresh-tokens) | JWT access tokens with rotating refresh tokens | Superseded in part by ADR-0042 (the `token_version` addendum and statelessness) | §11.2 |
+| [0016](#adr-0016--postgresql-full-text-search-over-a-dedicated-engine) | PostgreSQL full-text search over a dedicated engine | Accepted; superseded in part by ADR-0040 (no separate index table) | §19.2 |
+| [0017](#adr-0017--analytics-aggregates-in-postgresql-with-scheduled-reconciliation) | Analytics aggregates in PostgreSQL with scheduled reconciliation | Superseded by ADR-0043 and ADR-0044 | §9.3 |
 | [0018](#adr-0018--docker-compose-profiles-for-tiered-local-development) | Docker Compose profiles for tiered local development | Accepted | §17.1 |
 | [0019](#adr-0019--minio-for-learning-asset-object-storage) | MinIO for learning-asset object storage | Accepted — image source amended 2026-11-25 (`pgsty/minio` fork) | §2.3 (A1), §4.7 |
 | [0020](#adr-0020--gcra-rate-limiting-over-fixed-window-counters) | GCRA rate limiting over fixed-window counters | Accepted | §5.7, §11.3 |
 | [0022](#adr-0022--separate-api-and-worker-binaries-one-shared-codebase-and-database) | Separate API and worker binaries, one shared codebase and database | Accepted: separate API and worker binaries, per service (ADR-0033) | §4.2 |
 | [0023](#adr-0023--split-cmdapi-into-identity-api-course-api-and-analytics-api) | Split cmd/api into identity-api, course-api, and analytics-api | Accepted — extended by ADR-0026 | §4.2 |
-| [0024](#adr-0024--schema-per-service-within-one-shared-database) | Schema-per-service within one shared database | Accepted — deferred `go.mod` item resolved by ADR-0026; superseded in part by ADR-0033 (`platform` schema removed) | §5.3 |
-| [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028 | §5.6, §7.4 |
+| [0024](#adr-0024--schema-per-service-within-one-shared-database) | Schema-per-service within one shared database | Accepted — deferred `go.mod` item resolved by ADR-0026; superseded in part by ADR-0033 (`platform` schema removed), ADR-0040 and ADR-0041 | §5.3 |
+| [0025](#adr-0025--course-publishing-as-a-temporal-workflow-m2) | Course publishing as a Temporal workflow (M2) | Accepted — amended by ADR-0028; its 2026-11-29 repair-job amendment superseded by ADR-0040 | §5.6, §7.4 |
 | [0026](#adr-0026--one-go-module-per-service-and-per-shared-library) | One Go module per service and per shared library | Accepted — superseded in part by ADR-0033 (the worker's coupling) | §4.1, §4.2, §4.4 |
 | [0028](#adr-0028--publish-claims-the-version-before-starting-the-workflow) | Publish claims the version before starting the workflow | Accepted | §7.5 |
-| [0029](#adr-0029--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam: in-process and Kafka | Accepted: the Kafka consumer contract (ADR-0033, ADR-0037) | §6.2, §6.3 |
+| [0029](#adr-0029--two-event-transports-behind-one-seam-in-process-and-kafka) | Two event transports behind one seam: in-process and Kafka | Accepted: the Kafka consumer contract (ADR-0033, ADR-0037); `processed_events` superseded in part by ADR-0041 | §6.2, §6.3 |
 | [0030](#adr-0030--event-contracts-protobuf-generated-code-and-client-library-selection) | Event contracts: Protobuf, generated code, and client library selection | Accepted (project owner, 2026-11-26) | §6.4, §6.8 |
-| [0031](#adr-0031--mongodb-archive-dead-letter-parking-and-replay) | MongoDB archive, dead-letter parking, and replay | Accepted (project owner, 2026-11-26); the identity relay's give-up path was wired to the sink on 2026-11-29, see the amendment of that date | §5.4, §6.9 |
+| [0031](#adr-0031--mongodb-archive-dead-letter-parking-and-replay) | MongoDB archive, dead-letter parking, and replay | Accepted (project owner, 2026-11-26); the identity relay's give-up path was wired to the sink on 2026-11-29, see the amendment of that date; retention amended by ADR-0047 | §5.4, §6.9 |
 | [0032](#adr-0032--observability-in-week-3-trace-context-through-the-event-envelope) | Observability in Week 3: trace context through the event envelope | Accepted (project owner, 2026-11-26) | §12 |
-| [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted; the outbox points amended by ADR-0037 | §4.1, §4.2, §4.4, §5.3.5, §6 |
-| [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted | §6.9 |
+| [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted; the outbox points amended by ADR-0037; `processed_events` superseded in part by ADR-0041 | §4.1, §4.2, §4.4, §5.3.5, §6 |
+| [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted — amended by ADR-0041 and ADR-0047 | §6.9 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted; where the workflows run superseded by ADR-0039 (legacy part below) | §7.4, §7.6 |
 | [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted; queues, activity caps and the producer moved to the orchestrator by ADR-0039 (legacy part below) | §6, §7 |
-| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted, implemented (2026-12-12) | §7, §8, §11 |
-| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted, implemented (2026-12-12) | §4, §7 |
+| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted, implemented (2026-12-12); superseded in part by ADR-0040 (enroll answer, signup) | §7, §8, §11 |
+| [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted, implemented (2026-12-12); amended 2026-12-18 (per-service keys, request-bound tokens) | §4, §7 |
+| [0040](#adr-0040--schema-redesign-fresh-migrations-a-roles-table-sessions-without-stored-expiry) | Schema redesign: fresh migrations, a roles table, sessions without stored expiry | Accepted, implemented (redesign PRs 1 to 11) | §5.3, §8, §11.2 |
+| [0041](#adr-0041--no-processed_events-consumers-are-idempotent-by-their-own-keys) | No `processed_events`: consumers are idempotent by their own keys | Accepted, implemented | §6.6 |
+| [0042](#adr-0042--authorization-entries-in-redis-instead-of-token_version) | Authorization entries in Redis instead of `token_version` | Accepted, implemented | §11.2, §11.4 |
+| [0043](#adr-0043--a-twice-daily-stats-check-replaces-the-per-minute-reconcilers) | A twice-daily stats check replaces the per-minute reconcilers | Accepted, implemented | §9 |
+| [0044](#adr-0044--analytics-figures-counted-on-read-cached-for-10-seconds) | Analytics figures counted on read, cached for 10 seconds | Accepted, implemented | §9 |
+| [0045](#adr-0045--three-redis-instances-auth-queues-and-rate-limits-cache) | Three Redis instances: auth, queues and rate limits, cache | Accepted, implemented | §5.7 |
+| [0046](#adr-0046--pgbouncer-in-transaction-pooling-mode) | PgBouncer in transaction pooling mode | Accepted, implemented | §13.3 |
+| [0047](#adr-0047--audit-retention-archive-90-days-audit_log-120-days-replay-limit-89-days) | Audit retention: archive 90 days, `audit_log` 120 days, replay limit 89 days | Accepted, implemented | §5.4, §16 |
 
 ### Index: LEGACY OR NOT ACCEPTED
 
@@ -310,6 +320,8 @@ Partitioning by aggregate ID guarantees ordering **per aggregate** — all event
 
 `enrollment.events` is keyed on `course_id` rather than `student_id`, so all enrollment activity for one course lands on one partition and per-course counter updates stay ordered.
 
+> **Note (2026-12-18, schema redesign).** Superseded in this point: every event is now keyed by its aggregate id (`libs/eventbus`), and the enrollment events' aggregate is the enrollment, so `enrollment.events` is keyed by `enrollment_id`. Per-course counters no longer exist (figures are counted on read, ADR-0044) and mirrors guard by `event_seq` (ADR-0041), so nothing relies on one partition per course. The rest of this record stands.
+
 ### Consequences
 
 **Positive.** Per-aggregate ordering where it matters. Consumers subscribe only to relevant topics. Partition count scales consumer parallelism. Replay of one aggregate type is possible independently.
@@ -364,7 +376,7 @@ None anticipated. Removing the registry after events are archived would make the
 
 ## ADR-0010 — Immutable course versions with blue-green promotion
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §7.2
+**Status:** Accepted; superseded in part by ADR-0040 (2026-12-15: a course has at most two versions, `slot` live or draft, and promote swaps them; there are no version pointers or `superseded` versions) · **Date:** 2026-09-24 · **RFC:** §7.2
 
 ### Context
 
@@ -438,7 +450,7 @@ None. This is a correctness requirement of ADR-0010, not a preference.
 
 ## ADR-0012 — Row-level locking for enrollment limits
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §8.1
+**Status:** Accepted — amended by ADR-0040 (enroll takes the course's shared advisory lock; the course row is locked only when a seat limit is set) · **Date:** 2026-09-24 · **RFC:** §8.1
 
 ### Context
 
@@ -484,7 +496,7 @@ Fixed: withdrawal now opens with the same explicit `SELECT … FOR UPDATE` on `c
 
 ## ADR-0013 — Asynq over RabbitMQ
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §19.3
+**Status:** Accepted — amended by ADR-0045 (Asynq runs on its own queues Redis) · **Date:** 2026-09-24 · **RFC:** §19.3
 
 ### Context
 
@@ -560,7 +572,7 @@ Notification delivery becoming a local, reliable operation, at which point the h
 
 ## ADR-0015 — JWT access tokens with rotating refresh tokens
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §11.2
+**Status:** Superseded in part by ADR-0042 (2026-12-15): the addendum (`token_version`, `RequireFreshPrivilege`) is superseded, and every authenticated request now reads the user's entry in the auth Redis; refresh tokens are sessions (ADR-0040). The 15-minute signed access token and argon2id stand · **Date:** 2026-09-24 · **RFC:** §11.2
 
 ### Context
 
@@ -610,7 +622,7 @@ A new middleware, `RequireFreshPrivilege`, wraps only the routes where staleness
 
 ## ADR-0016 — PostgreSQL full-text search over a dedicated engine
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §19.2
+**Status:** Accepted; superseded in part by ADR-0040 (2026-12-15): the separate `course_search_index` table is replaced by a generated `search_vector` column on `course_versions`, searched on the live version only · **Date:** 2026-09-24 · **RFC:** §19.2
 
 ### Context
 
@@ -646,7 +658,7 @@ Relevance ranking across many weighted fields becoming a requirement, or the cat
 
 ## ADR-0017 — Analytics aggregates in PostgreSQL with scheduled reconciliation
 
-**Status:** Accepted · **Date:** 2026-09-24 · **RFC:** §9
+**Status:** Superseded by ADR-0043 and ADR-0044 (2026-12-15 and 2026-12-17): figures are counted on read, and a twice-daily stats check replaces the 60-second reconciler · **Date:** 2026-09-24 · **RFC:** §9
 
 ### Context
 
@@ -894,7 +906,7 @@ If `identity-api`, `course-api`, or `analytics-api` ever need to call each other
 
 > **Superseded in part by ADR-0033 (2026-11-25):** the shared `platform` schema (outbox, `processed_events`, `idempotency_keys`) is removed; each service owns those tables in its own schema.
 
-**Status:** Accepted (deferred `go.mod`/`libs/common` item resolved by ADR-0026) · **Date:** 2026-11-03 · **RFC:** §5.3
+**Status:** Accepted (deferred `go.mod`/`libs/common` item resolved by ADR-0026); superseded in part by ADR-0040 (the table lists and mirror tables) and ADR-0041 (`processed_events`) · **Date:** 2026-11-03 · **RFC:** §5.3
 
 ### Context
 
@@ -1007,6 +1019,8 @@ All four were caught by actually running the stack (`make dev-workflow`, a real 
 If `internal/search` lands as its own module in M3 with its own schema and ranking logic (per ADR-0024's template for `internal/analytics`), `IndexSearch`'s write path here is superseded by that module's own event-driven handler, the same way analytics itself was rebuilt rather than merely relocated. If a broader caching strategy (CDN, HTTP cache headers, a dedicated cache-invalidation service) lands later, `WarmCache`'s simple version-keyed Redis entry is superseded by whatever that strategy specifies.
 
 ### Amendment 2026-11-29 — search-index and cache repair job
+
+> **Superseded by ADR-0040 (2026-12-15):** `course_search_index` and the repair job are removed; search reads the generated column of the live version.
 
 **What was built.** `course.Service.RepairDerivedData` (`core/course/services/course/repair.go`), scheduled by `course-worker` as the Asynq job `maintenance:repair-derived-data` on the low queue, every `JOBS_REPAIR_DERIVED_INTERVAL` (default 15 minutes; same whole-minute or whole-hour rule as the other intervals). Postgres stays authoritative; the job never writes `courses`, `course_versions`, `modules`, `lessons` or the outbox (a test compares a hash of them before and after a run).
 
@@ -1150,7 +1164,7 @@ If publishes legitimately approach the lease (longer activities, queueing behind
 
 ## ADR-0029 — Two event transports behind one seam: in-process and Kafka
 
-**Status:** Accepted (the Kafka consumer contract; the two-transport part is closed by ADR-0033, and events are published by workflows since ADR-0037). Accepted by the project owner 2026-11-26 · **Date:** 2026-11-18 · **RFC:** §6.2, §6.3
+**Status:** Accepted (the Kafka consumer contract; the two-transport part is closed by ADR-0033, and events are published by workflows since ADR-0037). Accepted by the project owner 2026-11-26. Superseded in part by ADR-0041 (2026-12-16): consumers are idempotent by their own keys, not `processed_events` · **Date:** 2026-11-18 · **RFC:** §6.2, §6.3
 
 ### Context
 
@@ -1240,7 +1254,7 @@ These record what was built and chosen. The ADR was `Proposed` until the Kafka c
 
 ## ADR-0031 — MongoDB archive, dead-letter parking, and replay
 
-**Status:** Accepted (project owner, 2026-11-26); the identity-relay gap noted in the amendment of 2026-11-29 is closed · **Date:** 2026-11-18 · **RFC:** §5.4, §6.9 · **Builds on:** ADR-0004 · **Closes:** ADR-0021's "no dead-letter store"
+**Status:** Accepted (project owner, 2026-11-26); the identity-relay gap noted in the amendment of 2026-11-29 is closed; retention amended by ADR-0047 · **Date:** 2026-11-18 · **RFC:** §5.4, §6.9 · **Builds on:** ADR-0004 · **Closes:** ADR-0021's "no dead-letter store"
 
 > **Note (2026-12-10):** the archive, parking and replay decisions stand. Implementation notes and amendments below that mention the relay, `libs/relay` or the outbox id record how events were parked and ordered when they were written; a publish that gives up is now parked by the publish workflow (consumer name `relay` kept as `PublishConsumer`) and the ordering number is `event_seq` (ADR-0037).
 
@@ -1440,7 +1454,7 @@ Verified 2026-12-08: all three came up and answered on their ports; Mongo Expres
 
 ## ADR-0033 — Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles
 
-**Status:** Accepted (project owner, 2026-11-25) · **Date:** 2026-11-25 · **RFC:** §4.4, §6 · **Supersedes in part:** ADR-0021 (in-process relay), ADR-0024 (the shared `platform` schema), ADR-0026 (the worker's coupling), ADR-0029 (dual transport), DR-009 (one worker) · **Plan:** `docs/plans/microservices-split.md`
+**Status:** Accepted (project owner, 2026-11-25); decision 2's `processed_events` superseded in part by ADR-0041 (2026-12-16) · **Date:** 2026-11-25 · **RFC:** §4.4, §6 · **Supersedes in part:** ADR-0021 (in-process relay), ADR-0024 (the shared `platform` schema), ADR-0026 (the worker's coupling), ADR-0029 (dual transport), DR-009 (one worker) · **Plan:** `docs/plans/microservices-split.md`
 
 > **Amended by ADR-0037 (2026-12-09):** the per-service `outbox` table and the relay in each worker (the outbox points below) are removed; events are published by workflows. The rest of this record stands: Kafka as the only transport, per-service `processed_events` and `idempotency_keys`, per-service roles. `libs/relay`, mentioned below, is now `libs/eventing`.
 
@@ -1481,7 +1495,7 @@ If operating ten long-running binaries proves too costly for the team, merge API
 
 ## ADR-0034 — The audit service: archive, dead-letter store, and replay as republish
 
-**Status:** Accepted (project owner, 2026-11-25) · **Date:** 2026-11-25 · **RFC:** §6.8, §6.9 · **Related:** ADR-0031, ADR-0033
+**Status:** Accepted (project owner, 2026-11-25); amended by ADR-0041 (no `processed_events`) and ADR-0047 (retention, replay limit, replay answers 202) · **Date:** 2026-11-25 · **RFC:** §6.8, §6.9 · **Related:** ADR-0031, ADR-0033
 
 ### Context
 
@@ -1554,7 +1568,9 @@ If the publish workflow needs to scale or deploy separately from the consumers a
 
 ## ADR-0037 — Events are published by Temporal workflows; the outbox and relay are removed
 
-**Status:** Accepted (implemented 2026-12-10) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
+**Status:** Accepted (implemented 2026-12-10); duplicates absorbed by `processed_events` superseded in part by ADR-0041 · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
+
+> **Superseded in part (note added 2026-12-18; the text below is kept as written).** The schema redesign (ADR-0040 to ADR-0045) changed details this ADR names. The events `identity.user_registered`, `identity.user_profile_updated` and `progress.lesson_completed` no longer exist: identity publishes `user_activated` and `user_role_changed` with the user's full state, and a lesson completion is a direct transaction that publishes nothing (the live catalogue is `libs/events/catalog.go`, twelve domain events plus three `resync.*`). Consumers no longer keep `processed_events` (ADR-0041): each is idempotent by its own keys (a `last_event_seq` guard on mirrors, `ON CONFLICT DO NOTHING` on inserts), so the mirrors' `last_event_id` guard is now `last_event_seq`. Temporal no longer shares the application's Postgres server: in compose it runs on its own `temporal-db` container.
 
 ### Context
 
@@ -1630,7 +1646,7 @@ If Temporal capacity or availability becomes the limiting factor for the write p
 
 ## ADR-0038 — API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec
 
-**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12 · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
+**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12. Superseded in part by ADR-0040 (2026-12-15): enroll waits and answers 201 (202 only after about 5 seconds, followed up by repeating the request with the same key), withdraw and lesson completion no longer answer 202, signup is email-only and a pending user whose link expires is deleted. The payload codec (c) stands · **Date:** 2026-12-11 · **RFC:** §7, §8, §11 · **Related:** ADR-0015, ADR-0037, ADR-0039
 
 ### Context
 
@@ -1696,7 +1712,9 @@ If clients cannot live with polling, or the status lookup through Temporal prove
 
 ## ADR-0039 — Workflow activities call each service's internal API; one thin orchestrator worker
 
-**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12 · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (since 2026-12-12):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+**Status:** Accepted (project owner, 2026-12-11); implemented 2026-12-12; amended 2026-12-18 (per-service keys, request-bound tokens) · **Date:** 2026-12-11 · **RFC:** §4, §7 · **Related:** ADR-0033, ADR-0036, ADR-0037 · **Supersedes in part (since 2026-12-12):** ADR-0036 (where the workflows run) and the parts of ADR-0037 listed under Consequences
+
+> **Superseded in part (note added 2026-12-18; the text below is kept as written).** The identity internal routes `SetTokenVersion` and `UpdateProfile` named in the progress notes were removed by the schema redesign: token versions are replaced by authorization entries in the auth Redis (ADR-0042), and a profile update publishes no event. The identity internal API (`core/identity/handlers/internalapi`) now serves the activation and role-change steps and the stats check's two reads (users, resend); `identity-worker` keeps no token-version re-seeder. Mentions of `user_registered`, `user_profile_updated`, `lesson_completed`, `processed_events` and `last_event_id` below are superseded as in the note on ADR-0037.
 
 ### Context
 
@@ -1747,9 +1765,263 @@ A new `orchestrator-worker` binary, in one module, hosts every workflow and ever
   - The list was re-checked against the text and the code when it was moved; a sentence that was still true stayed in the live record.
 - **Resolved by the implementation (2026-12-12).** The service token is an HMAC-SHA256 signed token (`libs/internalapi`) with the claims issuer (the calling service), audience (the service it is meant for), issued-at and expiry; the signer's default lifetime is one minute and the verifier refuses anything longer than five. Keys rotate through a key ring: `INTERNAL_API_SIGNING_KEY` with its id `INTERNAL_API_KEY_ID` signs and verifies, `INTERNAL_API_PREVIOUS_KEYS` only verify. The orchestrator is one binary with four workers (queues `course-flows`, `identity-flows`, `publish-flows` and `publish-events`), each with its own concurrency cap; replicas scale all four together, and per-queue scaling has not been needed. The 202 status read of ADR-0038 (a Temporal lookup) is served by `course-api`, not the orchestrator.
 
+### Amendment (2026-12-18, schema redesign): per-service keys and request-bound tokens
+
+Built in redesign PR 1 (2026-12-17) and reviewed the next day; the decision above stands.
+- **One key per receiving service.** The orchestrator holds the course, identity, analytics and notification keys; each service holds only its own, so a leaked course key cannot forge calls to identity. Equal keys for two services are refused outside development. The service also checks the token's issuer against `INTERNAL_API_ISSUERS` (default `orchestrator`); while there is one key per audience this is not a security boundary.
+- **Request-bound tokens.** The HMAC token is bound to the method, the path and a hash of the body, and carries a claims version. `X-Flow-Step` is required.
+- **Retries by status** (`libs/internalapi/client.go`). 408, 423, 425 and 429, a 5xx, a timeout or a network error are retried; 422 `step_failed` is a retryable error carrying the reason. A 401 or 403 is a key problem: it is logged as an ERROR with `alert=true` and stays retryable, so a half-done archive or delete finishes once the key is fixed. Every other 4xx, 409 included, is final.
+- **More internal listeners.** analytics-api (`:8192`) and notification-worker (`:8193`) serve the stats check (ADR-0043).
+- **Only publisher.** The orchestrator stays the only Kafka publisher of service events, the place where failed publishes are parked and the only Temporal worker. audit-api's replay to `retry.<consumer>` topics is the one listed exception.
+
 ### Reversal trigger
 
 If the extra hop or the extra binary becomes the limiting factor, the steps can be called in process again behind the same contract types, because the endpoints are thin wrappers over `eventflow.Run`. No numeric trigger has been recorded.
+
+---
+
+## ADR-0040 — Schema redesign: fresh migrations, a roles table, sessions without stored expiry
+
+**Status:** Accepted (project owner, 2026-12-15; build approved 2026-12-17); implemented in redesign PRs 1 to 11 · **Date:** 2026-12-15 · **RFC:** §5.3, §8, §11.2 · **Supersedes in part:** ADR-0010 (version pointers and `superseded` versions), ADR-0016 (the separate `course_search_index` table), ADR-0024 (its table lists and mirror tables), ADR-0025's amendment of 2026-11-29 (the repair job), ADR-0038 (signup and the enroll answer) · **Amends:** ADR-0012 (the enrollment lock) · **Related:** ADR-0041 to ADR-0047
+
+### Context
+
+An examiner's review of the schema (2026-12-15) and five further review rounds found tables and columns nothing read, values stored "for speed" that extra writes had to keep in step, overlapping mechanisms (`processed_events`, `token_version`, per-minute reconcilers, a copied search index) and enrollment bugs. The design was frozen on 2026-12-15 and amended by a column review on 2026-12-17.
+
+### Options
+
+**A. Migrate the existing schema step by step.** Keeps data; every step carries the old tables until the last one lands.
+
+**B. Fresh migrations per schema (chosen).** Each schema starts again from one `000001` file; existing local data is wiped (approved by the owner).
+
+### Decision
+
+- **Fresh migrations.** `migrations/{platform,identity,course,notification,analytics}/000001_*.up.sql`. The cutover migration and the old platform migrations are removed. Temporal has its own Postgres container (`temporal-db`).
+- **identity.** `roles` (three fixed rows) and `user_roles` (primary key `user_id`, so one role per user) replace a role column. `users.password_hash` and `full_name` stay null until the emailed link is clicked; a CHECK requires them for every user that is not pending. `sessions` replaces `refresh_tokens`: one row per login with `current_hash`, `created_at` (30-day cap) and `rotated_at` (7-day idle); the expiry is computed, never stored. The refresh token is the signed session id plus a secret; presenting an old one ends the session. `password_reset_tokens` has one row per user and no `expires_at`. There is no `token_version` (ADR-0042).
+- **Signup** is a direct transaction: email only, a pending user and a 1-day link. `POST /auth/verify-email/confirm` sets the password and name and starts the activation workflow with only the user id. A pending user whose link is older than a day is deleted; a resend replaces the link. Profile update (`PATCH /me`, `identity.user_profile_updated`) is removed.
+- **course.** `categories` (CITEXT names, one fallback row), `courses` (`category_id`, `enrollment_open`, `archived_at`, `lifecycle_workflow_id`, `first_published_at`), `course_versions` with at most two rows per course (`slot` live or draft), a generated `search_vector` on the row (indexed only where `slot = 'live'`) and `publish_error` (step and reason in one column). `lessons.duration_s` is dropped. `certificates` have no foreign keys, so they survive a course delete. `user_directory` holds users' names for course. `idempotency_keys` has no `expires_at`.
+- **notification.** `recipients` and `deliveries` (primary key `event_id, kind, recipient_id`; statuses pending, sent, failed; every row pruned 30 days after creation).
+- **analytics.** `user_mirror`, `course_mirror` (with a tombstone for a deleted course), `enrollment_mirror` and `workflow_failures`. No stored totals (ADR-0044).
+- **Flows.** Enroll waits for its workflow and answers 201, a 409 refusal, or 202 after about 5 seconds (the client repeats the request with the same `Idempotency-Key` to read the answer). Lesson completion is a direct transaction; the course-completion workflow records the last lesson and issues the certificate. Archive, unarchive and delete are workflows. Enroll takes the course's shared advisory lock and locks the course row only when a seat limit is set (amends ADR-0012).
+
+### Consequences
+
+**Positive.** Fewer tables, columns and writes; every stored value has a reader. Role and session state each live in one place.
+
+**Negative.** Local data was lost at the cutover. Search ranks title and description only. Every user read joins `user_roles`.
+
+### Reversal trigger
+
+A requirement that needs a dropped column (for example lesson durations), which is added back by a new migration.
+
+---
+
+## ADR-0041 — No `processed_events`: consumers are idempotent by their own keys
+
+**Status:** Accepted (supervisor, 2026-12-16); implemented in redesign PRs 3 to 10 · **Date:** 2026-12-16 · **RFC:** §6.6 · **Supersedes in part:** ADR-0029 (the `processed_events` handler contract), ADR-0033 (decision 2 and its dual-write rule for `processed_events`), ADR-0034 and ADR-0037 (duplicates absorbed by `processed_events`)
+
+### Context
+
+Every consumer wrote a `processed_events` row in the same transaction as its effect, and every worker pruned the table. The supervisor asked (2026-12-16) for the marker table to go, because each consumer already has a natural key.
+
+### Options
+
+**A. Keep `processed_events`.** One generic rule; one extra write per event per consumer and a prune job.
+
+**B. Idempotency by each consumer's own keys (chosen).**
+
+### Decision
+
+- **Mirrors** (`course.user_directory`, `notification.recipients`, `analytics.user_mirror`, `course_mirror`, `enrollment_mirror`) receive full-state events and keep `last_event_seq`, the owner's `event_seq`. A mirror skips an event whose `event_seq` is not greater than the row's `last_event_seq` (equal is a redelivery); otherwise it overwrites the row and saves the new value.
+- **Keyed inserts** use `ON CONFLICT DO NOTHING`: `analytics.workflow_failures` by `event_id`, `notification.deliveries` by `(event_id, kind, recipient_id)`, the audit archive by event id.
+- The Kafka offset only marks the consumer group's place in a partition. Transient errors hold the partition; permanent ones are parked (ADR-0031, ADR-0034).
+
+### Consequences
+
+**Positive.** One write per event per consumer; no marker table and no prune job for it.
+
+**Negative.** Each consumer's idempotency must be argued from its own key; a new consumer cannot rely on a generic marker. A course tombstone is pruned after 90 days, so a replay older than that could recreate rows (replays are limited to 89 days, ADR-0047).
+
+### Reversal trigger
+
+A consumer whose effect has no natural key and cannot use a sequence guard.
+
+---
+
+## ADR-0042 — Authorization entries in Redis instead of `token_version`
+
+**Status:** Accepted (project owner, 2026-12-15); implemented in redesign PR 2 · **Date:** 2026-12-15 · **RFC:** §11.2, §11.4 · **Supersedes:** ADR-0015's addendum (privilege-sensitive revocation check) · **Supersedes in part:** ADR-0015 ("no datastore round trip on authenticated requests")
+
+### Context
+
+With `token_version`, only routes wrapped in `RequireFreshPrivilege` saw a role change at once; other routes trusted the access token for up to 15 minutes. Two accepted limitations followed: S-07 (a suspended instructor read their course analytics until the token expired) and S-09 (after a Redis flush a suspended instructor could write again). The owner's rule (2026-12-15): no privacy or governance window, even for one call.
+
+### Options
+
+**A. Keep `token_version` on a named set of routes.** Leaves a window on every other route.
+
+**B. A lookup in Redis on every authenticated request (chosen).**
+
+**C. A lookup in Postgres on every request.** Couples every service to identity's database.
+
+### Decision
+
+- Identity writes two entries in a dedicated auth Redis: `auth:user:<id>` = `role|status` and `auth:session:<id>`. Every API reads both in one call on every authenticated request. A missing entry never grants access: the API answers 401 and the client refreshes, which rewrites the entries from Postgres.
+- Identity writes an entry only while it holds the user row lock (login and refresh share-lock it; a role change locks it exclusively), so an old role can never be written back.
+- A role change, logout and password reset delete the entry before the database change commits and wait for the standby to confirm (`WAIT 1`). If the standby does not confirm, the change is refused with 503 and an alert is raised.
+- A Redis lookup that fails or times out is refused with 503. identity-api alone falls back to its own Postgres for a missing entry.
+- The access token carries the user id and session id; the role is read from the entry.
+
+### Consequences
+
+**Positive.** A role change, suspension or logout takes effect on the next request on every route. S-07 and S-09 are closed: both are refused on the next request, and tests prove it.
+
+**Negative.** Every authenticated request needs the auth Redis; its outage refuses signed-in traffic (public reads are unaffected). The auth Redis needs a standby, AOF and `noeviction` (ADR-0045).
+
+### Reversal trigger
+
+The auth Redis lookup becoming a measured latency or availability bottleneck.
+
+---
+
+## ADR-0043 — A twice-daily stats check replaces the per-minute reconcilers
+
+**Status:** Accepted (project owner, 2026-12-17: 07:00 and 19:00 instead of the system design's "every 15 minutes"); implemented in redesign PR 9b · **Date:** 2026-12-17 · **RFC:** §9 · **Supersedes:** ADR-0017 (with ADR-0044) · **Related:** ADR-0039
+
+### Context
+
+ADR-0017 recomputed stored totals every 60 seconds. With figures counted on read (ADR-0044), what can still drift is the copies that analytics, course and notification keep of other services' rows.
+
+### Options
+
+**A. A frequent reconciler in each consumer.** Each consumer would have to read the owners' data.
+
+**B. One scheduled workflow in the orchestrator that asks each owner over internal APIs (chosen).**
+
+### Decision
+
+- A Temporal schedule created by `orchestrator-worker` (`stats-check`, cron `0 7,19 * * *`, Asia/Karachi, an overlapping run skipped) starts `StatsCheckWorkflow`. It reads analytics first, then the owners, waits 5 minutes and rechecks only what differed.
+- What differs at both checks is repaired row by row: the owner re-sends those rows as full-state events on the `resync.events` topic (`resync.user_state`, `resync.course_state`, `resync.enrollment_state`), and analytics deletes rows the owner does not have. Ordinary events are not reused, because they would send mail again.
+- The 07:00 run also compares the user copies (`analytics.user_mirror`, `course.user_directory`, `notification.recipients`) with identity by total, and re-sends every user when the totals differ at both checks.
+- At most 200 courses are repaired per run; more is logged as an incident.
+
+### Consequences
+
+**Positive.** No service reads another's data; the orchestrator calls, analytics never calls an owner.
+
+**Negative.** A copy can be wrong for up to 12 hours. User copies are compared by totals only, so a lost name or email change, or an extra copy row, is not found, and rows a user copy has that identity lacks are not deleted.
+
+### Reversal trigger
+
+Drift found by the check in normal operation, or a product need for fresher figures than 12 hours allow.
+
+---
+
+## ADR-0044 — Analytics figures counted on read, cached for 10 seconds
+
+**Status:** Accepted (project owner, 2026-12-15); implemented in redesign PR 9a · **Date:** 2026-12-15 · **RFC:** §9 · **Supersedes:** ADR-0017 (with ADR-0043)
+
+### Context
+
+Stored totals (`course_stats`, `platform_snapshot`, `daily_enrollments`) needed an increment path and a recompute path that had to agree, and a lock order between them.
+
+### Options
+
+**A. Stored totals with a reconciler (ADR-0017).**
+
+**B. Count from analytics' own mirrors on each read, with a short cache (chosen).**
+
+### Decision
+
+Every analytics answer is counted at read time from `user_mirror`, `course_mirror`, `enrollment_mirror` and `workflow_failures`, and cached in the cache Redis for 10 seconds with one refill per process (singleflight). One top-50 popular list is cached and sliced. An error answers 503, never zeros. Course figures are for the course's owner or an admin.
+
+### Consequences
+
+**Positive.** One code path per figure; no lock order between counters; nothing to reconcile inside analytics.
+
+**Negative.** Read cost grows with the mirrors; figures are up to 10 seconds old plus consumer lag.
+
+### Reversal trigger
+
+Counting queries on the mirrors becoming expensive at the cache's refill rate.
+
+---
+
+## ADR-0045 — Three Redis instances: auth, queues and rate limits, cache
+
+**Status:** Accepted (project owner, 2026-12-15); implemented in redesign PRs 1 and 11 · **Date:** 2026-12-15 · **RFC:** §5.7 · **Amends:** ADR-0013 (its amendment of 2026-11-27 on a Redis wipe)
+
+### Context
+
+One Redis held token versions, queues, rate limits and the cache. Their durability needs differ: an eviction is harmless for the cache and dangerous for an auth entry or a queued job.
+
+### Decision
+
+- **auth** (`REDIS_AUTH_ADDR`): authorization entries (ADR-0042). AOF, `noeviction`, a replicating standby, deletes confirmed with `WAIT 1`.
+- **queues** (`REDIS_QUEUES_ADDR`): Asynq queues and the rate limits (certificate verification included). AOF, `noeviction`: a full queue refuses new jobs rather than dropping old ones. identity-api's limiter falls back to an in-process limit if this Redis fails.
+- **cache** (`REDIS_CACHE_ADDR`): only what Postgres can rebuild (course outlines, analytics figures). `allkeys-lru`, no persistence.
+- Each has its own password and `maxmemory` (256 MB in compose).
+
+### Consequences
+
+**Positive.** A cache flush or eviction cannot touch an auth entry or a job.
+
+**Negative.** Three instances plus a standby to run. Every binary that uses Redis connects to all three today.
+
+### Reversal trigger
+
+A managed Redis with per-keyspace durability, which would allow one instance again.
+
+---
+
+## ADR-0046 — PgBouncer in transaction pooling mode
+
+**Status:** Accepted (project owner, 2026-12-15); implemented in redesign PR 11 · **Date:** 2026-12-15 · **RFC:** §13.3
+
+### Context
+
+Ten long-running binaries, each with its own pool, can exceed Postgres's connection limit as replicas are added.
+
+### Decision
+
+Every service connects through PgBouncer (`scripts/pgbouncer/pgbouncer.ini`) with `pool_mode = transaction`, a default pool of 15 per database and role, a reserve of 5 and at most 80 server connections. `search_path` comes from each role's own setting (`ALTER ROLE ... SET search_path`, `scripts/db-roles.sh`), not from a startup parameter, because a transaction pool keeps no session state.
+
+### Consequences
+
+**Positive.** A fixed connection budget on Postgres, whatever the replica count.
+
+**Negative.** No session state across transactions (no session advisory locks, no `SET` outside a transaction); prepared statements depend on PgBouncer's `max_prepared_statements`. One more hop.
+
+### Reversal trigger
+
+A feature that needs session-level state on the server connection.
+
+---
+
+## ADR-0047 — Audit retention: archive 90 days, `audit_log` 120 days, replay limit 89 days
+
+**Status:** Accepted (project owner, 2026-12-15); implemented in redesign PR 10 · **Date:** 2026-12-15 · **RFC:** §5.4, §16 · **Amends:** ADR-0031, ADR-0034
+
+### Context
+
+The event archive and the audit log grew without bound and kept personal data indefinitely. A replay of an event older than a consumer's tombstones could recreate rows.
+
+### Decision
+
+- TTL indexes in MongoDB: the event archive keeps an event 90 days (`EventRetention`), `audit_log` 120 days (`AuditRetention`, `libs/mongostore`). `failed_events` has no TTL.
+- A replay of an event older than 89 days is refused (`ReplayLimit`, a day under the archive and the 90-day course tombstones). A successful replay answers 202.
+- `audit_log` entries keep only ids, times, role, status, reason and titles, never an email or a name. `resync.*` events are not archived.
+- Admins read the log through `GET /api/v1/admin/audit-log`.
+
+### Consequences
+
+**Positive.** Personal data in MongoDB has a fixed lifetime; replays cannot outrun what the consumers remember.
+
+**Negative.** Audit history older than 120 days is gone. A category delete is not audited: it is a plain transaction with no event. *Superseded 2026-12-18 (owner's decision on DR-031): a category delete runs as `DeleteCategoryWorkflow` and its `course.category_deleted` event is audited.*
+
+### Reversal trigger
+
+A legal or contractual retention period longer than 120 days.
 
 ---
 

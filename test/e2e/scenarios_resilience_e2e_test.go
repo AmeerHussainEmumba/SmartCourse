@@ -15,7 +15,7 @@ import (
 )
 
 // Failure-mode scenarios: E4 to E7, on the full stack of test/e2e/harness
-// (nine binaries). See the header of scenarios_pipeline_e2e_test.go.
+// (ten binaries). See the header of scenarios_pipeline_e2e_test.go.
 
 // TestE2E_E04_PoisonMessage is E4, matrix row E04 (Phase 4).
 //
@@ -489,9 +489,13 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 // course_stats row lock there is no uncommitted write at the kill; the case
 // still proves the open transaction dies without an effect and the event is
 // redelivered. For the second case the test stops Kafka while the handler is
-// blocked, releases the lock so the transaction commits, waits for the
-// committed enrollment_mirror row, then kills the worker: the offset commit
-// cannot have reached the stopped broker.
+// blocked, releases the lock so the transaction can commit, waits for the
+// handler's transaction to end, then kills the worker: the offset commit
+// cannot have reached the stopped broker. The client can notice the lost group
+// session first and roll the transaction back (case 1's path); both outcomes
+// leave the offset uncommitted, and the redelivery must end with one effect.
+// (Pausing the broker instead was tried: the hung offset commit is already in
+// the socket, and the broker applies it when it resumes.)
 // After Kafka is back, the group's lag is above 0 (the offset was not
 // committed) before the new worker starts, and the redelivery changes nothing.
 //
@@ -577,13 +581,19 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	s.WaitBlockedOn(t, blockedFragment, time.Minute)
 	s.StopKafka(t) // the offset commit can no longer succeed
 	lock.Release() // the handler's transaction commits
-	harness.Eventually(t, time.Minute, "the handler's transaction to commit with Kafka down", func() error {
-		// SQL, not ProcessedCount: that reads the event from Kafka, which is down.
-		if n, err := s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE enrollment_id = ?`, enr2); err != nil || n != 1 {
-			return harness.Errf("enrollment_mirror rows for the enrollment: %d (err %v), want 1", n, err)
+	// The handler's transaction either commits (the case this step is after:
+	// effect applied, offset not committed) or, when the client notices the
+	// lost group session first, is rolled back with its cancelled context. Both
+	// are safe for a keyed consumer, and both leave the offset uncommitted, so
+	// the redelivery below must end with exactly one effect either way.
+	s.WaitNoBlockedBackends(t, time.Minute)
+	if n, err := s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE enrollment_id = ?`, enr2); err == nil {
+		if n == 1 {
+			t.Log("case 2: the handler committed with Kafka down (offset uncommitted)")
+		} else {
+			t.Log("case 2: the handler's transaction was rolled back when the group session was lost")
 		}
-		return nil
-	})
+	}
 	s.Kill(harness.AnalyticsWorker)
 	s.StartKafka(t)
 	harness.Eventually(t, time.Minute, "the analytics group to show the uncommitted record as lag", func() error {

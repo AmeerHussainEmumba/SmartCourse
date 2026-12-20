@@ -4,7 +4,7 @@ A thin wrapper over [Asynq](https://pkg.go.dev/github.com/hibiken/asynq) (Redis-
 
 Built against Asynq v0.26.0 (MIT). Pure Go, no cgo. Its non-test imports of other SmartCourse modules are `libs/logging` and `libs/telemetry` (spans, the `traceparent` task header, `Inspector.Gauges`); it does not import `libs/mongostore`: callers wire failed-event parking through the hooks below. (`testenv` is test-only.)
 
-**Used by** the workers that run Asynq: `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker` (each in its own queue namespace, see below), directly and through `libs/jobs`.
+**Used by** the workers that run Asynq: `identity-worker`, `course-worker`, `analytics-worker` and `notification-worker` (each in its own queue namespace, see below), directly and through `libs/jobs`; `identity-api` only enqueues (the link mails, in identity's namespace).
 
 ## Client: idempotent enqueue
 
@@ -84,7 +84,7 @@ Asynq's concurrency is per server and the weights only split one shared pool, so
 
 `Register` takes the payload bytes, not an `*asynq.Task`, so a package (the notification dispatcher, the scheduled jobs) can export `TaskType...` and a `func(ctx, payload []byte) error` without importing Asynq. A task type belongs to one queue, registering it twice is an error, and `Register` must precede `Start`. Retry and backoff policy (`Backoff`, or `RetryDelay`) and `OnExhausted` are shared by all pools; the retry budget itself is per job (`Job.MaxRetry`, `Entry.MaxRetry`). `Shutdown` drains the pools in parallel, so the wait is one `ShutdownTimeout`, not three. `Start` does not fail when Redis is unreachable (Asynq retries its connection and logs); it fails only on local misconfiguration.
 
-Pool sizes must be chosen against the database pool: the pools whose handlers use Postgres, plus the Temporal activity cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) for a service that runs a Temporal worker, must fit in `MaxOpenConns` (RFC §10.2). This package cannot see which handlers do.
+Pool sizes must be chosen against the database pool: the pools whose handlers use Postgres, plus whatever else the process runs on that pool (its consumers; on an API, the requests and the internal API steps), must fit in `MaxOpenConns` (RFC §10.2). This package cannot see which handlers do.
 
 ## Inspector (feeding metrics)
 
@@ -103,7 +103,7 @@ for _, s := range stats {
 
 ```go
 sc, _ := asynqx.NewScheduler(asynqx.SchedulerConfig{Redis: redis})
-_ = sc.Register(asynqx.Entry{Name: "analytics-reconcile", Spec: "* * * * *", Type: "analytics:reconcile"})
+_ = sc.Register(asynqx.Entry{Name: "identity:restart-activations", Spec: "* * * * *", Type: "identity:restart-activations"})
 _ = sc.Run(ctx)
 ```
 
@@ -111,7 +111,7 @@ This is a cron loop (`robfig/cron`, the library Asynq's own scheduler uses) feed
 
 Run it in every worker replica. Each tick's task ID is derived from the entry `Name` and the tick time (`TickID`), so N replicas produce one task per tick; the others get a no-op (`DuplicateCount`). Rules that follow from this:
 
-- `Spec` is a 5-field cron expression or `@hourly`/`@daily`. `@every 60s` is rejected: it counts from each process's start time, so replicas would never agree on a tick. For RFC §6.7's 60-second reconciliation use `* * * * *`.
+- `Spec` is a 5-field cron expression or `@hourly`/`@daily`. `@every 60s` is rejected: it counts from each process's start time, so replicas would never agree on a tick. For every minute use `* * * * *`.
 - `Name` must be identical on every replica and unique per entry; a repeat in one process is `ErrDuplicateEntry`.
 - Replicas must agree on the wall clock within `TickSkewTolerance` (10s). Completed tick tasks are retained for `TickRetention` (5 min) so a late replica cannot re-enqueue a tick that already ran.
 - Entries default to the `low` queue.

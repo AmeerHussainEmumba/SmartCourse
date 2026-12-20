@@ -2,7 +2,7 @@
 
 The course service: categories, courses and their versions, the public catalogue, enrollment, progress and certificates. One Go module, two binaries, one Postgres schema.
 
-> **Redesign in progress.** The schema was rebuilt (`migrations/course/000001_course`); authoring, the catalogue, categories (PR 3), publishing (PR 4), enrollment, progress and certificates (PR 5), archive, unarchive and delete (PR 6) are back. Until then those routes and workflows do not exist.
+> The schema was rebuilt in the schema redesign (`migrations/course/000001_course`, ADR-0040); every route and workflow below runs on it.
 
 | Binary | What it is |
 |---|---|
@@ -68,7 +68,7 @@ course-worker's stale-publish job (`JOBS_RECONCILE_PUBLISHES_INTERVAL`, 1 m) sta
 - **Enroll** (`EnrollWorkflow`, id `enroll-<student>-<course>-<hash of the key>`): the step re-reads the student's authorization entry (before any lock), then under the course's shared advisory lock (and the course row lock when there is a seat limit) refuses an unpublished or archived course, a closed one, a student holding the course's certificate, missing prerequisites (a certificate of each prerequisite), and a full course; the partial unique index refuses a second live enrollment. Seats are active enrollments only.
 - **Withdraw / remove** (`WithdrawWorkflow`, `withdraw-<enrollment>`): the step re-reads the actor's entry and ends the active enrollment; the row stays and the student may enroll again.
 - **Lessons:** an ordinary lesson is one transaction (shared advisory lock, enrollment row lock, the key must be in the live version; no event). The lesson that finishes the course rolls back and runs `CompleteCourseWorkflow` (`complete-<enrollment>-<lesson>-<request>`: each click is its own run, so a refusal or a `completed:false` is never replayed for a later click), whose step records it, counts again (a publish may have added a lesson) and completes the enrollment with its certificate (name and title copies, a 12 character code). A double click's second run finds the enrollment completed and answers the same certificate, with no event. A repeat after the completion has committed (a client retrying a 503) is answered the same way by course-api itself, with no workflow, when the lesson is recorded for the completed enrollment; a lesson it never recorded is refused with 409 `enrollment_not_active`. A student whose name is not in `user_directory` yet is refused with `409 name_pending`, writing nothing (the workflow retries that for about 15 s first).
-- **Recheck:** after a publish that removed lessons, `RecheckCompletionsWorkflow` completes, 500 enrollments a step, every active student who has now done every live lesson. A student whose name is not in `user_directory` yet is skipped and counted as waiting; the workflow then runs another pass over the course (30 s later, doubling to at most 1 h) until nobody is waiting.
+- **Recheck:** after a publish that removed lessons, `RecheckCompletionsWorkflow` completes, 500 enrollments a step, every active student who has now done every live lesson. A student whose name is not in `user_directory` yet is skipped and counted as waiting; the workflow then runs another pass over the course (30 s later, doubling to at most 1 h) until nobody is waiting, for at most `courseflow.RecheckMaxPasses` (48) passes, about 41 hours, which always spans a 07:00 stats check whose `user_directory` repair restores a missing name. A student still waiting after the last pass is a fault: the workflow stops with a non-retryable `RecheckGaveUp` error and logs the course and the count, instead of scanning for ever.
 
 ## Lifecycle (sequence doc, flows 15 to 17)
 
@@ -88,7 +88,7 @@ Archive and delete claim `courses.lifecycle_workflow_id` (only if empty, course 
 | produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
 | consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) (as every handler now is). A suspended or deleted user's row stays (certificates still need the name). |
 
-The course events come back with their workflows (PRs 4 to 6). Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
+Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
 
 ## Jobs (course-worker, Asynq on the low queue)
 

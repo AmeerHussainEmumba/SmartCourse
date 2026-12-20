@@ -1,5 +1,5 @@
-# The course-worker binary: the course service's relay, Kafka consumers, jobs and
-# Temporal activities worker (docs/plans/microservices-split.md §6). No public
+# The course-worker binary: the course service's Kafka consumer and scheduled
+# jobs (docs/plans/microservices-split.md §6). No public
 # port; the internal listener (METRICS_HTTP_ADDR, default :9100) serves
 # /metrics and the health probes.
 # Both course binaries build from the one core/course Go module, so both

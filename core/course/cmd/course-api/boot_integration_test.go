@@ -101,10 +101,11 @@ func TestBoot_PublicPortServesTheAPIButNotMetrics_InternalListenerDoes(t *testin
 	if code, body := get(t, "http://"+public+"/metrics"); code != http.StatusNotFound {
 		t.Fatalf("public GET /metrics = %d, want 404 (body %.200q)", code, body)
 	}
-	// Internal listener: /metrics with the request series and no outbox gauges (the service has no outbox).
+	// Internal listener: /metrics with the request series and no event publishing
+	// series (only the orchestrator publishes events, ADR-0039).
 	eventually(t, "metrics on the internal listener", func() bool {
 		code, body := get(t, "http://"+internal+"/metrics")
-		return code == 200 && strings.Contains(body, "http_requests_total") && !strings.Contains(body, "outbox_backlog")
+		return code == 200 && strings.Contains(body, "http_requests_total") && !strings.Contains(body, "event_publish_total")
 	})
 
 	cancel()

@@ -96,10 +96,10 @@ func wire(p *rt.Process) error {
 	return nil
 }
 
-// loadConfig is audit-api's configuration: Redis (the token-version check),
-// the JWT key, MongoDB, Kafka (the replay producer) and the Temporal payload
-// key (a replay of a parked workflow starts it, encrypted like every payload).
-// It needs no POSTGRES_* or MINIO_* (config.Requirements asks only for what is
+// loadConfig is audit-api's configuration: Redis (the auth-entry check), the
+// JWT key, MongoDB, Kafka (the replay producer) and the Temporal payload key (a
+// replay of a parked workflow starts it, encrypted like every payload). It
+// needs no POSTGRES_* or MINIO_* (config.Requirements asks only for what is
 // listed).
 func loadConfig() (*config.Config, error) {
 	return config.LoadWith(config.Requirements{Redis: true, JWT: true, KafkaBrokers: true, Mongo: true, TemporalCodec: true})

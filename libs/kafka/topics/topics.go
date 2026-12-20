@@ -1,7 +1,7 @@
 // Package topics holds the Kafka topic list of RFC §6.5 as code, and creates
 // the topics idempotently. It is the in-process twin of docker-compose's
 // kafka-init service, which creates the same topics with the kafka CLI: the
-// three event topics and one retry topic per consumer (design §4.1).
+// three event topics, resync.events and one retry topic per consumer.
 //
 // One topic per aggregate, not per event type (RFC §6.5): per-type topics
 // would multiply partitions and lose ordering between related facts. The
@@ -36,7 +36,7 @@ const (
 const RetryPrefix = "retry."
 
 // Consumer names, the Kafka consumer group ids of the handlers that exist
-// today (the ConsumerName of each relay.Handler). A service that adds a consumer
+// today (the ConsumerName of each delivery.Handler). A service that adds a consumer
 // adds its name here, which creates its retry topic; a test fails when the
 // compose file's list differs.
 const (
@@ -60,9 +60,8 @@ func Consumers() []string {
 	}
 }
 
-// Defaults match docker-compose's kafka-init (KAFKA_TOPIC_PARTITIONS and
-// KAFKA_TOPIC_REPLICATION_FACTOR): three partitions, one replica, which is a
-// single-broker development setting. RFC §20 (D5) defers the partition count
+// Defaults match the topics kafka-init creates from scripts/kafka-topics.conf:
+// three partitions, one replica, which is a single-broker development setting. RFC §20 (D5) defers the partition count
 // to consumer lag under representative load, so 3 is a placeholder, not a
 // tuned value.
 const (

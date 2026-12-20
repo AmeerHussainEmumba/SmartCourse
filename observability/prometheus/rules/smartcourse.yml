@@ -5,8 +5,8 @@
 # owners before any real deployment.
 # No Alertmanager is wired: alerts are visible at http://localhost:9090/alerts.
 #
-# Series come from nine binaries (prometheus/prometheus.yml). Every target has
-# labels `service` (identity, course, analytics, notification, audit) and `binary`; rules group by those, never by a hard-coded job list.
+# Series come from ten binaries (prometheus/prometheus.yml). Every target has
+# labels `service` (identity, course, analytics, notification, audit, orchestrator) and `binary`; rules group by those, never by a hard-coded job list.
 #
 #   http_*                                       the four APIs (identity, course, analytics, audit)
 #   db_connections_*                             every binary with Postgres (not audit)
@@ -49,10 +49,6 @@ groups:
           summary: "{{ $labels.consumer }} ({{ $labels.service }}) is holding a record the dead-letter store refused"
           description: "A partition has been stalled for over 5m because the dead-letter sink (MongoDB) refuses writes. No event is lost; the backlog drains when the sink recovers. Check MongoDB."
 
-      # PLACEHOLDER 300s: the relay polls every 200 ms (libs/eventing default), so a real
-      # healthy age is well under a second plus publish time; 5 minutes is a guess at "clearly stuck". A row
-      # the relay gave up on (last_error set) stays unpublished and keeps this
-      # firing until it is dealt with, by design.
       # Events are published by Temporal workflows with no attempt limit (ADR-0037),
       # so a Kafka outage delays events and never loses them; this alert is what
       # keeps that from going unnoticed. A steady rate of retried attempts for ten
@@ -107,18 +103,22 @@ groups:
           summary: "Workflow failures in the last 15m ({{ $labels.service }}); rejected requests are not counted"
 
       # A user the API saved as pending is activated by a workflow a moment later;
-      # identity-worker's sweeper starts it again when the API could not. A user
+      # identity-worker's identity:restart-activations job starts it again when the
+      # API could not, and sets identity_pending_users_stale to the users it found
+      # who clicked their link but are still pending past the 2-minute restart
+      # grace (at most one batch; a failed read keeps the last value). A user
       # still pending past the grace period on every tick for 10m means activation
       # is not starting or not finishing (Temporal, the orchestrator or identity-api down, or a
       # workflow failing): those users cannot log in. PLACEHOLDER 10m: no budget
-      # has been agreed.
+      # has been agreed. With several identity-worker replicas the job runs on one
+      # per tick, so a replica that stopped getting it keeps its last reading.
       - alert: IdentityPendingUsersStale
         expr: max by (service) (identity_pending_users_stale) > 0
         for: 10m
         labels: {severity: warn}
         annotations:
           summary: "Users stuck pending after the activation grace period ({{ $labels.service }})"
-          description: "They cannot log in. Check the orchestrator, identity-worker (its sweeper) and Temporal; see the registration runbook entry in ADR-0038."
+          description: "They cannot log in. Check the orchestrator, identity-worker (its identity:restart-activations job) and Temporal; see the registration runbook entry in ADR-0038."
 
       # A Temporal activity that keeps failing, or hangs, never surfaces as a
       # failed workflow: Temporal retries it (most steps without an attempt
@@ -222,8 +222,8 @@ groups:
 
   - name: smartcourse-scrape-health
     rules:
-      # Not a tuned number. Any of the nine binaries' internal listeners that
-      # cannot be scraped. The `binary` label selects the nine application
+      # Not a tuned number. Any of the ten binaries' internal listeners that
+      # cannot be scraped. The `binary` label selects the ten application
       # targets (Prometheus's own job has none).
       - alert: ScrapeTargetDown
         expr: up{binary!=""} == 0

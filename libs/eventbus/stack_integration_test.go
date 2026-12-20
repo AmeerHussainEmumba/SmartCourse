@@ -27,7 +27,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-// stack is a real Postgres (processed_events, an effects table), a real
+// stack is a real Postgres (an effects table keyed by consumer and event id), a real
 // Kafka broker with the RFC topics provisioned, and the registry stand-in.
 // Schema ids come from the stand-in, so what is not exercised is the real
 // Schema Registry (see transporttest.Registry).
@@ -44,7 +44,7 @@ type stack struct {
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
-// newStack is newKafkaStack plus Postgres (processed_events, an effects table),
+// newStack is newKafkaStack plus Postgres (the effects table),
 // for the transactional consumers.
 func newStack(t *testing.T) *stack {
 	t.Helper()
