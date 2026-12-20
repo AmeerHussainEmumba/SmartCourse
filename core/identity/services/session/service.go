@@ -2,7 +2,8 @@
 // transactions in identity, no workflow and no event.
 //
 // The authorization entries in the auth Redis are written only here (login and
-// refresh, while the user row is share-locked) and deleted before the database
+// refresh, while the user row is locked: FOR UPDATE by login, FOR SHARE by
+// refresh) and deleted before the database
 // change they reflect, with the standby's confirmation. A failure in between
 // leaves a missing entry (the client refreshes) and never a stale one.
 package session
@@ -136,7 +137,11 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 	}
 	sess.CurrentHash = hash
 	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		locked, err := s.users.WithTx(tx).ByID(ctx, u.ID, userrepo.ForShare)
+		// FOR UPDATE, not FOR SHARE: a user's logins take turns, so each one
+		// counts the sessions the others committed and the cap holds; and a
+		// refresh (FOR SHARE on this row) of a session the cap ends waits,
+		// then finds it gone, so it cannot write its entry back.
+		locked, err := s.users.WithTx(tx).ByID(ctx, u.ID, userrepo.ForUpdate)
 		if err != nil {
 			return err
 		}
@@ -162,7 +167,8 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 	return s.tokens(u.ID, sess, refresh)
 }
 
-// enforceCap ends the user's oldest sessions beyond SESSION_MAX_PER_USER.
+// enforceCap ends the user's oldest sessions beyond SESSION_MAX_PER_USER. Call
+// it while holding the user row FOR UPDATE.
 func (s *Service) enforceCap(ctx context.Context, repo *sessionrepo.Repository, userID uuid.UUID) error {
 	ids, err := repo.IDsOfUser(ctx, userID)
 	if err != nil {

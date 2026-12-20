@@ -122,6 +122,44 @@ func TestLogin_CapEndsTheOldestSession(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrRefreshInvalid)
 }
 
+// Logins of one user at the same time never leave more sessions than the cap,
+// in Postgres or in Redis: each login holds the user row FOR UPDATE, so they
+// insert and count one at a time.
+func TestLogin_ConcurrentLoginsKeepTheCap(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	uid := f.activeUser(t, "many@example.com", "password123", domain.RoleStudent)
+	const n = 12
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, n)
+	sids := make([]uuid.UUID, n)
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			tok, err := f.kit.Sessions.Login(ctx, "many@example.com", "password123", "10.0.0.1")
+			if errs[i] = err; err == nil {
+				_, sids[i], _ = auth.ParseAccessToken(f.kit.JWT, tok.AccessToken)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.Equal(t, 3, f.count(t, `SELECT count(*) FROM sessions WHERE user_id = ?`, uid), "cap is 3 in the tests")
+	live := 0
+	for _, sid := range sids {
+		if look, err := f.kit.Entries.Read(ctx, uid, sid); err == nil && look.Found {
+			live++
+		}
+	}
+	require.Equal(t, 3, live, "only the sessions kept have an entry")
+}
+
 // Rotation: the new token works, the old one (genuine but not current) ends
 // the session; a forged token changes nothing.
 func TestRefresh_RotatesAndAReusedTokenEndsTheSession(t *testing.T) {
@@ -149,7 +187,8 @@ func TestRefresh_RotatesAndAReusedTokenEndsTheSession(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrRefreshInvalid, "the thief's newer token dies with it")
 }
 
-func TestRefresh_EndedByIdleTimeOrTheCapOrASuspension(t *testing.T) {
+// A session ended by the cap is TestLogin_CapEndsTheOldestSession.
+func TestRefresh_EndedByIdleTimeOrASuspension(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	uid := f.activeUser(t, "e@example.com", "password123", domain.RoleStudent)
