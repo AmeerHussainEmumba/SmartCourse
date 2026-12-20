@@ -29,10 +29,20 @@ type Message struct {
 	Subject string
 	Text    string
 	HTML    string // optional; sent as multipart/alternative when set
+
+	// BeforeSend, when set, is called once the provider is ready to hand the
+	// message over (a pool slot and a live connection in hand) and before the
+	// first byte of it is sent. A non-nil error stops the send and is returned
+	// unchanged. The caller uses it to re-check that the mail may still go:
+	// a send can wait for a pool slot, and the recipient can be suspended or
+	// deleted meanwhile.
+	BeforeSend func(ctx context.Context) error
 }
 
 // Provider delivers one Message. A nil error means the provider accepted it.
-// Errors wrapping ErrPermanent will not be retried; anything else will.
+// Errors wrapping ErrPermanent will not be retried; anything else will. A
+// Provider must call msg.BeforeSend, when set, as late as it can before
+// sending, and return its error unchanged.
 type Provider interface {
 	Send(ctx context.Context, msg Message) error
 }

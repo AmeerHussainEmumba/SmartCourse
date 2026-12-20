@@ -67,6 +67,9 @@ func (s *Service) List(ctx context.Context) ([]domain.Category, error) {
 // any letter case is 409.
 func (s *Service) Create(ctx context.Context, name string) (domain.Category, error) {
 	name = strings.TrimSpace(name)
+	if err := domain.CheckText(name); err != nil {
+		return domain.Category{}, err
+	}
 	if name == "" || len(name) > 100 {
 		return domain.Category{}, apperrors.ErrValidation.Wrap(errors.New("name must be 1 to 100 characters"))
 	}

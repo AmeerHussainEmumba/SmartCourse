@@ -22,7 +22,7 @@ docker build -f core/notification/cmd/notification-worker/Dockerfile .
 - Without `MONGO_URI` an exhausted event is logged and dropped; with it, it is parked first and dropped only after the park succeeds.
 - Without `SMTP_HOST` there is no delivery task and no sweeper; deliveries stay `pending` and a warning says so.
 - The scheduled job is the 30-day delivery prune (`core/notification/jobs`, cadence `JOBS_PRUNE_INTERVAL`).
-- The pools, retries and backoff come from the existing `ASYNQ_*` settings; the delivery task timeout (2 minutes) stays below the claim lease (5 minutes).
+- The pools, retries and backoff come from the existing `ASYNQ_*` settings; the claim lease is `NOTIFICATION_REQUEUE_AFTER` (default 5 minutes) but never below 2.5 minutes, so it stays above the delivery task timeout (2 minutes).
 
 **Asynq queue namespace.** This worker's queues are prefixed `notification:` (`notification:critical`, `notification:default`, `notification:low`; `asynqx.Namespace`) because every worker shares one Redis database and the same logical queue names; without the prefix a worker would dequeue and archive another service's tasks. The `queue` label of the `asynq_*` gauges carries the prefixed name.
 

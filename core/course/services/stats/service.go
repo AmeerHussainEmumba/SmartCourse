@@ -54,10 +54,33 @@ func (s *Service) Counts(ctx context.Context, in statsflow.IDsInput) (statsflow.
 	return statsflow.Counts{Courses: list}, err
 }
 
-// DirectoryCount counts user_directory.
-func (s *Service) DirectoryCount(ctx context.Context) (statsflow.Total, error) {
-	n, err := s.repo.DirectoryCount(ctx)
-	return statsflow.Total{Total: n}, err
+// DirectoryDigests reads a page of user_directory (no locks) as digests
+// salted with the run's salt, for the 07:00 run's row-by-row compare with
+// identity.
+func (s *Service) DirectoryDigests(ctx context.Context, in statsflow.DigestInput) (statsflow.Digests, error) {
+	limit := in.Limit
+	if limit <= 0 || limit > statsflow.Page {
+		limit = statsflow.Page
+	}
+	if len(in.IDs) > statsflow.Page {
+		in.IDs = in.IDs[:statsflow.Page]
+	}
+	if len(in.IDs) > 0 {
+		limit = len(in.IDs)
+	}
+	rows, err := s.repo.DirectoryRows(ctx, in.After, in.Upto, in.IDs, limit)
+	if err != nil {
+		return statsflow.Digests{}, err
+	}
+	out := statsflow.Digests{Rows: make([]statsflow.Digest, 0, len(rows))}
+	for _, r := range rows {
+		out.Rows = append(out.Rows, statsflow.Digest{UserID: r.UserID, Hash: statsflow.DirectoryDigest(in.Salt, r.UserID, r.FullName)})
+	}
+	if len(in.IDs) == 0 && len(rows) == limit {
+		last := rows[len(rows)-1].UserID
+		out.Next = &last
+	}
+	return out, nil
 }
 
 type repairResult struct {
@@ -84,7 +107,9 @@ func (s *Service) Repair(ctx context.Context, f step.Flow, in statsflow.RepairIn
 		}
 		var out repairResult
 		if in.After == nil && course.Status != in.AnalyticsStatus {
-			payload := map[string]any{"course_id": in.CourseID, "status": course.Status}
+			// Every contract field is present: a deleted course has no
+			// instructor (null).
+			payload := map[string]any{"course_id": in.CourseID, "status": course.Status, "instructor_id": nil}
 			if course.Status != "deleted" {
 				payload["instructor_id"] = course.InstructorID
 			}
@@ -123,7 +148,7 @@ func (s *Service) Repair(ctx context.Context, f step.Flow, in statsflow.RepairIn
 			}
 			payload := map[string]any{
 				"enrollment_id": e.ID, "course_id": in.CourseID, "student_id": e.StudentID, "status": e.Status,
-				"enrolled_at": e.EnrolledAt.UTC().Format(time.RFC3339Nano),
+				"enrolled_at": e.EnrolledAt.UTC().Format(time.RFC3339Nano), "completed_at": nil,
 			}
 			if e.CompletedAt != nil {
 				payload["completed_at"] = e.CompletedAt.UTC().Format(time.RFC3339Nano)

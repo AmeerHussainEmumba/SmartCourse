@@ -54,6 +54,13 @@ func RegisterStats(r gin.IRoutes, stats *statssvc.Service) {
 		}
 		return eventflow.NewOutcome(out, nil)
 	}))
+	r.POST(statsflow.PathIdentityDigests, server.Handle(func(ctx context.Context, _ step.Flow, in statsflow.DigestInput) (eventflow.Outcome, error) {
+		out, err := stats.Digests(ctx, in)
+		if err != nil {
+			return eventflow.Outcome{}, err
+		}
+		return eventflow.NewOutcome(out, nil)
+	}))
 	r.POST(statsflow.PathIdentityResend, server.Handle(func(ctx context.Context, f step.Flow, in statsflow.ResendInput) (eventflow.Outcome, error) {
 		res, evs, err := stats.Resend(ctx, f, in)
 		if err != nil {

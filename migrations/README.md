@@ -11,8 +11,10 @@ Five migration sets: `platform` for the extensions, then one per Postgres schema
 | `platform/` | (none) | `000001` installs the `citext` and `pg_trgm` extensions into `public`. |
 | `identity/` | `identity` | `roles` (three fixed rows), `users`, `user_roles`, `sessions`, `email_verification_tokens`, `password_reset_tokens`, `flow_results`, the `event_seq` sequence. |
 | `course/` | `course` | `categories`, `courses`, `course_prerequisites`, `course_versions`, `modules`, `lessons`, `enrollments`, `lesson_progress`, `certificates`, `user_directory` (names from identity's events), `flow_results`, `idempotency_keys`, the `event_seq` sequence. `000002_archive_cause` adds `courses.archive_cause` (the demotion marker: `demoted` when the system archived the course because its instructor was demoted while active, NULL for every other archive, cleared on unarchive). `000003_role_change_seq` adds `role_change_seqs`: per user, the newest role change (identity's `event_seq` of `user_role_changed`) whose course side has run a step; each role-change course step raises it first, in its own statement, and stops when a newer change is already recorded, so a late step of an older change cannot undo a newer one. |
-| `analytics/` | `analytics` | `user_mirror`, `course_mirror` (with deleted tombstones), `enrollment_mirror`, `workflow_failures`. Figures are counted on read; nothing is stored pre-aggregated. |
+| `analytics/` | `analytics` | `user_mirror`, `course_mirror` (with deleted tombstones and a `published` flag: a course is counted only once it was published), `enrollment_mirror`, `workflow_failures`. Figures are counted on read; nothing is stored pre-aggregated. |
 | `notification/` | `notification` | `recipients`, `deliveries`. |
+
+**Fresh database only.** The redesign rewrote each schema's migrations from `000001`; a database that ran the old sets (with `refresh_tokens`, the outboxes and `processed_events`) cannot be migrated forward. Nothing is deployed, so the redesign starts from an empty database (`make migrate-down-all`, or a new volume, then `make migrate-up`).
 
 ## Integration tables
 

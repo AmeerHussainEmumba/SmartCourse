@@ -100,9 +100,11 @@ const (
 	// could not be marked replayed. It stays parked; replaying again is safe
 	// (the consumer's own keys absorb the duplicate).
 	StatusProducedNotMarked = "produced_not_marked"
-	// StatusTooOld: the event is older than mongostore.ReplayLimit (89 days),
-	// near the consumers' tombstone age, so it is not replayed. It stays
-	// parked.
+	// StatusTooOld: the record is past mongostore.FailedEvent.ExpiresAt: an
+	// event older than mongostore.ReplayLimit (89 days, near the consumers'
+	// tombstone age), or a workflow record that last parked more than
+	// mongostore.WorkflowParkRetention ago. It is not replayed; it stays parked
+	// until audit-worker's expiry deletes it.
 	StatusTooOld = "too_old"
 	// StatusStartFailed: a parked workflow could not be started again
 	// (Temporal unreachable). The record stays parked.
@@ -113,9 +115,10 @@ const (
 	// can be replayed once that run has closed.
 	StatusAlreadyRunning = "already_running"
 	// StatusStartedNotMarked: the workflow was started but the record could
-	// not be marked replayed. It stays parked; replaying again is safe (the
-	// start joins the running workflow, or runs it again, and its steps are
-	// idempotent).
+	// not be marked replayed. It stays parked; replaying again is safe: while
+	// the started run is open the start answers already_running (it never
+	// joins it), and once it has closed the workflow runs again, its steps
+	// idempotent.
 	StatusStartedNotMarked = "started_not_marked"
 )
 
@@ -331,14 +334,8 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 		return o, nil
 	}
 
-	born := rec.OccurredAt
-	if born.Year() < 2020 { // missing (a nil timestamp decodes to 1970)
-		born = rec.FirstFailedAt
-	}
-	if r.now().Sub(born) > mongostore.ReplayLimit {
-		o.Status, o.Error = StatusTooOld, "the event is older than 89 days, near what the consumers keep to judge it, so it is not replayed"
-		return o, nil
-	}
+	// The refusals come first: a record that can never be replayed is refused
+	// (422) whatever its age, and only a replayable one is too old (409).
 	if mongostore.IsWorkflowConsumer(rec.Consumer) {
 		return r.replayWorkflow(ctx, o, rec)
 	}
@@ -347,6 +344,12 @@ func (r *Replayer) replayOne(ctx context.Context, listed mongostore.FailedEvent)
 	}
 	if !r.known[rec.Consumer] {
 		return r.refuse(o, rec, "the record's consumer is not a known consumer, so nothing reads its retry topic", nil), nil
+	}
+	// The expiry rule (mongostore.FailedEvent.ExpiresAt) is the replay limit:
+	// for an event, ReplayLimit after it occurred.
+	if rec.Expired(r.now()) {
+		o.Status, o.Error = StatusTooOld, "the event is older than 89 days, near what the consumers keep to judge it, so it is not replayed"
+		return o, nil
 	}
 	evt, reason := decode(rec)
 	if reason != "" {
@@ -388,6 +391,13 @@ func (r *Replayer) replayWorkflow(ctx context.Context, o Outcome, rec *mongostor
 		return r.refuse(o, rec, "the stored record has no task queue", nil), nil
 	case len(rec.Payload) == 0 || !json.Valid(rec.Payload):
 		return r.refuse(o, rec, "the stored record has no workflow input", nil), nil
+	}
+	// A workflow starts again on the current state, so the event's age does
+	// not bound it (no tombstone judges it); the expiry rule still does:
+	// WorkflowParkRetention after the record last parked.
+	if rec.Expired(r.now()) {
+		o.Status, o.Error = StatusTooOld, "the workflow parked more than 89 days ago, so it is not started again"
+		return o, nil
 	}
 	id, err := spec.ID(rec)
 	if err != nil {

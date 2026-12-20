@@ -35,6 +35,13 @@ mc mirror --overwrite local/smartcourse-assets backup/smartcourse-assets
 
 Keep the dumps encrypted, off the hosts they came from, for at least 30 days. Confirm the retention period with whoever owns Emumba's retention policy.
 
+**The dumps hold personal data.** The identity dump holds every user's email, name and password hash; the course and notification dumps hold copies of names and emails; the MongoDB dump holds event payloads (names, emails) in the archive and in `failed_events`. So:
+
+- A deleted account is gone from the live system at once, but it stays in every dump taken before the deletion until that dump expires. Set a maximum retention as well as the minimum, and delete expired dumps (proposal: 35 days). The privacy notice must state that period. Confirm it with the retention policy owner.
+- Access to the dumps is restricted like access to production data: encrypted at rest, a named operator group, and every read logged.
+
+Status: proposal. No retention job exists yet, and the period is not confirmed.
+
 ## Restore, in this order
 
 1. **Postgres `smartcourse`.**
@@ -45,7 +52,15 @@ Keep the dumps encrypted, off the hosts they came from, for at least 30 days. Co
 4. **MinIO.** Mirror back, or restore object versions.
 5. **Start the services.**
    - Redis starts empty. Users sign in again, because missing auth entries fail closed. Sweepers queue pending mail again.
-6. **Run the stats check once.** Start `StatsCheckWorkflow` from the Temporal UI or CLI. This repairs analytics, the course user directory and notification recipients from the restored owners, so copies taken at a different moment converge.
+6. **Re-apply what happened after the dump, before users are let in.** A restore rolls identity back to the dump's moment. Without this step, an account deleted after the dump comes back (a privacy breach), and a suspension or demotion made after the dump is undone (stale access).
+   - Keep sign-in closed until this step is done (identity-api not routed).
+   - List every `identity.user_role_changed` event with `occurred_at` after the dump time. The source is the MongoDB `events` archive if MongoDB was not restored; otherwise the `identity` Kafka topic within its retention. The events are full-state, so for each user only the newest one matters.
+   - Apply each user's newest state through the admin API (`PATCH /admin/users/{id}/role`, which sets role and status: deleted, suspended, active). A user whose only later event is `identity.user_activated` signs up again. Each call runs the normal workflow, so the course side, the copies and the notifications follow. The route allows 30 calls a minute per admin.
+   - Delete every row of `identity.sessions` and the outstanding verification and reset tokens (`identity.email_verification_tokens`, `identity.password_reset_tokens`), so no session or link revoked after the dump comes back. Everyone signs in again.
+   - If neither source covers the whole gap (both lost, or the gap is longer than their retention), stop and escalate: the accounts changed in the gap cannot be known, so treat it as a privacy incident.
+   - With continuous WAL archiving (production), restore to the latest point instead, and the gap is only the WAL not yet archived.
+   - Status: procedure, not automated, not yet drilled.
+7. **Run the stats check once.** Start `StatsCheckWorkflow` from the Temporal UI or CLI. This repairs analytics, the course user directory and notification recipients from the restored owners, so copies taken at a different moment converge.
 
 ## Drills
 

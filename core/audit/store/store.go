@@ -155,3 +155,11 @@ func (m *Wiring) ListAudit(ctx context.Context, f mongostore.AuditFilter, cursor
 	}
 	return s.ListAudit(ctx, f, cursor, limit)
 }
+
+func (m *Wiring) ExpireFailedEvents(ctx context.Context, now time.Time, limit int) (int, error) {
+	s, err := m.get()
+	if err != nil {
+		return 0, err
+	}
+	return s.ExpireFailedEvents(ctx, now, limit)
+}

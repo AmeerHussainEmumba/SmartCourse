@@ -23,18 +23,21 @@ func isDevSecret(s string) bool {
 	return false
 }
 
-// productionErrs are the checks every environment but development and test
-// adds (schema redesign 0.7, R1 3.11): Postgres, MinIO, MongoDB and SMTP
+// productionErrs are the checks every environment but development adds
+// (schema redesign 0.7, R1 3.11): Postgres, MinIO, MongoDB and SMTP
 // connections are encrypted, and no password is empty or a development
-// default. Redis, Kafka and Temporal have no TLS setting here: their
-// passwords are checked, their transport is the network's (a private
-// network, or TLS at a proxy). Only what the binary configured is checked.
+// default. test is checked like staging: only development, the local stack,
+// may run on its published defaults. Redis has no TLS setting here: its
+// passwords are checked, its transport is the network's (a private network,
+// or TLS at a proxy). Kafka and Temporal have neither a credential nor a TLS
+// setting in this config: their transport and authentication are the
+// network's alone. Only what the binary configured is checked.
 func productionErrs(cfg *Config) []string {
 	var errs []string
 	switch cfg.Env {
-	case "development", "test":
+	case "development":
 		return nil
-	case "production", "staging":
+	case "production", "staging", "test":
 	default:
 		return []string{"APP_ENV must be development, test, staging or production"}
 	}
@@ -95,7 +98,10 @@ func tlsEndpoint(ep string, useSSL bool) bool {
 }
 
 // mongoErrsProd checks MONGO_URI: TLS on (tls/ssl=true, or mongodb+srv with
-// TLS not turned off), certificate checks not disabled, a non-default password.
+// TLS not turned off), certificate checks not disabled, and authentication:
+// a user with a non-default password, or authMechanism=MONGODB-X509 (the
+// client certificate is the credential). A URI with neither would connect
+// unauthenticated.
 func mongoErrsProd(uri string) []string {
 	u, err := url.Parse(uri)
 	if err != nil {
@@ -118,8 +124,10 @@ func mongoErrsProd(uri string) []string {
 	if q["tlsinsecure"] == "true" || q["tlsallowinvalidcertificates"] == "true" || q["tlsallowinvalidhostnames"] == "true" {
 		errs = append(errs, "MONGO_URI must not disable TLS certificate checks in production")
 	}
-	if p, ok := u.User.Password(); ok && (p == "" || isDevSecret(p)) {
-		errs = append(errs, "MONGO_URI must carry a non-default password in production")
+	if q["authmechanism"] != "mongodb-x509" {
+		if p, _ := u.User.Password(); u.User == nil || u.User.Username() == "" || p == "" || isDevSecret(p) {
+			errs = append(errs, "MONGO_URI must carry a user with a non-default password (or authMechanism=MONGODB-X509) in production")
+		}
 	}
 	return errs
 }

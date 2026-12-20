@@ -48,8 +48,11 @@ type StaleLifecycle struct {
 	WorkflowID string
 }
 
-// StaleLifecycles lists courses whose lifecycle_workflow_id was set more than
-// olderThan ago (updated_at is set by the claim and by every lifecycle write).
+// StaleLifecycles lists courses whose lifecycle_workflow_id is set and whose
+// row was last written more than olderThan ago. The claim and the archive step
+// write the row; the withdraw and delete batches do not (they write
+// enrollments), so a long run still going is listed too, and the restart job's
+// start of its id joins it (no second run).
 func (r *Repository) StaleLifecycles(ctx context.Context, olderThan time.Duration, limit int) ([]StaleLifecycle, error) {
 	rows, err := r.q(ctx).Raw(`SELECT id, lifecycle_workflow_id FROM courses
 		WHERE lifecycle_workflow_id IS NOT NULL AND updated_at < now() - make_interval(secs => ?)

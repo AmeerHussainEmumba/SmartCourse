@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -29,27 +31,80 @@ const (
 
 // Claims are what a token says: who made the call (the calling service), for
 // which service it is meant, when, and which request it is for. The request
-// binding (method, path, SHA-256 of the body) means a token captured in flight
-// authorizes that one call only, not any route of the service for its minute.
+// binding (method, path, SHA-256 of the body, the flow identity headers and the
+// actor header) means a token captured in flight authorizes that one call only:
+// not any route of the service for its minute, and not the same route replayed
+// under another activity id (which would run the step again) or another actor.
 type Claims struct {
-	Version  int    `json:"v"`
-	Issuer   string `json:"iss"`
-	Audience string `json:"aud"`
-	IssuedAt int64  `json:"iat"`
-	Expires  int64  `json:"exp"`
-	Method   string `json:"mth"`
-	Path     string `json:"pth"`
-	BodyHash string `json:"bh"`
+	Version    int    `json:"v"`
+	Issuer     string `json:"iss"`
+	Audience   string `json:"aud"`
+	IssuedAt   int64  `json:"iat"`
+	Expires    int64  `json:"exp"`
+	Method     string `json:"mth"`
+	Path       string `json:"pth"`
+	BodyHash   string `json:"bh"`
+	WorkflowID string `json:"wid"`
+	RunID      string `json:"rid"`
+	ActivityID string `json:"aid"`
+	Step       string `json:"stp"`
+	Actor      string `json:"act"`
 }
 
-// claimsVersion is the Claims shape this package makes and accepts.
-const claimsVersion = 1
+// claimsVersion is the Claims shape this package makes and accepts. Version 2
+// added the flow identity and the actor; a version 1 token is refused.
+const claimsVersion = 2
 
-// Binding is the request a token is made for.
+// Request headers of an internal call: the identity of the workflow activity
+// making it and the actor. internalapi re-exports them.
+const (
+	HeaderWorkflowID = "X-Flow-Workflow-Id"
+	HeaderRunID      = "X-Flow-Run-Id"
+	HeaderActivityID = "X-Flow-Activity-Id"
+	// HeaderStep is the activity's type name (the step), part of every event id.
+	HeaderStep  = "X-Flow-Step"
+	HeaderActor = "X-Actor-Id"
+)
+
+// Identity is who is calling: one run of one activity of one workflow.
+type Identity struct {
+	WorkflowID string
+	RunID      string
+	ActivityID string
+	// Step is the activity's type name; with WorkflowID it names the events.
+	Step string
+}
+
+// Valid reports whether every part is set.
+func (i Identity) Valid() bool {
+	return i.WorkflowID != "" && i.RunID != "" && i.ActivityID != "" && i.Step != ""
+}
+
+// Key is the identity of the activity run: the same on every retry of it.
+func (i Identity) Key() string { return i.WorkflowID + "/" + i.RunID + "/" + i.ActivityID }
+
+// Binding is the request a token is made for: the method, path and body, and the
+// values of the flow identity headers and of the actor header (empty when the
+// request has none).
 type Binding struct {
 	Method string
 	Path   string
 	Body   []byte
+	Flow   Identity
+	Actor  string
+}
+
+// BindingOf is the Binding of the received request r whose body is body: what
+// the server verifies the token against.
+func BindingOf(r *http.Request, body []byte) Binding {
+	return Binding{
+		Method: r.Method, Path: r.URL.Path, Body: body,
+		Flow: Identity{
+			WorkflowID: r.Header.Get(HeaderWorkflowID), RunID: r.Header.Get(HeaderRunID),
+			ActivityID: r.Header.Get(HeaderActivityID), Step: r.Header.Get(HeaderStep),
+		},
+		Actor: r.Header.Get(HeaderActor),
+	}
 }
 
 func (b Binding) hash() string {
@@ -65,15 +120,19 @@ type KeyRing struct {
 	Previous  map[string][]byte
 }
 
+// keyIDPattern is what a key id may look like: the first part of a token, so no
+// '.'. libs/config applies the same rule to the configured ids.
+var keyIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
 func (k KeyRing) validate() error {
-	if k.CurrentID == "" || strings.ContainsAny(k.CurrentID, ". ") {
-		return fmt.Errorf("internalapi: the current key id must be set and contain no '.' or space")
+	if !keyIDPattern.MatchString(k.CurrentID) {
+		return fmt.Errorf("internalapi: the current key id must be 1 to 32 letters, digits, '_' or '-'")
 	}
 	if len(k.Current) < minKeyLen {
 		return fmt.Errorf("internalapi: the signing key must be at least %d bytes", minKeyLen)
 	}
 	for id, key := range k.Previous {
-		if id == "" || strings.ContainsAny(id, ". ") || len(key) < minKeyLen {
+		if !keyIDPattern.MatchString(id) || len(key) < minKeyLen {
 			return fmt.Errorf("internalapi: a previous key is malformed")
 		}
 	}
@@ -151,6 +210,8 @@ func (s *Signer) Token(audience string, b Binding) string {
 	claims, _ := json.Marshal(Claims{
 		Version: claimsVersion, Issuer: s.issuer, Audience: audience, IssuedAt: now.Unix(), Expires: now.Add(s.ttl).Unix(),
 		Method: b.Method, Path: b.Path, BodyHash: b.hash(),
+		WorkflowID: b.Flow.WorkflowID, RunID: b.Flow.RunID, ActivityID: b.Flow.ActivityID, Step: b.Flow.Step,
+		Actor: b.Actor,
 	})
 	signed := ring.CurrentID + "." + b64.EncodeToString(claims)
 	return signed + "." + b64.EncodeToString(mac(ring.Current, signed))
@@ -221,6 +282,9 @@ func (v *Verifier) Verify(token string, b Binding) (Claims, error) {
 		return Claims{}, ErrUnauthorized
 	case c.Version != claimsVersion, c.Method != b.Method, c.Path != b.Path,
 		!hmac.Equal([]byte(c.BodyHash), []byte(b.hash())):
+		return Claims{}, ErrUnauthorized
+	case c.WorkflowID != b.Flow.WorkflowID, c.RunID != b.Flow.RunID,
+		c.ActivityID != b.Flow.ActivityID, c.Step != b.Flow.Step, c.Actor != b.Actor:
 		return Claims{}, ErrUnauthorized
 	}
 	return c, nil

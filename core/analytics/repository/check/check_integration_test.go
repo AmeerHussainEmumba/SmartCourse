@@ -77,3 +77,45 @@ func TestCheckSideAndResyncEvents(t *testing.T) {
 	require.Equal(t, "deleted", counts[0].Status)
 	require.Zero(t, counts[0].Completed)
 }
+
+// resync.enrollment_state is the owner's full state: when newer it
+// overwrites every column, so a repair also fixes a wrong date or student
+// and clears a completed_at the owner does not have. An older one loses.
+func TestResyncEnrollmentOverwritesEveryColumn(t *testing.T) {
+	te := testenv.Setup(t)
+	db := te.ServiceDB(t, "analytics")
+	ctx := context.Background()
+	deliver := func(seq int64, typ string, p map[string]any) {
+		raw, _ := json.Marshal(p)
+		require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+			return aggregator.Handlers()[0].Handle(ctx, tx, eventing.DecodedEvent{Seq: seq, EventID: uuid.New(), EventType: typ, Payload: raw, OccurredAt: time.Now()})
+		}))
+	}
+	c, e := uuid.New(), uuid.New()
+	deliver(1, "course.course_published", map[string]any{"course_id": c, "instructor_id": uuid.New()})
+	wrongAt := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	deliver(2, "enrollment.student_enrolled", map[string]any{"enrollment_id": e, "student_id": uuid.New(), "course_id": c, "enrolled_at": wrongAt})
+	deliver(3, "progress.course_completed", map[string]any{"enrollment_id": e, "course_id": c, "completed_at": wrongAt})
+
+	student, at := uuid.New(), time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	deliver(5, "resync.enrollment_state", map[string]any{"enrollment_id": e, "course_id": c, "student_id": student, "status": "active", "enrolled_at": at, "completed_at": nil})
+	type row struct {
+		StudentID   uuid.UUID
+		Status      string
+		EnrolledAt  time.Time
+		CompletedAt *time.Time
+	}
+	read := func() row {
+		var r row
+		require.NoError(t, db.Raw(`SELECT student_id, status, enrolled_at, completed_at FROM enrollment_mirror WHERE enrollment_id = ?`, e).Scan(&r).Error)
+		return r
+	}
+	got := read()
+	require.Equal(t, student, got.StudentID)
+	require.Equal(t, "active", got.Status)
+	require.True(t, got.EnrolledAt.Equal(at), "enrolled_at %v", got.EnrolledAt)
+	require.Nil(t, got.CompletedAt, "the owner's state has no completion")
+
+	deliver(4, "resync.enrollment_state", map[string]any{"enrollment_id": e, "course_id": c, "student_id": uuid.New(), "status": "completed", "enrolled_at": wrongAt, "completed_at": wrongAt})
+	require.Equal(t, got, read(), "an older resync changes nothing")
+}

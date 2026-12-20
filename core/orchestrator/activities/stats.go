@@ -67,9 +67,9 @@ func (a *Stats) CourseRepair(ctx context.Context, in statsflow.RepairInput) (eve
 	return call(ctx, a.course, statsflow.PathCourseRepair, in)
 }
 
-// CourseDirectory counts course's user_directory.
-func (a *Stats) CourseDirectory(ctx context.Context) (eventflow.Outcome, error) {
-	return call(ctx, a.course, statsflow.PathCourseDirectory, struct{}{})
+// CourseDirectory reads a page of course's user_directory as digests.
+func (a *Stats) CourseDirectory(ctx context.Context, in statsflow.DigestInput) (eventflow.Outcome, error) {
+	return call(ctx, a.course, statsflow.PathCourseDirectory, in)
 }
 
 // IdentityUsers counts identity's users by role and status.
@@ -77,12 +77,17 @@ func (a *Stats) IdentityUsers(ctx context.Context) (eventflow.Outcome, error) {
 	return call(ctx, a.identity, statsflow.PathIdentityUsers, struct{}{})
 }
 
+// IdentityDigests reads a page of identity's users as the copies' digests.
+func (a *Stats) IdentityDigests(ctx context.Context, in statsflow.DigestInput) (eventflow.Outcome, error) {
+	return call(ctx, a.identity, statsflow.PathIdentityDigests, in)
+}
+
 // IdentityResend re-sends a page of users as full-state events.
 func (a *Stats) IdentityResend(ctx context.Context, in statsflow.ResendInput) (eventflow.Outcome, error) {
 	return call(ctx, a.identity, statsflow.PathIdentityResend, in)
 }
 
-// Recipients counts notification's recipients.
-func (a *Stats) Recipients(ctx context.Context) (eventflow.Outcome, error) {
-	return call(ctx, a.notification, statsflow.PathRecipients, struct{}{})
+// Recipients reads a page of notification's recipients as digests.
+func (a *Stats) Recipients(ctx context.Context, in statsflow.DigestInput) (eventflow.Outcome, error) {
+	return call(ctx, a.notification, statsflow.PathRecipients, in)
 }

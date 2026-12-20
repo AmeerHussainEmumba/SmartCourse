@@ -219,7 +219,6 @@ services:
         condition: service_healthy
     entrypoint: ["/bin/sh", "/opt/pgbouncer/entrypoint.sh"]
     environment:
-      POSTGRES_PASSWORD: smartcourse
       SVC_IDENTITY_PASSWORD: ${SVC_IDENTITY_PASSWORD:-svc_identity_dev}
       SVC_COURSE_PASSWORD: ${SVC_COURSE_PASSWORD:-svc_course_dev}
       SVC_ANALYTICS_PASSWORD: ${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}

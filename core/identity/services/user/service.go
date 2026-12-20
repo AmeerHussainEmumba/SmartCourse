@@ -140,8 +140,9 @@ type RoleStep struct {
 //     change allowed is making the target an active admin while there is no
 //     active admin, checked under the admin-set lock;
 //  1. locks the set of active admins (so two admins cannot demote each other to
-//     none), then the user row FOR UPDATE (logins and refreshes of this user
-//     wait);
+//     none), re-reads the acting admin's row under that lock (two admins
+//     suspending or demoting each other at once: the second is refused), then
+//     locks the user row FOR UPDATE (logins and refreshes of this user wait);
 //  2. deletes the user's authorization entry and waits for the standby (if it
 //     does not confirm, the step fails and is retried: nothing commits);
 //  3. refuses if it would leave no active admin, updates the role and status,
@@ -169,6 +170,16 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		repo := s.users.WithTx(tx)
 		if err := repo.LockAdminSet(ctx); err != nil {
 			return RoleStep{}, err
+		}
+		if in.ActorID != uuid.Nil && !self {
+			// The check above ran before the lock: two admins suspending or
+			// demoting each other at once both passed it. Every change to the
+			// admin set holds this lock, so the actor's row read now is final
+			// for this transaction: an actor the other change just suspended or
+			// demoted is refused.
+			if err := actorStillAdmin(ctx, repo, in.ActorID); err != nil {
+				return RoleStep{}, err
+			}
 		}
 		u, err := repo.ByID(ctx, in.TargetUserID, userrepo.ForUpdate)
 		if errors.Is(err, userrepo.ErrNotFound) {
@@ -241,6 +252,23 @@ func (s *Service) DoChangeRole(ctx context.Context, f step.Flow, in identityflow
 		res.Changed = true
 		return RoleStep{Result: res, Event: &ev}, nil
 	})
+}
+
+// actorStillAdmin reads the acting admin's row under the admin-set lock: it
+// must exist and be an active admin. No row lock is taken: the admin-set lock
+// already keeps every role or status change of an admin out until commit.
+func actorStillAdmin(ctx context.Context, repo *userrepo.Repository, actor uuid.UUID) error {
+	a, err := repo.ByID(ctx, actor, userrepo.NoLock)
+	if errors.Is(err, userrepo.ErrNotFound) {
+		return domain.ErrNotAuthorized
+	}
+	if err != nil {
+		return err
+	}
+	if a.Role != domain.RoleAdmin || a.Status != domain.StatusActive {
+		return domain.ErrNotAuthorized
+	}
+	return nil
 }
 
 // adminMayAct re-reads the acting admin's authorization entry (the deciding

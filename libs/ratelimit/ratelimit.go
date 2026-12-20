@@ -52,7 +52,18 @@ type Limiter struct {
 }
 
 // New is a limiter over rdb (the queues-and-rate-limits Redis).
+//
+// Timeout is a context deadline, and go-redis honours a context deadline on
+// the connection only with ContextTimeoutEnabled; without it a hung Redis
+// holds the call for the client's own read timeout (seconds), not Timeout.
+// A client without it is therefore copied, with it on (its own pool, same
+// address and credentials), so the bound holds whatever client is passed.
 func New(rdb *redis.Client) *Limiter {
+	if !rdb.Options().ContextTimeoutEnabled {
+		opt := *rdb.Options()
+		opt.ContextTimeoutEnabled = true
+		rdb = redis.NewClient(&opt)
+	}
 	return &Limiter{rl: goredisrate.NewLimiter(rdb)}
 }
 

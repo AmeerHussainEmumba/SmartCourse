@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
-| Last updated | 2026-12-18 |
+| Last updated | 2026-12-20 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
@@ -59,12 +59,16 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); built in the schema redesign (course delete, PR 6) |
 | [DR-031](#dr-031--category-deletes-are-not-audited) | Category deletes are not audited | Interpretation | Resolved by the project owner (2026-12-18): option A, built (`course.category_deleted` is audited) |
 | [DR-032](#dr-032--analytics-copies-can-be-wrong-for-up-to-12-hours) | Analytics copies can be wrong for up to 12 hours | Interpretation | Accepted by the project owner (2026-12-17) |
-| [DR-033](#dr-033--user-copies-are-compared-by-totals-only) | User copies are compared by totals only | Interpretation | Accepted as designed (2026-12-18); logged |
+| [DR-033](#dr-033--user-copies-are-compared-by-totals-only) | User copies are compared by totals only | Interpretation | Accepted as designed (2026-12-18); course and notification copies compared row by row since 2026-12-20 (see update) |
 | [DR-034](#dr-034--audit-and-event-history-are-kept-120-and-90-days) | Audit and event history are kept 120 and 90 days | Interpretation | Accepted by the project owner (2026-12-15) |
 | [DR-035](#dr-035--certificate-verification-shows-a-suspended-or-deleted-users-name) | Certificate verification shows a suspended or deleted user's name | Interpretation | Accepted by the project owner (2026-12-18) |
 | [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built |
 | [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Accepted by the project owner (2026-12-18) |
 | [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Accepted by the project owner (2026-12-18) |
+| [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-042](#dr-042--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Proposed 2026-12-20 (pre-merge review fix, rd-10); built; pending the project owner's confirmation |
 
 ---
 
@@ -804,6 +808,10 @@ Comparing every user's content on every run would read every user twice a day fr
 
 Compare a per-page hash of (id, role, status, name) instead of a count, like the course compare does row by row.
 
+### Update (2026-12-20, pre-merge review of PR #69)
+
+Done for the course and notification copies. The 07:00 check now compares `course.user_directory` and `notification.recipients` with identity row by row: each page of 1,000 non-pending identity users is compared, in its own child workflow, against the copies' rows in the same id range, by salted digests (8 bytes of SHA-256 salted with the run's workflow id; the directory digest covers the name, the recipient digest email, name and status; a deleted user's directory row by presence only). After the 5-minute recheck only the users that still differ are re-sent; more than 5,000 (`MaxUserRepairs`) re-sends every user. A copy row with no identity user is logged with an alert, not deleted. A re-sent deleted user carries no email or name. Analytics' `user_mirror` is still compared by counts per role and status. No email or name enters Temporal history; the digests are pseudonymous.
+
 ---
 
 ## DR-034 — Audit and event history are kept 120 and 90 days
@@ -919,6 +927,83 @@ Prerequisites: accept any existing course and check publication at enroll time. 
 
 Both accepted. An unpublished prerequisite answers 404 (the frontend will only offer published courses), and publishing an archived course is refused with 409 `course_archived`; unarchive is the way back.
 
+---
+
+## DR-039 — A delete run stopped after the course row is gone does not re-send course_deleted
+
+**Category:** Known gap · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
+
+### What differs
+
+The sequence doc says a stopped archive or delete is restarted and finishes. Since the PR 6 review fix, the archive, withdraw, enrollment-delete and course-delete steps store their results per workflow id, so a run started again by its id replays what a stopped run committed and hands its events off again. The restart job finds a stopped run by the course's lifecycle claim, which lives on the course row. Once the course-delete step has committed, that row is gone: if the run then stops before it hands `course.course_deleted` off (a terminated run; a hand-off error), nothing starts it again, and the event is not published by this run.
+
+### Why
+
+The window is one hand-off on a disconnected context with no execution timeout, so only an operator's terminate or a Temporal failure can open it. Closing it fully needs a record that outlives the course row (a tombstone row, or a pending-hand-off table) and a job to sweep it: one more table and job for a single event. The consumers that care are covered elsewhere: analytics and the stats reconciliation (rd-09b) compare course state with the course service, and the course's MinIO files are removed by the hourly cleanup.
+
+### If this turns out to be wrong
+
+Keep a tombstone (course id and delete workflow id) written in the course-delete step's transaction and deleted after the hand-off, and let the restart job start the delete workflow again for a tombstone older than 10 minutes; the stored course-delete result then re-hands-off `course_deleted` with the same event id.
+
+---
+
+## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
+
+### What differs
+
+Once `ChangeRoleWorkflow` has committed the role, nothing after it fails the workflow. Before, a failed event handoff, a failed start of the course side or five start-or-signal rounds that all lost the race made the workflow fail, and the admin's retry found the same state and did nothing, so the course side never ran. Now the rest runs on a context a cancellation does not stop; the course side is started (or signalled) up to five rounds, waiting 5 s × the round after a failed start, and if every round fails it is parked exactly like a course side whose courses stay held: a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the change's `CourseStepsInput`) and a `course_steps_parked` `audit_log` entry, which an admin replays from audit-api. The event handoff is tried five rounds too, and the course side is no longer gated on it; if it still fails, the workflow logs an alert (`alert=true`) and answers the committed change.
+
+### Why
+
+The owner chose bounded retries then parking over retrying without end. The course side already has a replay path, so the role change reuses it. `user_role_changed` has none: audit-api replays Kafka records to a consumer's retry topic and parked workflows, not a lost handoff. A handoff only fails when Temporal refuses to start a child with a deterministic id (an already-started child counts as success), so this path is not expected in practice.
+
+### If this turns out to be wrong
+
+If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the 07:00 stats check (rd-09b) is the repair: it compares identity's users with the course and notification copies row by row (salted digests per page of 1,000 users) and re-sends the users that still differ, so a copy that missed a lost `user_role_changed` is found and repaired within a day. Analytics' user counts are compared by role and status, and a difference at both checks re-sends every user.
+
+---
+
+## DR-041 — A suspension inside the last SMTP exchange does not stop that mail
+
+**Category:** Clarification · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
+
+### What differs
+
+The redesign asks for no privacy window: a user who is suspended or deleted gets no further mail. Notification meets that up to one SMTP exchange. `Send` reads the recipient after its claim, and the SMTP client reads it again through `Message.BeforeSend` once it holds a pool slot and a live connection, just before `MAIL`. A suspension or deletion committed after that second read and before the server's reply to the final `.` of `DATA` (the `MAIL`, `RCPT` and `DATA` exchange: milliseconds against Mailpit, bounded by `SMTP_SEND_TIMEOUT`, 30 s by default) does not stop that one mail. The suspension's own transaction has already deleted the pending row, so `MarkSent` matches no row; the worker logs a warning ("delivery row was gone") with the kind, recipient and event ids. Nothing stays stored: the row, its params and the address went with the suspension.
+
+### Why
+
+Closing the window entirely means holding a row lock on the recipient (`SELECT ... FOR SHARE`) in a transaction kept open across the network send, so the suspension waits until the mail is out. That costs one open Postgres transaction and connection per send in flight (up to `SMTP_POOL_SIZE`, 4 by default, per worker) for as long as the SMTP server takes to answer, up to the send timeout, and it makes identity's suspension consumer wait on a third-party server. It would also only reorder the race: a mail whose `DATA` was accepted cannot be recalled, so the suspension would still land after a mail the user was sent. The re-read before `MAIL` removes the long part of the window (the pool-slot wait, the dial, the handshake); what is left is the time an SMTP server takes to accept one message.
+
+### If this turns out to be wrong
+
+Hold the recipient row `FOR SHARE` in a transaction from the `BeforeSend` read until `MarkSent`, in the delivery service only; `Apply` then waits for in-flight sends of that user. The send timeout must then stay well below the Postgres statement and idle-in-transaction timeouts.
+
+---
+
+## DR-042 — Failed events expire: replayed after 7 days, parked after 89
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (pre-merge review of PR #70, finding B1); built; pending the project owner's confirmation · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
+
+### What differs
+
+The design gave `failed_events` no retention: a parked record stayed until an admin replayed it, and a replayed one stayed forever. Its payload is the event or workflow input (email, full name), and a replay older than 89 days is refused, so an unreplayable record kept personal data with no way to remove it. Now no record is kept forever:
+
+- **Replayed records** expire 7 days after the replay (`mongostore.ReplayedRetention`, a TTL index on `replayed_at`, partial on `status=replayed`). The replay itself is in `audit_log` (120 days). Parking a record again unsets `replayed_at`, so a re-parked record is not removed.
+- **Parked records** expire when they can no longer be replayed (`mongostore.FailedEvent.ExpiresAt`): a consumer or job record 89 days after its event occurred (after its first failure when the event time is missing; `ReplayLimit`), a workflow record (`workflow:<type>`) 89 days after it last parked (`WorkflowParkRetention`). `audit-worker` deletes them at start and hourly (`ExpireFailedEvents`), each after an `audit_log` entry (actor `system`, action `failed_event_expired`, resource the event id; consumer, event type, attempts and failure times, never the payload). A TTL index is not used for these because it cannot write the audit entry.
+- **Workflow records are not bound by the event age.** A replay starts the workflow again on the current state, and no consumer tombstone judges it, so the 89-day event limit does not apply; the expiry rule above (89 days from the last parking) does, and replay answers `409 replay_too_old` past it.
+
+No admin discard endpoint was added: expiry closes the gap without a new write route.
+
+### Why
+
+Zero privacy window: no stored copy of personal data without an end date. An expired parked record could not be replayed anyway, so deleting it loses nothing an operator can act on, and the audit entry keeps the fact that it existed.
+
+### If this turns out to be wrong
+
+Change `ReplayedRetention` or `WorkflowParkRetention` in `libs/mongostore` (the consumer limit must stay below the consumers' 90-day tombstones). If operators need to remove a record sooner, add `DELETE /api/v1/admin/failed-events/{event_id}` (admin, audited) over the same delete.
 
 ---
 

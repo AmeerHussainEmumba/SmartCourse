@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `step.Flow.PerWorkflow(part)`: keys a step's stored result on the workflow id, the step and part instead of the run, so a run of the same id started again gets what an earlier run committed (the course lifecycle steps, schema redesign PR 6 review fix).
+
 - `actor` subpackage: the actor context helpers without the Temporal SDK (`WithActor`/`ActorFrom` delegate to it), so the internal API client no longer needs eventflow's workflow side for them.
 
 - `WithExecutionTimeout` (start option; `StartSettings.ExecutionTimeout`) and `Outcome.All()` (every event of an outcome, for workflows outside the package).

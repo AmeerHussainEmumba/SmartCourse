@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Build every image without cache and scan it
         run: |
@@ -27,7 +27,7 @@ jobs:
             name=$(basename "$(dirname "$df")")
             docker build --pull --no-cache -q -f "$df" -t "nightly/$name" .
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
-              -v "$PWD/.trivyignore:/.trivyignore:ro" aquasec/trivy:0.58.1 image \
+              -v "$PWD/.trivyignore:/.trivyignore:ro" aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e image \
               --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /.trivyignore \
               --exit-code 1 "nightly/$name" || status=1
           done
@@ -37,10 +37,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Trivy scan of the Go modules
-        uses: aquasecurity/trivy-action@v0.36.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          # The Trivy the action runs: the same release, pinned, as the nightly
+          # image scan (aquasec/trivy:0.70.0 by digest).
+          version: v0.70.0
           scan-type: fs
           scan-ref: .
           scanners: vuln

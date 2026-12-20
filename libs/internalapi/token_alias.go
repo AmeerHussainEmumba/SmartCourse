@@ -16,6 +16,9 @@ type (
 // DefaultTokenTTL is token.DefaultTokenTTL.
 const DefaultTokenTTL = token.DefaultTokenTTL
 
+// BindingOf is token.BindingOf: the Binding of a received request.
+var BindingOf = token.BindingOf
+
 // NewSigner and NewVerifier are package token's.
 var (
 	NewSigner   = token.NewSigner

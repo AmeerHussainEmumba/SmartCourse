@@ -152,7 +152,7 @@ groups:
         labels: {severity: page}
         annotations:
           summary: "Redis {{ $labels.redis }} is above 90% of its maxmemory"
-          description: "It uses noeviction: at the limit, writes fail (logins and rate limits on auth, new jobs on queues). Find what grows, or raise maxmemory."
+          description: "It uses noeviction: at the limit, writes fail (logins on auth; new jobs and rate-limit checks on queues). Find what grows, or raise maxmemory."
 
       # Not a tuned number: the exporter cannot reach its Redis.
       - alert: RedisDown
@@ -173,6 +173,21 @@ groups:
         annotations:
           summary: "The auth Redis standby is not replicating"
           description: "Deletes of auth entries cannot be confirmed (WAIT 1), so role changes, logouts and password resets answer 503. Check redis-auth-standby."
+
+      # Rate-limit checks that could not reach the queues Redis (libs/ratelimit):
+      # each one failed open, or (identity's login, signup and reset limits)
+      # was limited per replica in process. Either way the limits are weaker
+      # than designed while it lasts; RedisDown may not fire if only the
+      # 150 ms call budget is being missed. Labelled by service and binary.
+      # PLACEHOLDER > 0 for 5m: any sustained rate is worth a look; a single
+      # blip is not.
+      - alert: RateLimitRedisUnavailable
+        expr: sum by (service, binary) (rate(ratelimit_redis_unavailable_total[5m])) > 0
+        for: 5m
+        labels: {severity: warn}
+        annotations:
+          summary: "{{ $labels.binary }} ({{ $labels.service }}) cannot reach Redis for rate limiting"
+          description: "Rate-limit checks have failed open or fallen back to per-replica limits for 5m. Check redis-queues (reachability and latency)."
 
       # The redis_* series stop when an exporter cannot be scraped, which would
       # silence the rules above. Not a tuned number.

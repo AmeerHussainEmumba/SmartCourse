@@ -88,8 +88,12 @@ func fail(c *gin.Context, err error) {
 		// 401, 403, 408, 423, 425 and 429 mean something to the client about the
 		// call itself (a key problem, "try later"). A step refusing for a business
 		// reason with one of them would be retried forever or raise a false key
-		// alert, so it is answered as a final 409 with its own code.
-		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"code": ae.Code, "message": ae.Message, "details": ae.Details})
+		// alert, so it is answered as a final 409 with its own code. The step's own
+		// status rides along (original_status) so the client restores it.
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"code": ae.Code, "message": ae.Message, "details": ae.Details,
+			internalapi.FieldOriginalStatus: ae.HTTPStatus,
+		})
 		return
 	}
 	httpx.Fail(c, err) // an AppError keeps its status and code; anything else is a 500 without its text

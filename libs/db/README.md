@@ -15,7 +15,7 @@ The PostgreSQL connection (RFC §5.1 — Postgres is the single system of record
 
 ## Testing
 
-No dedicated test file — `Open`'s behavior (pool sizing, `search_path` injection, AutoMigrate disabled) is exercised indirectly by every integration test in the repo, all of which connect through it via `libs/testenv`.
+`db_test.go` unit-tests the search_path guard (`normPath`, `searchPathErr`): behind PgBouncer the startup parameter is ignored and the role's default applies, so `Open` refuses a session `search_path` that is not `POSTGRES_SEARCH_PATH` (cosmetic spaces and quotes aside). The rest of `Open` (pool sizing, `search_path` injection, AutoMigrate disabled) is exercised indirectly by every integration test in the repo, all of which connect through it via `libs/testenv`.
 
 ## Tracing
 

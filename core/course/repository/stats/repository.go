@@ -175,11 +175,36 @@ func (r *Repository) LockEnrollments(ctx context.Context, courseID uuid.UUID, af
 	return out, rows.Err()
 }
 
-// DirectoryCount counts course's user_directory rows.
-func (r *Repository) DirectoryCount(ctx context.Context) (int64, error) {
-	var n int64
-	err := r.q(ctx).Raw(`SELECT count(*) FROM user_directory`).Scan(&n).Error
-	return n, err
+// DirectoryRow is a user_directory row as the stats check compares it.
+type DirectoryRow struct {
+	UserID   uuid.UUID
+	FullName string
+}
+
+// DirectoryRows reads user_directory by user id (no locks): the rows in ids
+// when set, otherwise those after after up to and including upto (to the end
+// when nil), at most limit.
+func (r *Repository) DirectoryRows(ctx context.Context, after, upto *uuid.UUID, ids []uuid.UUID, limit int) ([]DirectoryRow, error) {
+	q := `SELECT user_id, full_name FROM user_directory WHERE true`
+	args := []any{}
+	if len(ids) > 0 {
+		q += ` AND user_id IN ?`
+		args = append(args, ids)
+	} else {
+		if after != nil {
+			q += ` AND user_id > ?`
+			args = append(args, *after)
+		}
+		if upto != nil {
+			q += ` AND user_id <= ?`
+			args = append(args, *upto)
+		}
+	}
+	q += ` ORDER BY user_id LIMIT ?`
+	args = append(args, limit)
+	var out []DirectoryRow
+	err := r.q(ctx).Raw(q, args...).Scan(&out).Error
+	return out, err
 }
 
 // DB is the repository's connection.

@@ -47,7 +47,11 @@ func DeleteCourseWorkflow(ctx workflow.Context, in courseflow.LifecycleInput) er
 // disconnected context and is retried without limit (a cancel cannot leave a
 // half-archived course), and each batch's events are published in order here
 // (nobody waits on the run). Batches loop until a step reports no more work,
-// continuing as new when Temporal suggests it.
+// continuing as new when Temporal suggests it. Each batch carries its number
+// within the phase (in.Batch): the steps store their results per workflow id
+// and number, so a run restarted from the start (course-worker's restart job,
+// a second click) replays what a stopped run committed, events included, and
+// hands those events off again before it goes on.
 func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) error {
 	reason := courseflow.ReasonArchived
 	if in.Delete {
@@ -85,10 +89,12 @@ func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) err
 		if in.Phase == phaseDeleteEnrollments {
 			activity = courseflow.ActivityDeleteEnrollments
 		}
+		batch.Batch = in.Batch
 		out, err := run(dctx, activity, lifecycleOpts(0), batch)
 		if err != nil {
 			return err
 		}
+		in.Batch++
 		if err := publishAll(dctx, out); err != nil {
 			return err
 		}
@@ -108,6 +114,7 @@ func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) err
 			default:
 				in.Phase = phaseDeleteCourse
 			}
+			in.Batch = 0
 			continue
 		}
 		if workflow.GetInfo(ctx).GetContinueAsNewSuggested() {

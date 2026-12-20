@@ -50,3 +50,40 @@ func (r *Repository) Get(ctx context.Context, userID uuid.UUID) (u domain.Recipi
 	}
 	return u, err == nil, err
 }
+
+// Page reads recipients by user id (no locks): those in ids when set,
+// otherwise those after after up to and including upto (to the end when nil),
+// at most limit. The stats check compares them with identity.
+func (r *Repository) Page(ctx context.Context, after, upto *uuid.UUID, ids []uuid.UUID, limit int) ([]domain.Recipient, error) {
+	q := `SELECT user_id, email, full_name, status FROM recipients WHERE true`
+	args := []any{}
+	if len(ids) > 0 {
+		q += ` AND user_id IN ?`
+		args = append(args, ids)
+	} else {
+		if after != nil {
+			q += ` AND user_id > ?`
+			args = append(args, *after)
+		}
+		if upto != nil {
+			q += ` AND user_id <= ?`
+			args = append(args, *upto)
+		}
+	}
+	q += ` ORDER BY user_id LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.WithContext(ctx).Raw(q, args...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.Recipient
+	for rows.Next() {
+		var u domain.Recipient
+		if err := rows.Scan(&u.UserID, &u.Email, &u.FullName, &u.Status); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
