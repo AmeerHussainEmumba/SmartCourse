@@ -434,3 +434,28 @@ func TestLifecycle_NumbersEachPhasesBatchesFromZero(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"course.course_archived", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "course.course_deleted"}, types)
 }
+
+// Any other refusal (here 409 enrollment_not_active) is not a name wait: the
+// run ends at once with it, with no retry and no timer. And a failure that is
+// not a step refusal at all is not treated as one either.
+func TestCompleteCourse_OtherRefusalsEndAtOnce(t *testing.T) {
+	for name, fail := range map[string]error{
+		"another refusal": eventflow.Fail(apperrors.New(http.StatusConflict, "enrollment_not_active", "no")),
+		"not a refusal":   temporal.NewNonRetryableApplicationError("boom", "SomethingElse", nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			e, rec := completeEnv(func(context.Context, courseflow.CompleteInput) (eventflow.Outcome, error) {
+				calls++
+				return eventflow.Outcome{}, fail
+			})
+			timers := 0
+			e.SetOnTimerScheduledListener(func(string, time.Duration) { timers++ })
+			e.ExecuteWorkflow(course.CompleteCourseWorkflow, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()})
+			require.Error(t, e.GetWorkflowError())
+			require.Equal(t, 1, calls)
+			require.Zero(t, timers)
+			require.Empty(t, rec.seen)
+		})
+	}
+}

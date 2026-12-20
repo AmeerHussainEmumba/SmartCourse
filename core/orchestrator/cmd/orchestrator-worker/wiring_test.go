@@ -14,9 +14,11 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
+	statswf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/publishflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/statsflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
@@ -153,5 +155,26 @@ func TestReachable(t *testing.T) {
 	srv.Close()
 	if err := reachable("course", url)(context.Background()); err == nil {
 		t.Fatal("a closed listener passed the probe")
+	}
+}
+
+// The stats check runs on the course-flow worker: its five workflows and every
+// one of its thirteen steps must be registered there under the contract's names,
+// or the schedule's run strands a task on the queue.
+func TestRegisterStats_TheCheckAndEveryStepOnTheCourseWorker(t *testing.T) {
+	rec := &recorder{}
+	registerStats(rec, activities.NewStats(nil, nil, nil, nil))
+	wantWorkflows := []string{statsflow.WorkflowName, statswf.ComparePageName, statswf.RepairCourseName, statswf.ResendUsersName, statswf.CompareUsersPageName}
+	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
+		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
+	}
+	wantActivities := []string{
+		statsflow.ActivityAnalyticsCoursePage, statsflow.ActivityAnalyticsCourseCounts, statsflow.ActivityAnalyticsRows,
+		statsflow.ActivityAnalyticsDelete, statsflow.ActivityAnalyticsUsers, statsflow.ActivityCourseIDs,
+		statsflow.ActivityCourseCounts, statsflow.ActivityCourseRepair, statsflow.ActivityCourseDirectory,
+		statsflow.ActivityIdentityUsers, statsflow.ActivityIdentityDigests, statsflow.ActivityIdentityResend, statsflow.ActivityRecipients,
+	}
+	if !reflect.DeepEqual(rec.activities, wantActivities) {
+		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)
 	}
 }

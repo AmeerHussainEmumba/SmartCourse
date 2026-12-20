@@ -32,7 +32,7 @@ MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 .PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial coverage seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
@@ -270,6 +270,15 @@ test-e2e-cover:
 	done; mkdir -p '$(E2E_COVERDIR)/counters'
 	cd test/e2e && E2E_COVER=1 E2E_COVERDIR='$(E2E_COVERDIR)/counters' GOWORK=off go test -tags=e2e -count=1 -timeout 90m -v -run '$(E2E_RUN)' ./... ; \
 	  status=$$?; cd '$(CURDIR)' && scripts/e2e-coverage-report.sh '$(E2E_COVERDIR)/counters' '$(E2E_COVERDIR)/report'; exit $$status
+
+# Per-service statement coverage by tier: unit, unit+integration (needs
+# Docker) and unit+integration+E2E, against the 90% target
+# (scripts/service-coverage.sh). The E2E column merges the profile of the last
+# `make test-e2e-cover` run ($(E2E_COVERDIR)/report/profile.txt).
+# `make coverage COVER_TIERS=unit` runs only the unit tier (no Docker).
+COVER_TIERS ?= unit integration
+coverage:
+	COVER_TIERS='$(COVER_TIERS)' E2E_PROFILE='$(E2E_COVERDIR)/report/profile.txt' scripts/service-coverage.sh
 
 # The adversarial scenarios (certificate mirror stall, MongoDB outage, two
 # replicas killed in turn) are slow and outage-shaped, so CI runs them on pushes
