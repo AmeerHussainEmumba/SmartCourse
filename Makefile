@@ -29,7 +29,7 @@ DSN ?= $(POSTGRES_DSN)
 MIGRATION_SERVICES := platform identity course analytics notification
 MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 
-.PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
+.PHONY: loadtest-up loadtest loadtest-down dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
         lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial seed fmt
@@ -295,6 +295,25 @@ seed:
 	@IDENTITY_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" IDENTITY_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" \
 	  docker compose run --rm -T --no-deps --entrypoint identity-admin -e IDENTITY_ADMIN_EMAIL -e IDENTITY_ADMIN_PASSWORD identity-api
 	@SEED_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" SEED_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" go run ./tools/seed
+
+## --- Load test (tools/loadtest/README.md, docs/perf/README.md) -----------
+# A separate compose project (scperf) with the load-test overlay, so it never
+# touches the dev stack's volumes. `make loadtest-up` builds and starts it,
+# migrates and creates the first admin; `make loadtest` runs the harness
+# (LOADTEST_ARGS passes flags, e.g. LOADTEST_ARGS='-flows login -stage 20s');
+# `make loadtest-down` removes the project and its volumes.
+LOADTEST_COMPOSE := COMPOSE_PROJECT_NAME=scperf COMPOSE_FILE=docker-compose.yml:tools/loadtest/compose.perf.yml
+LOADTEST_ARGS ?=
+
+loadtest-up:
+	@$(LOADTEST_COMPOSE) IDENTITY_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" IDENTITY_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" \
+	  $(MAKE) --no-print-directory stack-up UP_FLAGS=--build
+
+loadtest:
+	@LOADTEST_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" LOADTEST_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" go run ./tools/loadtest $(LOADTEST_ARGS)
+
+loadtest-down:
+	$(LOADTEST_COMPOSE) docker compose --profile full down -v
 
 ## --- Binaries (docs/plans/microservices-split.md) -----------------------
 # One module per service, one or two binaries each. BINARY is <service>/<binary>.

@@ -35,5 +35,6 @@ use (
 	./libs/testenv
 	./test/e2e
 	./tools/guardcheck
+	./tools/loadtest
 	./tools/seed
 )
