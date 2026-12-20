@@ -59,13 +59,6 @@ type op struct {
 
 func (o *op) observe(metric string, d time.Duration) { o.st.observe(metric, d) }
 
-// since records the time from the operation's start.
-func (o *op) since(metric string) time.Duration {
-	d := time.Since(o.start)
-	o.st.observe(metric, d)
-	return d
-}
-
 func (o *op) retry(class string) {
 	o.st.mu.Lock()
 	o.st.retries[class]++
