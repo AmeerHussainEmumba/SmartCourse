@@ -160,8 +160,9 @@ func TestRegister_RacingTheCleanupOfTheOldSignup(t *testing.T) {
 	go func() { done <- f.kit.Accounts.Register(ctx, "race@example.com") }()
 	require.Eventually(t, func() bool {
 		var n int
-		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE NOT granted
-			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Row().Scan(&n))
+		// A row-lock wait is a transactionid lock, whose database column is
+		// NULL, so no database filter (the test container is ours alone).
+		require.NoError(t, f.db.Raw(`SELECT count(*) FROM pg_locks WHERE NOT granted`).Row().Scan(&n))
 		return n > 0
 	}, 10*time.Second, 20*time.Millisecond, "the signup waits for the old row")
 	require.NoError(t, tx.Exec(`DELETE FROM users WHERE id = ?`, old).Error)
