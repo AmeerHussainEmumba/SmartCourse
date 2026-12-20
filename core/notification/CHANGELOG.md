@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - No mail for an event older than the delivery retention less a day (its dedupe row may be pruned; a late replay or offset reset cannot mail twice).
 
 - PR 9b: an internal listener on notification-worker (`INTERNAL_API_ADDR`, default :8193) with the recipients count of the 07:00 stats check; `resync.user_state` updates recipients and never sends mail.

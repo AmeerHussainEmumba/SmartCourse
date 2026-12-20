@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - course-api's rate limits use the queues-and-rate-limits Redis (was the cache).
 
 - PR 9b: the stats check steps on the internal API (`services/stats`: published course ids, figures, the row-by-row repair that re-sends full-state resync events under a share lock, the user directory count); the directory consumer applies `resync.user_state`.

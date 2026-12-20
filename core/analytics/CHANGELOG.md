@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - PR 9b: an internal listener on analytics-api (`INTERNAL_API_ADDR`, default :8192, `INTERNAL_API_SIGNING_KEY`) with the stats check steps (course figures and rows, deletes of rows the owner lacks, user counts); the consumer applies `resync.user_state`, `resync.course_state` and `resync.enrollment_state`.
 
 - **Breaking, schema redesign PR 9a:** fresh schema (user, course and enrollment mirrors by `last_event_seq`, `workflow_failures`; no aggregates, no `processed_events`); figures counted on read with a 10 s cache; code in role folders; the per-minute reconciler is gone (the twice-daily check comes as an orchestrator workflow); course figures are the owner's or an admin's (students no longer); issues answer without MongoDB (dead-letter part null). Date ranges: `to` defaults to today and `from` to the 30 days before `to`. `TestWorkerHasNoOutboxOrRelay` is removed (it scanned the deleted `analytics` and `failedevents` packages; `scripts/check-orchestrator-only.sh` guards every service against building a producer); the schema-isolation scan's own-table example is `course_mirror` (was the dropped `course_stats`) and must exist in the migrations.

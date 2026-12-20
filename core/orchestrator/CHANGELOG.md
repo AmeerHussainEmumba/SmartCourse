@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - Owner decision (2026-12-19): the course side of a role change no longer retries held courses without end. The claims of an archive and the unarchive of a promotion both try 60 times, one a minute; then the new `ParkCourseSteps` activity (`identitywf.Parker`, registered on the identity queue over the worker's MongoDB connection) writes an `audit_log` entry (`course_steps_parked`) and a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the `CourseStepsInput`), and the run ends without error, for an admin to replay from audit-api. This replaces both the claims' `CourseStepsIncomplete` failure after an hour and the unarchive's retry without limit (and its continue-as-new) from the 2026-12-18 review fix below; `CourseStepsIncomplete` is now only the failure of a park with `MONGO_URI` unset. No `GetVersion` gate, as the redesign is not deployed.
 
 - Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.

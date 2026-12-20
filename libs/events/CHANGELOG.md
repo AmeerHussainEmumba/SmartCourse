@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - New topic `resync.events` with `resync.user_state`, `resync.course_state` and `resync.enrollment_state` (the stats check's full-state repairs).
 
 - `progress.lesson_completed` leaves the catalogue (lesson completion is a direct transaction with no event since the redesign); the `LessonCompleted` message stays in the proto for history.

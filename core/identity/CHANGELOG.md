@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
+
 - Schema redesign PR 8: `identity-worker` uses the pooled SMTP client (`libs/smtp`) and closes it on shutdown.
 
 - Rate limits move to the queues-and-rate-limits Redis, with the in-process fallback while it is down.
