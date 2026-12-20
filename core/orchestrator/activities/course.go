@@ -84,3 +84,27 @@ func (a *Course) DeleteCategory(ctx context.Context, in courseflow.DeleteCategor
 func (a *Course) UnarchiveCourse(ctx context.Context, in courseflow.CourseInput) (eventflow.Outcome, error) {
 	return a.call(ctx, courseflow.PathUnarchiveCourse, in)
 }
+
+// WithdrawStudent withdraws a batch of a suspended or deleted user's
+// enrollments (the role change's course step).
+func (a *Course) WithdrawStudent(ctx context.Context, in courseflow.StudentBatchInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathWithdrawStudent, in)
+}
+
+// ClaimInstructorArchives claims a suspended, deleted or demoted
+// instructor's live courses for system archives.
+func (a *Course) ClaimInstructorArchives(ctx context.Context, in courseflow.ClaimArchivesInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathClaimInstructorArchives, in)
+}
+
+// RecordRoleChange records a role change that asks no course work of its own
+// (a reactivation of a user who is not an instructor) as the user's newest.
+func (a *Course) RecordRoleChange(ctx context.Context, in courseflow.RoleChangeSeqInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathRecordRoleChange, in)
+}
+
+// UnarchiveDemoted unarchives the courses a demotion archived, for a user who
+// is an active instructor again.
+func (a *Course) UnarchiveDemoted(ctx context.Context, in courseflow.UnarchiveDemotedInput) (eventflow.Outcome, error) {
+	return a.call(ctx, courseflow.PathUnarchiveDemoted, in)
+}

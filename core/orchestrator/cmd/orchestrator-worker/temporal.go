@@ -102,9 +102,16 @@ func registerCourseFlows(r interface {
 func registerIdentityFlows(r interface {
 	identitywf.Registry
 	RegisterActivityWithOptions(a any, options activity.RegisterOptions)
-}, a *activities.Identity) {
+}, a *activities.Identity, course *activities.Course, parker *identitywf.Parker) {
 	identitywf.Register(r)
 	registerPublishEventWorkflow(r)
+	// The course steps of a role change run on this queue too.
+	r.RegisterActivityWithOptions(course.WithdrawStudent, activity.RegisterOptions{Name: courseflow.ActivityWithdrawStudent})
+	r.RegisterActivityWithOptions(course.ClaimInstructorArchives, activity.RegisterOptions{Name: courseflow.ActivityClaimInstructorArchives})
+	r.RegisterActivityWithOptions(course.UnarchiveDemoted, activity.RegisterOptions{Name: courseflow.ActivityUnarchiveDemoted})
+	r.RegisterActivityWithOptions(course.RecordRoleChange, activity.RegisterOptions{Name: courseflow.ActivityRecordRoleChange})
+	// A course side that waited an hour for held courses parks itself here.
+	r.RegisterActivityWithOptions(parker.Park, activity.RegisterOptions{Name: identitywf.ActivityParkCourseSteps})
 	for _, e := range []struct {
 		name string
 		fn   any
@@ -152,7 +159,7 @@ func (s *temporalState) check(ctx context.Context) error {
 // fresh client and workers on every attempt and retries with capped exponential
 // backoff (Start can fail on Temporal being reachable before its namespace
 // exists). It returns an error only for a configuration that can never work.
-func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, identityActs *activities.Identity, ev *eventflow.Activities) error {
+func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, ts *temporalState, acts *activities.Publish, courseActs *activities.Course, identityActs *activities.Identity, parker *identitywf.Parker, ev *eventflow.Activities) error {
 	backoff := time.Second
 	const maxBackoff = 30 * time.Second
 	for {
@@ -165,7 +172,8 @@ func runTemporal(ctx context.Context, logger *slog.Logger, cfg *config.Config, t
 		courseFlows := temporalworker.New(tc, cfg.Temporal.CourseTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
 		registerCourseFlows(courseFlows, courseActs)
 		identityFlows := temporalworker.New(tc, cfg.Temporal.IdentityTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.MaxConcurrentActivities})
-		registerIdentityFlows(identityFlows, identityActs)
+		identitywf.CourseTaskQueue = cfg.Temporal.CourseTaskQueue
+		registerIdentityFlows(identityFlows, identityActs, courseActs, parker)
 		publisher := temporalworker.New(tc, cfg.Temporal.PublishTaskQueue, temporalworker.Options{MaxConcurrentActivityExecutionSize: cfg.Temporal.PublishMaxConcurrentActivities})
 		registerPublisher(publisher, ev)
 

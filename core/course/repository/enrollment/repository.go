@@ -342,3 +342,23 @@ func (r *Repository) DeleteBatch(ctx context.Context, courseID uuid.UUID, limit 
 		SELECT id FROM enrollments WHERE course_id = ? ORDER BY id LIMIT ? FOR UPDATE)`, courseID, limit)
 	return res.RowsAffected, res.Error
 }
+
+// ActiveOfStudent lists up to limit of the student's active enrollments (id
+// and course), by id.
+func (r *Repository) ActiveOfStudent(ctx context.Context, studentID uuid.UUID, limit int) ([]domain.Enrollment, error) {
+	rows, err := r.q(ctx).Raw(`SELECT `+columns+` FROM enrollments
+		WHERE student_id = ? AND completed_at IS NULL AND withdrawn_at IS NULL ORDER BY id LIMIT ?`, studentID, limit).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.Enrollment
+	for rows.Next() {
+		e, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

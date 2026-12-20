@@ -9,8 +9,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 	identitywf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/identity"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
@@ -129,4 +132,53 @@ func TestIdentityFlows_AServerErrorIsRetriedUntilTheStepAnswers(t *testing.T) {
 	require.NoError(t, env.GetWorkflowError(), "two 500s then an answer ends well")
 	require.Len(t, fake.paths(), 3)
 	require.EqualValues(t, 1, published.Load())
+}
+
+// A role change that suspends an instructor: the role step answers, then the
+// detached course steps withdraw the user's enrollments and claim their live
+// courses, starting a system archive of each on the course queue.
+func TestChangeRole_SuspendedInstructorRunsTheCourseSteps(t *testing.T) {
+	uid, c1, c2 := uuid.New(), uuid.New(), uuid.New()
+	ifake, ic := newFakeClient(t, "identity", nil)
+	ifake.answers = map[string]answer{identityflow.PathChangeRole: {200, outcomeJSON(t,
+		identityflow.RoleChanged{Changed: true, PreviousRole: "instructor", Role: "instructor", Status: "suspended"}, eventOf("identity.user_role_changed"))}}
+	cfake, cc := newFakeCourseClient(t, nil)
+	claimed := courseflow.ClaimedArchives{Courses: []courseflow.ClaimedArchive{
+		{CourseID: c1, WorkflowID: courseflow.SystemArchiveWorkflowID(c1, uuid.New())},
+		{CourseID: c2, WorkflowID: courseflow.SystemArchiveWorkflowID(c2, uuid.New())},
+	}}
+	cfake.answers = map[string]answer{
+		courseflow.PathWithdrawStudent:         batchAnswer(t, false, 1),
+		courseflow.PathClaimInstructorArchives: {200, outcomeJSON(t, claimed, nil)},
+	}
+
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	identitywf.Register(env)
+	reg := func(name string, fn any) { env.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name}) }
+	ia, ca := newIdentityActs(ic), activities.NewCourse(cc)
+	reg(identityflow.ActivityChangeRole, ia.ChangeRole)
+	reg(courseflow.ActivityWithdrawStudent, ca.WithdrawStudent)
+	reg(courseflow.ActivityClaimInstructorArchives, ca.ClaimInstructorArchives)
+	var archives atomic.Int32
+	env.RegisterWorkflowWithOptions(func(ctx workflow.Context, in courseflow.LifecycleInput) error {
+		if !in.BySystem {
+			t.Error("a role change's archive must run as the system")
+		}
+		archives.Add(1)
+		return nil
+	}, workflowOptions(courseflow.ArchiveWorkflowName))
+	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
+	var published atomic.Int32
+	env.RegisterActivityWithOptions(func(eventflow.EventInput) error { published.Add(1); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+
+	env.ExecuteWorkflow(identitywf.ChangeRoleWorkflow, identityflow.RoleChangeInput{TargetUserID: uid, Role: "instructor", Status: "suspended"})
+	require.NoError(t, env.GetWorkflowError())
+	pass := []string{courseflow.PathWithdrawStudent, courseflow.PathClaimInstructorArchives}
+	require.Equal(t, append(pass, pass...), cfake.paths(), "two passes")
+	var b courseflow.StudentBatchInput
+	require.NoError(t, json.Unmarshal(cfake.calls[0].Body, &b))
+	require.Equal(t, courseflow.ReasonSuspended, b.Reason)
+	require.GreaterOrEqual(t, archives.Load(), int32(2))
+	require.EqualValues(t, 3, published.Load(), "user_role_changed and one withdrawal per pass")
 }

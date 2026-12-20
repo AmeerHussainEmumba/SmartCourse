@@ -245,7 +245,7 @@ func TestChangeRole_RunTwiceChangesOnceDeletesTheEntryAndKeepsOneEvent(t *testin
 	var v1, v2 identityflow.RoleChanged
 	require.NoError(t, json.Unmarshal(out1.Result, &v1))
 	require.NoError(t, json.Unmarshal(out2.Result, &v2))
-	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", Role: "instructor", Status: "active"}, v1)
+	require.Equal(t, identityflow.RoleChanged{Changed: true, PreviousRole: "student", PreviousStatus: "active", Role: "instructor", Status: "active"}, v1)
 	require.Equal(t, v1, v2)
 	require.Equal(t, out1.Event.Seq, out2.Event.Seq)
 	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM flow_results`))

@@ -723,4 +723,22 @@ Keep a tombstone (course id and delete workflow id) written in the course-delete
 
 ---
 
+## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
+
+### What differs
+
+Once `ChangeRoleWorkflow` has committed the role, nothing after it fails the workflow. Before, a failed event handoff, a failed start of the course side or five start-or-signal rounds that all lost the race made the workflow fail, and the admin's retry found the same state and did nothing, so the course side never ran. Now the rest runs on a context a cancellation does not stop; the course side is started (or signalled) up to five rounds, waiting 5 s × the round after a failed start, and if every round fails it is parked exactly like a course side whose courses stay held: a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the change's `CourseStepsInput`) and a `course_steps_parked` `audit_log` entry, which an admin replays from audit-api. The event handoff is tried five rounds too, and the course side is no longer gated on it; if it still fails, the workflow logs an alert (`alert=true`) and answers the committed change.
+
+### Why
+
+The owner chose bounded retries then parking over retrying without end. The course side already has a replay path, so the role change reuses it. `user_role_changed` has none: audit-api replays Kafka records to a consumer's retry topic and parked workflows, not a lost handoff. A handoff only fails when Temporal refuses to start a child with a deterministic id (an already-started child counts as success), so this path is not expected in practice.
+
+### If this turns out to be wrong
+
+If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the nightly user resync (rd-09b) is the repair, and it compares totals only (DR-033).
+
+---
+
 *End of differences register.*
