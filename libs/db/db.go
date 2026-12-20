@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -51,6 +52,18 @@ func Open(cfg config.PostgresConfig) (*gorm.DB, error) {
 	if err := sqlDB.PingContext(ctx); err != nil {
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
+	// Behind PgBouncer the search_path startup parameter is ignored and the
+	// role's default applies: refuse to start when the two differ, rather
+	// than query the wrong schema.
+	if cfg.SearchPath != "" {
+		var got string
+		if err := sqlDB.QueryRowContext(ctx, "SHOW search_path").Scan(&got); err != nil {
+			return nil, fmt.Errorf("read search_path: %w", err)
+		}
+		if err := searchPathErr(got, cfg.SearchPath); err != nil {
+			return nil, err
+		}
+	}
 
 	return gdb, nil
 }
@@ -74,6 +87,20 @@ func dsnWithSearchPath(dsn, searchPath string) (string, error) {
 	q.Set("search_path", searchPath)
 	u.RawQuery = q.Encode()
 	return u.String(), nil
+}
+
+// searchPathErr refuses a session search_path that is not the configured
+// one (compared by normPath).
+func searchPathErr(got, want string) error {
+	if normPath(got) != normPath(want) {
+		return fmt.Errorf("search_path is %q, want %q: set the role's default (scripts/db-roles.sh) to POSTGRES_SEARCH_PATH", got, want)
+	}
+	return nil
+}
+
+// normPath compares search_path values without spaces or quotes.
+func normPath(p string) string {
+	return strings.NewReplacer(" ", "", `"`, "").Replace(p)
 }
 
 // Ping is used by the readiness probe (RFC §12.5) — a lightweight,

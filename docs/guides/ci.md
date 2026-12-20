@@ -71,3 +71,12 @@ The workflow cannot be run locally. Verify a change to it with throwaway PRs aga
 5. Skip by an owner: on PR 1, an owner adds `skip-e2e`. Expect the `E2E skipped` job naming the owner and no `e2e` job.
 6. Skip by a non-owner: a user not in the owner files adds the label. Expect E2E to run and the summary to say the label was ignored.
 7. PR into a branch other than `main`: no E2E, no gate.
+
+## Security scans
+
+- `docker-images` scans every built image with Trivy and fails on a HIGH or CRITICAL vulnerability that has a fix. The final image stage runs `apk upgrade`, so the Alpine base's fixes are taken.
+- `security` runs on every CI run:
+  - gitleaks over the whole history, with `.gitleaks.toml`, which allows only the dev defaults in `docker-compose.yml` and `env.example`, test files and two local scripts;
+  - Trivy over the Go modules.
+- An accepted finding goes in `.trivyignore`, with its reason, who accepted it and a review date.
+- `security-nightly` (03:30 Karachi, or run by hand) rebuilds every image without the layer cache and scans it, so a new CVE in the base image is found there first.

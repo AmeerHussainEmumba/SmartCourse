@@ -142,6 +142,20 @@ func (o *Observability) initMetrics(ctx context.Context, opts Options) error {
 }
 
 // TracingEnabled reports whether spans are being recorded and exported.
+// Register adds a library's collectors (e.g. ratelimit.FailOpen) to the
+// binary's registry, the one /metrics serves. With metrics off it does nothing.
+func (o *Observability) Register(cs ...prometheus.Collector) error {
+	if o == nil || o.reg == nil {
+		return nil
+	}
+	for _, c := range cs {
+		if err := o.reg.Register(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (o *Observability) TracingEnabled() bool { return o != nil && o.tracing }
 
 // Middleware returns the Gin middleware to pass as router.Options.Observe:

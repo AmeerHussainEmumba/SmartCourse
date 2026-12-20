@@ -180,3 +180,45 @@ func TestWorkflowMetrics_RejectedRequestIsNotAFailure(t *testing.T) {
 		}
 	}
 }
+
+// flakyActivity fails its first two attempts.
+func flakyActivity(ctx context.Context) error {
+	if activity.GetInfo(ctx).Attempt < 3 {
+		return errors.New("transient")
+	}
+	return nil
+}
+
+func retryingWorkflow(ctx workflow.Context) error {
+	ctx = workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: time.Second,
+		RetryPolicy:         &temporal.RetryPolicy{InitialInterval: time.Millisecond, MaximumAttempts: 5},
+	})
+	if err := workflow.ExecuteActivity(ctx, "flaky").Get(ctx, nil); err != nil {
+		return err
+	}
+	return workflow.ExecuteActivity(ctx, "steady").Get(ctx, nil)
+}
+
+// Every attempt after the first is counted, per activity type, so a step that
+// keeps retrying feeds the ActivityRetrying alert; a first attempt is not.
+func TestActivityMetrics_CountRetries(t *testing.T) {
+	m := newMetrics(t)
+	opts := workerOpts(t, Observability{Metrics: m})
+
+	var s testsuite.WorkflowTestSuite
+	env := s.NewTestWorkflowEnvironment()
+	env.SetWorkerOptions(opts)
+	env.RegisterActivityWithOptions(flakyActivity, activity.RegisterOptions{Name: "flaky"})
+	env.RegisterActivityWithOptions(func(context.Context) error { return nil }, activity.RegisterOptions{Name: "steady"})
+	env.ExecuteWorkflow(retryingWorkflow)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("workflow: %v", err)
+	}
+	if got := testutil.ToFloat64(m.ActivityRetriesTotal.WithLabelValues("flaky")); got != 2 {
+		t.Errorf("activity_retries_total{activity=flaky} = %v, want 2", got)
+	}
+	if got := testutil.ToFloat64(m.ActivityRetriesTotal.WithLabelValues("steady")); got != 0 {
+		t.Errorf("activity_retries_total{activity=steady} = %v, want 0", got)
+	}
+}

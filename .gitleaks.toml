@@ -1,0 +1,38 @@
+# gitleaks configuration (CI job "secrets"): the default rules, minus the
+# exact values that are published development defaults or test fixtures.
+# The allowlist matches the SECRET, never a path: a real secret pasted into
+# docker-compose.yml, env.example, a test or a script still fails the job.
+# Each entry is anchored (^...$) or, for the dev-key families, a prefix that
+# only a value encoding a published name can have.
+#
+# - c21hcnRjb3Vyc2UtZGV2... is base64 of "smartcourse-dev...": the [DEV ONLY]
+#   keys of docker-compose.yml and env.example (JWT seed, refresh, payload and
+#   internal API keys), which config refuses outside APP_ENV=development;
+# - bm90LWEtcmVhbC1 / bW90LWEtcmVhbC1 are base64 of "not-a-real-" and
+#   "mot-a-real-": test keys;
+# - the rest are fixed test values, the adversarial guard tests' deliberate
+#   fake secrets (they test that the guards catch them), the alg=none JWT of
+#   a security test, and the local stack's Grafana default in a script.
+#
+# Adding a value: it must be a published development default or a test
+# fixture, and it gets an anchored pattern here, with its reason above.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "published development defaults and test fixtures (exact values)"
+regexTarget = "secret"
+regexes = [
+  '''^c21hcnRjb3Vyc2UtZGV2[A-Za-z0-9+/]*={0,2}$''',
+  '''^bm90LWEtcmVhbC1[A-Za-z0-9+/]*={0,2}$''',
+  '''^bW90LWEtcmVhbC1[A-Za-z0-9+/]*={0,2}$''',
+  '''^MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=$''',
+  '''^ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA=$''',
+  '''^0123456789abcdef0123456789abcdef-test$''',
+  '''^test-signing-key-0123456789-abcdefghij$''',
+  '''^Verify-Pass-1234$''',
+  '''^sk_live_0123456789abcdef$''',
+  '''^eyJhbGciOiJub25lIn0\.eyJzdWIiOiJ4Iiwicm9sZSI6ImFkbWluIn0\.$''',
+  '''^c21hcnrjb3vyc2ut/s$''',
+  '''^"\$\{GRAFANA_USER:-admin\}:\$\{GRAFANA_PASSWORD:-admin\}"$''',
+]

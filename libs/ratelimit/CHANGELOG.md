@@ -4,6 +4,10 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): `Timeout` now really bounds a call to a hung Redis. go-redis ignored the context deadline on the connection (no `ContextTimeoutEnabled`), so a Redis that accepted and never answered held a login for the client's read timeout (seconds); `New` now copies a client without the option into one with it. The in-process fallback no longer clears its whole table when a key flood fills it: it evicts the least-limited keys, so a limited key keeps its limit. Tests: a loopback never-answering Redis replaces the network-dependent timeout test, plus breaker recovery, caller context error and key-flood tests.
+
+- Each Redis call is bounded by `Timeout` (150 ms). A failed call is counted (`ratelimit_redis_unavailable_total`) and logged; `WithLocalFallback` limits in process while Redis is down (identity's login, signup and reset limits) instead of failing open.
+
 - `Middleware` now sets `Retry-After` (whole seconds, at least 1) on the 429 it returns, taken from the limiter's own retry time. Calls made through `Allow` directly (per-account limits) are unchanged. Test: `TestAdversarial_Verify_RateLimitNotBypassedBySpoofedHeaders` asserts it.
 
 - README: states which service binaries use the module (microservices split). No code change.

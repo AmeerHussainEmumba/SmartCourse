@@ -44,9 +44,12 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     go build -trimpath -o /out/identity-api ./cmd/identity-api && \
     go build -trimpath -o /out/identity-admin ./cmd/identity-admin
 
-FROM alpine:3.20
+# Alpine 3.25 (supported to 2028-11-01, alpinelinux.org/releases), pinned by
+# the multi-arch index digest of 3.25.1: a re-pushed tag cannot change the image.
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 # Run as an unprivileged user: a compromise of the service should not be root in the container.
-RUN apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
+# apk upgrade: take the base image's security fixes released since its tag (Trivy in CI).
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && adduser -D -H -u 10001 app
 USER app
 COPY --from=build /out/identity-api /usr/local/bin/identity-api
 COPY --from=build /out/identity-admin /usr/local/bin/identity-admin
