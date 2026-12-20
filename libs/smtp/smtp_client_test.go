@@ -286,3 +286,66 @@ func TestSMTP_BodyDotLineDoesNotTerminateData(t *testing.T) {
 		}
 	}
 }
+
+// A 5xx during the handshake (greeting, AUTH) is about the connection or the
+// credentials, not the message: it must stay retryable, or every queued mail
+// is failed for good by one rotated password.
+func TestSMTP_HandshakeRejectionIsRetryable(t *testing.T) {
+	cases := []struct {
+		name string
+		set  func(*smtptest.Server)
+		auth bool
+	}{
+		{"554 greeting", func(f *smtptest.Server) { f.Greeting = "554 no service" }, false},
+		{"535 on AUTH", func(f *smtptest.Server) { f.AdvertiseAuth, f.FailAuth = true, "535 bad credentials" }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := smtptest.NewServer(t)
+			c.set(f) // knobs before HostPort starts serving
+			cfg := smtpCfg(f)
+			if c.auth {
+				cfg.Username, cfg.Password, cfg.AllowInsecureAuth = "svc", "old", true
+			}
+			err := mustProvider(t, cfg).Send(context.Background(), baseMsg())
+			if err == nil || errors.Is(err, ErrPermanent) {
+				t.Fatalf("want a retryable error, got %v", err)
+			}
+			if len(f.Messages()) != 0 {
+				t.Fatal("a message was sent")
+			}
+		})
+	}
+}
+
+// BeforeSend runs once the connection is ready and before MAIL; its error
+// stops the send unchanged and the healthy connection goes back to the pool.
+func TestSMTP_BeforeSendRunsBeforeMailAndCanStopTheSend(t *testing.T) {
+	f := smtptest.NewServer(t)
+	p := mustProvider(t, smtpCfg(f))
+	stop := errors.New("recipient gone")
+	msg := baseMsg()
+	var sawMail bool
+	msg.BeforeSend = func(context.Context) error {
+		for _, c := range f.Commands() {
+			sawMail = sawMail || strings.HasPrefix(strings.ToUpper(c), "MAIL")
+		}
+		return stop
+	}
+	if err := p.Send(context.Background(), msg); err != stop {
+		t.Fatalf("want the BeforeSend error unchanged, got %v", err)
+	}
+	if sawMail || len(f.Messages()) != 0 {
+		t.Fatalf("MAIL before BeforeSend=%v, messages=%d", sawMail, len(f.Messages()))
+	}
+	if len(f.Commands()) == 0 {
+		t.Fatal("BeforeSend ran before the connection was ready")
+	}
+	msg.BeforeSend = func(context.Context) error { return nil }
+	if err := p.Send(context.Background(), msg); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if len(f.Messages()) != 1 || f.Conns() != 1 {
+		t.Fatalf("messages=%d conns=%d; want 1 and the pooled connection reused", len(f.Messages()), f.Conns())
+	}
+}

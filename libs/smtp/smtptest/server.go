@@ -37,6 +37,8 @@ type Server struct {
 	// Knobs (set before traffic).
 	AdvertiseSTARTTLS bool
 	AdvertiseAuth     bool
+	Greeting          string // first reply, default "220 fake ESMTP" (e.g. "554 no service")
+	FailAuth          string // reply to AUTH, e.g. "535 bad credentials"
 	FailMail          string // reply to MAIL, e.g. "451 try later"
 	FailRcpt          string
 	FailData          string // reply after the final "."
@@ -120,7 +122,14 @@ func (f *Server) session(c net.Conn) {
 	var isTLS bool
 	r := bufio.NewReader(c)
 	say := func(s string) { _, _ = fmt.Fprintf(c, "%s\r\n", s) }
-	say("220 fake ESMTP")
+	if f.Greeting != "" {
+		say(f.Greeting)
+		if !strings.HasPrefix(f.Greeting, "2") {
+			return
+		}
+	} else {
+		say("220 fake ESMTP")
+	}
 	var cur Message
 	for {
 		line, err := r.ReadString('\n')
@@ -155,6 +164,10 @@ func (f *Server) session(c net.Conn) {
 			f.mu.Lock()
 			f.auths = append(f.auths, string(raw))
 			f.mu.Unlock()
+			if f.FailAuth != "" {
+				say(f.FailAuth)
+				continue
+			}
 			say("235 ok")
 		case strings.HasPrefix(verb, "MAIL FROM:"):
 			if f.RequireTLSForMail && !isTLS {

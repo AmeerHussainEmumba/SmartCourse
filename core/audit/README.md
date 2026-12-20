@@ -66,7 +66,7 @@ Guarantee under N concurrent replays of one record: exactly one caller reports `
 
 ## Retention of failed events
 
-`failed_events` holds payloads with personal data (email, full name), so no record is kept forever (DR-039):
+`failed_events` holds payloads with personal data (email, full name), so no record is kept forever (DR-042):
 
 | Record | Expires | How |
 |---|---|---|
@@ -74,7 +74,7 @@ Guarantee under N concurrent replays of one record: exactly one caller reports `
 | parked, consumer or job (`job:<type>`) | 89 days after the event occurred, or after its first failure when the event time is missing (`mongostore.ReplayLimit`): when it can no longer be replayed | `audit-worker` deletes it, at start and hourly |
 | parked, workflow (`workflow:<type>`) | 89 days after it last parked (`mongostore.WorkflowParkRetention`) | `audit-worker` deletes it, at start and hourly |
 
-The rule is one function, `mongostore.FailedEvent.ExpiresAt`, used by both the replay (`409 replay_too_old` past it) and the delete (`mongostore.ExpireFailedEvents`). Each deleted record first gets an `audit_log` entry: actor `system`, action `failed_event_expired`, resource type `failed_event`, resource id the event id, and the consumer, event type, attempts and failure times (never the payload). The entry is written once per record and parking (`AppendAuditOnce`), so a delete that fails after its entry is retried on the next run without a second entry. The delete only removes a record still parked with the same last failure, so a workflow record parked again meanwhile is kept. Several `audit-worker` replicas may run it at once. A record past its limit is kept at most an hour longer. There is no discard route: an operator who must remove a record sooner has no API for it (DR-039 says how to add one).
+The rule is one function, `mongostore.FailedEvent.ExpiresAt`, used by both the replay (`409 replay_too_old` past it) and the delete (`mongostore.ExpireFailedEvents`). Each deleted record first gets an `audit_log` entry: actor `system`, action `failed_event_expired`, resource type `failed_event`, resource id the event id, and the consumer, event type, attempts and failure times (never the payload). The entry is written once per record and parking (`AppendAuditOnce`), so a delete that fails after its entry is retried on the next run without a second entry. The delete only removes a record still parked with the same last failure, so a workflow record parked again meanwhile is kept. Several `audit-worker` replicas may run it at once. A record past its limit is kept at most an hour longer. There is no discard route: an operator who must remove a record sooner has no API for it (DR-042 says how to add one).
 
 ## Auth and errors
 

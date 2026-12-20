@@ -341,9 +341,10 @@ func (x *CoursePublishFailed) GetFailedAt() *timestamppb.Timestamp {
 
 // course.category_deleted: an admin deleted a category; its courses moved to
 // the fallback category (Misc). Keyed by the category id. Only the id: the
-// actor is the envelope's actor_id, and audit entries keep no names. Declared
-// last, so the message indexes of the earlier messages (in every framed
-// record) do not change.
+// actor is the envelope's actor_id, and audit entries keep no names. Message
+// indexes in this file are by declaration order: CourseUnarchived and
+// CourseDeleted (redesign PR 6) moved CoursePublishFailed from index 2 to 4;
+// nothing framed with the old indexes exists (fresh deploy).
 type CategoryDeleted struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CategoryId    string                 `protobuf:"bytes,1,opt,name=category_id,json=categoryId,proto3" json:"category_id,omitempty"`

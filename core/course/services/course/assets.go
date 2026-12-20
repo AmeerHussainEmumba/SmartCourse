@@ -2,6 +2,7 @@ package course
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 )
 
@@ -110,8 +112,8 @@ type Upload struct {
 // CreateUploadURL makes a short-lived upload URL for the caller's course,
 // which must have a draft and not be archived.
 func (s *Service) CreateUploadURL(ctx context.Context, store objectstore.Store, caller Caller, in UploadRequest) (Upload, error) {
-	if strings.ContainsRune(in.ContentType, 0) || strings.ContainsRune(in.FileName, 0) {
-		return Upload{}, apperrors.ErrValidation
+	if err := domain.CheckText(in.ContentType, in.FileName); err != nil {
+		return Upload{}, err
 	}
 	c, err := s.owned(ctx, s.repo, caller, in.CourseID, false)
 	if err != nil {
@@ -120,8 +122,10 @@ func (s *Service) CreateUploadURL(ctx context.Context, store objectstore.Store, 
 	if c.Archived() {
 		return Upload{}, domain.ErrCourseArchived
 	}
-	if _, err := s.repo.Version(ctx, c.ID, domain.SlotDraft); err != nil {
+	if _, err := s.repo.Version(ctx, c.ID, domain.SlotDraft); errors.Is(err, courserepo.ErrNotFound) {
 		return Upload{}, domain.ErrNoDraft
+	} else if err != nil {
+		return Upload{}, unavailable(err)
 	}
 	contentType := strings.ToLower(strings.TrimSpace(in.ContentType))
 	at, ok := assetTypes[contentType]

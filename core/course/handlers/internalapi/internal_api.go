@@ -184,8 +184,8 @@ func RegisterStats(r gin.IRoutes, stats *statssvc.Service) {
 		}
 		return eventflow.NewOutcome(out, nil)
 	}))
-	r.POST(statsflow.PathCourseDirectory, server.Handle(func(ctx context.Context, _ step.Flow, _ struct{}) (eventflow.Outcome, error) {
-		out, err := stats.DirectoryCount(ctx)
+	r.POST(statsflow.PathCourseDirectory, server.Handle(func(ctx context.Context, _ step.Flow, in statsflow.DigestInput) (eventflow.Outcome, error) {
+		out, err := stats.DirectoryDigests(ctx, in)
 		if err != nil {
 			return eventflow.Outcome{}, err
 		}

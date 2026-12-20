@@ -147,12 +147,70 @@ func TestWorkflows_AnInfrastructureErrorIsRetriedUntilTheActivityAnswers(t *test
 	}
 }
 
+func completeEnv(do func(context.Context, courseflow.CompleteInput) (eventflow.Outcome, error)) (*testsuite.TestWorkflowEnvironment, *recorder) {
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	e.RegisterActivityWithOptions(do, activity.RegisterOptions{Name: courseflow.ActivityCompleteCourse})
+	return e, rec
+}
+
+func namePending() error {
+	return eventflow.Fail(apperrors.New(http.StatusConflict, courseflow.CodeNamePending, "not yet"))
+}
+
+// A completion whose name is pending is retried a few times with a growing
+// wait, and completes once the name has arrived.
+func TestCompleteCourse_NamePendingIsRetriedUntilTheNameArrives(t *testing.T) {
+	calls := 0
+	ev := event("progress.course_completed")
+	e, rec := completeEnv(func(context.Context, courseflow.CompleteInput) (eventflow.Outcome, error) {
+		calls++
+		if calls < 3 {
+			return eventflow.Outcome{}, namePending()
+		}
+		return eventflow.NewOutcome(courseflow.Completed{Completed: true}, &ev)
+	})
+	var waits []time.Duration
+	e.SetOnTimerScheduledListener(func(_ string, d time.Duration) { waits = append(waits, d) })
+	e.ExecuteWorkflow(course.CompleteCourseWorkflow, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()})
+	require.NoError(t, e.GetWorkflowError())
+	require.Equal(t, 3, calls)
+	require.Equal(t, []time.Duration{courseflow.CompleteNameRetryFirst, 2 * courseflow.CompleteNameRetryFirst}, waits)
+	require.Len(t, rec.seen, 1)
+}
+
+// A name that does not arrive ends the run with the refusal after
+// CompleteNameAttempts, so the run closes instead of retrying for ever.
+func TestCompleteCourse_NamePendingGivesUpAndCloses(t *testing.T) {
+	calls := 0
+	e, rec := completeEnv(func(context.Context, courseflow.CompleteInput) (eventflow.Outcome, error) {
+		calls++
+		return eventflow.Outcome{}, namePending()
+	})
+	var waited time.Duration
+	e.SetOnTimerScheduledListener(func(_ string, d time.Duration) { waited += d })
+	e.ExecuteWorkflow(course.CompleteCourseWorkflow, courseflow.CompleteInput{EnrollmentID: uuid.New(), LessonKey: uuid.New()})
+	var ae *apperrors.AppError
+	require.ErrorAs(t, eventflow.Decode(e.GetWorkflowError()), &ae)
+	require.Equal(t, courseflow.CodeNamePending, ae.Code)
+	require.Equal(t, courseflow.CompleteNameAttempts, calls)
+	require.Equal(t, 15*time.Second, waited, "1+2+4+8 s, inside the request's 20 s wait")
+	require.Empty(t, rec.seen)
+}
+
 func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
 	// An enroll run is named by the student, the course and the client's
 	// Idempotency-Key: a retry joins the run, another key starts a new one.
 	s, c := uuid.New(), uuid.New()
 	require.Equal(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k"))
 	require.NotEqual(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k2"))
+	// A completion is named by its request too: a finished id replays its
+	// answer, so a refusal must never answer a later click.
+	en, l := uuid.New(), uuid.New()
+	require.NotEqual(t, courseflow.CompleteWorkflowID(en, l, uuid.New()), courseflow.CompleteWorkflowID(en, l, uuid.New()))
 }
 
 // recheckEnv is a test environment for the recheck with do as its step.
@@ -215,8 +273,23 @@ func TestRecheck_ASkippedStudentIsCompletedByTheNextPass(t *testing.T) {
 	require.Equal(t, "progress.certificate_issued", rec.seen[1].EventType)
 }
 
-// Waiting students are summed over the batches of a pass, carried across a
-// suggested continue-as-new, and a pass that still has some starts another.
+// When Temporal suggests continue-as-new mid-pass, the run continues with the
+// cursor, the same pass and the students waiting so far.
+func TestRecheck_SuggestedContinueAsNewCarriesTheCursorAndWaiting(t *testing.T) {
+	courseID, mid := uuid.New(), uuid.New()
+	calls := 0
+	e, _ := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
+		calls++
+		return eventflow.NewOutcome(courseflow.Rechecked{Next: &mid, Waiting: 2}, nil)
+	})
+	e.SetContinueAsNewSuggested(true)
+	e.ExecuteWorkflow(course.RecheckWorkflow, courseflow.RecheckInput{CourseID: courseID, Pass: 2, Waiting: 1})
+	require.Equal(t, courseflow.RecheckInput{CourseID: courseID, After: &mid, Pass: 2, Waiting: 3}, continuedWith(t, e.GetWorkflowError()))
+	require.Equal(t, 1, calls, "one batch, then continue-as-new")
+}
+
+// Waiting students are summed over the batches of a pass (the input stands for
+// a run continued mid-pass), and a pass that still has some starts another.
 func TestRecheck_StillWaitingRunsAnotherPass(t *testing.T) {
 	courseID, mid := uuid.New(), uuid.New()
 	e, _ := recheckEnv(func(_ context.Context, in courseflow.RecheckInput) (eventflow.Outcome, error) {
@@ -310,4 +383,54 @@ func TestRecheckRetryDelay_DoublesUpToAnHour(t *testing.T) {
 	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(8))
 	require.Equal(t, time.Hour, courseflow.RecheckRetryDelay(1000))
 	require.Less(t, courseflow.RecheckRunTimeout, 7*24*time.Hour, "a run must end inside the flow_results prune")
+}
+
+// Review fix (PR 6, A2): every batch carries its number within its phase,
+// from 0, so a restarted run (which starts from the first phase and batch 0)
+// asks the steps for the same batches the stopped run did and gets their
+// stored results; every batch's events are handed off.
+func TestLifecycle_NumbersEachPhasesBatchesFromZero(t *testing.T) {
+	var suite testsuite.WorkflowTestSuite
+	e := suite.NewTestWorkflowEnvironment()
+	rec := &recorder{}
+	course.Register(e)
+	eventflow.Register(e, &eventflow.Activities{Pub: rec})
+	var mu sync.Mutex
+	calls := map[string][]int{}
+	batches := func(name string, more int) func(context.Context, courseflow.BatchInput) (eventflow.Outcome, error) {
+		return func(_ context.Context, in courseflow.BatchInput) (eventflow.Outcome, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls[name] = append(calls[name], in.Batch)
+			var ev *eventflow.EventInput
+			if name == courseflow.ActivityWithdrawBatch {
+				w := event("enrollment.student_withdrawn")
+				ev = &w
+			}
+			return eventflow.NewOutcome(courseflow.Batch{Done: 1, More: len(calls[name]) <= more}, ev)
+		}
+	}
+	archived := event("course.course_archived")
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.LifecycleInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(map[string]bool{"refused": false}, &archived)
+	}, activity.RegisterOptions{Name: courseflow.ActivityArchiveCourse})
+	e.RegisterActivityWithOptions(batches(courseflow.ActivityWithdrawBatch, 2), activity.RegisterOptions{Name: courseflow.ActivityWithdrawBatch})
+	e.RegisterActivityWithOptions(batches(courseflow.ActivityDeleteEnrollments, 1), activity.RegisterOptions{Name: courseflow.ActivityDeleteEnrollments})
+	deleted := event("course.course_deleted")
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.CourseInput) (eventflow.Outcome, error) {
+		return eventflow.NewOutcome(nil, &deleted)
+	}, activity.RegisterOptions{Name: courseflow.ActivityDeleteCourse})
+	e.RegisterActivityWithOptions(func(context.Context, courseflow.CourseInput) (eventflow.Outcome, error) {
+		return eventflow.Outcome{}, nil
+	}, activity.RegisterOptions{Name: courseflow.ActivityDeleteFiles})
+
+	e.ExecuteWorkflow(course.DeleteCourseWorkflow, courseflow.LifecycleInput{CourseID: uuid.New()})
+	require.NoError(t, e.GetWorkflowError())
+	require.Equal(t, []int{0, 1, 2}, calls[courseflow.ActivityWithdrawBatch])
+	require.Equal(t, []int{0, 1}, calls[courseflow.ActivityDeleteEnrollments])
+	types := []string{}
+	for _, ev := range rec.seen {
+		types = append(types, ev.EventType)
+	}
+	require.ElementsMatch(t, []string{"course.course_archived", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "enrollment.student_withdrawn", "course.course_deleted"}, types)
 }

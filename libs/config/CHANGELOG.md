@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fixes (2026-12-20): `INTERNAL_API_<NAME>_URL` must be `scheme://host:port` with no path, query, fragment or credentials (the token binds the request path, so a prefix meant 401 on every call). Key ids (`TEMPORAL_PAYLOAD_KEY_ID`, `INTERNAL_API_*_KEY_ID`, ids in `_PREVIOUS_KEYS`) no longer accept `.`, matching `libs/internalapi`, which refused such an id at start-up.
+
 - Schema redesign PR 2 review fix (2026-12-18): `AUTH_REDIS_WAIT_REPLICAS=0` is refused at startup when `APP_ENV` is `staging` or `production` (a revoked authorization entry must reach a standby before its delete is reported done); development and test still accept 0 for a single local Redis.
 
 - **Breaking, schema redesign PR 9a:** `JobsConfig.AnalyticsReconcileInterval`, `RepairDerivedInterval` and `EnrollmentCountInterval` are removed and `JOBS_ANALYTICS_RECONCILE_INTERVAL`, `JOBS_REPAIR_DERIVED_INTERVAL` and `JOBS_ENROLLMENT_COUNT_INTERVAL` are no longer read or validated: no job uses them since the redesign (the twice-daily stats check replaced the reconcilers and the derived-data repair).

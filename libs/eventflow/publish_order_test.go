@@ -188,4 +188,13 @@ func TestHandOffAll_ChildAlreadyRunningIsSuccess(t *testing.T) {
 	env.ExecuteWorkflow(twiceHandedOff, []eventflow.EventInput{ev})
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, []string{"event-" + ev.EventID.String()}, *children, "the second start joined the running child")
+	// The event went out once: three refused attempts and one acknowledged, all
+	// from the one child. A second publish would add calls.
+	require.Equal(t, 4, pub.n())
+	pub.mu.Lock()
+	defer pub.mu.Unlock()
+	for _, c := range pub.calls {
+		require.Equal(t, ev.EventID, c.EventID)
+	}
+	require.Empty(t, pub.errs, "every refusal was consumed before the acknowledged attempt")
 }
