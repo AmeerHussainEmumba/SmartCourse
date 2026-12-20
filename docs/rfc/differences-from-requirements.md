@@ -705,7 +705,7 @@ If enrollment history must outlive a deleted course, the delete would keep the e
 
 ---
 
-## DR-039 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
+## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
 
 **Category:** Interpretation · **Date:** 2026-12-20 · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
 

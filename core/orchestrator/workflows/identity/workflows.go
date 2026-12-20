@@ -67,7 +67,7 @@ func ChangeRoleWorkflow(ctx workflow.Context, in identityflow.RoleChangeInput) (
 			break
 		}
 		if attempt == courseStepsStartAttempts {
-			// The course side still runs; the event has no replay (DR-039).
+			// The course side still runs; the event has no replay (DR-040).
 			workflow.GetLogger(ctx).Error("user_role_changed not handed off after the role committed", "alert", true, "error", err)
 			break
 		}
