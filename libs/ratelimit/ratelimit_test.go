@@ -220,3 +220,12 @@ func TestLocal_KeyFloodKeepsALimitedKey(t *testing.T) {
 		t.Fatalf("victim after the flood = %v, want still rate limited", err)
 	}
 }
+
+// New accepts a nil client (callers that never limit, such as unit tests of a
+// service that only builds its limiter): the copy for ContextTimeoutEnabled
+// is skipped instead of dereferencing it.
+func TestNew_NilClient(t *testing.T) {
+	if New(nil) == nil {
+		t.Fatal("New(nil) returned nil")
+	}
+}

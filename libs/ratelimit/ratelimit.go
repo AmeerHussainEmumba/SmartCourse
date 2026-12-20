@@ -57,9 +57,10 @@ type Limiter struct {
 // the connection only with ContextTimeoutEnabled; without it a hung Redis
 // holds the call for the client's own read timeout (seconds), not Timeout.
 // A client without it is therefore copied, with it on (its own pool, same
-// address and credentials), so the bound holds whatever client is passed.
+// address and credentials), so the bound holds whatever client is passed. A nil client is kept
+// (callers that never limit, such as tests, pass none).
 func New(rdb *redis.Client) *Limiter {
-	if !rdb.Options().ContextTimeoutEnabled {
+	if rdb != nil && !rdb.Options().ContextTimeoutEnabled {
 		opt := *rdb.Options()
 		opt.ContextTimeoutEnabled = true
 		rdb = redis.NewClient(&opt)
