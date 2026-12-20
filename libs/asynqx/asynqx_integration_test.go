@@ -309,7 +309,7 @@ func testSkipRetry(t *testing.T, redis asynqx.RedisOpt) {
 	}
 }
 
-// Discard on the first attempt: the hook runs once, with the error, and the
+// ErrDiscard on the first attempt: the hook runs once, with the error, and the
 // task is deleted, not archived (its payload is not kept by Asynq).
 func testDiscard(t *testing.T, redis asynqx.RedisOpt) {
 	c := newClient(t, redis)
@@ -325,7 +325,7 @@ func testDiscard(t *testing.T, redis asynqx.RedisOpt) {
 	})
 	srv.Handle(taskType, func(context.Context, *asynqx.Task) error {
 		calls.Add(1)
-		return fmt.Errorf("%w: secret link refused", asynqx.Discard)
+		return fmt.Errorf("%w: secret link refused", asynqx.ErrDiscard)
 	})
 	mustEnqueue(t, c, asynqx.Job{Type: taskType, ID: "discard", Payload: []byte(`{"token":"secret"}`), MaxRetry: 9})
 	runServer(t, srv)
@@ -334,7 +334,7 @@ func testDiscard(t *testing.T, redis asynqx.RedisOpt) {
 	if calls.Load() != 1 || hook.Load() != 1 {
 		t.Fatalf("attempts=%d hook calls=%d, want 1 and 1", calls.Load(), hook.Load())
 	}
-	if err, _ := gotErr.Load().(error); !errors.Is(err, asynqx.Discard) {
+	if err, _ := gotErr.Load().(error); !errors.Is(err, asynqx.ErrDiscard) {
 		t.Errorf("hook error = %v", err)
 	}
 	if s, err := insp.Stats(asynqx.QueueDefault); err != nil || len(s) != 1 || s[0].Archived != 0 {
