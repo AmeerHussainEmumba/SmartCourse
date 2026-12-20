@@ -117,7 +117,8 @@ func (s *Service) Login(ctx context.Context, email, password, clientIP string) (
 		return fail()
 	}
 	if err != nil {
-		return Tokens{}, apperrors.ErrInternal.Wrap(err)
+		// Postgres unreachable: 503 and retry, as on every other identity route.
+		return Tokens{}, apperrors.ErrUnavailable.Wrap(err)
 	}
 	ok, err := s.gate.Verify(ctx, *u.PasswordHash, password)
 	if err != nil {
