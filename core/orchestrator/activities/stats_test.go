@@ -91,9 +91,13 @@ func TestStats_EachActivityCallsItsOwnerWithItsInput(t *testing.T) {
 			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) {
 				return a.CourseRepair(ctx, statsflow.RepairInput{CourseID: courseID, AnalyticsStatus: "live", Last: true})
 			}},
-		{"course directory", func(f statsFakes) *fakeCourse { return f.course }, statsflow.PathCourseDirectory, `{}`,
+		{"course directory", func(f statsFakes) *fakeCourse { return f.course }, statsflow.PathCourseDirectory, `{"salt":"s","limit":5}`,
 			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) {
-				return a.CourseDirectory(ctx)
+				return a.CourseDirectory(ctx, statsflow.DigestInput{Salt: "s", Limit: 5})
+			}},
+		{"identity digests", func(f statsFakes) *fakeCourse { return f.identity }, statsflow.PathIdentityDigests, `{"salt":"s","limit":5}`,
+			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) {
+				return a.IdentityDigests(ctx, statsflow.DigestInput{Salt: "s", Limit: 5})
 			}},
 		{"identity users", func(f statsFakes) *fakeCourse { return f.identity }, statsflow.PathIdentityUsers, `{}`,
 			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) { return a.IdentityUsers(ctx) }},
@@ -102,8 +106,10 @@ func TestStats_EachActivityCallsItsOwnerWithItsInput(t *testing.T) {
 			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) {
 				return a.IdentityResend(ctx, statsflow.ResendInput{After: &after, Limit: 100})
 			}},
-		{"notification recipients", func(f statsFakes) *fakeCourse { return f.notification }, statsflow.PathRecipients, `{}`,
-			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) { return a.Recipients(ctx) }},
+		{"notification recipients", func(f statsFakes) *fakeCourse { return f.notification }, statsflow.PathRecipients, `{"salt":"s","limit":5}`,
+			func(ctx context.Context, a *activities.Stats) (eventflow.Outcome, error) {
+				return a.Recipients(ctx, statsflow.DigestInput{Salt: "s", Limit: 5})
+			}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -147,7 +153,7 @@ func TestStats_ARefusalIsANonRetryableFailureWithItsStatus(t *testing.T) {
 
 func TestStats_ACallWithoutAFlowIdentityIsRefusedBeforeTheNetwork(t *testing.T) {
 	f := newStatsFakes(t, nil)
-	_, err := f.acts.Recipients(context.Background())
+	_, err := f.acts.Recipients(context.Background(), statsflow.DigestInput{Salt: "s"})
 	require.ErrorContains(t, err, "flow identity")
 	require.Empty(t, f.notification.paths())
 }

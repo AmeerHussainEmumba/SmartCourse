@@ -181,5 +181,8 @@ func TestRepair_AFailedCallWritesNothing(t *testing.T) {
 		_, err := svc.Counts(context.Background(), statsflow.IDsInput{IDs: []uuid.UUID{id}})
 		return err
 	})
-	sweepRead(func() error { _, err := svc.DirectoryCount(context.Background()); return err })
+	sweepRead(func() error {
+		_, err := svc.DirectoryDigests(context.Background(), statsflow.DigestInput{Salt: "s", Limit: 5})
+		return err
+	})
 }

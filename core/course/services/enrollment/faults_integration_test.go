@@ -13,7 +13,6 @@ package enrollment_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -49,7 +48,7 @@ func setupFaults(t *testing.T) faultEnv {
 	e := setup(t)
 	fdb, f := coursetest.Faulty(t, e.DB)
 	fsvc := enrollmentsvc.NewService(fdb).WithEntries(authtest.Entries(e.RDB))
-	fsvc.WithRunner(&inProcess{svc: fsvc, runs: map[string]json.RawMessage{}})
+	fsvc.WithRunner(&inProcess{svc: fsvc, runs: map[string]runAnswer{}})
 	return faultEnv{env: e, faults: f, fsvc: fsvc}
 }
 
