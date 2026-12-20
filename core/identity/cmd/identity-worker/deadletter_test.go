@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
 )
@@ -147,3 +150,50 @@ func TestParkSink_RedactsALinkMail(t *testing.T) {
 		t.Errorf("parked %+v", in)
 	}
 }
+
+// A job that failed without an error is still recorded, as "unknown error".
+func TestErrMessage_NilIsNamed(t *testing.T) {
+	if got := errMessage(nil); got != "unknown error" {
+		t.Fatalf("errMessage(nil) = %q", got)
+	}
+}
+
+// While MongoDB is unreachable run keeps retrying in the background, the sink
+// stays "not parked", and run returns nil once the worker stops.
+func TestMongoConn_RunRetriesUntilStopped(t *testing.T) {
+	var logs syncLog
+	mc := &mongoConn{cfg: config.MongoConfig{
+		URI: "mongodb://127.0.0.1:1/?directConnection=true", Database: "audit",
+		ConnectTimeout: 100 * time.Millisecond, ServerSelectionTimeout: 100 * time.Millisecond, OpTimeout: 100 * time.Millisecond,
+	}}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- mc.run(ctx, slog.New(slog.NewTextHandler(&logs, nil))) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(logs.String(), "mongodb unavailable") {
+		if time.Now().After(deadline) {
+			t.Fatal("no unavailable log")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := mc.Ping(context.Background()); !errors.Is(err, errMongoNotReady) {
+		t.Fatalf("Ping while down = %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+}
+
+type syncLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncLog) Write(p []byte) (int, error) { s.mu.Lock(); defer s.mu.Unlock(); return s.b.Write(p) }
+func (s *syncLog) String() string              { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
