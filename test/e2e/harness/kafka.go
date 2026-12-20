@@ -143,10 +143,52 @@ func (s *Stack) ConsumerLag(group string) (int64, error) {
 	if err := l.Error(); err != nil {
 		return 0, err
 	}
-	if l.State != "Stable" && l.Lag.IsEmpty() {
+	if !l.Lag.IsEmpty() {
+		return l.Lag.Total(), nil
+	}
+	// A group with no members (killed worker) has no assignment, so kadm.Lag
+	// reports nothing; compute the lag from its committed offsets and the end
+	// offsets of those partitions instead.
+	adm := kadm.NewClient(cl)
+	committed, err := adm.FetchOffsets(ctx, group)
+	if err != nil {
+		return 0, err
+	}
+	if err := committed.Error(); err != nil {
+		return 0, err
+	}
+	var topics []string
+	for t := range committed {
+		topics = append(topics, t)
+	}
+	if len(topics) == 0 {
 		return 0, fmt.Errorf("group %s is %s with no offsets", group, l.State)
 	}
-	return l.Lag.Total(), nil
+	ends, err := adm.ListEndOffsets(ctx, topics...)
+	if err != nil {
+		return 0, err
+	}
+	// Every partition of those topics counts: one the group never committed
+	// on is read from its start (the stack's topics are new).
+	var total int64
+	var lerr error
+	ends.Each(func(end kadm.ListedOffset) {
+		if end.Err != nil {
+			lerr = fmt.Errorf("end offset of %s/%d: %w", end.Topic, end.Partition, end.Err)
+			return
+		}
+		var at int64
+		if o, ok := committed.Lookup(end.Topic, end.Partition); ok {
+			at = o.At
+		}
+		if d := end.Offset - at; d > 0 {
+			total += d
+		}
+	})
+	if lerr != nil {
+		return 0, lerr
+	}
+	return total, nil
 }
 
 // EventProducer writes records to the event topics the way the publish step does, but

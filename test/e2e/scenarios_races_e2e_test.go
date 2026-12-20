@@ -635,7 +635,7 @@ func TestE2E_R04_ArchiveUnarchiveArchive(t *testing.T) {
 	ap.call("popular with limit 0", "GET", AN+"/popular-courses?limit=0", admin.Token, nil, 400, "")
 	ap.call("popular with a word for a limit", "GET", AN+"/popular-courses?limit=many", admin.Token, nil, 400, "")
 	ap.call("course stats with a malformed id", "GET", AN+"/courses/x", admin.Token, nil, 400, "")
-	ap.call("course stats of an unknown course for an admin", "GET", AN+"/courses/"+uuid.NewString(), admin.Token, nil, 200, "")
+	ap.call("course stats of an unknown course for an admin", "GET", AN+"/courses/"+uuid.NewString(), admin.Token, nil, 404, "")
 	ap.call("course stats of an unknown course for an instructor", "GET", AN+"/courses/"+uuid.NewString(), inst.Token, nil, 404, "")
 	ap.call("course stats for a student", "GET", AN+"/courses/"+course.ID.String(), a.Token, nil, 404, "")
 	ap.call("course stats for the owner", "GET", AN+"/courses/"+course.ID.String(), inst.Token, nil, 200, "")
