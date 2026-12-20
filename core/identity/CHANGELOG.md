@@ -7,19 +7,12 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 - Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 
 - Pre-merge review fixes for PR #61 (2026-12-20):
-
   - Role change: the `ChangeRole` step re-reads the acting admin's row after it takes the admin-set lock, and refuses with 409 `not_authorized` unless it is still an active admin. Two admins suspending or demoting each other at once both passed the check made before the lock, and both changes committed. Test: `TestDoChangeRole_MutualSuspendOnlyTheFirstCommits`, and a stale-entry case in `TestDoChangeRole_ReReadsTheActingAdmin`. `identitytest.Kit.ActingAdmin` now also inserts an active admin row, so it counts as an active admin.
-
   - Link mails: a send-link job that fails for good no longer leaves the raw token (a live link) or the address behind. The handler removes both from its error, and on the last attempt or a permanent refusal it ends the job with `asynqx.Discard`, so the task is deleted rather than kept in Asynq's archive. The dead-letter sink parks only `{"Kind":...,"Redacted":true}` with a scrubbed error (`linkmail.Redact`, `linkmail.Scrub`). Without `SMTP_HOST`, identity-worker no longer consumes the critical queue, which carries only link mails. The jobs wait there for a worker that has a mailer. Before, they were pulled with no handler, failed every attempt, and were archived and parked with the token. Tests: `TestSendLink_FailuresCarryNoSecret`, `TestRedactAndScrub`, `TestParkSink_RedactsALinkMail`, `TestBuildAsynq_WithoutASenderTheLinkMailsWait`.
-
   - Login holds the user row `FOR UPDATE` instead of `FOR SHARE`, so a user's logins insert and count their sessions one at a time. Concurrent logins no longer go past `SESSION_MAX_PER_USER`. A refresh of a session the cap ends waits for the login and then finds the session gone, so it can no longer write that session's entry again. Test: `TestLogin_ConcurrentLoginsKeepTheCap`.
-
   - Signup: when the cleanup deletes an expired signup between the refused insert and the read, the signup inserts once more. Before, it answered 503. Test: `TestRegister_RacingTheCleanupOfTheOldSignup`.
-
   - Verify: a `full_name` of spaces only is refused with 400 `validation_failed`, before any work. Before, it was stored as "". Test: `TestVerify_BlankNameIsRefused`.
-
   - Login answers 503 `temporarily_unavailable` instead of 500 when the user read fails (Postgres down), as every other identity route does; a missing user still answers like a wrong password. Test: `TestLogin_PostgresDownIs503`.
-
   - Tests: the password-reset test checks that the session's Redis entry is deleted. The refresh test that claimed a cap case is renamed `TestRefresh_EndedByIdleTimeOrASuspension`; the cap is covered by `TestLogin_CapEndsTheOldestSession`.
 
 - PR 9b review fix (2026-12-20): the stats resend (`resync.user_state`) sends a deleted user without email or name, as the README says; it can also re-send only given users (`ResendInput.IDs`). New step `StatsIdentityUserDigests` (`/internal/v1/stats/user-digests`): a page of users who are not pending, or given ids, as what course's user_directory and notification's recipients should hold, salted digests (no email or name leaves the service).
@@ -46,7 +39,6 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 - Changed (ADR-0037): `identity.user_registered`, `identity.user_role_changed` and `identity.user_profile_updated` are published by Temporal workflows (`identityflow`: `RegisterUserWorkflow`, `ChangeRoleWorkflow`, `UpdateProfileWorkflow`, `BootstrapAdminWorkflow`) instead of an outbox relay. HTTP behaviour is unchanged. `identity.Service` needs a runner (`WithRunner`); `Register`, `UpdateMe`, `UpdateUserRole` and `BootstrapAdmin` start a workflow and wait for its database step; the database steps are `DoRegister`, `DoUpdateProfile`, `DoChangeRole` and `SeedTokenVersion`. The role-change Redis write is its own retried activity and only ever raises the stored version.
 - Added `identityflow` (contract and workflows), `activities` (the Temporal activities), `identitytest` (an in-process runner for tests). `identity-worker` runs the Temporal worker and the `flow_results` prune; the outbox relay and the outbox prune are gone. `identity-api` and `identity-admin` start workflows through a lazy Temporal client, so `identity-admin` now needs `identity-worker` running to complete.
 - Tests: outbox-row assertions became assertions on the events the flows produce; workflow tests (Temporal test environment) and lost-acknowledgement activity tests added; the relay and outbox-prune tests were removed with the code they tested.
-
 
 - Changed (`identity-worker`, internal): an Asynq job that exhausts its retries is parked in `failed_events` with consumer `job:<task type>` (`asynqx.ExhaustedHandler`, `ParkJob` on the worker's dead-letter sink; `buildAsynq` takes the park function). Without `MONGO_URI` it is only logged and archived, as before.
 

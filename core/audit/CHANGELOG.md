@@ -4,19 +4,13 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
-  - The `started_not_marked` comment no longer says a second start joins the running workflow (it answers `already_running`).
-
-  - A replayed workflow runs as the admin who replayed it (`eventflow.WithActor` on the start), so its events are not audited as `system`; `libs/eventflow` is now a direct requirement. The `WorkflowExecutionAlreadyStarted` mapping is tested at the Temporal client boundary. Tests: `TestWorkflowStarter_TheReplayingAdminIsTheActor`, `TestWorkflowStarter_MapsAlreadyStarted`.
-
-  - A replay that replayed any of the event's records answers `202` with every outcome; `409` and `422` only when it replayed nothing. Test: `TestAdmin/replay:_a_partial_replay_is_202_with_every_outcome`.
-
-  - A job record or unknown consumer is refused (`422`) before the age gate, not answered `409 replay_too_old`. Test: `TestReplay_UnreplayableRecordIsRefusedBeforeTheAgeGate`.
-
-  - A workflow record is not judged by the 89-day event limit; it is `too_old` only past its expiry (89 days after it last parked). Tests: `TestReplay_AWorkflowRecordIsNotBoundByTheEventAge`, `TestReplay_AWorkflowRecordPastItsExpiryIsTooOld`.
-
-  - `failed_events` keeps nothing forever (DR-042). `audit-worker` runs `failed-events-expiry` at start and hourly: parked records past `mongostore.FailedEvent.ExpiresAt` (89 days after the event, or after the last parking for a workflow record) are deleted, each after an `audit_log` entry `failed_event_expired` (actor `system`, no payload). Replayed records expire 7 days after the replay (TTL index in `libs/mongostore`). Tests: `TestExpireAll_DrainsFullBatches`, and `TestExpireFailedEvents_DeletesExpiredParkedRecordsWithAnAuditEntry` in `libs/mongostore`.
-
 - Pre-merge review fixes (PR #70, 2026-12-20):
+  - `failed_events` keeps nothing forever (DR-042). `audit-worker` runs `failed-events-expiry` at start and hourly: parked records past `mongostore.FailedEvent.ExpiresAt` (89 days after the event, or after the last parking for a workflow record) are deleted, each after an `audit_log` entry `failed_event_expired` (actor `system`, no payload). Replayed records expire 7 days after the replay (TTL index in `libs/mongostore`). Tests: `TestExpireAll_DrainsFullBatches`, and `TestExpireFailedEvents_DeletesExpiredParkedRecordsWithAnAuditEntry` in `libs/mongostore`.
+  - A workflow record is not judged by the 89-day event limit; it is `too_old` only past its expiry (89 days after it last parked). Tests: `TestReplay_AWorkflowRecordIsNotBoundByTheEventAge`, `TestReplay_AWorkflowRecordPastItsExpiryIsTooOld`.
+  - A job record or unknown consumer is refused (`422`) before the age gate, not answered `409 replay_too_old`. Test: `TestReplay_UnreplayableRecordIsRefusedBeforeTheAgeGate`.
+  - A replay that replayed any of the event's records answers `202` with every outcome; `409` and `422` only when it replayed nothing. Test: `TestAdmin/replay:_a_partial_replay_is_202_with_every_outcome`.
+  - A replayed workflow runs as the admin who replayed it (`eventflow.WithActor` on the start), so its events are not audited as `system`; `libs/eventflow` is now a direct requirement. The `WorkflowExecutionAlreadyStarted` mapping is tested at the Temporal client boundary. Tests: `TestWorkflowStarter_TheReplayingAdminIsTheActor`, `TestWorkflowStarter_MapsAlreadyStarted`.
+  - The `started_not_marked` comment no longer says a second start joins the running workflow (it answers `already_running`).
 
 - Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 

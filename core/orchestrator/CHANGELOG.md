@@ -15,15 +15,10 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 - Schema redesign PR 5 review fix (2026-12-20): `CompleteCourseWorkflow` retries the step's `name_pending` refusal `courseflow.CompleteNameAttempts` (5) times in all, waiting 1, 2, 4 and 8 s, then ends with it, so a completion whose student's name never arrives closes instead of retrying for ever. The workflow's commands changed (timers between step attempts): drain running `CompleteCourseWorkflow` runs before deploying (nothing is deployed yet). Test of the recheck's suggested continue-as-new branch added.
 
 - PR 7 pre-merge review fixes (2026-12-20). **Drain before deploy:** the commands of `ChangeRoleWorkflow` and `RoleChangeCourseStepsWorkflow` change (no `GetVersion` gate, as the redesign is not deployed; drain open runs of both before deploying over a running system).
-
   - `ChangeRoleWorkflow` no longer fails after the role is committed (DR-040). The handoff and the course side run on a disconnected context. The course side starts even when the handoff fails; the handoff is tried five rounds, then logged with `alert=true`. A failed start of the course side is tried again after 5 s × the round. After five failed start-or-signal rounds the course side is parked (`failed_events` + `audit_log`, replayable) and the committed change is answered.
-
   - The course side ends its passes when a step reports `Stopped` (withdraw, claim or unarchive). Before, it slept two minutes into a second pass that stopped the same way, and replays found the run open meanwhile.
-
   - A step that fails without retry still lets a change signalled meanwhile run, instead of failing the run with the signal unread.
-
   - A suspension parked during its first pass withdraws once more before parking, since no second pass runs after a park.
-
   - The park activity passes a park id (workflow id, run id, key) to `ParkFailedEvent`, so a retried park counts once.
 
 - Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
