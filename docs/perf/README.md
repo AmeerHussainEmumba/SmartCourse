@@ -127,7 +127,7 @@ At 30-60/min a 30 s stage holds only 15-30 operations, so the p99 there is the m
 - **Kafka.** Kafka showed periodic CPU bursts of 100-170%, even between stages. The cause is unverified
   (possibly JVM work under the 512 MiB heap). No flow waits on Kafka: events are handed off after the request answers.
 
-### Bug found: retrying the last lesson after a 503 answers 409
+### Bug found (now fixed): retrying the last lesson after a 503 answered 409
 
 The API and `tools/seed` both treat a 503 on the last lesson the same way: repeat the same call, and it joins
 the completion workflow. Once that workflow has finished, the retry fails instead. In run 2, complete
@@ -146,9 +146,13 @@ This is a real bug in the retry contract, though no data is lost: the enrollment
 certificate issued. But a client that follows the documented retry gets an error, and
 `make seed` would fail the same way. It needs about 5 s of Temporal backlog to appear.
 
-Possible fix: when the enrollment is already completed and `lessonKey` is its last lesson, return the
-completion workflow's result by its id (or read the certificate) instead of 409. A regression test can
-hold the workflow past `ResultTimeout`. Not fixed here; it is reported for a decision.
+**Fixed** in commit e5e20cd4 (PR #64, rd-05-enrollment, merged into `refactor/code-organization` on
+2026-12-20). `CompleteLesson` now checks the case first: when the caller's enrollment is already
+completed and the lesson is recorded for it, the call answers `course_completed: true` with the
+existing certificate, starts no workflow and publishes no events. A completed enrollment whose lesson
+is not recorded still answers 409. The ownership check still runs first. `TestCompleteLessonsAndCertificate`
+and `TestCompletion_DoubleClickIsHarmless` cover it. The numbers in this document were measured before
+the fix; the 41 replies of 409 would now be answers with the certificate.
 
 ## ESTIMATES for a modest production setup
 
