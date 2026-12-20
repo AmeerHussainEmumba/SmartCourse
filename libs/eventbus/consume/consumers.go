@@ -28,8 +28,8 @@ import (
 )
 
 const (
-	// handleTimeout bounds one handler call (decode, transaction, handler), the
-	// same 30 s the relay gives a row. A handler stuck past it fails
+	// handleTimeout bounds one handler call (decode, transaction, handler) to
+	// 30 s. A handler stuck past it fails
 	// the attempt instead of holding its partition forever.
 	handleTimeout = 30 * time.Second
 	// parkBackoffBase and parkBackoffMax bound the pause between two tries of a
@@ -106,10 +106,10 @@ type deliverFunc func(ctx context.Context, h delivery.Handler, evt eventing.Deco
 // §4.1: the audit service republishes a parked event there). Records from the
 // retry topic take exactly the same path as any other: decode, delivery.Deliver,
 // offset commit, so a replay that was already applied is absorbed by
-// processed_events.
+// the handler's own keys.
 // Each record is decoded to a eventing.DecodedEvent and given to
 // delivery.Deliver, so the handler runs in a
-// transaction that also writes processed_events, and only when that commits does
+// transaction, and only when that commits does
 // libs/kafka commit the offset. A handler that fails past MaxAttempts is parked
 // through the sink and the offset advances, so a poison record never stalls its
 // partition.
@@ -119,8 +119,7 @@ type deliverFunc func(ctx context.Context, h delivery.Handler, evt eventing.Deco
 // partition. Bounded in-flight: MaxInFlight handlers per group.
 //
 // Two modes share all of the above (NewConsumers, NewStreamConsumers) and differ
-// only in how a handler is delivered: with a Postgres transaction and the
-// processed_events marker, or plainly (see NewStreamConsumers).
+// only in how a handler is delivered: with a Postgres transaction, or plainly (see NewStreamConsumers).
 type Consumers struct {
 	cfg     consumerSettings
 	deliver deliverFunc
@@ -137,9 +136,8 @@ type Consumers struct {
 	live  map[string]*kafka.Consumer
 }
 
-// group is the handlers registered under one ConsumerName. The relay allows
-// several (analytics registers one per event family under "analytics-aggregator",
-// sharing one processed_events key space), and a consumer group is named by the
+// group is the handlers registered under one ConsumerName. A service may
+// register several (sharing one set of keys), and a consumer group is named by the
 // consumer, so they are one group subscribed to the union of their topics.
 type group struct {
 	name     string
@@ -147,14 +145,13 @@ type group struct {
 	topics   []string
 }
 
-// NewConsumers builds the consumer groups for a service's own handlers (it
-// needs no *eventing.Relay: a service that only consumes, or whose relay only
-// publishes, passes the handlers directly) and validates that every handler's
+// NewConsumers builds the consumer groups for a service's own handlers and
+// validates that every handler's
 // event types map to a topic. cfg supplies the brokers and the tuning
 // (KAFKA_CONSUMER_*). It starts nothing.
 //
-// Each handler runs through delivery.DeliverEvent on db: in one transaction with
-// its processed_events marker, so a redelivery or a replay is absorbed.
+// Each handler runs through delivery.DeliverEvent on db in one transaction; a redelivery or a replay
+// is absorbed by the handler's own keys.
 func NewConsumers(cfg config.KafkaConfig, handlers []delivery.Handler, db *gorm.DB, opts ...ConsumerOption) (*Consumers, error) {
 	if db == nil {
 		return nil, fmt.Errorf("eventbus: consumers need a database")
@@ -166,8 +163,7 @@ func NewConsumers(cfg config.KafkaConfig, handlers []delivery.Handler, db *gorm.
 
 // NewStreamConsumers is NewConsumers for a service with no Postgres, whose
 // idempotency lives elsewhere (the audit archiver dedups by event id in
-// MongoDB). A handler is delivered WITHOUT a transaction and without a
-// processed_events marker: delivery.Handler.Handle receives a nil *gorm.DB, so a
+// MongoDB). A handler is delivered WITHOUT a transaction: delivery.Handler.Handle receives a nil *gorm.DB, so a
 // handler registered here must not use it, and it must be safe to run more than
 // once for one event (Kafka delivers at least once, and a replay through the
 // retry topic redelivers an event that was already handled). A handler panic is
@@ -303,7 +299,7 @@ func (r *Consumers) runGroup(ctx context.Context, g group) {
 // delivery.Deliver (a record whose type no handler of
 // the group registered for is skipped, since the topic carries other types). One
 // handler's failure does not stop the others for this record; a retry re-runs
-// them all, and Deliver's processed_events check makes the finished ones no-ops.
+// them all, and the handlers' own keys make the finished ones no-ops.
 func (r *Consumers) handle(ctx context.Context, g group, rec kafka.Record) (err error) {
 	evt, schemaID, err := eventbus.DecodeFramed(rec)
 	if err != nil {

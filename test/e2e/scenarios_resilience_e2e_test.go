@@ -15,7 +15,7 @@ import (
 )
 
 // Failure-mode scenarios: E4 to E7, on the full stack of test/e2e/harness
-// (nine binaries). See the header of scenarios_pipeline_e2e_test.go.
+// (ten binaries). See the header of scenarios_pipeline_e2e_test.go.
 
 // TestE2E_E04_PoisonMessage is E4, matrix row E04 (Phase 4).
 //
@@ -42,20 +42,21 @@ import (
 //     retry topic named, the record on the topic); the analytics consumer
 //     group applies it through its normal idempotent path: after fixing the
 //     cause the effect appears once. A second replay of the same id is a
-//     200/no-op (already_replayed) that produces nothing and has no second
+//     202/no-op (already_replayed) that produces nothing and has no second
 //     effect.
 //
 // Deviation from the spec text, which proposed a StudentEnrolled for a course
 // that does not exist: no consumer treats that as an error (analytics keeps
-// no foreign keys and records it, notification parks the mail). The poison
-// here is a progress.course_completed for an enrollment the analytics mirror
-// has never seen, which handleCourseCompleted rejects every time ("the row
-// must already exist"); the certificate issuer acknowledges it (unknown
-// enrollment) and the notification consumer parks a mail for an unknown
-// recipient, so exactly one consumer fails, as the spec expects. It is keyed
-// by a real enrollment's id, so it sits on the same partition as the real
-// completion that follows. The cause is fixed by creating the missing mirror
-// row, which is what the arrival of the StudentEnrolled event would do.
+// no foreign keys and records it, notification queues the mail). The poison
+// here is a well-formed progress.course_completed for a ghost enrollment,
+// which analytics-aggregator fails on every attempt because a CHECK
+// constraint the test adds to analytics.enrollment_mirror rejects exactly
+// that row (producePoisonCompletion): the consumer's only payload-shaped
+// failures (a missing course or enrollment id) could never be cured, so a
+// replay would fail again. Exactly one consumer fails, as the spec expects.
+// It is keyed by a real enrollment's id, so it sits on the same partition as
+// the real completion that follows. The cause is fixed by dropping the
+// constraint.
 func TestE2E_E04_PoisonMessage(t *testing.T) {
 	const budget = 3
 	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
@@ -75,11 +76,8 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	}
 
 	// Step 2: the poison, then the healthy event right behind it.
-	ghostEnrollment, ghostStudent := uuid.New(), uuid.New()
-	payload := fmt.Sprintf(`{"enrollment_id":%q,"student_id":%q,"completed_at":%q}`,
-		ghostEnrollment, ghostStudent, time.Now().UTC().Format(time.RFC3339))
-	producer := s.NewEventProducer(t)
-	poisonID := producer.Produce(t, "progress.course_completed", enrollment, payload, 1<<40)
+	poison := producePoisonCompletion(t, s, s.NewEventProducer(t), enrollment, course.ID)
+	poisonID, ghostEnrollment := poison.EventID, poison.Enrollment
 	s.CompleteAll(t, student, enrollment)
 
 	// Step 3: the budget runs out and the event is parked.
@@ -146,21 +144,18 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	if !listed {
 		t.Errorf("the admin failed-events list does not show %s", poisonID)
 	}
-	// Replay: first fix the cause (the enrollment the event is about exists,
-	// written as the database owner), then replay by id through audit-api.
+	// Replay: first fix the cause (drop the constraint that rejects the ghost
+	// enrollment's row), then replay by id through audit-api.
 	// Nothing is applied by the call itself: audit-api republishes the stored
 	// event to retry.analytics-aggregator and analytics-worker's own group
 	// applies it.
 	before := s.CourseStatsFor(t, inst, course)
 	retryTopic := harness.RetryTopic("analytics-aggregator")
-	if err := s.DB().Exec(`INSERT INTO analytics.enrollment_mirror (enrollment_id, course_id, student_id, status, enrolled_at, last_event_id)
-		VALUES (?, ?, ?, 'active', now(), 0)`, ghostEnrollment, course.ID, ghostStudent).Error; err != nil {
-		t.Fatalf("fix the cause: %v", err)
-	}
+	poison.Fix(t, s)
 	code, res, raw := s.ReplayFailedEvent(t, poisonID)
-	if code != 200 || res == nil || !res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Consumer != "analytics-aggregator" ||
+	if code != 202 || res == nil || !res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Consumer != "analytics-aggregator" ||
 		res.Outcomes[0].Status != "replayed" || res.Outcomes[0].RetryTopic != retryTopic {
-		t.Fatalf("first replay: HTTP %d %s, want 200 replayed with one analytics-aggregator outcome on %s", code, raw, retryTopic)
+		t.Fatalf("first replay: HTTP %d %s, want 202 replayed with one analytics-aggregator outcome on %s", code, raw, retryTopic)
 	}
 	if recs, err := s.ReadTopic(retryTopic); err != nil || countEvent(recs, poisonID) != 1 {
 		t.Errorf("%s holds %d records of the poison event (err %v), want 1", retryTopic, countEvent(recs, poisonID), err)
@@ -175,15 +170,15 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 	})
 	s.WaitSettled(t, time.Minute) // the retry topic is part of the group: lag 0 means it was handled
 	if n, err := s.ProcessedCount("analytics-aggregator", poisonID); err != nil || n != 1 {
-		t.Errorf("processed_events for the replayed event: %d (err %v), want 1", n, err)
+		t.Errorf("applied marker for the replayed event: %d (err %v), want 1", n, err)
 	}
 	if docs, err := s.Mongo.FailedEvents(poisonID); err != nil || len(docs) != 1 || docs[0]["status"] != "replayed" {
 		t.Errorf("failed_events after replay: %v (err %v), want one document with status replayed", docs, err)
 	}
 
 	code, res, raw = s.ReplayFailedEvent(t, poisonID)
-	if code != 200 || res == nil || res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Status != "already_replayed" {
-		t.Fatalf("second replay: HTTP %d %s, want 200 with replayed=false and already_replayed", code, raw)
+	if code != 202 || res == nil || res.Replayed || len(res.Outcomes) != 1 || res.Outcomes[0].Status != "already_replayed" {
+		t.Fatalf("second replay: HTTP %d %s, want 202 with replayed=false and already_replayed", code, raw)
 	}
 	s.WaitSettled(t, time.Minute)
 	harness.Never(t, 3*time.Second, "no second effect after the second replay", func() error {
@@ -196,7 +191,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 		t.Errorf("after the second replay %s holds %d records of the event (err %v), want still 1: a no-op replay must produce nothing", retryTopic, countEvent(recs, poisonID), err)
 	}
 	if n, err := s.ProcessedCount("analytics-aggregator", poisonID); err != nil || n != 1 {
-		t.Errorf("processed_events after the second replay: %d (err %v), want 1", n, err)
+		t.Errorf("applied marker after the second replay: %d (err %v), want 1", n, err)
 	}
 
 	t.Run("dead_letter_total", func(t *testing.T) {
@@ -259,7 +254,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		courseIDs[i] = c.ID
 	}
 	enrolledInAnalytics := func() (int64, error) {
-		return s.Count(`SELECT COALESCE(sum(total_enrollments), 0) FROM analytics.course_stats WHERE course_id IN ?`, courseIDs)
+		return s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE course_id IN ?`, courseIDs)
 	}
 	if got, err := enrolledInAnalytics(); err != nil || got != 0 {
 		t.Fatalf("baseline analytics enrollments for the 20 courses: %d (err %v), want 0", got, err)
@@ -269,7 +264,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	s.StopKafka(t)
 	began := time.Now()
 	// Registrations are flows too: two accounts registered during the outage
-	// commit at once and leave identity.user_registered events pending.
+	// commit at once and leave identity.user_activated events pending.
 	outageUsers := []*harness.User{s.NewStudentNamed(t, "OutageOne"), s.NewStudentNamed(t, "OutageTwo")}
 	for i := range students {
 		s.Enroll(t, students[i], courses[i]) // accepted and active, or the test fails
@@ -295,7 +290,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 	}
 	if rows, err := s.EventRows(); err == nil {
 		for _, r := range rows {
-			if r.EventType == "enrollment.student_enrolled" && containsID(courseIDs, r.AggregateID) {
+			if r.EventType == "enrollment.student_enrolled" && containsID(courseIDs, fmt.Sprint(r.Payload["course_id"])) {
 				t.Errorf("a StudentEnrolled event of the test is on a topic while Kafka is down")
 			}
 		}
@@ -360,7 +355,7 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		}
 	}
 	for _, u := range outageUsers {
-		if _, err := s.EventIDFor("identity.user_registered", "user_id", u.ID.String()); err != nil {
+		if _, err := s.EventIDFor("identity.user_activated", "user_id", u.ID.String()); err != nil {
 			t.Errorf("registration of %s: its event never reached a topic: lost (%v)", u.Email, err)
 		}
 	}
@@ -373,15 +368,48 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 			t.Errorf("event %s (%s) key %s, want %s", r.EventID, r.EventType, rec.Key, r.AggregateID)
 		}
 	}
-	lastSeq := map[string]int64{} // per partition key: event_seq must rise with the offset
-	for _, r := range recs {      // recs are sorted by partition, then offset
+	// Order on the topic is NOT guaranteed: events of separate workflows for
+	// one aggregate can reach Kafka in a different order than they were
+	// written (RFC §6.2 "Ordering"), and after an outage the retrying publish
+	// steps race. What is guaranteed is that consumers converge: each mirror
+	// applies an event only if its event_seq is newer than the stored
+	// last_event_id. So a reordered key is logged, and for a reordered user
+	// the analytics role mirror must end on the newest event it consumes.
+	lastSeq := map[string]int64{}       // per topic/key, in offset order
+	newestRoleSeq := map[string]int64{} // user id -> newest event_seq analytics consumes
+	reordered := map[string]bool{}      // identity user ids whose events arrived out of order
+	for _, r := range recs {            // recs are sorted by partition, then offset
 		var id int64
 		_, _ = fmt.Sscan(r.Headers["event_seq"], &id)
 		k := r.Topic + "/" + r.Key
 		if id <= lastSeq[k] {
-			t.Errorf("order broken for %s: event_seq %d after %d", k, id, lastSeq[k])
+			t.Logf("reordered on the topic (allowed, RFC §6.2): %s event_seq %d after %d", k, id, lastSeq[k])
+			if r.Topic == "identity.events" {
+				reordered[r.Key] = true
+			}
 		}
-		lastSeq[k] = id
+		if id > lastSeq[k] {
+			lastSeq[k] = id
+		}
+		if et := r.EventType(); r.Topic == "identity.events" && (et == "identity.user_activated" || et == "identity.user_role_changed") && id > newestRoleSeq[r.Key] {
+			newestRoleSeq[r.Key] = id
+		}
+	}
+	for user := range reordered {
+		want, ok := newestRoleSeq[user]
+		if !ok {
+			continue // none of the reordered events is one analytics consumes
+		}
+		harness.Eventually(t, time.Minute, "analytics' role mirror to end on the newest event of a reordered user", func() error {
+			var got int64
+			if err := s.DB().Raw(`SELECT COALESCE(MAX(last_event_seq), 0) FROM analytics.user_mirror WHERE user_id = ?`, user).Scan(&got).Error; err != nil {
+				return err
+			}
+			if got != want {
+				return harness.Errf("user %s: user_mirror.last_event_seq %d, want %d (a stale event won)", user, got, want)
+			}
+			return nil
+		})
 	}
 
 	// Analytics moved by exactly 20, not 40, and every course by exactly one.
@@ -406,12 +434,12 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 		return nil
 	})
 	// Every consumer recovered, not only analytics and notification: the
-	// identity events of the outage reached course-worker's instructor mirror
-	// (a course consumer) and the audit archiver wrote every event once.
-	harness.Eventually(t, time.Minute, "course-worker's mirror and audit-worker's archive to have caught up", func() error {
+	// identity events of the outage reached course-worker's user directory
+	// (course-user-directory) and the audit archiver wrote every event once.
+	harness.Eventually(t, time.Minute, "course-worker's user directory and audit-worker's archive to have caught up", func() error {
 		for _, u := range outageUsers {
-			if n, err := s.Count(`SELECT count(*) FROM course.instructor_mirror WHERE user_id = ?`, u.ID); err != nil || n != 1 {
-				return harness.Errf("instructor_mirror rows for %s: %d (err %v), want 1", u.Email, n, err)
+			if n, err := s.Count(`SELECT count(*) FROM course.user_directory WHERE user_id = ?`, u.ID); err != nil || n != 1 {
+				return harness.Errf("user_directory rows for %s: %d (err %v), want 1", u.Email, n, err)
 			}
 			if msgs, err := s.Mailpit.MessagesToWithSubject(u.Email, "welcome"); err != nil || len(msgs) != 1 {
 				return harness.Errf("welcome mails for %s: %d (err %v), want 1", u.Email, len(msgs), err)
@@ -442,23 +470,32 @@ func TestE2E_E05_KafkaDownThenUp(t *testing.T) {
 //   - The enrollment event is eventually consumed by every consumer: the
 //     analytics counters moved by exactly 1, one Mailpit mail, one archive
 //     document: no lost effect.
-//   - processed_events has exactly one row per (consumer, event id): no
-//     double effect.
-//   - The uncommitted transaction left nothing behind (the effect and its
-//     processed_events row are atomic, RFC 6.6).
+//   - Each consumer's marker shows the event applied once (ProcessedCount: the
+//     enrollment_mirror row at the event's event_seq, the one deliveries row,
+//     the one archive document): no double effect.
+//   - The killed transaction left nothing behind (no enrollment_mirror row).
 //   - Repeat with the kill after the commit and before the offset commit: the
-//     redelivery is a no-op.
+//     redelivery is a no-op (the row's last_event_seq guard).
 //
 // The spec proposed a test-only fault hook in the worker (an environment
 // variable that blocks the handler). The worker has none, and a hook would be
 // test code in the product, so the harness stops the handler without touching
-// the product: the test holds a Postgres row lock (SELECT ... FOR UPDATE on
-// the course's analytics.course_stats row) that the analytics handler needs
-// after it has written its first row, so its transaction is open, with an
-// uncommitted write, when the test kills the worker. For the second case the
-// test stops Kafka while the handler is blocked, releases the lock so the
-// transaction commits, waits for the committed processed_events row, then
-// kills the worker: the offset commit cannot have reached the stopped broker.
+// the product: the test holds the course's analytics advisory lock
+// (pg_advisory_xact_lock(hashtextextended('analytics-course:'||course_id, 0)),
+// the lock every enrollment write of the course takes inside the handler's
+// transaction, mirror.LockCourse), so the handler's transaction is open and
+// blocked when the test kills the worker. Analytics stores no totals any more,
+// and the lock is the transaction's first statement, so unlike the old
+// course_stats row lock there is no uncommitted write at the kill; the case
+// still proves the open transaction dies without an effect and the event is
+// redelivered. For the second case the test stops Kafka while the handler is
+// blocked, releases the lock so the transaction can commit, waits for the
+// handler's transaction to end, then kills the worker: the offset commit
+// cannot have reached the stopped broker. The client can notice the lost group
+// session first and roll the transaction back (case 1's path); both outcomes
+// leave the offset uncommitted, and the redelivery must end with one effect.
+// (Pausing the broker instead was tried: the hung offset commit is already in
+// the socket, and the broker applies it when it resumes.)
 // After Kafka is back, the group's lag is above 0 (the offset was not
 // committed) before the new worker starts, and the redelivery changes nothing.
 //
@@ -474,15 +511,19 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	const lockRow = `SELECT 1 FROM analytics.course_stats WHERE course_id = ? FOR UPDATE`
-	// Lag 0 does not mean the aggregator has written the row yet; the lock needs it.
-	harness.Eventually(t, time.Minute, "analytics.course_stats row for the course", func() error {
-		if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_stats WHERE course_id = ?`, course.ID); n != 1 {
-			return harness.Errf("course_stats rows: %d, want 1", n)
+	// The course's analytics advisory lock, the one mirror.LockCourse takes
+	// (transaction-scoped here too, so Release's rollback frees it). The
+	// SELECT 1 wrapper gives HoldRowLock a row to scan (the lock returns void).
+	const lockRow = `SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended('analytics-course:' || ?::text, 0))) l`
+	// Lag 0 does not mean the aggregator has written the course yet.
+	harness.Eventually(t, time.Minute, "analytics.course_mirror row for the course", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM analytics.course_mirror WHERE course_id = ? AND status = 'live'`, course.ID); n != 1 {
+			return harness.Errf("live course_mirror rows: %d, want 1", n)
 		}
 		return nil
 	})
-	const blockedFragment = "course_stats WHERE course_id"
+	// The handler's lock statement as pg_stat_activity shows it.
+	const blockedFragment = "pg_advisory_xact_lock(hashtextextended('analytics-course:'"
 	consumers := []string{"analytics-aggregator", "notification-dispatcher", "audit-archiver"}
 
 	// effectsOnce asserts the one-effect state for an enrollment event.
@@ -490,7 +531,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 		return func() error {
 			for _, c := range consumers {
 				if n, err := s.ProcessedCount(c, eventID); err != nil || n != 1 {
-					return harness.Errf("processed_events for %s: %d (err %v), want 1", c, n, err)
+					return harness.Errf("applied marker for %s: %d (err %v), want 1", c, n, err)
 				}
 			}
 			if cs := s.CourseStatsFor(t, inst, course); cs.TotalEnrollments != wantEnrollments {
@@ -527,7 +568,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 		t.Errorf("the killed transaction left %d analytics.enrollment_mirror rows behind, want 0", n)
 	}
 	if n, err := s.ProcessedCount("analytics-aggregator", event1); err != nil || n != 0 {
-		t.Errorf("the killed transaction left %d processed_events rows (err %v), want 0", n, err)
+		t.Errorf("the killed transaction left an applied marker (%d, err %v), want 0", n, err)
 	}
 	s.Start(t, harness.AnalyticsWorker)
 	harness.Eventually(t, 4*time.Minute, "every consumer to apply the event once after the restart", effectsOnce(st1, event1, 1))
@@ -540,12 +581,19 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 	s.WaitBlockedOn(t, blockedFragment, time.Minute)
 	s.StopKafka(t) // the offset commit can no longer succeed
 	lock.Release() // the handler's transaction commits
-	harness.Eventually(t, time.Minute, "the handler's transaction to commit with Kafka down", func() error {
-		if n, err := s.ProcessedCount("analytics-aggregator", event2); err != nil || n != 1 {
-			return harness.Errf("processed_events: %d (err %v), want 1", n, err)
+	// The handler's transaction either commits (the case this step is after:
+	// effect applied, offset not committed) or, when the client notices the
+	// lost group session first, is rolled back with its cancelled context. Both
+	// are safe for a keyed consumer, and both leave the offset uncommitted, so
+	// the redelivery below must end with exactly one effect either way.
+	s.WaitNoBlockedBackends(t, time.Minute)
+	if n, err := s.Count(`SELECT count(*) FROM analytics.enrollment_mirror WHERE enrollment_id = ?`, enr2); err == nil {
+		if n == 1 {
+			t.Log("case 2: the handler committed with Kafka down (offset uncommitted)")
+		} else {
+			t.Log("case 2: the handler's transaction was rolled back when the group session was lost")
 		}
-		return nil
-	})
+	}
 	s.Kill(harness.AnalyticsWorker)
 	s.StartKafka(t)
 	harness.Eventually(t, time.Minute, "the analytics group to show the uncommitted record as lag", func() error {
@@ -571,34 +619,34 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 
 // TestE2E_E07_SMTPProviderDown is E7, matrix row E07 (Phase 5).
 //
+// SLOW: about 7 minutes. The redesign retries a mail by its claim lease, not
+// by Asynq's back-off: Send claims the delivery row (one more attempt), a
+// temporary failure (the provider refuses the connection) keeps the claim, and
+// the 2 s sweep queues the row again only once the claim is older than the
+// lease (services/delivery DefaultLease, 5 minutes, not configurable). So the
+// spec's "growing delay between Asynq retries" is now one attempt per lease,
+// and the mails arrive within one lease after the provider returns.
+//
 // Steps:
-//  1. Stack as E01 with Mailpit as the SMTP sink and short Asynq retry
-//     backoff (1 s base, 8 s cap) configured on notification-worker, the
-//     process that sends the mail (the queue gauges are read from its
-//     /metrics).
-//  2. Stop Mailpit. Enroll three students.
-//  3. Observe for several retry intervals. Start Mailpit again.
+//  1. Stack as E01 with Mailpit as the SMTP sink. Wait until the welcome and
+//     publish mails are sent.
+//  2. Stop Mailpit's SMTP listener. Enroll three students.
+//  3. Observe the deliveries for a while. Start Mailpit again.
 //
 // Assertions:
 //   - The enroll requests are all 201 and the Kafka offsets for the
 //     notification consumer advance (the consumer writes the delivery row and
 //     commits at once, ADR-0014): delivery trouble does not block event
 //     processing.
-//   - While down: asynq_queue_depth plus asynq_retry_count show the three
-//     jobs pending or retrying; asynq_retry_count increases; attempts are
-//     spaced with growing delay (the timestamps of each delivery's attempts,
-//     read from notification.deliveries.attempts, are polled and each gap is
-//     at least the previous one, within the 20% jitter of the backoff).
-//   - After Mailpit returns: all three mails arrive; the number of mails per
-//     student is exactly 1 (a delivery record prevents a repeat send); queue
-//     depth returns to 0.
+//   - While down: each of the three enrollment deliveries made one attempt and
+//     stays pending (a refused connection is a temporary failure, never
+//     failed). Mailpit is down entirely (StopSMTP stops the container; its
+//     inbox is empty after the restart).
+//   - After Mailpit returns: all three mails arrive within one lease; the
+//     number of mails per student is exactly 1 (the delivery row is marked
+//     sent); each delivery is sent after more than one attempt.
 func TestE2E_E07_SMTPProviderDown(t *testing.T) {
-	s := harness.Start(t, harness.Options{BinaryEnv: map[string]map[string]string{
-		harness.NotificationWorker: {
-			"ASYNQ_BACKOFF_BASE": "1s",
-			"ASYNQ_BACKOFF_MAX":  "8s",
-		},
-	}})
+	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
 	students := []*harness.User{s.NewStudentNamed(t, "One"), s.NewStudentNamed(t, "Two"), s.NewStudentNamed(t, "Three")}
 	course := s.PublishedCourse(t, inst, 1)
@@ -617,86 +665,37 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 	}
 	s.WaitSettled(t, time.Minute) // the notification consumer's offsets advanced
 
-	// Observe the retries: record when each delivery's attempt counter moves.
-	type attempt struct {
-		at time.Time
-		n  int
+	type row struct {
+		ID       string
+		Attempts int
+		Status   string
 	}
-	history := map[string][]attempt{}
-	sample := func() error {
-		var rows []struct {
-			ID       string
-			Attempts int
-			Status   string
-		}
-		if err := s.DB().Raw(`SELECT id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY id`).Scan(&rows).Error; err != nil {
+	deliveries := func() ([]row, error) {
+		var rows []row
+		err := s.DB().Raw(`SELECT event_id::text || '.' || recipient_id::text AS id, attempts, status FROM notification.deliveries WHERE kind = 'enrollment_confirmation' ORDER BY 1`).Scan(&rows).Error
+		return rows, err
+	}
+	attemptedAndPending := func() error {
+		rows, err := deliveries()
+		if err != nil {
 			return err
 		}
 		if len(rows) != len(students) {
 			return harness.Errf("%d enrollment deliveries, want %d", len(rows), len(students))
 		}
 		for _, r := range rows {
-			h := history[r.ID]
-			if len(h) == 0 || h[len(h)-1].n != r.Attempts {
-				history[r.ID] = append(h, attempt{time.Now(), r.Attempts})
+			if r.Attempts < 1 || r.Status != "pending" {
+				return harness.Errf("delivery %s: attempts %d, status %s; want at least 1 attempt and pending", r.ID, r.Attempts, r.Status)
 			}
 		}
 		return nil
 	}
-	// The queue gauges carry the worker's queue name, "critical" or, with the
-	// per-service namespace, "notification:critical": the fragment `critical"`
-	// matches both. A notification-worker that exports no asynq gauge at all is
-	// asserted through the delivery rows and the attempt timing below instead.
-	const critical = `critical"`
-	var retryMax, queueMax float64
-	haveGauges := false
-	harness.Eventually(t, 2*time.Minute, "every delivery to be retried at least 4 times", func() error {
-		if err := sample(); err != nil {
-			return err
-		}
-		if m, err := s.Metrics(harness.NotificationWorker); err == nil {
-			haveGauges = haveGauges || m.Has("asynq_queue_depth") || m.Has("asynq_retry_count")
-			retryMax = max(retryMax, m.SumWhere("asynq_retry_count", critical))
-			queueMax = max(queueMax, m.SumWhere("asynq_queue_depth", critical)+m.SumWhere("asynq_retry_count", critical))
-		}
-		for id, h := range history {
-			if h[len(h)-1].n < 4 {
-				return harness.Errf("delivery %s at attempt %d", id, h[len(h)-1].n)
-			}
-		}
-		return nil
-	})
-	if !haveGauges {
-		t.Log("notification-worker exports no asynq_queue_depth or asynq_retry_count: the retry evidence is the delivery rows (attempts, status) and the attempt timing below")
-	} else {
-		if queueMax < float64(len(students)) {
-			t.Errorf("asynq_queue_depth + asynq_retry_count peaked at %v while the provider was down, want at least %d", queueMax, len(students))
-		}
-		if retryMax < 1 {
-			t.Errorf("asynq_retry_count never rose above %v while the provider was down", retryMax)
-		}
-	}
-	// Attempts are spaced with a delay that does not shrink: each gap is at
-	// least the previous one, less the backoff's 20% jitter and the polling
-	// resolution (a sample can be up to a second late).
-	for id, h := range history {
-		var gaps []time.Duration
-		for i := 1; i < len(h); i++ {
-			gaps = append(gaps, h[i].at.Sub(h[i-1].at))
-		}
-		t.Logf("delivery %s: attempts %d..%d, gaps between attempts %v", id, h[0].n, h[len(h)-1].n, gaps)
-		for i := 1; i < len(gaps); i++ {
-			if tolerance := gaps[i-1]/4 + time.Second; gaps[i]+tolerance < gaps[i-1] {
-				t.Errorf("delivery %s: the gap before attempt %d (%v) is shorter than the gap before it (%v): retries are not backing off", id, h[i+1].n, gaps[i], gaps[i-1])
-			}
-		}
-	}
-	if msgs, _ := s.Mailpit.Messages(); len(msgs) != 0 {
-		t.Errorf("mailpit holds %d messages while it was stopped", len(msgs))
-	}
+	harness.Eventually(t, time.Minute, "every enrollment delivery to have tried once and stay pending", attemptedAndPending)
+	harness.Never(t, 10*time.Second, "the deliveries to stay pending while the provider is down", attemptedAndPending)
 
 	s.StartSMTP(t)
-	harness.Eventually(t, 3*time.Minute, "all three enrollment mails after the provider returns", func() error {
+	began := time.Now()
+	harness.Eventually(t, 7*time.Minute, "all three enrollment mails after the provider returns (within one 5-minute lease)", func() error {
 		for i, st := range students {
 			if msgs, err := s.Mailpit.MessagesToWithSubject(st.Email, "enrolled"); err != nil || len(msgs) != 1 {
 				return harness.Errf("student %d: %d enrollment mails (err %v), want 1", i, len(msgs), err)
@@ -704,6 +703,7 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
+	t.Logf("the three mails arrived %s after the provider returned", time.Since(began).Round(time.Second))
 	harness.Never(t, 5*time.Second, "exactly one mail per student", func() error {
 		for i, st := range students {
 			if msgs, err := s.Mailpit.MessagesToWithSubject(st.Email, "enrolled"); err != nil || len(msgs) != 1 {
@@ -712,21 +712,16 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 		}
 		return nil
 	})
-	if n := s.MustCount(t, `SELECT count(*) FROM notification.deliveries WHERE kind = 'enrollment_confirmation' AND status = 'sent'`); n != 3 {
-		t.Errorf("sent enrollment deliveries: %d, want 3", n)
-	}
-	// The queue gauges refresh every 15 s, so the drain shows within a minute.
-	// Without gauges the drain is already shown by every delivery being sent.
-	if haveGauges {
-		harness.Eventually(t, time.Minute, "asynq queue depth and retry count back to 0", func() error {
-			m, err := s.Metrics(harness.NotificationWorker)
-			if err != nil {
-				return err
+	harness.Eventually(t, 30*time.Second, "the three enrollment deliveries marked sent after a retry", func() error {
+		rows, err := deliveries()
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if r.Status != "sent" || r.Attempts < 2 {
+				return harness.Errf("delivery %s: attempts %d, status %s; want sent after at least 2 attempts", r.ID, r.Attempts, r.Status)
 			}
-			if got := m.SumWhere("asynq_queue_depth", critical) + m.SumWhere("asynq_retry_count", critical); got != 0 {
-				return harness.Errf("asynq_queue_depth + asynq_retry_count on the critical queue = %v, want 0", got)
-			}
-			return nil
-		})
-	}
+		}
+		return nil
+	})
 }

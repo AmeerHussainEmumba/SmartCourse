@@ -39,12 +39,15 @@ func (s *Stack) ListFailedEvents(t testing.TB, status string) []FailedEventRecor
 // ReplayOutcome is what a replay did for one parked record.
 type ReplayOutcome struct {
 	Consumer   string `json:"consumer"`
-	Status     string `json:"status"` // replayed, already_replayed, refused, produce_failed, produced_not_marked
+	Status     string `json:"status"` // replayed, already_replayed, refused, produce_failed, produced_not_marked, start_failed, started_not_marked, already_running
 	RetryTopic string `json:"retry_topic"`
+	// WorkflowID is the workflow a parked workflow's replay started.
+	WorkflowID string `json:"workflow_id"`
 	Error      string `json:"error"`
 }
 
-// ReplayResult is the 200 body of a replay.
+// ReplayResult is the 202 body of a replay (a replay and an already-replayed
+// no-op both answer 202).
 type ReplayResult struct {
 	EventID  string          `json:"event_id"`
 	Replayed bool            `json:"replayed"`
@@ -54,7 +57,7 @@ type ReplayResult struct {
 // ReplayFailedEvent replays every parked record of the event as an admin:
 // audit-api produces it to retry.<consumer> and marks the record replayed. The
 // consumer's own group applies it afterwards, asynchronously, so a caller
-// waits for the effect. It returns the status, the decoded 200 body (nil for
+// waits for the effect. It returns the status, the decoded 202 body (nil for
 // any other status) and the raw body.
 func (s *Stack) ReplayFailedEvent(t testing.TB, eventID string) (int, *ReplayResult, []byte) {
 	t.Helper()
@@ -62,7 +65,7 @@ func (s *Stack) ReplayFailedEvent(t testing.TB, eventID string) (int, *ReplayRes
 	if err != nil {
 		t.Fatalf("replay %s: %v", eventID, err)
 	}
-	if code != http.StatusOK {
+	if code != http.StatusAccepted {
 		return code, nil, raw
 	}
 	var r ReplayResult

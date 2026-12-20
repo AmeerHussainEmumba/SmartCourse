@@ -4,9 +4,9 @@ The seam between Kafka and the handlers that act on events (ADR-0033, ADR-0037).
 
 ## What is here
 
-- `DecodedEvent`: one event as a handler sees it (`Seq`, `EventID`, `AggregateType`, `AggregateID`, `EventType`, `SchemaVersion`, JSON `Payload`, `OccurredAt`, `TraceID`, `SpanID`, `ActorID`). `Seq` is the producer's `event_seq` (the `event_seq` Kafka header), the number a mirror's `last_event_id` guard compares.
-- `delivery.Handler` / `delivery.NewHandler` / `delivery.HandlerFunc` (package `libs/eventing/delivery`): the unit a consumer runs. `consume.NewConsumers` (or `NewStreamConsumers`) builds one Kafka consumer group per `ConsumerName` and calls `Deliver` / `DeliverEvent` per record.
-- `delivery.Deliver` / `delivery.DeliverEvent`: RFC §6.6's idempotency rule in one transaction: skip an event the consumer already processed, otherwise run the handler and write the `processed_events` marker, so a replay cannot apply twice. A handler panic is recovered and returned as an error.
+- `DecodedEvent`: one event as a handler sees it (`Seq`, `EventID`, `AggregateType`, `AggregateID`, `EventType`, `SchemaVersion`, JSON `Payload`, `OccurredAt`, `TraceID`, `SpanID`, `ActorID`). `Seq` is the producer's `event_seq` (the `event_seq` Kafka header), the number a mirror's `last_event_seq` guard compares.
+- `delivery.Handler` / `delivery.NewHandler` / `delivery.NewKeyedHandler` / `delivery.HandlerFunc` (package `libs/eventing/delivery`): the unit a consumer runs. `NewKeyedHandler` is for a handler that is idempotent by itself (for example an upsert guarded by the event's `seq`): it is the same as `NewHandler` now (no handler writes a marker). `consume.NewConsumers` (or `NewStreamConsumers`) builds one Kafka consumer group per `ConsumerName` and calls `Deliver` / `DeliverEvent` per record.
+- `delivery.Deliver` / `delivery.DeliverEvent`: RFC §6.6's idempotency rule in one transaction: run the handler in one transaction; there is no marker, so every handler is idempotent by its own keys (a mirror skips an event whose `event_seq` is not newer than the row's `last_event_seq`; an insert is `ON CONFLICT DO NOTHING`). `DeliverEvent`'s duplicate result is always false. A handler panic is recovered and returned as an error.
 - `Publisher`: `Publish(ctx, DecodedEvent) error`, implemented by `libs/eventbus` (Kafka). It returns nil only after the broker acknowledged the record. `Transient(err)` / `IsTransient` mark a failure of the transport rather than of the event; `libs/eventflow`'s publish activity retries a transient error without limit and parks any other.
 - `DeadLetter` / `DeadLetterSink`: the record parked in MongoDB `failed_events` and the sink that stores it (ADR-0031). `PublishConsumer` (value `"relay"`, unchanged so records parked earlier still resolve) is the consumer name of an event the publish step gave up on, as opposed to a named handler's consumer. `Park` must be idempotent on (`Event.EventID`, `Consumer`).
 - `Source` / `WithSource` / `SourceFrom`: the Kafka coordinates (topic, partition, offset, key) and registry schema id of the record an event arrived in, carried in the handler's context.
@@ -27,7 +27,7 @@ Multiple handlers can handle the same event type (the fan-out RFC §6.5's consum
 
 ## Who imports it
 
-Every binary with Kafka consumers (`course-worker`, `analytics-worker`, `notification-worker`, `audit-worker`, `audit-api`) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
+Every binary with Kafka consumers (`course-worker`, `analytics-worker`, `notification-worker`, `audit-worker`), `audit-api` (replay), `orchestrator-worker` (the publisher and its dead-letter sink; root package only) and the packages that define handlers or sinks. `libs/eventbus` (codec, publisher, consumers) and `libs/eventflow` (the publish activity) depend on it.
 
 ## What was removed (ADR-0037)
 
@@ -39,4 +39,4 @@ The outbox relay: `Relay`, `New`, `Run`, the claim query (`FOR UPDATE SKIP LOCKE
 
 ## Layout
 
-The event, `Publisher`, `Transient`, `DeadLetter` and `DeadLetterSink` are in this package and link no database library. The handler a consumer runs and `Deliver`, which uses gorm for the `processed_events` transaction, are in `libs/eventing/delivery`, so a binary that only publishes (`orchestrator-worker`, ADR-0039) never links gorm.
+The event, `Publisher`, `Transient`, `DeadLetter` and `DeadLetterSink` are in this package and link no database library. The handler a consumer runs and `Deliver`, which uses gorm for the handler's transaction, are in `libs/eventing/delivery`, so a binary that only publishes (`orchestrator-worker`, ADR-0039) never links gorm.

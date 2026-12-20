@@ -11,8 +11,8 @@ import (
 func clearRequiredEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
-		"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT",
-		"MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_SIGNING_KEY",
+		"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "MINIO_ENDPOINT",
+		"MINIO_ACCESS_KEY_ID", "MINIO_SECRET_ACCESS_KEY", "JWT_PUBLIC_KEYS",
 		"KAFKA_BROKERS", "SCHEMA_REGISTRY_URL", "MONGO_URI",
 	} {
 		t.Setenv(k, "")
@@ -43,7 +43,7 @@ func TestLoad_StillRequiresEverything(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load with nothing set must fail")
 	}
-	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_ADDR", "MINIO_ENDPOINT", "JWT_SIGNING_KEY"} {
+	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR", "MINIO_ENDPOINT", "JWT_PUBLIC_KEYS"} {
 		if !strings.Contains(err.Error(), k+" is required") {
 			t.Errorf("Load error does not name %s: %v", k, err)
 		}
@@ -56,9 +56,9 @@ func TestLoadWith_RequestedGroupStillFails(t *testing.T) {
 		want string
 	}{
 		"postgres": {Requirements{Postgres: true}, "POSTGRES_DSN is required"},
-		"redis":    {Requirements{Redis: true}, "REDIS_ADDR is required"},
+		"redis":    {Requirements{Redis: true}, "REDIS_AUTH_ADDR is required"},
 		"minio":    {Requirements{MinIO: true}, "MINIO_ENDPOINT is required"},
-		"jwt":      {Requirements{JWT: true}, "JWT_SIGNING_KEY is required"},
+		"jwt":      {Requirements{JWT: true}, "JWT_PUBLIC_KEYS is required"},
 		"kafka":    {Requirements{Kafka: true}, "KAFKA_BROKERS is required"},
 		"mongo":    {Requirements{Mongo: true}, "MONGO_URI is required"},
 	}
@@ -78,7 +78,7 @@ func TestLoadWith_RequestedGroupStillFails(t *testing.T) {
 
 func TestLoadWith_UnrequestedGroupIsNotValidated(t *testing.T) {
 	clearRequiredEnv(t)
-	t.Setenv("JWT_SIGNING_KEY", "short")
+	t.Setenv("JWT_PUBLIC_KEYS", "short")
 	t.Setenv("ARGON2_ITERATIONS", "0")
 	t.Setenv("POSTGRES_MAX_OPEN_CONNS", "1")
 	if _, err := LoadWith(Requirements{}); err != nil {
@@ -87,8 +87,8 @@ func TestLoadWith_UnrequestedGroupIsNotValidated(t *testing.T) {
 	t.Setenv("POSTGRES_DSN", "x")
 	t.Setenv("POSTGRES_SEARCH_PATH", "x")
 	for want, need := range map[string]Requirements{
-		"JWT_SIGNING_KEY must be at least 32 bytes": {JWT: true},
-		"ARGON2_ITERATIONS must be between":         {Argon: true},
+		"JWT_PUBLIC_KEYS must be a comma-separated list": {JWT: true},
+		"ARGON2_ITERATIONS must be between":              {Argon: true},
 	} {
 		_, err := LoadWith(need)
 		if err == nil || !strings.Contains(err.Error(), want) {

@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Added `ErrDiscard`. A handler returns it, or wraps it, for a task whose payload must not outlive the task (identity's link mails). It ends the task at once like `SkipRetry`, and `OnExhausted` runs once with the error. The task is then deleted rather than archived (with a `Retention`, it is kept as completed for that long). Additive. Test: the `DiscardInvokesHookOnceAndArchivesNothing` subtest of `TestAsynqx`.
+
 - Doc (ADR-0037): README pool-sizing note refers to the Temporal activity cap instead of the relay's workers. No code change.
 - `ExhaustedHandler(log, park)` builds the `OnExhausted` hook the four workers had written by hand: it logs the exhausted task at ERROR, then calls `park` (a worker's failed-events sink) and logs the outcome. A park error does not stop anything. Additive. Tests: `TestExhaustedHandler`.
 

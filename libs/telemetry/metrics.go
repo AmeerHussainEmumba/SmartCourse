@@ -25,6 +25,7 @@ const (
 	MetricWorkflowCompletedTotal = "workflow_completed_total"
 	MetricWorkflowFailedTotal    = "workflow_failed_total"
 	MetricWorkflowRejectedTotal  = "workflow_rejected_total"
+	MetricActivityRetriesTotal   = "activity_retries_total"
 	MetricPendingUsersStale      = "identity_pending_users_stale"
 	MetricDBConnectionsInUse     = "db_connections_in_use"
 	MetricDBConnectionsMax       = "db_connections_max"
@@ -81,10 +82,16 @@ type Metrics struct {
 	// (a 4xx the caller answered as such: "course full", "already enrolled"). The
 	// system worked; these are not failures.
 	WorkflowRejectedTotal prometheus.Counter
-	// IdentityPendingUsersStale is the number of users that have been pending
-	// longer than the sweeper's grace period (identity-worker sets it each tick).
-	// Non-zero for long means activation workflows are not starting or not
-	// finishing.
+	// ActivityRetriesTotal counts Temporal activity attempts after the first,
+	// per activity type: an attempt that failed or timed out (a stuck call
+	// ends at its StartToCloseTimeout) is followed by one. A steady rate means
+	// a step keeps retrying.
+	ActivityRetriesTotal *prometheus.CounterVec // activity
+	// IdentityPendingUsersStale is the number of users who clicked their link
+	// but are still pending past the activation restart grace (2 minutes), at
+	// most one batch: identity-worker's identity:restart-activations job sets it
+	// each tick. Non-zero for long means activation workflows are not starting
+	// or not finishing.
 	IdentityPendingUsersStale prometheus.Gauge
 	EventProcessedTotal       *prometheus.CounterVec // consumer, outcome
 	DeadLetterHeld            *prometheus.GaugeVec   // consumer
@@ -166,9 +173,14 @@ func NewMetrics(reg prometheus.Registerer) (*Metrics, error) {
 		Help: "Workflows that ended by rejecting the request (a 4xx such as course full or already enrolled).",
 	}))
 	add(err)
+	m.ActivityRetriesTotal, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: MetricActivityRetriesTotal,
+		Help: "Temporal activity attempts after the first, per activity type; a steady rate means a step keeps retrying (failing or timing out).",
+	}, []string{"activity"}))
+	add(err)
 	m.IdentityPendingUsersStale, err = registerOrGet(reg, prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: MetricPendingUsersStale,
-		Help: "Users still pending after the activation grace period (identity-worker's sweeper); non-zero for long means activation is stuck.",
+		Help: "Users who clicked their link but are still pending after the activation restart grace (identity-worker's identity:restart-activations job); non-zero for long means activation is stuck.",
 	}))
 	add(err)
 	m.EventProcessedTotal, err = registerOrGet(reg, prometheus.NewCounterVec(prometheus.CounterOpts{

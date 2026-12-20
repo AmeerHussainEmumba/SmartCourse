@@ -5,8 +5,8 @@
 # owners before any real deployment.
 # No Alertmanager is wired: alerts are visible at http://localhost:9090/alerts.
 #
-# Series come from nine binaries (prometheus/prometheus.yml). Every target has
-# labels `service` (identity, course, analytics, notification, audit) and `binary`; rules group by those, never by a hard-coded job list.
+# Series come from ten binaries (prometheus/prometheus.yml). Every target has
+# labels `service` (identity, course, analytics, notification, audit, orchestrator) and `binary`; rules group by those, never by a hard-coded job list.
 #
 #   http_*                                       the four APIs (identity, course, analytics, audit)
 #   db_connections_*                             every binary with Postgres (not audit)
@@ -14,7 +14,9 @@
 #   kafka_consumer_lag, event_processed_total,   the workers' consumers (per consumer group)
 #   dead_letter_total
 #   asynq_*                                      the workers that run Asynq pools
-#   workflow_*                                   the Temporal workers (orchestrator-worker)
+#   workflow_*, activity_retries_total           the Temporal workers (orchestrator-worker)
+#   redis_*                                      redis_exporter, one per Redis (job `redis`,
+#                                                label `redis`: auth, auth-standby, queues, cache)
 #
 # Events are published by Temporal workflows, not relayed from an outbox
 # (ADR-0037): there is no outbox backlog to watch, the publish step's own
@@ -47,10 +49,6 @@ groups:
           summary: "{{ $labels.consumer }} ({{ $labels.service }}) is holding a record the dead-letter store refused"
           description: "A partition has been stalled for over 5m because the dead-letter sink (MongoDB) refuses writes. No event is lost; the backlog drains when the sink recovers. Check MongoDB."
 
-      # PLACEHOLDER 300s: the relay polls every 200 ms (libs/eventing default), so a real
-      # healthy age is well under a second plus publish time; 5 minutes is a guess at "clearly stuck". A row
-      # the relay gave up on (last_error set) stays unpublished and keeps this
-      # firing until it is dealt with, by design.
       # Events are published by Temporal workflows with no attempt limit (ADR-0037),
       # so a Kafka outage delays events and never loses them; this alert is what
       # keeps that from going unnoticed. A steady rate of retried attempts for ten
@@ -105,18 +103,100 @@ groups:
           summary: "Workflow failures in the last 15m ({{ $labels.service }}); rejected requests are not counted"
 
       # A user the API saved as pending is activated by a workflow a moment later;
-      # identity-worker's sweeper starts it again when the API could not. A user
+      # identity-worker's identity:restart-activations job starts it again when the
+      # API could not, and sets identity_pending_users_stale to the users it found
+      # who clicked their link but are still pending past the 2-minute restart
+      # grace (at most one batch; a failed read keeps the last value). A user
       # still pending past the grace period on every tick for 10m means activation
       # is not starting or not finishing (Temporal, the orchestrator or identity-api down, or a
       # workflow failing): those users cannot log in. PLACEHOLDER 10m: no budget
-      # has been agreed.
+      # has been agreed. With several identity-worker replicas the job runs on one
+      # per tick, so a replica that stopped getting it keeps its last reading.
       - alert: IdentityPendingUsersStale
         expr: max by (service) (identity_pending_users_stale) > 0
         for: 10m
         labels: {severity: warn}
         annotations:
           summary: "Users stuck pending after the activation grace period ({{ $labels.service }})"
-          description: "They cannot log in. Check the orchestrator, identity-worker (its sweeper) and Temporal; see the registration runbook entry in ADR-0038."
+          description: "They cannot log in. Check the orchestrator, identity-worker (its identity:restart-activations job) and Temporal; see the registration runbook entry in ADR-0038."
+
+      # A Temporal activity that keeps failing, or hangs, never surfaces as a
+      # failed workflow: Temporal retries it (most steps without an attempt
+      # limit) and the flow just waits. Every attempt after the first counts in
+      # activity_retries_total, and a hung attempt ends at its StartToCloseTimeout
+      # (at most 1m for every step) and is retried, so a stuck step shows as a
+      # steady rate (backoff is capped at 1m: at least one retry every ~2m).
+      # PublishEvent is left to EventPublishRetrying, which names Kafka.
+      # PLACEHOLDER 3 retries in 10m, held 15m: one transient blip retries once
+      # or twice; no retry rate has been observed to tune against.
+      - alert: ActivityRetrying
+        expr: sum by (service, activity) (increase(activity_retries_total{activity!="PublishEvent"}[10m])) >= 3
+        for: 15m
+        labels: {severity: warn}
+        annotations:
+          summary: "Temporal activity {{ $labels.activity }} ({{ $labels.service }}) keeps retrying"
+          description: "It has been retried at least 3 times in every 10 minutes for 15 minutes: the step fails or hangs on each attempt and the flows that run it are stuck. Find the runs in the Temporal UI (pending activity, last failure) and check the internal API it calls."
+
+  - name: smartcourse-redis
+    rules:
+      # schema.txt "Outside Postgres": the durable Redis instances run with
+      # noeviction, so a full one refuses writes (logins, rate limits, new jobs)
+      # instead of dropping data. The cache is allkeys-LRU and sits at its limit
+      # by design, so it is excluded. redis_memory_max_bytes is 0 without a
+      # maxmemory, which is excluded rather than divided by.
+      # PLACEHOLDER 90% for 5m: the design asks for "an alert near the limit";
+      # 90% leaves headroom to act before writes fail.
+      - alert: RedisMemoryNearLimit
+        expr: redis_memory_used_bytes{redis!="cache"} / (redis_memory_max_bytes{redis!="cache"} > 0) > 0.9
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Redis {{ $labels.redis }} is above 90% of its maxmemory"
+          description: "It uses noeviction: at the limit, writes fail (logins on auth; new jobs and rate-limit checks on queues). Find what grows, or raise maxmemory."
+
+      # Not a tuned number: the exporter cannot reach its Redis.
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Redis {{ $labels.redis }} is not answering its exporter"
+
+      # The auth standby confirms every auth-entry delete (WAIT 1); without a
+      # live replication link identity refuses role changes, logouts and
+      # resets with 503. Seen from both ends: the primary has no replica, or the
+      # standby's link to it is down. Not a tuned number.
+      - alert: RedisAuthStandbyDown
+        expr: (redis_connected_slaves{redis="auth"} < 1) or (redis_master_link_up{redis="auth-standby"} == 0)
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "The auth Redis standby is not replicating"
+          description: "Deletes of auth entries cannot be confirmed (WAIT 1), so role changes, logouts and password resets answer 503. Check redis-auth-standby."
+
+      # Rate-limit checks that could not reach the queues Redis (libs/ratelimit):
+      # each one failed open, or (identity's login, signup and reset limits)
+      # was limited per replica in process. Either way the limits are weaker
+      # than designed while it lasts; RedisDown may not fire if only the
+      # 150 ms call budget is being missed. Labelled by service and binary.
+      # PLACEHOLDER > 0 for 5m: any sustained rate is worth a look; a single
+      # blip is not.
+      - alert: RateLimitRedisUnavailable
+        expr: sum by (service, binary) (rate(ratelimit_redis_unavailable_total[5m])) > 0
+        for: 5m
+        labels: {severity: warn}
+        annotations:
+          summary: "{{ $labels.binary }} ({{ $labels.service }}) cannot reach Redis for rate limiting"
+          description: "Rate-limit checks have failed open or fallen back to per-replica limits for 5m. Check redis-queues (reachability and latency)."
+
+      # The redis_* series stop when an exporter cannot be scraped, which would
+      # silence the rules above. Not a tuned number.
+      - alert: RedisExporterDown
+        expr: up{job="redis"} == 0
+        for: 2m
+        labels: {severity: warn}
+        annotations:
+          summary: "Prometheus cannot scrape the exporter of Redis {{ $labels.redis }}"
 
   - name: smartcourse-http-and-db
     rules:
@@ -142,8 +222,8 @@ groups:
 
   - name: smartcourse-scrape-health
     rules:
-      # Not a tuned number. Any of the nine binaries' internal listeners that
-      # cannot be scraped. The `binary` label selects the nine application
+      # Not a tuned number. Any of the ten binaries' internal listeners that
+      # cannot be scraped. The `binary` label selects the ten application
       # targets (Prometheus's own job has none).
       - alert: ScrapeTargetDown
         expr: up{binary!=""} == 0

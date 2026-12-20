@@ -46,7 +46,7 @@ func TestRun_ExecutesOncePerKeyAndReturnsTheStoredResult(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 7, first.N)
 	require.NotZero(t, first.Event.Seq)
-	require.Equal(t, eventflow.EventID(f.WorkflowID, "enrollment.student_enrolled"), first.Event.EventID)
+	require.Equal(t, eventflow.EventID(f.WorkflowID, f.Step, "enrollment.student_enrolled", first.Event.AggregateID.String()), first.Event.EventID)
 
 	second, err := step.Run(ctx, env.DB, f, func(tx *gorm.DB) (result, error) {
 		runs.Add(1)

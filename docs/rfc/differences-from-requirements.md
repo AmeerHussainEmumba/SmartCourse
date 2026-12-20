@@ -3,9 +3,11 @@
 | Field | Value |
 |---|---|
 | Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
-| Last updated | 2026-12-01 |
+| Last updated | 2026-12-20 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
+
+> **Update 2026-12-18 (schema redesign, ADR-0040 to ADR-0047).** There is no `processed_events`, `token_version`, `course_stats`, `platform_snapshot`, `daily_enrollments`, `course_search_index`, per-minute reconciler or notification titles table any more: consumers are idempotent by their own keys, every request reads the user's role and status from the auth Redis, analytics figures are counted on read and a twice-daily stats check repairs the copies. Records below that name those mechanisms describe the system when they were written; dated updates in DR-014, DR-018, DR-022, DR-024, DR-026, DR-027 and DR-028 say what changed. DR-031 to DR-038 record the redesign's own departures.
 
 > **Update 2026-12-09 (ADR-0037).** The records below were written while every producing service had a transactional outbox and a relay. Events are now published by Temporal workflows (RFC §6.2) and the outbox tables, `libs/outbox` and the relay engine are gone (`libs/relay` is now `libs/eventing`, `outbox_id` is `event_seq`). Where a record below says "outbox", "relay" or "`outbox.Write`", it describes the design at the date of the record, not the current code. The decisions themselves (per-service ownership of the data, idempotent consumers, the event catalogue) are unchanged.
 
@@ -52,8 +54,21 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-025](#dr-025--certificates-and-notification-design-choices) | Certificates and notification design choices | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
 | [DR-026](#dr-026--workflow-issues-source-and-the-three-event-gaps) | Workflow Issues source, the three event-catalogue gaps, and what is not backfilled | Clarification | Accepted by the project owner at the final review (2026-12-01); implemented |
 | [DR-027](#dr-027--publishing-does-not-initialise-analytics-the-analytics-consumer-creates-the-row) | Publishing does not initialise analytics; the consumer creates the row | Correction | Accepted by the project owner at the final review (2026-12-01); built (the analytics consumer creates the row) |
-| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
+| [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) ; built in the redesign, 2026-12-18 (`GET /courses/{id}/students`) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
+| [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); built in the schema redesign (course delete, PR 6) |
+| [DR-031](#dr-031--category-deletes-are-not-audited) | Category deletes are not audited | Interpretation | Resolved by the project owner (2026-12-18): option A, built (`course.category_deleted` is audited) |
+| [DR-032](#dr-032--analytics-copies-can-be-wrong-for-up-to-12-hours) | Analytics copies can be wrong for up to 12 hours | Interpretation | Accepted by the project owner (2026-12-17) |
+| [DR-033](#dr-033--user-copies-are-compared-by-totals-only) | User copies are compared by totals only | Interpretation | Accepted as designed (2026-12-18); course and notification copies compared row by row since 2026-12-20 (see update) |
+| [DR-034](#dr-034--audit-and-event-history-are-kept-120-and-90-days) | Audit and event history are kept 120 and 90 days | Interpretation | Accepted by the project owner (2026-12-15) |
+| [DR-035](#dr-035--certificate-verification-shows-a-suspended-or-deleted-users-name) | Certificate verification shows a suspended or deleted user's name | Interpretation | Accepted by the project owner (2026-12-18) |
+| [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built |
+| [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Accepted by the project owner (2026-12-18) |
+| [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Accepted by the project owner (2026-12-18) |
+| [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-042](#dr-042--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Proposed 2026-12-20 (pre-merge review fix, rd-10); built; pending the project owner's confirmation |
 
 ---
 
@@ -133,6 +148,10 @@ This is not a rejection of GORM — it is used, as specified, for what it does w
 
 No reversal trigger anticipated; this is a code-organization boundary, not a bet on future information.
 
+### Update (2026-12-18): GORM runs transactions only
+
+The schema redesign went further than this entry says. Every query in `core/` is hand-written SQL through `tx.Raw` / `tx.Exec` inside GORM transactions (`db.Transaction`); no service uses GORM's model CRUD (`Create`, `First`, `Save`, `Updates`, `Delete`) or associations, single-entity writes included. GORM provides the connection pool, the transactions, context propagation and the query logger (`libs/db`). The reason is the redesign's locking rules: each lock is taken in its own statement in one fixed order (`SELECT ... FOR UPDATE`, then the writes), and seat and budget checks run before any write, which is easiest to read and review when the SQL is written out. The original text above is kept as written; the `libs/db` package comment now says the same as this update.
+
 ---
 
 ## DR-005 — A formal PRD is authored as a new document
@@ -207,7 +226,7 @@ Not applicable — this is a deployment-artifact change with no architectural do
 
 ### Update 2026-11-26 — the single worker is superseded by per-service workers
 
-Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service. *Update 2026-12-09 (ADR-0036): `publishing-worker` was folded into `course-worker`, so the count is now nine long-running binaries, ten with the `identity-admin` CLI.* *Update 2026-12-13 (ADR-0039): the `orchestrator-worker` (`services/orchestrator`) was added; it hosts every Temporal workflow and is the only Kafka event publisher, so the count is now ten long-running binaries, eleven with the `identity-admin` CLI. `course-worker` and `identity-worker` run only Kafka consumers and scheduled jobs.*
+Superseded in part by the microservices split (ADR-0033 to ADR-0035, `docs/plans/microservices-split.md`): there is no longer one shared `worker` binary. Each service has its own API and/or worker binary (`identity-api`/`identity-worker`, `course-api`/`course-worker`, `analytics-api`/`analytics-worker`, `notification-worker`, `publishing-worker`, `audit-api`/`audit-worker`; 11 binaries with the `identity-admin` CLI), and `services/worker` was deleted. The principle of this entry, separate API and worker artifacts, now applies per service. *Update 2026-12-09 (ADR-0036): `publishing-worker` was folded into `course-worker`, so the count is now nine long-running binaries, ten with the `identity-admin` CLI.* *Update 2026-12-13 (ADR-0039): the `orchestrator-worker` (`core/orchestrator`) was added; it hosts every Temporal workflow and is the only Kafka event publisher, so the count is now ten long-running binaries, eleven with the `identity-admin` CLI. `course-worker` and `identity-worker` run only Kafka consumers and scheduled jobs.*
 
 ---
 
@@ -325,13 +344,17 @@ The same reasoning DR-006 already established and ADR-0021 already acted on: the
 
 ### If this turns out to be wrong
 
-If `internal/search` lands in M3 as its own module with its own schema and ranking strategy (the same way `services/analytics/analytics` was rebuilt rather than merely relocated when ADR-0024 landed), this entry's `IndexSearch` write path is superseded by that module's own relay-driven handler — not a reversal, an upgrade path already anticipated in ADR-0025's reversal trigger.
+If `internal/search` lands in M3 as its own module with its own schema and ranking strategy (the same way `core/analytics/analytics` was rebuilt rather than merely relocated when ADR-0024 landed), this entry's `IndexSearch` write path is superseded by that module's own relay-driven handler — not a reversal, an upgrade path already anticipated in ADR-0025's reversal trigger.
+
+### Update 2026-12-18 (ADR-0040)
+
+The search index is no longer a separate table written by the publish workflow: `course_versions.search_vector` is a generated column, searched on the live version only, so search is current the moment Promote commits. The outline cache is still written by the publish workflow (`BuildOutline`).
 
 ---
 
 ## DR-015 — DR-008's "existing Asynq notification path" was inaccurate
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `services/identity/identity/email.go`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** DR-008, `core/identity/clients/email/email_interface.go`
 
 ### What was wrongly asserted
 
@@ -371,11 +394,11 @@ If a genuine read-heavy/write-rare shared-state need emerges (the in-process con
 
 ## DR-017 — `course_stats` and `daily_enrollments` were computed but unreadable
 
-**Category:** Correction · **Date:** 2026-11-06 · **Related:** ADR-0024, DR-014, `services/analytics/analytics`
+**Category:** Correction · **Date:** 2026-11-06 · **Related:** ADR-0024, DR-014, `core/analytics/analytics`
 
 ### What was wrongly asserted
 
-RFC §21.0 and `services/analytics/analytics/README.md` both claimed analytics closed "5 of 10" SmartCourse.md FR-5 metrics, counting per-course completion rate, average time to complete, and new enrollments over time among them. `course_stats` and `daily_enrollments` were genuinely written by the relay's handlers (since ADR-0024) — but neither had a repository read method, a `Service` method, or an HTTP route. "Computed and stored" was reported as "live"; a baseline-compliance audit comparing the brief's metric list against what's actually reachable by a client found the three metrics above were not.
+RFC §21.0 and `core/analytics/analytics/README.md` both claimed analytics closed "5 of 10" SmartCourse.md FR-5 metrics, counting per-course completion rate, average time to complete, and new enrollments over time among them. `course_stats` and `daily_enrollments` were genuinely written by the relay's handlers (since ADR-0024) — but neither had a repository read method, a `Service` method, or an HTTP route. "Computed and stored" was reported as "live"; a baseline-compliance audit comparing the brief's metric list against what's actually reachable by a client found the three metrics above were not.
 
 ### Why this is logged, and what changed
 
@@ -406,6 +429,10 @@ Restored to the register: this entry was written on 2026-11-06 and was missing f
 ### If this turns out to be wrong
 
 If a real need emerges for `course.events` to be consumed by something other than the publish workflow itself (e.g. a downstream system this project doesn't yet know about), `IndexSearch`/`WarmCache` are rebuilt as Kafka consumers at that point — this entry is superseded, not the workflow's existing activities broken apart speculatively now.
+
+### Update 2026-12-18 (ADR-0040)
+
+There is no search-indexer step any more (the search vector is generated in the row); the outline cache write stays inside the publish workflow.
 
 ---
 
@@ -470,7 +497,7 @@ The counts in this entry are historical (13 library modules, 19 `go.mod` files, 
 
 ### What was wrongly asserted
 
-The PRD (FR-5 and its traceability row), RFC §21.0 and §A, `services/analytics/analytics/README.md` and `services/README.md` all described SmartCourse.md FR-5 as "ten metrics" and reported progress as "7 of 10". The baseline names **nine** metrics (total students, total instructors, total courses published, new enrollments over time, course completion rate, average time to complete, most popular courses, average courses per student, failed events / workflow issues) followed by an empty tenth bullet. The PRD's own enumeration and RFC §9.1's table both list nine; only the prose count said ten. DR-017's earlier "5 of 10" carried the same miscount and is left as written, since entries are never edited.
+The PRD (FR-5 and its traceability row), RFC §21.0 and §A, `core/analytics/analytics/README.md` and `core/README.md` all described SmartCourse.md FR-5 as "ten metrics" and reported progress as "7 of 10". The baseline names **nine** metrics (total students, total instructors, total courses published, new enrollments over time, course completion rate, average time to complete, most popular courses, average courses per student, failed events / workflow issues) followed by an empty tenth bullet. The PRD's own enumeration and RFC §9.1's table both list nine; only the prose count said ten. DR-017's earlier "5 of 10" carried the same miscount and is left as written, since entries are never edited.
 
 ### Why this is logged, and what changed
 
@@ -510,6 +537,10 @@ None of these contradict the baseline; they fill gaps in it. They are numbers an
 
 Each value is a constant or an environment variable in the file named in the findings register. Changing one is a one-line edit plus the test that pins it.
 
+### Update 2026-12-18 (ADR-0042)
+
+The Redis-flush row above no longer applies: there is no token-version check. After a flush of the auth Redis every authenticated request answers 401 until the client refreshes, which rewrites the entries; nobody is over-permitted. The route limits stand, and the limits live in the queues Redis (ADR-0045).
+
 ---
 
 ## DR-023 — `Idempotency-Key` scope and replay semantics
@@ -542,7 +573,7 @@ Storing 4xx responses is a change to one predicate in `libs/idempotency` (`stora
 
 ## DR-024 — Analytics ownership and the metric count after Week 3
 
-**Category:** Clarification · **Date:** 2026-11-19 · **Related:** DR-017, DR-021, DR-022 (F-18), RFC §9, `services/analytics/analytics/README.md`
+**Category:** Clarification · **Date:** 2026-11-19 · **Related:** DR-017, DR-021, DR-022 (F-18), RFC §9, `core/analytics/analytics/README.md`
 
 ### What was chosen
 
@@ -563,11 +594,15 @@ The baseline names the metrics but not who may see per-course figures, and the o
 
 The ownership rule is one predicate in the service; a republish of existing courses fills the owner column.
 
+### Update 2026-12-18 (ADR-0044)
+
+Most Popular Courses is counted on read from analytics' mirrors (live courses by enrollments not withdrawn), cached 10 seconds with the other figures; there is no sorted set and no reconciler. Course figures are for the course's owner or an admin; students no longer read them.
+
 ---
 
 ## DR-025 — Certificates and notification design choices
 
-**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `services/course/certificate/README.md`, `services/notification/README.md` (was `services/worker/notification/README.md` when written)
+**Category:** Clarification · **Date:** 2026-11-19 · **Related:** RFC §8.3, §8.4, ADR-0014, DR-008, DR-015, `core/course/services/certificate/README.md`, `core/notification/README.md` (was `services/worker/notification/README.md` when written)
 
 ### What was chosen
 
@@ -594,7 +629,7 @@ Each choice is local: the certificate columns are one migration, the enqueue pat
 
 ## DR-026 — Workflow Issues source and the three event-catalogue gaps
 
-**Category:** Clarification · **Date:** 2026-11-24 · **Related:** DR-024, DR-025, RFC §4.6, §6.5, §7.4, §9, ADR-0024, ADR-0030, ADR-0031, `libs/events/README.md`, `services/analytics/analytics/README.md`
+**Category:** Clarification · **Date:** 2026-11-24 · **Related:** DR-024, DR-025, RFC §4.6, §6.5, §7.4, §9, ADR-0024, ADR-0030, ADR-0031, `libs/events/README.md`, `core/analytics/analytics/README.md`
 
 ### What was chosen
 
@@ -621,6 +656,10 @@ The baseline names the metric but not its source, and the RFC lists events the c
 
 The count's definition is one query in `analytics/workflow_issues.go`; the event was one `outbox.Write` in each producer (now a workflow step, RFC §6.2); the migration has a tested down path that drops both tables.
 
+### Update 2026-12-18 (ADR-0040)
+
+`publish_failures` and `workflow_issue_stats` are replaced by `analytics.workflow_failures` (one row per failed workflow with its step and reason, keyed by event id); the issues figure is counted on read. Without MongoDB the failed-event part answers null and the workflow failures still answer.
+
 ---
 
 ## DR-027 — Publishing does not initialise analytics; the analytics consumer creates the row
@@ -638,6 +677,10 @@ Per-service ownership (ADR-0033): `course_stats` belongs to analytics, which is 
 ### If this turns out to be wrong
 
 If publish must not complete before analytics is ready, a workflow step that waits for the consumer's effect would be needed; it would reintroduce a cross-service wait that ADR-0033 avoided.
+
+### Update 2026-12-18 (ADR-0044)
+
+There is no `course_stats` row to create: a course's figures are counted on read from the mirrors once `course.course_published` has filled `course_mirror`. The outcome the PRD asks for (a published course has analytics) holds as before.
 
 ---
 
@@ -661,6 +704,10 @@ Rejected as not needed: the brief does not ask for it, and instructors get per-c
 
 If reviewers read the actor description as a requirement, a read-only `GET /courses/{id}/enrollments` for the owning instructor (and admin) is a small addition on the course service; it needs an authorisation test like the other instructor-owned routes.
 
+### Update 2026-12-18: built in the redesign
+
+`GET /courses/{id}/students` (owner only, paged) lists the course's active students, so the instructor can choose whom to remove (`DELETE /courses/{id}/students/{studentId}`). The S-07 limitation mentioned above is closed (ADR-0042): a suspended instructor is refused on the next request.
+
 ---
 
 ## DR-029 — A published course cannot be edited and republished through the API
@@ -669,7 +716,7 @@ If reviewers read the actor description as a requirement, a read-only `GET /cour
 
 ### What differs
 
-PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `services/course/course/service.go`).
+PRD UC-2 describes an instructor editing a live course and republishing it, with blue-green promotion keeping students undisturbed. The mechanism is built and tested: immutable versions, promotion under a row lock, readers never see a half-published version (ADR-0010; publish adversarial tests; E12). What is missing is the entry point: promotion clears the course's draft version, and no API route creates a second draft, so editing a published course answers 409 `no_draft` (`errNoDraft`, `core/course/services/course/service.go`).
 
 ### Why
 
@@ -681,7 +728,282 @@ If UC-2 must be demonstrable end to end, the missing piece is one operation that
 
 ### Update (2026-12-01): the entry point is built
 
-The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `services/course/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL.
+The supervisor's Week 3 review asked for this gap to close. `POST /courses/{id}/draft` (`Service.CreateDraft`, instructor and owner only) now creates the next draft of a published course: it copies the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`, leaves the live version untouched, and answers `201` with the new draft. It refuses with `409 draft_exists` (a draft already exists), `409 not_published` (no live version) or `409 course_archived`; a non-owner and an unknown id both get `404`. It writes no outbox event. The original reasoning above is kept as written. Proof: `core/course/services/course/new_draft_integration_test.go` (copy and key stability, the live version unchanged for readers, publish of the copy, refusals, ownership, 12 concurrent calls making one draft, HTTP). Not run: the end-to-end suite, whose scenario E12 still creates its second draft through SQL. *(Update 2026-12-18: E12 now creates its second draft through `POST /courses/{id}/draft` and retitles it with `PATCH /courses/{id}/draft`.)*
+
+
+---
+
+## DR-030 — Enrollment history is kept for every course that is not deleted
+
+**Category:** Interpretation · **Date:** 2026-12-17 · **Related:** PRD FR-1, the schema redesign of 2026-12-15 (hosted schema, system and sequence documents)
+
+### What differs
+
+PRD FR-1 says "Enrollment history is retained, including past withdrawals." The redesign keeps that history for every live and archived course: withdrawn and completed enrollments, with their progress, stay in the course schema. It adds one exception the PRD does not mention: when the owning instructor deletes a course, its enrollments and progress are deleted with it, and analytics removes its copies of that course's data. Certificates are the one record that survives, because they hold their own copy of the student's name and the course title and have no foreign keys.
+
+### Why
+
+Deleting a course is a deliberate, owner-only action that the redesign adds (archive remains the reversible option). Keeping enrollments for a course that no longer exists would keep rows nothing can read, which the examiner review of 2026-12-15 asked the design to avoid. FR-1 is read as applying to courses that exist; the certificate keeps the one fact a student needs after a delete.
+
+### If this turns out to be wrong
+
+If enrollment history must outlive a deleted course, the delete would keep the enrollment and progress rows (with the course row reduced to a tombstone) instead of removing them, and analytics would keep its copies. The schema allows that without new tables.
+
+---
+
+## DR-031 — Category deletes are not audited
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Resolved by the project owner (2026-12-18): option A, built · **Related:** PRD A10, ADR-0047, RFC §5.4
+
+### What differs
+
+The public API design listed category deletes among what `GET /admin/audit-log` shows. They are not audited: deleting a category (`DELETE /admin/categories/{id}`) is a plain transaction with no event, the audit log is fed only by events, and only the orchestrator publishes events.
+
+### Why
+
+Category changes were designed as direct transactions (sequence doc, flow 9), and adding an event would need a workflow.
+
+### If this turns out to be wrong
+
+Either a small workflow for category delete that publishes `course.category_deleted` (audited like the other admin actions), or drop category deletes from the audit list.
+
+### Owner decision (2026-12-18)
+
+Option A. Deleting a category is now a workflow like the other admin actions: `DELETE /admin/categories/{id}` runs `DeleteCategoryWorkflow` in the orchestrator, whose deciding step in course-api re-reads the admin's entry, moves the category's courses to Misc, deletes the category and describes `course.category_deleted` (the category id; the admin is the envelope's `actor_id`). The audit log records it. The answers are 204, 404, 409 `fallback_category`, 409 `not_authorized` when the caller is no longer an active admin, and 503 when the workflow has not answered within the wait. The entry above describes the build before this decision.
+
+
+---
+
+## DR-032 — Analytics copies can be wrong for up to 12 hours
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-17) · **Related:** baseline "Data inconsistency across course, enrollment, and analytics systems", ADR-0043, ADR-0044, RFC §9.2
+
+### What differs
+
+The baseline names dashboards disagreeing with platform state as a core problem. Figures are counted on read from analytics' own copies and follow events within seconds, but a copy that missed or misapplied an event is found only by the stats check at 07:00 and 19:00 Asia/Karachi, and repaired only when it differs at both checks of a run. Until then the dashboard can be wrong for up to 12 hours. The earlier design repaired drift every 60 seconds.
+
+### Why
+
+The reconcilers recomputed stored totals that no longer exist (ADR-0044); the remaining check reads every owner over internal APIs, which the owner chose to run twice a day instead of every 15 minutes (2026-12-17). Consumers are idempotent and ordered by `event_seq`, so a difference is a bug or an outage, not normal operation.
+
+### If this turns out to be wrong
+
+Shorten the schedule of `stats-check` (one cron expression in `orchestrator-worker`); the workflow does not change.
+
+---
+
+## DR-033 — User copies are compared by totals only
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted as designed (sequence doc, flow 21); logged · **Related:** ADR-0043
+
+### What differs
+
+The 07:00 stats check compares the user copies (`analytics.user_mirror`, `course.user_directory`, `notification.recipients`) with identity by count only. A lost name or email change, or an extra row in a copy, keeps the totals equal and is not found; rows a copy has that identity lacks are never deleted. When the totals differ at both checks, identity re-sends every user.
+
+### Why
+
+Comparing every user's content on every run would read every user twice a day from four services; counts are cheap and catch lost activations and status changes, the case that matters most.
+
+### If this turns out to be wrong
+
+Compare a per-page hash of (id, role, status, name) instead of a count, like the course compare does row by row.
+
+### Update (2026-12-20, pre-merge review of PR #69)
+
+Done for the course and notification copies. The 07:00 check now compares `course.user_directory` and `notification.recipients` with identity row by row: each page of 1,000 non-pending identity users is compared, in its own child workflow, against the copies' rows in the same id range, by salted digests (8 bytes of SHA-256 salted with the run's workflow id; the directory digest covers the name, the recipient digest email, name and status; a deleted user's directory row by presence only). After the 5-minute recheck only the users that still differ are re-sent; more than 5,000 (`MaxUserRepairs`) re-sends every user. A copy row with no identity user is logged with an alert, not deleted. A re-sent deleted user carries no email or name. Analytics' `user_mirror` is still compared by counts per role and status. No email or name enters Temporal history; the digests are pseudonymous.
+
+---
+
+## DR-034 — Audit and event history are kept 120 and 90 days
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-15) · **Related:** PRD A10, ADR-0047, RFC §5.4, §16
+
+### What differs
+
+PRD A10 makes audit and event history a product requirement queried by admins, with no period. The audit log is kept 120 days and the event archive 90 days (TTL indexes); a replay of an event older than 89 days is refused. Audit entries keep no email or name.
+
+### Why
+
+Both stores held personal data indefinitely, and a replay older than the consumers' 90-day tombstones could recreate deleted rows.
+
+### If this turns out to be wrong
+
+Raise `AuditRetention` and `EventRetention` in `libs/mongostore`; the replay limit must stay below the consumers' tombstone age.
+
+---
+
+## DR-035 — Certificate verification shows a suspended or deleted user's name
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** PRD UC-4, RFC §8.4, §16.1
+
+### What differs
+
+`GET /certificates/verify/{code}` is public and keeps showing the student's name after the student is suspended or deleted, because the certificate is a permanent copy and `course.user_directory` keeps the name.
+
+### Why
+
+A certificate that cannot show its holder cannot be verified (RFC §16.1).
+
+### If this turns out to be wrong
+
+Hide the name, or refuse verification, for a user whose status is not active; the certificate row would need the status or a lookup.
+
+### Owner decision (2026-12-18)
+
+Accepted. A certificate is a historical record and is never voided; showing the holder's name after a suspension or deletion is intended.
+
+
+---
+
+## DR-036 — An instructor demoted while active keeps live courses
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built · **Related:** ADR-0040, the sequence doc's role-change flow
+
+### What differs
+
+Suspending or deleting an instructor archives their live courses. An instructor demoted to student or admin while active keeps their live courses, and nobody can archive them, because the deciding steps of archive and delete refuse a caller who is not an instructor.
+
+### Why
+
+The design covers only suspended and deleted. The refusal is also at the route: `POST /courses/{id}/archive` and `DELETE /courses/{id}` sit behind `RequireRole("instructor")` (`core/course/controllers/v1/course/routes.go`), so a demoted user's request never reaches the deciding step.
+
+### If this turns out to be wrong
+
+Archive the courses as the system when the previous role is instructor and the new one is not, as suspension does.
+
+### Owner decision (2026-12-18)
+
+Option (b), built. When an active instructor's role changes to student or admin, the system archives their live courses through the normal archive flow (students withdrawn with reason `archived`), as a suspension does, and marks those courses `archive_cause = demoted` (`migrations/course/000002_archive_cause`). If the user becomes an active instructor again, only the courses archived by the demotion are unarchived; withdrawn students stay withdrawn. Courses the instructor archived, or that a suspension or deletion archived, stay archived. Changes are applied in event order. Admins cannot archive a course: archive is the owner's action in the design. This departs from the sequence doc's flow 15, which archives only on suspension or deletion. The entry above describes the build before this decision.
+
+
+
+### Update (2026-12-19): an hour of retries, then park for an admin
+
+Owner decision. The course side of a role change (a suspension's, deletion's or demotion's archives, and a re-promotion's unarchive) no longer retries a held course without end, and no longer just fails: each waiting step tries 60 times, one a minute; a course still held after that hour parks the course side. The orchestrator worker writes a `failed_events` record (consumer `workflow:RoleChangeCourseStepsWorkflow`, the workflow input as payload) and an `audit_log` entry (`course_steps_parked`, actor `system`, resource the user), and the run ends without failing. An admin replays the record (`POST /api/v1/admin/failed-events/{event_id}/replay`): audit-api starts the course side again (`role-change-courses-<user>`) with the stored input, then marks the record; while a run is still open under that id nothing starts (`409 replay_workflow_running`). A replay of an older change stops at its first step (`course.role_change_seqs`), so it never undoes a newer one. Until the replay, a held course stays live (archive side) or archived (unarchive side). This goes beyond the design (which has no replay of workflows and no Temporal client in audit-api): audit-api now links the Temporal SDK and needs `TEMPORAL_PAYLOAD_KEY`. Code: `core/orchestrator/workflows/identity/park.go`, `core/audit/replay/replay.go`, `core/audit/cmd/audit-api/starter.go`.
+
+---
+
+## DR-037 — A slow enroll answers 202 without a status URL
+
+**Category:** Interpretation · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** ADR-0040, ADR-0038, the design's public API (`POST /enrollments`)
+
+### What differs
+
+The design's API list says `POST /enrollments` answers "202 with a status URL if it takes longer than about 5 seconds". The build answers 202 with no status URL: the client repeats the same `POST /enrollments` with the same `Idempotency-Key`, and the repeat answers 201 with the enrollment (or the refusal) once the workflow has decided (ADR-0040).
+
+### Why
+
+ADR-0040 has the client read the answer by repeating the request with the same `Idempotency-Key`: the repeat reaches the same workflow, so a status resource and route would only duplicate that answer.
+
+### If this turns out to be wrong
+
+Add a status URL (a `Location` header naming a status route) to the 202 answer; the route would read the workflow's outcome, as ADR-0038's status read did.
+
+### Owner decision (2026-12-18)
+
+Accepted. The client follows a 202 by repeating the request with the same `Idempotency-Key` or by reading `GET /enrollments` until the enrollment appears; the frontend will show a loader until then.
+
+
+---
+
+## DR-038 — Two refusals the design does not list
+
+**Category:** Clarification · **Date:** 2026-12-18 · **Status:** Accepted by the project owner (2026-12-18) · **Related:** the design's public API (`POST /courses/{id}/prerequisites`, `POST /courses/{id}/publish`)
+
+### What differs
+
+- Adding a prerequisite that is not published answers 404 (as an unknown course), not only an archived one 409 (`prerequisite_archived`), which is the refusal the design lists.
+- Publishing an archived course is refused (409 `course_archived`), checked when the publish is requested and again in the Promote step (`core/course/services/course/publish.go`). The design lists no refusal for it.
+
+### Why
+
+A course that is not in the catalogue cannot be picked as a prerequisite (the design says the id comes "from the catalogue"), and answering as for an unknown course does not reveal another instructor's drafts. An archived course is hidden and its students withdrawn; publishing it would bring it back without the unarchive flow, which is the design's way back.
+
+### If this turns out to be wrong
+
+Prerequisites: accept any existing course and check publication at enroll time. Publish: let a publish of an archived course unarchive it, which means running the unarchive step inside the publish workflow.
+
+### Owner decision (2026-12-18)
+
+Both accepted. An unpublished prerequisite answers 404 (the frontend will only offer published courses), and publishing an archived course is refused with 409 `course_archived`; unarchive is the way back.
+
+---
+
+## DR-039 — A delete run stopped after the course row is gone does not re-send course_deleted
+
+**Category:** Known gap · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
+
+### What differs
+
+The sequence doc says a stopped archive or delete is restarted and finishes. Since the PR 6 review fix, the archive, withdraw, enrollment-delete and course-delete steps store their results per workflow id, so a run started again by its id replays what a stopped run committed and hands its events off again. The restart job finds a stopped run by the course's lifecycle claim, which lives on the course row. Once the course-delete step has committed, that row is gone: if the run then stops before it hands `course.course_deleted` off (a terminated run; a hand-off error), nothing starts it again, and the event is not published by this run.
+
+### Why
+
+The window is one hand-off on a disconnected context with no execution timeout, so only an operator's terminate or a Temporal failure can open it. Closing it fully needs a record that outlives the course row (a tombstone row, or a pending-hand-off table) and a job to sweep it: one more table and job for a single event. The consumers that care are covered elsewhere: analytics and the stats reconciliation (rd-09b) compare course state with the course service, and the course's MinIO files are removed by the hourly cleanup.
+
+### If this turns out to be wrong
+
+Keep a tombstone (course id and delete workflow id) written in the course-delete step's transaction and deleted after the hand-off, and let the restart job start the delete workflow again for a tombstone older than 10 minutes; the stored course-delete result then re-hands-off `course_deleted` with the same event id.
+
+---
+
+## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
+
+### What differs
+
+Once `ChangeRoleWorkflow` has committed the role, nothing after it fails the workflow. Before, a failed event handoff, a failed start of the course side or five start-or-signal rounds that all lost the race made the workflow fail, and the admin's retry found the same state and did nothing, so the course side never ran. Now the rest runs on a context a cancellation does not stop; the course side is started (or signalled) up to five rounds, waiting 5 s × the round after a failed start, and if every round fails it is parked exactly like a course side whose courses stay held: a `failed_events` record (`workflow:RoleChangeCourseStepsWorkflow`, payload the change's `CourseStepsInput`) and a `course_steps_parked` `audit_log` entry, which an admin replays from audit-api. The event handoff is tried five rounds too, and the course side is no longer gated on it; if it still fails, the workflow logs an alert (`alert=true`) and answers the committed change.
+
+### Why
+
+The owner chose bounded retries then parking over retrying without end. The course side already has a replay path, so the role change reuses it. `user_role_changed` has none: audit-api replays Kafka records to a consumer's retry topic and parked workflows, not a lost handoff. A handoff only fails when Temporal refuses to start a child with a deterministic id (an already-started child counts as success), so this path is not expected in practice.
+
+### If this turns out to be wrong
+
+If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the 07:00 stats check (rd-09b) is the repair: it compares identity's users with the course and notification copies row by row (salted digests per page of 1,000 users) and re-sends the users that still differ, so a copy that missed a lost `user_role_changed` is found and repaired within a day. Analytics' user counts are compared by role and status, and a difference at both checks re-sends every user.
+
+---
+
+## DR-041 — A suspension inside the last SMTP exchange does not stop that mail
+
+**Category:** Clarification · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
+
+### What differs
+
+The redesign asks for no privacy window: a user who is suspended or deleted gets no further mail. Notification meets that up to one SMTP exchange. `Send` reads the recipient after its claim, and the SMTP client reads it again through `Message.BeforeSend` once it holds a pool slot and a live connection, just before `MAIL`. A suspension or deletion committed after that second read and before the server's reply to the final `.` of `DATA` (the `MAIL`, `RCPT` and `DATA` exchange: milliseconds against Mailpit, bounded by `SMTP_SEND_TIMEOUT`, 30 s by default) does not stop that one mail. The suspension's own transaction has already deleted the pending row, so `MarkSent` matches no row; the worker logs a warning ("delivery row was gone") with the kind, recipient and event ids. Nothing stays stored: the row, its params and the address went with the suspension.
+
+### Why
+
+Closing the window entirely means holding a row lock on the recipient (`SELECT ... FOR SHARE`) in a transaction kept open across the network send, so the suspension waits until the mail is out. That costs one open Postgres transaction and connection per send in flight (up to `SMTP_POOL_SIZE`, 4 by default, per worker) for as long as the SMTP server takes to answer, up to the send timeout, and it makes identity's suspension consumer wait on a third-party server. It would also only reorder the race: a mail whose `DATA` was accepted cannot be recalled, so the suspension would still land after a mail the user was sent. The re-read before `MAIL` removes the long part of the window (the pool-slot wait, the dial, the handshake); what is left is the time an SMTP server takes to accept one message.
+
+### If this turns out to be wrong
+
+Hold the recipient row `FOR SHARE` in a transaction from the `BeforeSend` read until `MarkSent`, in the delivery service only; `Apply` then waits for in-flight sends of that user. The send timeout must then stay well below the Postgres statement and idle-in-transaction timeouts.
+
+---
+
+## DR-042 — Failed events expire: replayed after 7 days, parked after 89
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (pre-merge review of PR #70, finding B1); built; pending the project owner's confirmation · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
+
+### What differs
+
+The design gave `failed_events` no retention: a parked record stayed until an admin replayed it, and a replayed one stayed forever. Its payload is the event or workflow input (email, full name), and a replay older than 89 days is refused, so an unreplayable record kept personal data with no way to remove it. Now no record is kept forever:
+
+- **Replayed records** expire 7 days after the replay (`mongostore.ReplayedRetention`, a TTL index on `replayed_at`, partial on `status=replayed`). The replay itself is in `audit_log` (120 days). Parking a record again unsets `replayed_at`, so a re-parked record is not removed.
+- **Parked records** expire when they can no longer be replayed (`mongostore.FailedEvent.ExpiresAt`): a consumer or job record 89 days after its event occurred (after its first failure when the event time is missing; `ReplayLimit`), a workflow record (`workflow:<type>`) 89 days after it last parked (`WorkflowParkRetention`). `audit-worker` deletes them at start and hourly (`ExpireFailedEvents`), each after an `audit_log` entry (actor `system`, action `failed_event_expired`, resource the event id; consumer, event type, attempts and failure times, never the payload). A TTL index is not used for these because it cannot write the audit entry.
+- **Workflow records are not bound by the event age.** A replay starts the workflow again on the current state, and no consumer tombstone judges it, so the 89-day event limit does not apply; the expiry rule above (89 days from the last parking) does, and replay answers `409 replay_too_old` past it.
+
+No admin discard endpoint was added: expiry closes the gap without a new write route.
+
+### Why
+
+Zero privacy window: no stored copy of personal data without an end date. An expired parked record could not be replayed anyway, so deleting it loses nothing an operator can act on, and the audit entry keeps the fact that it existed.
+
+### If this turns out to be wrong
+
+Change `ReplayedRetention` or `WorkflowParkRetention` in `libs/mongostore` (the consumer limit must stay below the consumers' 90-day tombstones). If operators need to remove a record sooner, add `DELETE /api/v1/admin/failed-events/{event_id}` (admin, audited) over the same delete.
 
 ---
 

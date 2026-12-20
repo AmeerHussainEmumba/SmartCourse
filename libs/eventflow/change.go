@@ -19,6 +19,9 @@ type Outcome struct {
 	Events []EventInput
 }
 
+// All lists every event of the outcome, Event first.
+func (o Outcome) All() []EventInput { return o.all() }
+
 // all lists every event of the outcome, Event first.
 func (o Outcome) all() []EventInput {
 	var evs []EventInput
@@ -55,31 +58,40 @@ var ChangeRetry = &temporal.RetryPolicy{
 	NonRetryableErrorTypes: []string{AppErrorType},
 }
 
-// Change runs the database activity activityName with in, hands the event it
-// returns (if any) to a detached publish, and returns the activity's result. It
-// is the whole body of a synchronous flow: the workflow finishes as soon as the
-// change has committed and the publish has been started, so the request waiting
-// on it never waits for Kafka.
+// Change runs the database activity activityName with in, hands the events it
+// returns (if any), in order, to one detached publish, and returns the
+// activity's result. It is the whole body of a synchronous flow: the workflow
+// finishes as soon as the change has committed and the publish has been started,
+// so the request waiting on it never waits for Kafka.
 func Change(ctx workflow.Context, activityName string, in any) (json.RawMessage, error) {
+	out, err := RunStep(ctx, activityName, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := HandOffOutcomes(ctx, out); err != nil {
+		return nil, err
+	}
+	return out.Result, nil
+}
+
+// RunStep runs the database activity activityName with in, with Change's options,
+// and returns its outcome without publishing anything. A workflow that runs
+// several steps whose events must reach Kafka in step order hands their outcomes
+// to HandOffOutcomes together.
+func RunStep(ctx workflow.Context, activityName string, in any) (Outcome, error) {
 	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 15 * time.Second, RetryPolicy: ChangeRetry})
 	var out Outcome
 	if err := workflow.ExecuteActivity(actx, activityName, in).Get(ctx, &out); err != nil {
-		return nil, err
+		return Outcome{}, err
 	}
-	for _, ev := range out.all() {
-		if err := HandOff(ctx, ev); err != nil {
-			return nil, err
-		}
-	}
-	return out.Result, nil
+	return out, nil
 }
 
 // ChangeAsync is Change for a flow nobody waits on (a consumer-started flow): it
 // publishes the event inside the workflow instead of handing it off.
 func ChangeAsync(ctx workflow.Context, activityName string, in any) (json.RawMessage, error) {
-	actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: 15 * time.Second, RetryPolicy: ChangeRetry})
-	var out Outcome
-	if err := workflow.ExecuteActivity(actx, activityName, in).Get(ctx, &out); err != nil {
+	out, err := RunStep(ctx, activityName, in)
+	if err != nil {
 		return nil, err
 	}
 	for _, ev := range out.all() {

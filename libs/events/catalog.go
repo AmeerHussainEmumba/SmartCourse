@@ -11,21 +11,26 @@ import (
 	eventsv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/events/v1"
 	identityv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/identity/v1"
 	progressv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/progress/v1"
+	resyncv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/resync/v1"
 	protos "github.com/AmeerHussainEmumba/SmartCourse/libs/events/proto"
 )
 
-// Topics (RFC §6.5): one per aggregate, not per event type.
+// Topics (RFC §6.5, as revised by the schema redesign): one per aggregate,
+// not per event type. The progress.* events (course completion, certificate)
+// are about an enrollment and go to enrollment.events, keyed by the
+// enrollment id, so they are ordered with the enrollment's other events.
 const (
 	TopicIdentity   = "identity.events"
 	TopicCourse     = "course.events"
 	TopicEnrollment = "enrollment.events"
-	TopicProgress   = "progress.events"
+	// TopicResync carries the stats check's repair events.
+	TopicResync = "resync.events"
 )
 
-// Type describes one event the services write to the outbox: its name, the
-// topic it is published to, and the payload message.
+// Type describes one event the services publish: its name, the topic it is
+// published to, and the payload message.
 type Type struct {
-	// EventType is the outbox event_type string, e.g. "identity.user_registered".
+	// EventType is the event_type string, e.g. "identity.user_activated".
 	EventType string
 	Topic     string
 	// New returns an empty payload message.
@@ -49,17 +54,21 @@ func (t Type) ProtoFile() string { return t.Message().ParentFile().Path() }
 // starts writing them.
 func Types() []Type {
 	return []Type{
-		{"identity.user_registered", TopicIdentity, func() proto.Message { return new(identityv1.UserRegistered) }},
-		{"identity.user_profile_updated", TopicIdentity, func() proto.Message { return new(identityv1.UserProfileUpdated) }},
+		{"identity.user_activated", TopicIdentity, func() proto.Message { return new(identityv1.UserActivated) }},
 		{"identity.user_role_changed", TopicIdentity, func() proto.Message { return new(identityv1.UserRoleChanged) }},
 		{"course.course_published", TopicCourse, func() proto.Message { return new(coursev1.CoursePublished) }},
 		{"course.course_archived", TopicCourse, func() proto.Message { return new(coursev1.CourseArchived) }},
+		{"course.course_unarchived", TopicCourse, func() proto.Message { return new(coursev1.CourseUnarchived) }},
+		{"course.course_deleted", TopicCourse, func() proto.Message { return new(coursev1.CourseDeleted) }},
 		{"course.publish_failed", TopicCourse, func() proto.Message { return new(coursev1.CoursePublishFailed) }},
+		{"course.category_deleted", TopicCourse, func() proto.Message { return new(coursev1.CategoryDeleted) }},
 		{"enrollment.student_enrolled", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentEnrolled) }},
 		{"enrollment.student_withdrawn", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentWithdrawn) }},
-		{"progress.lesson_completed", TopicProgress, func() proto.Message { return new(progressv1.LessonCompleted) }},
-		{"progress.course_completed", TopicProgress, func() proto.Message { return new(progressv1.CourseCompleted) }},
-		{"progress.certificate_issued", TopicProgress, func() proto.Message { return new(progressv1.CertificateIssued) }},
+		{"progress.course_completed", TopicEnrollment, func() proto.Message { return new(progressv1.CourseCompleted) }},
+		{"progress.certificate_issued", TopicEnrollment, func() proto.Message { return new(progressv1.CertificateIssued) }},
+		{"resync.user_state", TopicResync, func() proto.Message { return new(resyncv1.UserState) }},
+		{"resync.course_state", TopicResync, func() proto.Message { return new(resyncv1.CourseState) }},
+		{"resync.enrollment_state", TopicResync, func() proto.Message { return new(resyncv1.EnrollmentState) }},
 	}
 }
 
@@ -73,9 +82,9 @@ func Lookup(eventType string) (Type, bool) {
 	return Type{}, false
 }
 
-// Topics lists the four topics in a stable order.
+// Topics lists the topics in a stable order.
 func Topics() []string {
-	return []string{TopicIdentity, TopicCourse, TopicEnrollment, TopicProgress}
+	return []string{TopicIdentity, TopicCourse, TopicEnrollment, TopicResync}
 }
 
 // EnvelopeSubject is the registry subject for the envelope on topic (Kafka's

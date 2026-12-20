@@ -1,64 +1,88 @@
--- Identity (RFC §5.3.1). UUIDv7 primary keys are generated application-side
--- (ADR-0005) — no DB-side default here by design. Owns its own schema
--- (schema-per-service, ADR-0024): no other service's migrations create
--- objects here, and nothing in this file references another service's
--- tables.
+-- identity schema (redesign of 2026-12-17; schema doc "Schema identity").
+-- Users, their role, their sessions and their one-time links. No table keeps a
+-- used or replaced token. UUIDv7 ids are made by the application.
 
 CREATE SCHEMA IF NOT EXISTS identity;
 SET search_path TO identity, public;
 
-CREATE TYPE user_role AS ENUM ('student', 'instructor', 'admin');
+-- roles: the three fixed roles, data rather than a type baked into the schema,
+-- so a role can later carry permissions.
+CREATE TABLE roles (
+    id   SMALLINT PRIMARY KEY,
+    name CITEXT   NOT NULL UNIQUE
+);
+INSERT INTO roles (id, name) VALUES (1, 'student'), (2, 'instructor'), (3, 'admin');
 
+-- users: email, password hash, name and status. Signup saves only the email;
+-- the password and name are set when the emailed link is clicked, so nobody can
+-- pre-register someone else's address. Every user that is not pending has both.
 CREATE TABLE users (
-    id              UUID PRIMARY KEY,
-    email           CITEXT      NOT NULL UNIQUE,
-    password_hash   TEXT        NOT NULL,
-    full_name       TEXT        NOT NULL,
-    role            user_role   NOT NULL DEFAULT 'student',
-    status          TEXT        NOT NULL DEFAULT 'active'
-                    CHECK (status IN ('active','suspended','deleted')),
-    -- Backs the privilege-sensitive revocation check (ADR-0015 addendum):
-    -- incremented on role/status change, embedded in the access token,
-    -- checked (via Redis cache) only on admin / privilege-mutating routes.
-    token_version   SMALLINT    NOT NULL DEFAULT 1,
-    email_verified_at TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id            UUID        PRIMARY KEY,
+    email         CITEXT      NOT NULL,
+    password_hash TEXT,
+    full_name     TEXT,
+    status        TEXT        NOT NULL
+                  CHECK (status IN ('pending', 'active', 'suspended', 'deleted')),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT users_set_unless_pending
+        CHECK (status = 'pending' OR (password_hash IS NOT NULL AND full_name IS NOT NULL))
 );
+-- A deleted account frees its address; a suspended one keeps it.
+CREATE UNIQUE INDEX uq_users_email ON users (email) WHERE status <> 'deleted';
 
-CREATE TABLE refresh_tokens (
-    id              UUID PRIMARY KEY,
-    user_id         UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash      BYTEA       NOT NULL UNIQUE,
-    family_id       UUID        NOT NULL,
-    expires_at      TIMESTAMPTZ NOT NULL,
-    revoked_at      TIMESTAMPTZ,
-    replaced_by     UUID        REFERENCES refresh_tokens(id),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+-- user_roles: the user's role. The primary key on user_id allows one role per
+-- user today and widens to (user_id, role_id) later with no data to move.
+CREATE TABLE user_roles (
+    user_id UUID     PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    role_id SMALLINT NOT NULL REFERENCES roles (id)
 );
-CREATE INDEX idx_refresh_user_active ON refresh_tokens(user_id) WHERE revoked_at IS NULL;
-CREATE INDEX idx_refresh_family ON refresh_tokens(family_id);
+-- The last-admin check reads only admins.
+CREATE INDEX idx_user_roles_role ON user_roles (role_id);
 
--- Password reset and email verification (differences-from-requirements.md
--- DR-008): same hashed-single-use-token shape as refresh_tokens, so a
--- database disclosure yields no usable token either way.
-
-CREATE TABLE password_reset_tokens (
-    id              UUID PRIMARY KEY,
-    user_id         UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash      BYTEA       NOT NULL UNIQUE,
-    expires_at      TIMESTAMPTZ NOT NULL,
-    used_at         TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+-- sessions: one row per signed-in device. Expiry is computed, not stored: a
+-- session ends 7 days after rotated_at and never later than 30 days after
+-- created_at. current_hash is the SHA-256 of the current refresh secret; it needs
+-- no index (sessions are found by id).
+CREATE TABLE sessions (
+    id           UUID        PRIMARY KEY,
+    user_id      UUID        NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    current_hash BYTEA       NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    rotated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_password_reset_user_active ON password_reset_tokens(user_id) WHERE used_at IS NULL;
+CREATE INDEX idx_sessions_user ON sessions (user_id);
+CREATE INDEX idx_sessions_rotated_at ON sessions (rotated_at);
+CREATE INDEX idx_sessions_created_at ON sessions (created_at);
 
+-- email_verification_tokens: the one live verification link per user, valid
+-- 1 day after created_at. A resend replaces it (and pushes the cleanup back);
+-- a used link is deleted.
 CREATE TABLE email_verification_tokens (
-    id              UUID PRIMARY KEY,
-    user_id         UUID        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    token_hash      BYTEA       NOT NULL UNIQUE,
-    expires_at      TIMESTAMPTZ NOT NULL,
-    used_at         TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    user_id    UUID        PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    token_hash BYTEA       NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_email_verify_user_active ON email_verification_tokens(user_id) WHERE used_at IS NULL;
+-- The cleanup finds expired links.
+CREATE INDEX idx_email_verification_created_at ON email_verification_tokens (created_at);
+
+-- password_reset_tokens: the one live reset link per user, with a fixed
+-- lifetime from created_at; a used link is deleted.
+CREATE TABLE password_reset_tokens (
+    user_id    UUID        PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    token_hash BYTEA       NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- flow_results: what a workflow step returned, so a retried step (activation,
+-- role change, bootstrap admin) returns its first answer instead of running
+-- twice. Pruned after the Temporal retention period.
+CREATE TABLE flow_results (
+    key        TEXT        PRIMARY KEY,
+    result     JSONB       NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_flow_results_created_at ON flow_results (created_at);
+
+-- event_seq numbers each identity event, taken under the row lock of the change,
+-- so a mirror skips an event whose number is not greater than the one it holds.
+CREATE SEQUENCE event_seq;

@@ -96,6 +96,11 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // 2xx JSON body into out when out is not nil. The token and the request body
 // are never logged.
 func (c *client) do(ctx context.Context, method, path, token string, body, out any) error {
+	return c.doWith(ctx, method, path, token, "", body, out)
+}
+
+// doWith is do with an Idempotency-Key header (none when key is empty).
+func (c *client) doWith(ctx context.Context, method, path, token, key string, body, out any) error {
 	var payload []byte
 	if body != nil {
 		var err error
@@ -104,7 +109,7 @@ func (c *client) do(ctx context.Context, method, path, token string, body, out a
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		err := c.once(ctx, method, path, token, payload, out)
+		err := c.once(ctx, method, path, token, key, payload, out)
 		if statusOf(err) != http.StatusTooManyRequests || attempt >= c.maxRateLimitRetries {
 			return err
 		}
@@ -116,7 +121,7 @@ func (c *client) do(ctx context.Context, method, path, token string, body, out a
 	}
 }
 
-func (c *client) once(ctx context.Context, method, path, token string, payload []byte, out any) error {
+func (c *client) once(ctx context.Context, method, path, token, key string, payload []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -128,6 +133,9 @@ func (c *client) once(ctx context.Context, method, path, token string, payload [
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -161,7 +169,7 @@ func (c *client) once(ctx context.Context, method, path, token string, payload [
 func (c *client) ready(ctx context.Context, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
-		err := c.once(ctx, http.MethodGet, "/health/ready", "", nil, nil)
+		err := c.once(ctx, http.MethodGet, "/health/ready", "", "", nil, nil)
 		if err == nil {
 			return nil
 		}

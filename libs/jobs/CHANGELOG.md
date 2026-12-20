@@ -1,5 +1,11 @@
 # Changelog — libs/jobs
 
+## [Unreleased]
+
+- Removed `PruneProcessedEvents`: there is no `processed_events` table any more.
+
+- `PruneIdempotencyKeys` deletes in batches of 5000 per run.
+
 ## [0.1.0] - not yet tagged
 
 - Doc: README no longer mentions `publishing-worker` (folded into `course-worker`, ADR-0036). No code change.

@@ -29,7 +29,7 @@ func Correlated(ctx context.Context) *slog.Logger {
 	return l
 }
 
-// WithEventID returns l with event_id set. The relay and Kafka consumers use
+// WithEventID returns l with event_id set. The Kafka consumers use
 // it for every line about one event (RFC §12.4). An empty id is ignored. It
 // cannot tell whether l already carries an event_id; code that has a context
 // uses ContextWithEventID and EventLogger so the key appears once.

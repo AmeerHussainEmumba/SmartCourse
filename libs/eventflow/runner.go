@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"go.temporal.io/sdk/converter"
 )
 
@@ -51,6 +54,12 @@ type StartOption func(*startOptions)
 type startOptions struct {
 	memo        map[string]any
 	retryFailed bool
+	timeout     time.Duration
+}
+
+// WithExecutionTimeout ends the run (timed out) after d, whatever it is doing.
+func WithExecutionTimeout(d time.Duration) StartOption {
+	return func(o *startOptions) { o.timeout = d }
 }
 
 // WithMemo stores memo with the run, readable later with Lookup (the status
@@ -143,16 +152,30 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 	defer rcancel()
 	var out json.RawMessage
 	if err := run.Get(rctx, &out); err != nil {
+		if rctx.Err() != nil && ctx.Err() == nil {
+			// Our wait ended, not the caller's: the workflow keeps running.
+			return nil, ErrStillRunning
+		}
 		return nil, Decode(err)
 	}
 	return out, nil
 }
 
+// ErrStillRunning is Run's answer when the workflow did not finish within
+// ResultTimeout. The workflow keeps running; a caller that may answer 202
+// (activation: "your account is being activated") checks for it with errors.Is,
+// anyone else answers it as the 503 it is.
+//
+// Its code is the standard temporarily_unavailable, so clients see the same
+// 503 they always did; the variable is what tells it apart in code.
+var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "temporarily_unavailable", "This is taking longer than usual; it will finish shortly.")
+
 // StartSettings is what a list of StartOptions asks for, for implementations of
 // Starter other than TemporalRunner (in-process runners, test fakes).
 type StartSettings struct {
-	Memo        map[string]any
-	RetryFailed bool
+	Memo             map[string]any
+	RetryFailed      bool
+	ExecutionTimeout time.Duration
 }
 
 // ResolveStartOptions applies opts and returns what they ask for.
@@ -161,7 +184,7 @@ func ResolveStartOptions(opts ...StartOption) StartSettings {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed}
+	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed, ExecutionTimeout: o.timeout}
 }
 
 // Start implements Starter.
@@ -187,6 +210,7 @@ func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID stri
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    reuse,
 		Memo:                     o.memo,
+		WorkflowExecutionTimeout: o.timeout,
 	}, workflowName, in)
 	if err != nil {
 		var already *serviceerror.WorkflowExecutionAlreadyStarted

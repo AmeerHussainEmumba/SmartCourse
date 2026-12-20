@@ -5,6 +5,7 @@ package e2e_test
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -28,8 +29,8 @@ import (
 //   - GET Jaeger /api/traces/T returns one trace whose spans include, by
 //     operation and kind: the HTTP server span for POST /enrollments (exported
 //     by course-api), the Temporal client span that starts EnrollWorkflow, the
-//     workflow and its Enroll activity (exported by course-worker) with the
-//     transaction's database spans under the activity, the detached
+//     workflow and its Enroll activity (exported by orchestrator-worker) with
+//     course-api's internal enroll span and its database spans under the activity, the detached
 //     PublishEventWorkflow and its PublishEvent activity, the Kafka produce
 //     span (under the activity), a Kafka consume span for each consumer
 //     group that handled StudentEnrolled (analytics, notification, audit) with
@@ -42,9 +43,8 @@ import (
 //     fail by a poison event, and the span of that failed consume in Jaeger.
 //
 // Deviation: the spec's "audit" consumer is the audit-archiver group, which
-// writes to MongoDB and to processed_events in Postgres; the handler span
-// assertion is therefore a Postgres span under each of the three consume
-// spans.
+// writes only to MongoDB (not instrumented); the handler's Postgres span is
+// therefore asserted under the analytics and notification consume spans only.
 func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 	t.Run("one trace", func(t *testing.T) {
 		s := harness.Start(t, harness.Options{Tracing: true})
@@ -57,9 +57,9 @@ func TestE2E_E02_OneTraceAcrossPipeline(t *testing.T) {
 		traceID := strings.ReplaceAll(uuid.NewString(), "-", "") // 32 hex digits, fresh per run
 		resp, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments", student.Token,
 			map[string]string{"course_id": course.ID.String()},
-			map[string]string{"traceparent": "00-" + traceID + "-" + parent + "-01"})
-		if err != nil || resp.Status != 202 {
-			t.Fatalf("enroll with a traceparent: %+v (err %v), want 202", resp, err)
+			map[string]string{"traceparent": "00-" + traceID + "-" + parent + "-01", "Idempotency-Key": uuid.NewString()})
+		if err != nil || resp.Status != 201 {
+			t.Fatalf("enroll with a traceparent: %+v (err %v), want 201", resp, err)
 		}
 		enrollmentID := ""
 		{
@@ -228,10 +228,25 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	if !ok {
 		return append(bad, "no RunActivity:Enroll span under the workflow")
 	}
+	// The activity is a call to course-api's internal API (ADR-0039): the
+	// internal handler's server span is under the activity, and so are the
+	// step's database spans (course-api parents them on the propagated
+	// activity context). The insert is a raw statement (INSERT ... RETURNING),
+	// which the GORM tracing hook (libs/db/tracing.go) names "RAW"; the span
+	// is told apart from the step's other raw statements by its statement
+	// text (db.query.text, the current name of db.statement).
+	internal, ok := find(func(sp harness.Span) bool {
+		return sp.Kind() == "server" && sp.Operation == "POST /internal/v1/enrollments/enroll" && descends(sp, enrollAct.SpanID)
+	})
+	if !ok {
+		bad = append(bad, "no course-api internal POST /internal/v1/enrollments/enroll span under the Enroll activity")
+	} else if internal.Service != harness.CourseAPI {
+		bad = append(bad, "the internal enroll span is exported by "+internal.Service+", want course-api")
+	}
 	if _, ok := find(func(sp harness.Span) bool {
-		return strings.HasPrefix(sp.Operation, "INSERT enrollments") && sp.ParentID == enrollAct.SpanID
+		return sp.Service == harness.CourseAPI && sp.ParentID == enrollAct.SpanID && insertsEnrollment(sp)
 	}); !ok {
-		bad = append(bad, "no INSERT enrollments span under the Enroll activity")
+		bad = append(bad, "no course-api INSERT INTO enrollments span under the Enroll activity")
 	}
 
 	// The event is published by a detached child workflow: workflow -> child ->
@@ -326,3 +341,17 @@ func checkPipelineTrace(spans []harness.Span, traceID, eventID, upstreamParent s
 	}
 	return bad
 }
+
+// insertsEnrollment reports whether sp is the database span of the statement
+// that inserts the enrollment row: its statement text (db.query.text, or the
+// older db.statement) starts with INSERT INTO enrollments, with or without
+// quotes or the course schema.
+func insertsEnrollment(sp harness.Span) bool {
+	stmt := sp.Tag("db.query.text")
+	if stmt == "" {
+		stmt = sp.Tag("db.statement")
+	}
+	return insertEnrollmentRE.MatchString(stmt)
+}
+
+var insertEnrollmentRE = regexp.MustCompile(`(?i)^\s*INSERT\s+INTO\s+("?course"?\.)?"?enrollments"?[\s(]`)

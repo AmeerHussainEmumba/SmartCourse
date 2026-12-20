@@ -44,7 +44,7 @@ jobs:
       e2e_run: ${{ steps.sel.outputs.e2e_run }}
       e2e_reason: ${{ steps.sel.outputs.e2e_reason }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
@@ -72,9 +72,9 @@ jobs:
     needs: select
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           # 1.26.12, which is also the go.mod floor (raised from 1.26.5 on
           # 2026-11-29, to 1.26.11 after that and to 1.26.12 on 2026-12-11 for
@@ -151,9 +151,9 @@ jobs:
     env:
       GOWORK: "off"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -167,12 +167,12 @@ jobs:
 
       - name: Install golangci-lint
         if: matrix.lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9 (v9.3.0)
         with:
           version: v2.14.0
           install-only: true
 
-      - name: golangci-lint (boundaries inside services/course, RFC §4.4)
+      - name: golangci-lint (boundaries inside core/course, RFC §4.4)
         if: matrix.lint
         run: golangci-lint run ./...
 
@@ -224,9 +224,9 @@ jobs:
           --health-cmd "pg_isready -U smartcourse -d smartcourse"
           --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -239,10 +239,10 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       # Same order as `make migrate-up` and libs/testenv (docs/plans/microservices-split.md
-      # section 3.1): platform identity course analytics notification cutover.
-      - name: Run migrations (all six sets, in order)
+      # section 3.1): platform identity course analytics notification.
+      - name: Run migrations (all five sets, in order)
         run: |
-          for svc in platform identity course analytics notification cutover; do
+          for svc in platform identity course analytics notification; do
             migrate \
               -path migrations/$svc \
               -database "postgres://smartcourse:smartcourse@localhost:5432/smartcourse?sslmode=disable&x-migrations-table=${svc}_schema_migrations" \
@@ -261,7 +261,7 @@ jobs:
 
   # Every selected image builds, without pushing: one Dockerfile per binary plus
   # schema-init, the one-shot Schema Registry bootstrap. The matrix is derived
-  # from Dockerfile.* by scripts/ci-select.sh (an image is built when its module
+  # from <module>/cmd/<binary>/Dockerfile by scripts/ci-select.sh (an image is built when its module
   # is selected; every image on a full run), so a new Dockerfile cannot be left
   # out of it. The build context is the repo root and each image compiles its
   # own module with GOWORK=off, so a missing COPY or replace fails here.
@@ -275,24 +275,58 @@ jobs:
       matrix:
         image: ${{ fromJSON(needs.select.outputs.images) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # Each image's Dockerfile sits beside its binary: <module>/cmd/<image>/Dockerfile.
+      # nullglob: a pattern that matches nothing expands to nothing (no failing ls
+      # under bash -e). The image name comes in through env, not the script text.
+      - name: Find the Dockerfile of ${{ matrix.image }}
+        id: df
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          shopt -s nullglob
+          files=(core/*/cmd/"$IMAGE"/Dockerfile libs/*/cmd/"$IMAGE"/Dockerfile tools/*/cmd/"$IMAGE"/Dockerfile)
+          if [ "${#files[@]}" -ne 1 ]; then
+            echo "expected exactly one Dockerfile for $IMAGE, found ${#files[@]}: ${files[*]}"
+            exit 1
+          fi
+          echo "file=${files[0]}" >> "$GITHUB_OUTPUT"
 
       - name: Build ${{ matrix.image }} (no push)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
-          file: Dockerfile.${{ matrix.image }}
+          file: ${{ steps.df.outputs.file }}
           push: false
+          load: true
+          tags: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,scope=${{ matrix.image }},mode=max
+
+      # The built image fails on any HIGH or CRITICAL vulnerability that has a
+      # fix (OS packages and the Go binary's modules). An accepted finding goes
+      # in .trivyignore with its reason and a review date.
+      - name: Trivy scan of ${{ matrix.image }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # The Trivy the action runs: the same release, pinned, as the nightly
+          # image scan (aquasec/trivy:0.70.0 by digest).
+          version: v0.70.0
+          image-ref: smartcourse-ci/${{ matrix.image }}:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+          format: table
 
   compose-config:
     needs: select
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: docker compose config for every profile
         run: |
@@ -357,9 +391,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -380,8 +414,9 @@ jobs:
             make test-e2e E2E_RUN="$E2E_RUN"
           fi
 
-  # The three outage-shaped scenarios (TestAdversarial_*: certificate mirror
-  # stall, MongoDB outage, two replicas killed in turn) are slow, so they run
+  # The four TestAdversarial_* tests (three outage-shaped scenarios: certificate
+  # mirror stall, MongoDB outage, two replicas killed in turn; plus the check
+  # that every published Compose port is loopback-only) are slow, so they run
   # after a merge, not on every PR. A failure here is a regression on main.
   e2e-adversarial:
     needs: [select]
@@ -389,9 +424,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: "1.26.12"
           cache: true
@@ -424,11 +459,41 @@ jobs:
           echo "::notice title=E2E::$msg"
           { echo "### E2E"; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
 
+  # Secrets and dependencies, on every run whatever was selected: gitleaks
+  # over the whole history (.gitleaks.toml allows only the exact published dev
+  # default and test-fixture values, never a path), and Trivy over the Go modules (go.sum).
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.24.3@sha256:e1b35e12a8c6fa8901f060459cfb6b2fc4c484d3afbe3b029733a3bbfab07055 \
+            git /repo --config /repo/.gitleaks.toml --redact --no-banner
+
+      - name: Trivy scan of the Go modules
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          # The Trivy the action runs: the same release, pinned, as the nightly
+          # image scan (aquasec/trivy:0.70.0 by digest).
+          version: v0.70.0
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          trivyignores: .trivyignore
+
   # The single check to require in branch protection: red when any job failed or
   # was cancelled; skipped jobs (nothing selected, E2E waived) count as fine.
   ci-ok:
     if: always() && needs.select.result != 'skipped'
-    needs: [select, guards, module, migrations, docker-images, compose-config, e2e-gate, e2e, e2e-adversarial, e2e-skipped]
+    needs: [select, guards, module, migrations, docker-images, compose-config, security, e2e-gate, e2e, e2e-adversarial, e2e-skipped]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed or was legitimately skipped

@@ -1,8 +1,7 @@
 // Package eventing is the seam between Kafka and the handlers that act on events
 // (ADR-0033, ADR-0037): the decoded event, the handler a consumer runs, the
 // dead-letter record and sink, the Publisher interface that libs/eventbus
-// implements, and Deliver, which applies one event and its processed_events
-// marker in one transaction. This package imports no Kafka client.
+// implements, and Deliver, which applies one event in one transaction. This package imports no Kafka client.
 //
 // Events are published by Temporal workflows (libs/eventflow); there is no
 // outbox and no relay. The package kept the name relay until ADR-0037 removed
@@ -16,7 +15,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// DecodedEvent is an outbox row, decoded for handler consumption.
+// DecodedEvent is one event, as published and as decoded for handler consumption.
 type DecodedEvent struct {
 	Seq           int64
 	EventID       uuid.UUID
@@ -27,9 +26,9 @@ type DecodedEvent struct {
 	Payload       json.RawMessage
 	OccurredAt    time.Time
 	Attempts      int
-	// TraceID/SpanID are the W3C trace context the writer recorded (RFC
-	// §6.4); empty when the row had none. ActorID is nil for
-	// system-originated events or rows written before migration 000003.
+	// TraceID/SpanID are the W3C trace context of the publish step (RFC
+	// §6.4); empty when it had none. ActorID is nil for system-originated
+	// events.
 	TraceID string
 	SpanID  string
 	ActorID *uuid.UUID

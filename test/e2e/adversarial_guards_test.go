@@ -18,7 +18,8 @@ import (
 //
 //	cd test/e2e && go test -run Guard ./
 
-const unsafeKey = "local-dev-only-signing-key-do-not-use-elsewhere-32b"
+// unsafeKey is the published development signing seed (env.example, compose).
+const unsafeKey = "c21hcnRjb3Vyc2UtZGV2LWp3dC1lZDI1NTE5LXNlZWQ="
 
 // A config.go that really rejects the published keys outside development.
 const goodConfig = `package config
@@ -27,7 +28,7 @@ import "strings"
 
 type Config struct{ Env string }
 
-var markers = []string{"local-dev-only", "replace-with"}
+var markers = []string{"c21hcnrjb3vyc2ut", "local-dev-only"}
 
 func weak(k string) bool {
 	for _, m := range markers {
@@ -60,11 +61,11 @@ func main() {
 // cleanTree is a scratch tree every guard passes on.
 func cleanTree() map[string]string {
 	return map[string]string{
-		"env.example":           "JWT_SIGNING_KEY=" + unsafeKey + "\n",
-		"docker-compose.yml":    "services:\n  api:\n    environment:\n      APP_ENV: development\n      JWT_SIGNING_KEY: " + unsafeKey + "\n    ports: [\"127.0.0.1:8080:8080\"]\n",
-		"libs/config/config.go": goodConfig,
-		"tools/seed/main.go":    goodSeed,
-		"Dockerfile.x":          "FROM alpine:3.20\nUSER app\n",
+		"env.example":             "JWT_PRIVATE_KEY=" + unsafeKey + "\n",
+		"docker-compose.yml":      "services:\n  api:\n    environment:\n      APP_ENV: development\n      JWT_PRIVATE_KEY: " + unsafeKey + "\n    ports: [\"127.0.0.1:8080:8080\"]\n",
+		"libs/config/config.go":   goodConfig,
+		"tools/seed/main.go":      goodSeed,
+		"core/x/cmd/x/Dockerfile": "FROM alpine:3.20\nUSER app\n",
 	}
 }
 
@@ -149,10 +150,10 @@ func TestGuard_RawStringCredentialIsReported(t *testing.T) {
 
 // S-12e: check A (every compose service carrying a signing key is pinned to
 // APP_ENV: development) only understood the map form "KEY: value"; the list
-// form "- JWT_SIGNING_KEY=..." with "- APP_ENV=production" was not seen at all.
+// form "- JWT_PRIVATE_KEY=..." with "- APP_ENV=production" was not seen at all.
 func TestGuard_ListFormEnvironmentIsChecked(t *testing.T) {
 	out, _ := guardTree(t, map[string]string{
-		"docker-compose.yml": "services:\n  api:\n    environment:\n      - APP_ENV=production\n      - JWT_SIGNING_KEY=" + unsafeKey + "\n",
+		"docker-compose.yml": "services:\n  api:\n    environment:\n      - APP_ENV=production\n      - JWT_PRIVATE_KEY=" + unsafeKey + "\n",
 	})
 	if !strings.Contains(out, "FAIL [A]") {
 		t.Fatalf("guard A is silent about a production service shipping the published signing key (list-form env):\n%s", out)

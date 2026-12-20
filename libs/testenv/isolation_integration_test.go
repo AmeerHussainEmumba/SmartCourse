@@ -16,14 +16,13 @@ import (
 )
 
 // probeTables are the tables each role is tried against in every OTHER
-// service's schema. They include the integration tables (flow_results,
-// processed_events, idempotency_keys), which the split moved into the owning
-// service's schema and which must never be reachable from another service.
+// service's schema, including the integration tables (flow_results,
+// idempotency_keys), which must never be reachable from another service.
 var probeTables = map[string][]string{
-	"identity":     {"users", "refresh_tokens", "flow_results"},
-	"course":       {"courses", "enrollments", "flow_results", "processed_events", "idempotency_keys"},
-	"analytics":    {"course_mirror", "course_stats", "processed_events"},
-	"notification": {"recipients", "deliveries", "processed_events"},
+	"identity":     {"users", "sessions", "flow_results"},
+	"course":       {"courses", "enrollments", "flow_results", "idempotency_keys", "user_directory"},
+	"analytics":    {"course_mirror", "enrollment_mirror", "workflow_failures"},
+	"notification": {"recipients", "deliveries"},
 }
 
 // isDenied reports whether err is Postgres's insufficient_privilege error.
@@ -48,7 +47,7 @@ func firstColumn(t *testing.T, owner *gorm.DB, schema, table string) string {
 // microservices split (docs/plans/microservices-split.md section 3.2): every
 // service role against every OTHER service's schema must get "permission
 // denied" for SELECT, INSERT, UPDATE, DELETE and CREATE TABLE, including the
-// flow_results and processed_events tables specifically. One row of the table is
+// flow_results tables specifically. One row of the table is
 // "identity cannot SELECT course.courses".
 func TestRolesCannotTouchOtherServiceSchemas(t *testing.T) {
 	env := testenv.Setup(t)
@@ -108,7 +107,7 @@ func TestRolesCannotTouchOtherServiceSchemas(t *testing.T) {
 func TestRolesCannotReachOtherSchemasByName(t *testing.T) {
 	env := testenv.Setup(t)
 
-	for _, name := range []string{"flow_results", "processed_events", "idempotency_keys"} {
+	for _, name := range []string{"flow_results", "idempotency_keys"} {
 		var n int
 		err := env.DB.Raw(`SELECT count(*) FROM ` + name).Row().Scan(&n)
 		if err == nil || !strings.Contains(err.Error(), "does not exist") {
@@ -148,14 +147,13 @@ func TestRolesCannotReachOtherSchemasByName(t *testing.T) {
 }
 
 // TestEachRoleCanDoItsOwnWork proves the roles are usable: in its own schema
-// each role writes and reads back its flow_results / processed_events in a
-// transaction, runs DML, uses citext and pg_trgm, and sees tables the owner
+// each role with flows writes and reads back its flow_results in a
+// transaction (no role has a processed_events table), runs DML, uses citext and pg_trgm, and sees tables the owner
 // creates later (default privileges). It also proves a role has no DDL.
 func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 	env := testenv.Setup(t)
 
 	hasFlows := map[string]bool{"identity": true, "course": true}
-	hasInbox := map[string]bool{"course": true, "analytics": true, "notification": true}
 
 	for _, role := range testenv.Services {
 		t.Run(role, func(t *testing.T) {
@@ -196,43 +194,22 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 				t.Fatalf("%s has no flow_results; unqualified flow_results must fail with 'does not exist', got %v", role, err)
 			}
 
-			if hasInbox[role] {
-				eventID := uuid.New()
-				err := g.Transaction(func(tx *gorm.DB) error {
-					if err := tx.Exec(`INSERT INTO processed_events (consumer_name, event_id) VALUES ('probe', ?)`, eventID).Error; err != nil {
-						return err
-					}
-					var n int
-					if err := tx.Raw(`SELECT count(*) FROM processed_events WHERE consumer_name = 'probe' AND event_id = ?`, eventID).Row().Scan(&n); err != nil {
-						return err
-					}
-					if n != 1 {
-						return fmt.Errorf("read back %d rows", n)
-					}
-					return nil
-				})
-				if err != nil {
-					t.Fatalf("processed_events write/read in a transaction: %v", err)
-				}
-				var n int
-				if err := env.DB.Raw(`SELECT count(*) FROM `+testenv.Qualify(role, "processed_events")+` WHERE event_id = ?`, eventID).Row().Scan(&n); err != nil || n != 1 {
-					t.Fatalf("row not in %s.processed_events: n=%d err=%v", role, n, err)
-				}
-			} else if err := g.Exec(`SELECT 1 FROM processed_events`).Error; err == nil || !strings.Contains(err.Error(), "does not exist") {
-				t.Fatalf("%s has no processed_events; unqualified use must fail with 'does not exist', got %v", role, err)
+			// Consumers are idempotent by their own keys: no processed_events.
+			if err := g.Exec(`SELECT 1 FROM processed_events`).Error; err == nil || !strings.Contains(err.Error(), "does not exist") {
+				t.Fatalf("%s must have no processed_events, got %v", role, err)
 			}
 
 			// An aborted transaction leaves nothing behind.
-			if hasInbox[role] {
-				ev := uuid.New()
+			if hasFlows[role] {
+				key := uuid.NewString()
 				_ = g.Transaction(func(tx *gorm.DB) error {
-					_ = tx.Exec(`INSERT INTO processed_events (consumer_name, event_id) VALUES ('rolled-back', ?)`, ev).Error
+					_ = tx.Exec(`INSERT INTO flow_results (key, result) VALUES (?, '{}')`, key).Error
 					return fmt.Errorf("abort")
 				})
 				var n int
-				_ = g.Raw(`SELECT count(*) FROM processed_events WHERE event_id = ?`, ev).Row().Scan(&n)
+				_ = g.Raw(`SELECT count(*) FROM flow_results WHERE key = ?`, key).Row().Scan(&n)
 				if n != 0 {
-					t.Fatalf("rolled-back processed_events row persisted")
+					t.Fatalf("rolled-back flow_results row persisted")
 				}
 			}
 
@@ -250,7 +227,7 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 			switch role {
 			case "identity":
 				id := uuid.New()
-				if err := g.Exec(`INSERT INTO users (id, email, password_hash, full_name) VALUES (?, 'Ada@Example.COM', 'x', 'Ada')`, id).Error; err != nil {
+				if err := g.Exec(`INSERT INTO users (id, email, password_hash, full_name, status) VALUES (?, 'Ada@Example.COM', 'x', 'Ada', 'active')`, id).Error; err != nil {
 					t.Fatalf("insert user with citext email: %v", err)
 				}
 				var n int
@@ -262,8 +239,8 @@ func TestEachRoleCanDoItsOwnWork(t *testing.T) {
 				}
 			case "course":
 				var n int
-				if err := g.Raw(`SELECT count(*) FROM course_search_index WHERE title % 'golang' AND similarity(title, 'golang') > 0.3`).Row().Scan(&n); err != nil {
-					t.Fatalf("trigram query on course_search_index: %v", err)
+				if err := g.Raw(`SELECT count(*) FROM course_versions WHERE title % 'golang' AND similarity(title, 'golang') > 0.3`).Row().Scan(&n); err != nil {
+					t.Fatalf("trigram query on course_versions: %v", err)
 				}
 			}
 

@@ -83,7 +83,7 @@ make test-e2e           # whole-system scenarios; needs Docker and takes about 1
 Running `go test ./...` at the repository root tests nothing, because the repository is many separate Go modules and Go does not cross module boundaries. The `make` targets run the command in every module. To test one module, go into it:
 
 ```bash
-cd services/course && go test -race -tags=integration ./...
+cd core/course && go test -race -tags=integration ./...
 ```
 
 Integration tests start real Postgres, Redis and other containers; they do not mock the database, because constraints, transactions and lock contention are what needs checking. On a busy machine one can fail while Docker is still starting a container. Run that single test again before suspecting your code.
@@ -102,7 +102,7 @@ The full rules are in `docs/guides/ci.md`.
 
 ## 4. How the system is laid out
 
-**Five services, each its own Go module under `services/`.** A service imports only code from `libs/`, never another service, and the services talk to each other only through Kafka events.
+**Five services and an orchestrator, each its own Go module under `core/`.** A service imports only code from `libs/`, never another service, and a service never calls another one: services learn about each other's changes only through Kafka events, and the only caller of a service's internal HTTP API is the orchestrator.
 
 | Service | Programs | What it does |
 |---|---|---|
@@ -111,14 +111,15 @@ The full rules are in `docs/guides/ci.md`.
 | `analytics` | `analytics-api` (8092), `analytics-worker` | Read-only statistics built from events |
 | `notification` | `notification-worker` | Sends mail when events arrive; it has no API |
 | `audit` | `audit-api` (8093), `audit-worker` | Archives every event; lists and replays events that failed processing (admin only) |
+| `orchestrator` | `orchestrator-worker` | Runs every Temporal workflow (publishing, enrolment, progress, archiving, certificates, the identity flows and the twice-daily stats check). Its steps are HTTP calls to the services' internal APIs, and it is the only program that publishes events to Kafka. It has no database |
 
-An `-api` program answers HTTP requests. A `-worker` program does the background work: it publishes events, consumes them, and runs scheduled jobs.
+An `-api` program answers HTTP requests and, on a separate internal listener, serves the workflow steps the orchestrator calls. A service's `-worker` program does the background work: it consumes events and runs scheduled jobs. No service program publishes events; `orchestrator-worker` does.
 
 **Where things live:**
 
 | Folder | Contents |
 |---|---|
-| `services/<name>/` | One service. Each domain package has `handler.go` (HTTP), `service.go` (business logic and transactions), `repository.go` (the only file that touches the database), `dto.go` (request and response types) and `domain.go` (entities) |
+| `core/<name>/` | One service (or the orchestrator). Folders are by role, then by subject: `controllers/v1/<subject>/` (routes), `handlers/v1/<subject>/` (HTTP), `handlers/internalapi/` (the steps the orchestrator calls), `services/<subject>/` (business logic and transactions), `repository/<subject>/` (the only code that touches the database), `consumers/`, `jobs/`, `domain/` (entities), `api/v1/` (request and response types). `core/course/README.md` shows the layout |
 | `libs/` | Shared building blocks, one Go module each: `auth`, `db`, `config`, `eventbus`, `eventflow`, `eventing`, `kafka` and others. `libs/README.md` lists them |
 | `migrations/<service>/` | The database schema as numbered SQL files. The constraints in them are the business rules |
 | `api/openapi.yaml` | The description of the public HTTP API |
@@ -128,16 +129,16 @@ An `-api` program answers HTTP requests. A `-worker` program does the background
 
 **The database.** There is one Postgres database with one schema per service (`identity`, `course`, `analytics`, `notification`), and each schema has its own login role. A service can read and write only its own schema; a query across schemas fails with `permission denied`. When a service needs another service's data, it keeps a small copy fed by events.
 
-**How a change travels.** When a request changes something that other services care about, the API starts a Temporal workflow and waits only for its first step: the service's own database transaction, which makes the change and describes the event. It answers as soon as that step has committed. The workflow then hands the event to a separate publish step that sends it to Kafka and retries, without a limit, until Kafka accepts it, so a Kafka outage delays events and loses none. The service's worker runs the workflows (`libs/eventflow`, `libs/contracts/courseflow`, `libs/contracts/identityflow`). Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
+**How a change travels.** When a request changes something that other services care about, the API starts a Temporal workflow and waits only for its first step: the service's own database transaction, which makes the change and describes the event. It answers as soon as that step has committed. The workflow then hands the event to a separate publish step that sends it to Kafka and retries, without a limit, until Kafka accepts it, so a Kafka outage delays events and loses none. `orchestrator-worker` runs every workflow (`core/orchestrator/workflows`, with names and inputs in `libs/contracts`); each step is an HTTP call to the owning service's internal API, and the publish to Kafka is the orchestrator's own step (`libs/eventflow`). Consumers in other services react to the event, for example by sending an email, issuing a certificate or updating a statistic. This is why enrolling feels instant even though several things follow from it.
 
 ## 5. Four ideas that explain the code
 
 Code that ignores these can look fine in review and still be wrong.
 
-1. **Change and event travel in one workflow.** Writing to the database and then publishing to Kafka are two separate steps, and a crash between them loses the event. The change is a step of a Temporal workflow (run by the orchestrator, which calls the owning service's internal API), and the step returns the event to a detached publish workflow that is the only thing that talks to Kafka: if the workflow cannot start, nothing was committed; if it starts, Temporal keeps retrying until both happened. The database step is safe to repeat (`eventflow.Run` stores its result), and consumers absorb a duplicate event. The costs: Temporal is in the write path (with it down, those writes answer 503), and a long Kafka outage under load piles up pending publishes in Temporal's database. See ADR-0037 (which replaced the outbox of ADR-0006) in `docs/adr/smartcourse-adr.md`.
-2. **Consumers must tolerate repeats.** An event can be delivered more than once. Each consumer records the event id it has handled, in the same transaction as its effect, so a second delivery does nothing.
+1. **Change and event travel in one workflow.** Writing to the database and then publishing to Kafka are two separate steps, and a crash between them loses the event. The change is a step of a Temporal workflow (run by the orchestrator, which calls the owning service's internal API), and the step returns the event to a detached publish workflow that is the only thing that talks to Kafka: if the workflow cannot start, nothing was committed; if it starts, Temporal keeps retrying until both happened. The database step is safe to repeat (`step.Run`, in `libs/eventflow/step`, stores its result in the service's `flow_results` table), and consumers absorb a duplicate event. The costs: Temporal is in the write path (with it down, those writes answer 503), and a long Kafka outage under load piles up pending publishes in Temporal's database. See ADR-0037 (which replaced the outbox of ADR-0006) in `docs/adr/smartcourse-adr.md`.
+2. **Consumers must tolerate repeats.** An event can be delivered more than once. Each consumer is idempotent by its own keys, in the same transaction as its effect: a copy table skips an event whose `event_seq` is not newer than the row's `last_event_seq`, and a keyed insert uses `ON CONFLICT DO NOTHING`, so a second delivery does nothing (there is no `processed_events` table).
 3. **Facts versus derived data.** What a user states about their own account ("I am enrolled", "I finished this lesson") is committed in a transaction and correct immediately. Counts, dashboards and search results are derived from it and may lag by a few seconds.
-4. **Locks belong in the database.** The service runs as several copies, so a Go `sync.Mutex` protects only one copy. Anything that must hold across copies, like the last seat in a course, uses a database row lock (`SELECT ... FOR UPDATE`) or Redis. `services/course/enrollment/service_integration_test.go` contains the concurrency test that proves the seat limit holds; it is the best single file for seeing how this project tests.
+4. **Locks belong in the database.** The service runs as several copies, so a Go `sync.Mutex` protects only one copy. Anything that must hold across copies, like the last seat in a course, uses a database row lock (`SELECT ... FOR UPDATE`) or Redis. `core/course/services/enrollment/enrollment_integration_test.go` contains the concurrency test that proves the seat limit holds; it is the best single file for seeing how this project tests.
 
 ## 6. Making a change
 
@@ -176,7 +177,7 @@ make run-course-api
 ## 8. What to read next
 
 1. `docs/rfc/smartcourse-rfc.md`, sections 3 and 4: the consistency model and the architecture overview that the rest derives from.
-2. `services/course/enrollment/`: one small package that shows a transaction (`DoEnroll`) and, with `libs/contracts/courseflow`, the workflow around it and the synchronous-to-asynchronous boundary.
+2. `core/course/services/enrollment/` (with its `repository/` and `handlers/v1/` counterparts): a small subject that shows a transaction (`StepEnroll`, the step `course-api`'s internal API serves) and, with `libs/contracts/courseflow` and `core/orchestrator/workflows/course`, the workflow around it and the synchronous-to-asynchronous boundary (`Enroll` starts the workflow and waits for it).
 3. `migrations/`: the schema is the domain model.
 4. `libs/README.md`: the conventions every module builds on.
 5. `docs/guides/testing.md`: before your first test.

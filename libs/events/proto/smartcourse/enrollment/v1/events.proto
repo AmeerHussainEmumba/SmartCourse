@@ -1,5 +1,8 @@
-// Payloads of enrollment.events (RFC §6.5), keyed by course_id. Fields mirror
-// what services/course/enrollment writes to the outbox.
+// Payloads of enrollment.events (RFC §6.5), keyed by enrollment_id (the
+// event's aggregate id). Fields mirror what the enroll and withdraw workflow
+// steps of core/course/services/enrollment describe. (gen/ still carries the
+// old header comment until the next ./generate.sh; the wire format is
+// unchanged.)
 syntax = "proto3";
 
 package smartcourse.enrollment.v1;
@@ -14,6 +17,8 @@ message StudentEnrolled {
   string student_id = 2;
   string course_id = 3;
   google.protobuf.Timestamp enrolled_at = 4;
+  // course_title is the live title when the student enrolled (the mail says it).
+  string course_title = 5;
 }
 
 // enrollment.student_withdrawn
@@ -21,4 +26,9 @@ message StudentWithdrawn {
   string enrollment_id = 1;
   string student_id = 2;
   string course_id = 3;
+  string course_title = 4;
+  // reason is "self" (the student withdrew), "removed" (the instructor),
+  // "archived" or "deleted" (the course), "suspended" or "user_deleted" (the user).
+  string reason = 5;
+  google.protobuf.Timestamp withdrawn_at = 6;
 }

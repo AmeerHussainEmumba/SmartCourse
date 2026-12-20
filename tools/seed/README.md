@@ -13,7 +13,7 @@ make seed
 1. **Creates the first admin.** The HTTP API can only grant admin to an
    existing admin, so `docker compose run --rm -T identity-api identity-admin`
    creates it first, inside the identity-api image
-   (`/usr/local/bin/identity-admin`, `services/identity/README.md`), from
+   (`/usr/local/bin/identity-admin`, `core/identity/README.md`), from
    `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` (defaults: the values documented
    in `env.example`, `admin@smartcourse.local` / `change-me-admin-password`).
    Idempotent: an existing admin is left untouched.
@@ -39,7 +39,8 @@ the workers, which publishing needs) and `make migrate-up`.
 | `SEED_ALLOW` | unset | `1` allows non-loopback targets |
 | `SEED_SKIP_PUBLISH` | unset | `1` skips everything that needs the publish workflow |
 | `SEED_READY_WAIT_S` | `120` | how long to wait for each service's `/health/ready` |
-| `SEED_PUBLISH_TIMEOUT_S` | `60` | how long to wait for one publish to reach `ready` |
+| `MAILPIT_URL` | `http://localhost:8025` | Mailpit's API, where the verification links are read |
+| `SEED_PUBLISH_TIMEOUT_S` | `60` | how long to wait for one publish to reach `live` (and one archive to finish) |
 
 ## Safety
 
@@ -55,14 +56,32 @@ tokens or request bodies.
    fails with a message naming the dependency and exit code 1 if one does not
    become ready.
 2. Logs in as the first admin. If that fails it says to run `identity-admin`.
-3. For each instructor and student: logs in; if the login is refused,
-   registers (`POST /auth/register`), waits for the account to become active (the API saves it as pending and a workflow activates it a moment later, ADR-0038) and logs in; instructors are promoted
-   through `PATCH /admin/users/{id}/role` and log in again (a role change
-   invalidates the old token, ADR-0015 addendum).
-4. For each course: creates it, its modules and lessons, publishes through
-   `POST /courses/{id}/publish`, polls `publish-status` until `ready`, then
-   enrolls the planned students (`POST /enrollments`) and marks lessons
-   complete (`PUT /enrollments/{id}/lessons/{key}/complete`).
+3. For each instructor and student: logs in; if the login is refused, signs
+   up with the email only (`POST /auth/register`, 202), reads the
+   verification link from Mailpit, posts its token back with the password and
+   name (`POST /auth/verify-email/confirm`), waits until the login succeeds
+   and reads the id and role from `GET /me`. Instructors are promoted through
+   `PATCH /admin/users/{id}/role` (`{"role": "instructor", "status":
+   "active"}`) and log in again (the role is read from the auth Redis on every
+   request, ADR-0042; a fresh login keeps the summary right).
+4. Reads the categories (`GET /categories`; the course migration seeds
+   Engineering, Medical, FineArts and Misc). For each course: a published one
+   already in the catalogue (`GET /courses/{slug}`) is only topped up.
+   Otherwise it creates the course (`POST /courses` with `category_id`,
+   `level` and a fixed `Idempotency-Key` per course), reads the owner's view
+   (`GET /courses/{id}`) and adds the modules and lessons only when the draft
+   is still empty, publishes (`POST /courses/{id}/publish?confirm_removals=true`,
+   202, retrying a 503; a 409 `publish_running` means a publish is already
+   going and is waited for like its own), polls `GET /courses/{id}/publish-status` until its
+   `status` is `live` (`failed` stops the run with the step and reason), and
+   archives the archived one (`POST /courses/{id}/archive`, 202, then waits
+   for the owner's view to say `archived`). It then enrolls the planned
+   students (`POST /enrollments` with a fixed `Idempotency-Key` per student
+   and course; a 202 is repeated with the same key until it answers 201 or a
+   refusal, DR-037) and completes the planned lessons that
+   `GET /enrollments/{id}/progress` does not already list
+   (`POST /enrollments/{id}/lessons/{lessonKey}/complete`, 200, retrying a
+   503 while the completion workflow of the last lesson cannot finish).
 5. Prints a summary: accounts, the shared password, counts.
 
 ## What it creates
@@ -92,19 +111,25 @@ a fast run on a bare-metal dev setup.
 
 ## Idempotency
 
-Accounts are found by logging in, courses by their slug (a 409 on create),
-enrollments by listing the student's own. A second run creates nothing and
-prints `0 created, 15 already existed`; a run that was interrupted is topped
-up. Limits: a course left as a draft, archived, or half-built by an earlier
-interrupted run is not repaired (the API has no way to look up your own
-unpublished course), and the seed warns when it sees a course that should be
-published but is not; reset the database for a clean seed
+Accounts are found by logging in; published courses by their slug in the
+catalogue; enrollments by their fixed `Idempotency-Key` (which replays the
+first answer) or, once it has expired, by the `already_enrolled` refusal and
+the student's own list; completions by the enrollment's progress. A second run
+creates nothing and prints `0 created, 15 already existed`, and a run that was
+interrupted is topped up: a course that was created but not published (for
+example, publishing was down) gets the same course back from its key, keeps its
+content and is published.
+
+Limit: the API has no list of an instructor's own courses, so the draft and
+the archived course are found only by replaying their creation key, which
+lives 24 hours (RFC §15.2). A run more than a day after the first creates them
+again (with a suffixed slug). Reset the database for a clean seed
 (`docker compose down -v`).
 
 ## Without publishing
 
-Publishing needs Temporal and the workers (`make dev-workflow`). If the publish
-call keeps answering 503, or a course never reaches `ready`, the seed says so,
+Publishing needs Temporal and orchestrator-worker (`make dev-workflow`). If the publish
+call keeps answering 503, or a course never reaches `live`, the seed says so,
 stops creating courses that need publishing, still creates the draft course
 and all the accounts, prints which courses are missing and exits with code 2.
 `SEED_SKIP_PUBLISH=1` asks for that on purpose and exits 0.
@@ -122,3 +147,5 @@ analytics-api against disposable Postgres and Redis, with `identity-admin`)
 was exercised by hand and is covered end to end by the compose stack run, not
 by a committed integration test: it would duplicate the E2E harness and pull
 the container libraries into this otherwise dependency-free module.
+
+**Signup through the link (redesign).** Signup takes the email only and the account is activated through the emailed link, so the tool reads the verification mail from Mailpit's API (`MAILPIT_URL`, default `http://localhost:8025`), posts the token back with the password and name, then logs in and reads the user's id and role from `GET /me`.

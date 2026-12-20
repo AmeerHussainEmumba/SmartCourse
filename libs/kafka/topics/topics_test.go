@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,12 +14,12 @@ func TestAll_IsTheRFCList(t *testing.T) {
 	want := map[string]string{ // RFC §6.5: topic -> key
 		"identity.events":   "user_id",
 		"course.events":     "course_id",
-		"enrollment.events": "course_id",
-		"progress.events":   "enrollment_id",
+		"enrollment.events": "enrollment_id",
+		"resync.events":     "aggregate_id",
 	}
 	all := All()
 	if len(all) != len(want) {
-		t.Fatalf("All() has %d topics, RFC §6.5 lists %d", len(all), len(want))
+		t.Fatalf("All() has %d topics, want %d", len(all), len(want))
 	}
 	for _, tp := range all {
 		if key, ok := want[tp.Name]; !ok || tp.Key != key {
@@ -30,24 +31,36 @@ func TestAll_IsTheRFCList(t *testing.T) {
 	}
 }
 
-// TestAll_MatchesComposeKafkaInit fails when docker-compose's kafka-init
-// creates a different set of topics than this package, so the two provisioning
-// paths cannot drift apart silently.
-func TestAll_MatchesComposeKafkaInit(t *testing.T) {
-	data, err := os.ReadFile("../../../docker-compose.yml")
+// TestProvisioned_MatchesTheTopicsConfig fails when scripts/kafka-topics.conf
+// (what kafka-init and the deploy job create) lists a different set of topics
+// than this package, or a line is malformed, so the two cannot drift apart.
+func TestProvisioned_MatchesTheTopicsConfig(t *testing.T) {
+	data, err := os.ReadFile("../../../scripts/kafka-topics.conf")
 	if err != nil {
-		t.Skipf("docker-compose.yml not reachable from this module: %v", err)
+		t.Skipf("scripts/kafka-topics.conf not reachable from this module: %v", err)
 	}
-	m := regexp.MustCompile(`for t in ([a-z.\- ]+); do`).FindSubmatch(data)
-	if m == nil {
-		t.Fatal("kafka-init's `for t in ...; do` loop not found in docker-compose.yml; update this test with the file")
+	var fromConfig []string
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) != 3 {
+			t.Fatalf("line %q: want <name> <partitions> <retention.ms>", line)
+		}
+		for _, n := range f[1:] {
+			if v, err := strconv.ParseInt(n, 10, 64); err != nil || v <= 0 {
+				t.Fatalf("line %q: %q is not a positive number", line, n)
+			}
+		}
+		fromConfig = append(fromConfig, f[0])
 	}
-	fromCompose := strings.Fields(string(m[1]))
 	got := ProvisionedNames()
-	slices.Sort(fromCompose)
+	slices.Sort(fromConfig)
 	slices.Sort(got)
-	if !slices.Equal(fromCompose, got) {
-		t.Fatalf("compose creates %v, topics.Provisioned() has %v", fromCompose, got)
+	if !slices.Equal(fromConfig, got) {
+		t.Fatalf("the config creates %v, topics.Provisioned() has %v", fromConfig, got)
 	}
 }
 
@@ -73,8 +86,8 @@ func TestEnsure_RejectsBadInput(t *testing.T) {
 
 func TestRetryTopics_OnePerKnownConsumer(t *testing.T) {
 	want := []string{
-		"retry.certificate-issuer", "retry.analytics-aggregator", "retry.course-instructor-mirror",
-		"retry.enrollment-course-archival", "retry.notification-dispatcher", "retry.audit-archiver",
+		"retry.analytics-aggregator", "retry.course-user-directory",
+		"retry.notification-dispatcher", "retry.audit-archiver",
 	}
 	var got []string
 	for _, tp := range RetryTopics() {
@@ -102,7 +115,7 @@ func TestRetryTopics_OnePerKnownConsumer(t *testing.T) {
 // Every consumer name in the code base has a retry topic: read the handlers'
 // consumer names and compare.
 func TestRetryTopics_CoverEveryConsumerNameInTheCode(t *testing.T) {
-	roots := []string{"../../../services"}
+	roots := []string{"../../../core"}
 	re := regexp.MustCompile(`(?m)^const (?:consumerName|Consumer) += "([a-z-]+)"`)
 	found := map[string]bool{}
 	for _, root := range roots {
@@ -118,7 +131,7 @@ func TestRetryTopics_CoverEveryConsumerNameInTheCode(t *testing.T) {
 		})
 	}
 	if len(found) == 0 {
-		t.Skip("services/ not reachable from this module")
+		t.Skip("core/ not reachable from this module")
 	}
 	for name := range found {
 		if !slices.Contains(Consumers(), name) {

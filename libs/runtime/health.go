@@ -20,7 +20,7 @@ const readyTimeout = 2 * time.Second
 // not restart the process); /health/ready does.
 //
 // A fatal check that fails makes readiness 503. A non-fatal one (Kafka, whose
-// outage the outbox buffers, RFC §6.2) is reported as "failed" in the body and
+// outage the publish step's retries ride out, ADR-0037) is reported as "failed" in the body and
 // turns the status to "degraded", but readiness stays 200.
 type Health struct {
 	mu       sync.Mutex

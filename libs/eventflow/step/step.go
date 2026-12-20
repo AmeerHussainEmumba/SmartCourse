@@ -21,19 +21,34 @@ import (
 )
 
 // Flow is the identity of one run of one activity that changes the database.
-// Key is the same on every retry of that activity; WorkflowID names the event
-// the activity produces (see eventflow.EventID). A service method receives a Flow instead
-// of a Temporal context, so the service packages stay free of the SDK.
+// Key is the same on every retry of that activity; WorkflowID and Step (the
+// activity's type name) name the events the activity produces (see
+// eventflow.EventID). A service method receives a Flow instead of a Temporal
+// context, so the service packages stay free of the SDK.
 type Flow struct {
 	Key        string
 	WorkflowID string
+	Step       string
 }
 
 // NewFlow is a Flow for a caller that is not an activity (a test, a one-off
 // tool): every call is its own run and nothing is deduplicated.
 func NewFlow() Flow {
 	id := uuid.NewString()
-	return Flow{Key: id, WorkflowID: id}
+	return Flow{Key: id, WorkflowID: id, Step: "direct"}
+}
+
+// PerWorkflow returns f keyed on its workflow id, its step and part instead of
+// on the run: a later run of the same workflow id (started again after a
+// failed, terminated or timed-out run, or continued as new) that calls the
+// same step with the same part gets the result the first run stored, events
+// included, so it hands off what a stopped run committed but never published.
+// part tells apart the calls of one step within a workflow (a batch number);
+// the caller must make it deterministic. Only for a step whose workflow id
+// is never reused for a different decision.
+func (f Flow) PerWorkflow(part string) Flow {
+	f.Key = "workflow/" + f.WorkflowID + "/" + f.Step + "/" + part
+	return f
 }
 
 // Event describes an event for the change tx is making, with the id this flow
@@ -49,7 +64,24 @@ func (f Flow) Event(ctx context.Context, tx *gorm.DB, eventType, aggregateType s
 	if err != nil {
 		return eventflow.EventInput{}, err
 	}
-	return e.WithID(f.WorkflowID), nil
+	return e.WithID(f.WorkflowID, f.Step), nil
+}
+
+// EventAbout is Event for an event whose subject is not its aggregate (see
+// eventflow.EventInput.Subject): the id is built from subject, so the events of
+// one step that touches many rows of one aggregate never share an id.
+func (f Flow) EventAbout(ctx context.Context, tx *gorm.DB, eventType, aggregateType string, aggregateID, subject uuid.UUID, payload any, actor *uuid.UUID) (eventflow.EventInput, error) {
+	if actor == nil {
+		if id, ok := eventflow.ActorFrom(ctx); ok {
+			actor = &id
+		}
+	}
+	e, err := NewEvent(ctx, tx, eventType, aggregateType, aggregateID, payload, actor)
+	if err != nil {
+		return eventflow.EventInput{}, err
+	}
+	e.Subject = subject.String()
+	return e.WithID(f.WorkflowID, f.Step), nil
 }
 
 // Run executes fn in one transaction at most once per Flow.Key: the first run

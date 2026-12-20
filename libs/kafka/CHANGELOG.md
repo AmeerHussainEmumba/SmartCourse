@@ -4,6 +4,15 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Docs (schema redesign PR 12 wrap-up, 2026-12-18): README says partitions come from `scripts/kafka-topics.conf`, not `KAFKA_TOPIC_PARTITIONS` (which nothing reads). No code change.
+- **Breaking (schema redesign PR 5):** `topics.Progress` and the `progress.events` topic are gone (also from `scripts/kafka-topics.conf`); course completion and certificate events go to `enrollment.events`, whose key is now documented as the enrollment id.
+
+- Topic `resync.events` (key `aggregate_id`).
+
+- **Breaking:** the course consumers are now one, `course-user-directory` (`ConsumerCourseUserDirectory`); `certificate-issuer`, `course-instructor-mirror` and `enrollment-course-archival` and their retry topics are gone (schema redesign PR 3).
+
+- Redesign (2026-12-17): topics are created from `scripts/kafka-topics.conf` (partitions, `retention.ms`, `min.insync.replicas`); the test compares that file, not the compose loop, with `topics.Provisioned()`.
+
 - Doc (ADR-0037): README refers to the publish activity of `libs/eventflow` instead of the relay; the non-fatal Kafka readiness note now rests on the publish workflows' retries. No code change.
 - Breaking (internal callers only): `ConsumerConfig.OnExhausted` now returns an `error`. nil keeps the old behaviour (the record is dealt with, the offset advances); a non-nil error leaves the record uncommitted so it is redelivered with a fresh budget instead of being skipped. This lets a dead-letter hook whose store is down hold the record rather than drop it (B-06, B-07; the hook in `libs/eventbus` holds until the sink accepts the record or the consumer stops). `TestKafka/ExhaustedHookErrorLeavesTheRecordUncommitted` covers it.
 

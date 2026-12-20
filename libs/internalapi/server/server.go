@@ -18,25 +18,12 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/plain"
 )
 
 // RequireToken refuses every request that does not carry a valid service token
 // for this service. The answer never says why.
-func RequireToken(v *internalapi.Verifier) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		h := c.GetHeader("Authorization")
-		const p = "Bearer "
-		if len(h) <= len(p) || h[:len(p)] != p {
-			httpx.Fail(c, apperrors.ErrUnauthorized)
-			return
-		}
-		if _, err := v.Verify(h[len(p):]); err != nil {
-			httpx.Fail(c, apperrors.ErrUnauthorized)
-			return
-		}
-		c.Next()
-	}
-}
+func RequireToken(v *internalapi.Verifier) gin.HandlerFunc { return plain.RequireToken(v) }
 
 // StepFailed marks a failure of a step that the workflow may record: reason is a
 // fixed-vocabulary text and failureType the Temporal error type the caller turns
@@ -62,6 +49,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 			WorkflowID: c.GetHeader(internalapi.HeaderWorkflowID),
 			RunID:      c.GetHeader(internalapi.HeaderRunID),
 			ActivityID: c.GetHeader(internalapi.HeaderActivityID),
+			Step:       c.GetHeader(internalapi.HeaderStep),
 		}
 		if !id.Valid() {
 			httpx.Fail(c, apperrors.ErrValidation.Wrap(errors.New("the flow identity headers are required")))
@@ -77,7 +65,7 @@ func Handle[In, Out any](fn func(ctx context.Context, f step.Flow, in In) (Out, 
 				ctx = eventflow.WithActor(ctx, actor)
 			}
 		}
-		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID}, in)
+		out, err := fn(ctx, step.Flow{Key: id.Key(), WorkflowID: id.WorkflowID, Step: id.Step}, in)
 		if err != nil {
 			fail(c, err)
 			return
@@ -95,5 +83,29 @@ func fail(c *gin.Context, err error) {
 		})
 		return
 	}
+	var ae *apperrors.AppError
+	if errors.As(err, &ae) && reservedStatus(ae.HTTPStatus) {
+		// 401, 403, 408, 423, 425 and 429 mean something to the client about the
+		// call itself (a key problem, "try later"). A step refusing for a business
+		// reason with one of them would be retried forever or raise a false key
+		// alert, so it is answered as a final 409 with its own code. The step's own
+		// status rides along (original_status) so the client restores it.
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"code": ae.Code, "message": ae.Message, "details": ae.Details,
+			internalapi.FieldOriginalStatus: ae.HTTPStatus,
+		})
+		return
+	}
 	httpx.Fail(c, err) // an AppError keeps its status and code; anything else is a 500 without its text
+}
+
+// reservedStatus reports the statuses the internal-API client reads as about the
+// transport, not the business step.
+func reservedStatus(s int) bool {
+	switch s {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout,
+		http.StatusLocked, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return false
 }

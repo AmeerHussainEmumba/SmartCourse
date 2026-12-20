@@ -4,6 +4,12 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Test (2026-12-20): the codec round trip of resync payloads with empty or null fields (a deleted course without instructor, a deleted user without email or name, an enrollment without `completed_at`).
+
+- Schema redesign PR 5: `TopicFor` routes `progress.*` event types to `enrollment.events` (there is no `progress.events`), so a consumer of `progress.course_completed` or `progress.certificate_issued` subscribes to `enrollment.events`.
+
+- Removed `consume.PruneProcessed` (`prune.go`) with the `processed_events` table: consumers are idempotent by their own keys, so a replay through `retry.<consumer>` is absorbed by the handler, and the `duplicate` outcome never occurs.
+
 - ADR-0039 (O4): the consumers (`NewConsumers`, `NewStreamConsumers`, the options), `PruneProcessed` and `TopicsFor` moved to the package `libs/eventbus/consume`; the root package no longer imports gorm. `DecodeFramed`, `RecordSource` and `HeaderTraceparent` are exported from the root for it.
 
 - `LazyPublisher`, `PublisherFactory`, `KafkaPublisherFactory`: the producer is built on the first publish (`Prepare` included), so a worker starts while Kafka or the Schema Registry is down. A failed build is `eventing.Transient`, so the publish step retries it. Moved here from `identity-worker`; `course-worker` uses it too (ADR-0037, E2E scenario F6).
@@ -19,7 +25,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 - README: consumers listed per binary (identity-worker, course-worker, analytics-worker, notification-worker, audit-worker, audit-api); wording from the Wave labels removed. No code change.
 
-- `NewStreamConsumers(cfg, handlers, opts...)`: the consumer runner for a service with no Postgres. A handler is delivered without a transaction or `processed_events` marker (nil `*gorm.DB`), so it must be idempotent itself. Same group per consumer, retry topic, bounded in-flight, retry budget, parking with history, `relay.Source`, tracing and metrics as `NewConsumers`, which is now a thin wrapper over the same runner. It replaces the `services/audit/consume` copy.
+- `NewStreamConsumers(cfg, handlers, opts...)`: the consumer runner for a service with no Postgres. A handler is delivered without a transaction or `processed_events` marker (nil `*gorm.DB`), so it must be idempotent itself. Same group per consumer, retry topic, bounded in-flight, retry budget, parking with history, `relay.Source`, tracing and metrics as `NewConsumers`, which is now a thin wrapper over the same runner. It replaces the `core/audit/consume` copy.
 - The dead-letter sink's context now carries the record's `relay.Source` (in both modes), so a sink can store topic, partition, offset and schema id as the handlers can.
 - Tests: both modes covered in `modes_integration_test.go`; the Postgres stack now acts as the course service (`testenv.Env.ServiceDB`), because the owner connection no longer resolves `outbox` and `processed_events`. `go.mod`: `client_golang` and the OTel SDK are direct (test imports).
 

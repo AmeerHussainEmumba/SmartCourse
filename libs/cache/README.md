@@ -1,16 +1,16 @@
 # libs/cache
 
-The Redis connection. Redis holds cache, hot counters, rate-limiter state, and (eventually) Asynq's queues — never a source of truth (RFC §5.1). Every key written anywhere in this codebase must be reconstructible from PostgreSQL.
+The Redis connection. `Open` connects to one of the three instances (auth: login entries and rate limits; queues: Asynq; cache: rebuildable data). Redis holds — never a source of truth (RFC §5.1). Every key written anywhere in this codebase must be reconstructible from PostgreSQL.
 
-**Used by** `libs/infra` (`Connect` opens Redis for every binary that has dependencies: identity, course, analytics and notification binaries) and directly by `audit-api` (token-version checks). `audit-worker` does not use Redis.
+**Used by** `libs/infra` (`Connect` opens Redis for every binary that has dependencies: identity, course, analytics and notification binaries) and directly by `audit-api` (it reads the authorization entries in the auth Redis to check admin tokens; `token_version` is gone, ADR-0042). `audit-worker` does not use Redis.
 
-`Open` connects and pings with a bounded timeout, the same fail-fast-at-boot shape as `libs/db.Open` — a misconfigured `REDIS_ADDR` fails loudly at startup rather than surfacing as a mysterious failure on first use.
+`Open` connects and pings with a bounded timeout, the same fail-fast-at-boot shape as `libs/db.Open` — a misconfigured `REDIS_<ROLE>_ADDR` fails loudly at startup rather than surfacing as a mysterious failure on first use.
 
 ## Who uses it, and for what
 
-- `libs/auth` — refresh-token rotation state, `RequireFreshPrivilege`'s token-version cache (ADR-0015 addendum).
+- `libs/auth`: the authorization entries (user and session) in the auth Redis.
 - `libs/ratelimit` — GCRA rate-limit counters (ADR-0020), the one piece of shared state across replicas that must never live behind a Go `sync.Mutex` (RFC §10.3).
-- `services/course/course` — the version-scoped course-detail cache `GetPublishedDetail` reads through and the publish workflow's `WarmCache` activity writes (ADR-0025).
+- `core/course/clients/outlinecache` — the version-scoped course outline cache: the catalogue (`core/course/services/catalogue`) reads through it, the publish flow's `BuildOutline` step warms it and `Promote` drops the old live version's key (ADR-0025).
 
 ## Testing
 

@@ -6,7 +6,7 @@
 # reviewable. See docs/plans/module-split.md and RFC §4.4.
 #
 #   libs/*            may require only other libs/*
-#   services/*        may require only libs/*  (no service imports another: the
+#   core/*        may require only libs/*  (no service imports another: the
 #                     microservice split, docs/plans/microservices-split.md)
 #   tools/seed, test/e2e
 #                     require no service either: the seed is an HTTP client of the
@@ -19,7 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 mod=github.com/AmeerHussainEmumba/SmartCourse
 
-allowed_services() { # module dir -> space-separated allowed services/* modules
+allowed_services() { # module dir -> space-separated allowed core/* modules
   case "$1" in
     *)               echo "" ;;
   esac
@@ -35,7 +35,7 @@ for dir in $(awk '/^\t/{print $1}' go.work | sed 's#^\./##'); do
     r && /^\)/ {r=0; next}
     r {next}
     /^replace / || /^module / {next}
-    /SmartCourse\/services\// { print ($1=="require" ? $2 : $1) }
+    /SmartCourse\/core\// { print ($1=="require" ? $2 : $1) }
   ' "$dir/go.mod" | sed "s#^$mod/##")
   for r in $reqs; do
     if [[ "$allowed" != *" $r "* ]]; then
@@ -44,7 +44,7 @@ for dir in $(awk '/^\t/{print $1}' go.work | sed 's#^\./##'); do
     fi
   done
   # a libs/* module must never require anything outside libs/*
-  if [[ "$dir" == libs/* ]] && grep -q "SmartCourse/services\|SmartCourse/tools" "$dir/go.mod"; then
+  if [[ "$dir" == libs/* ]] && grep -q "SmartCourse/core\|SmartCourse/tools" "$dir/go.mod"; then
     echo "FAIL $dir (a library) references a service or tool module"
     fail=1
   fi

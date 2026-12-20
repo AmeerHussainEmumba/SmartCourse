@@ -22,8 +22,14 @@ import (
 // box, real dependencies, no fixed sleeps).
 
 // topicOf is RFC 6.5: the topic follows the event type's prefix.
+// topicOf follows libs/eventbus routing: the prefix names the topic, except
+// that progress.* events travel on enrollment.events with the enrollment's
+// other events.
 func topicOf(eventType string) string {
 	prefix, _, _ := strings.Cut(eventType, ".")
+	if prefix == "progress" {
+		prefix = "enrollment"
+	}
 	return prefix + ".events"
 }
 
@@ -31,29 +37,29 @@ func topicOf(eventType string) string {
 // Phases 2 to 7).
 //
 // Steps:
-//  1. Start the nine binaries (identity, course, analytics, notification,
-//     publishing, audit; each API and worker its own process, its own
-//     Postgres role) against fresh containers; Mailpit is the SMTP sink. The
+//  1. Start the ten long-running binaries (identity, course, analytics,
+//     notification, audit and the orchestrator; each API and worker its own
+//     process, each service its own Postgres role) against fresh containers; Mailpit is the SMTP sink. The
 //     first admin is created by the identity-admin CLI.
 //  2. Register an admin-promoted instructor and two students through the API
 //     (register 202, login 200, admin PATCH /admin/users/{id}/role, re-login).
 //  3. Instructor creates a course with one module and two lessons and
-//     POST /courses/{id}/publish (202); poll publish-status until "ready".
-//  4. Student A POST /enrollments (201), then PUT the completion of both
-//     lessons (204; the spec said 200, the service answers 204 No Content).
-//  5. Student B enrolls then DELETE /enrollments/{id} (withdraw).
+//     POST /courses/{id}/publish (202); poll publish-status until "live".
+//  4. Student A POST /enrollments (201), then POST the completion of both
+//     lessons (200; the second answers course_completed with the certificate).
+//  5. Student B enrolls then POST /enrollments/{id}/withdraw (200).
 //
 // Assertions (each polled with a deadline):
-//   - publish-status is "ready"; course.published_version_id is set.
-//   - course.enrollments, course.lesson_progress rows exist for A; a
-//     certificate row exists for A exactly once (RFC 8.4) after the final lesson.
+//   - publish-status is "live"; the course has a live version and
+//     first_published_at.
+//   - course.enrollments (completed), course.lesson_progress rows exist for A;
+//     a certificate row exists for A exactly once (RFC 8.4) after the final
+//     lesson.
 //   - Kafka: one message per event on identity.events, course.events,
-//     enrollment.events (StudentEnrolled, StudentWithdrawn) and
-//     progress.events (CourseCompleted), each keyed as RFC 6.5 says (the
-//     aggregate id), each carrying a schema id. LessonCompleted and
-//     CertificateIssued are in the spec but no service emits them yet (they
-//     are not in libs/events' catalogue): the subtest "lesson and certificate
-//     events" skips with that reason and starts asserting the day they exist.
+//     enrollment.events (StudentEnrolled, StudentWithdrawn, CourseCompleted,
+//     CertificateIssued), each keyed as RFC 6.5 says (the aggregate id, the
+//     enrollment), each carrying a schema id. An ordinary lesson emits no
+//     event in the redesign: no LessonCompleted.
 //   - analytics: the platform counters and the course's stats moved by the
 //     deltas this run caused (the baseline of each is read first); the
 //     popular-courses ranking, the daily enrollments and the issues report
@@ -74,17 +80,14 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 	b := s.NewStudentNamed(t, "Bob")
 
 	course := s.PublishedCourse(t, inst, 2)
-	if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND published_version_id IS NOT NULL`, course.ID); n != 1 {
-		t.Fatalf("course %s has no published_version_id after publish-status ready", course.ID)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.courses c JOIN course.course_versions v ON v.course_id = c.id AND v.slot = 'live'
+		WHERE c.id = ? AND c.first_published_at IS NOT NULL`, course.ID); n != 1 {
+		t.Fatalf("course %s has no live version or no first_published_at after publish-status live", course.ID)
 	}
 
 	// Let the identity events reach every consumer before the student acts:
-	// the certificate issuer needs the student's name from the instructor
-	// mirror (a different consumer group), and its retry budget (5 attempts,
-	// about 3 s with the default backoff) is shorter than a freshly started
-	// group's first assignment. A completion that outruns the mirror is
-	// dead-lettered and no certificate is issued (reported as a finding;
-	// docs/plans/week-3.md, E1 run notes).
+	// the certificate copies the student's name from course.user_directory,
+	// which course-worker fills from identity's events.
 	s.WaitSettled(t, time.Minute)
 
 	enrA := s.Enroll(t, a, course)
@@ -94,7 +97,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 
 	// Rows in course.
 	harness.Eventually(t, 30*time.Second, "A's enrollment, progress and the certificate rows", func() error {
-		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND status = 'completed'`, enrA); n != 1 {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND completed_at IS NOT NULL`, enrA); n != 1 {
 			return harness.Errf("enrollment rows (completed) for A: %d, want 1", n)
 		}
 		if n := s.MustCount(t, `SELECT count(*) FROM course.lesson_progress WHERE enrollment_id = ? AND completed_at IS NOT NULL`, enrA); n != 2 {
@@ -102,7 +105,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 		}
 		return nil
 	})
-	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND status = 'withdrawn'`, enrB); n != 1 {
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND withdrawn_at IS NOT NULL`, enrB); n != 1 {
 		t.Errorf("B's enrollment is not withdrawn (%d rows)", n)
 	}
 	harness.Eventually(t, time.Minute, "exactly one certificate for A", func() error {
@@ -177,7 +180,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			return n
 		}
 		for eventType, want := range map[string]int{
-			"identity.user_registered":     4, // admin, instructor, A, B
+			"identity.user_activated":      4, // admin, instructor, A, B
 			"identity.user_role_changed":   2, // the admin created by identity-admin, the instructor promoted over the API
 			"course.course_published":      1,
 			"enrollment.student_enrolled":  2,
@@ -204,8 +207,8 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 				cert++
 			}
 		}
-		if lesson != 2 || cert != 1 {
-			t.Errorf("progress events: %d lesson_completed, %d certificate_issued, want 2 and 1", lesson, cert)
+		if lesson != 0 || cert != 1 {
+			t.Errorf("progress events: %d lesson_completed, %d certificate_issued, want 0 (an ordinary lesson emits no event) and 1", lesson, cert)
 		}
 	})
 
@@ -221,13 +224,13 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 			}
 			return nil
 		})
-		// A completed, B withdrew: the stats count active and completed
-		// enrollments, so B no longer counts (total 1, completion rate 1 of 1;
-		// the spec's "1 of 2" counted B's withdrawn enrollment).
+		// A completed, B withdrew: the figures count enrollments by status
+		// (total 2: 1 completed, 1 withdrawn) and the completion rate leaves
+		// the withdrawn one out (1 of 1).
 		harness.Eventually(t, time.Minute, "course stats", func() error {
 			cs := s.CourseStatsFor(t, inst, course)
-			if cs.TotalEnrollments != 1 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.CompletionRate != 1 {
-				return harness.Errf("course stats %+v, want total 1, active 0, completions 1, rate 1", cs)
+			if cs.TotalEnrollments != 2 || cs.ActiveEnrollments != 0 || cs.Completions != 1 || cs.Withdrawn != 1 || cs.CompletionRate != 1 {
+				return harness.Errf("course stats %+v, want total 2, active 0, completions 1, withdrawn 1, rate 1", cs)
 			}
 			if cs.AvgCompletionS == nil {
 				return harness.Errf("avg_completion_s is null after a completion")
@@ -306,7 +309,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 //
 // Steps:
 //  1. Stack as E01. Student enrolls; wait until the event is consumed
-//     (processed_events has one row per consumer; Mailpit has one mail).
+//     (each consumer's marker, ProcessedCount, is 1; Mailpit has one mail).
 //  2. Read the current analytics counters and the mail count.
 //  3. Re-produce the exact same Kafka record (same event id, same key, same
 //     bytes) to enrollment.events twice more, bypassing the workflows (a test-only
@@ -317,7 +320,7 @@ func TestE2E_E01_HappyPath(t *testing.T) {
 //   - Analytics counters are unchanged from step 2 (changed exactly once in
 //     total relative to before the enrollment).
 //   - Mailpit still holds exactly one enrollment mail for the student.
-//   - processed_events still has exactly one row per (consumer, event id).
+//   - Each consumer's marker (ProcessedCount) is still 1.
 //   - No row in failed_events.
 //
 // Implementation notes: "every consumer" is the three groups that handle
@@ -346,7 +349,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 	oneEffect := func() error {
 		for _, c := range consumers {
 			if n, err := s.ProcessedCount(c, eventID); err != nil || n != 1 {
-				return harness.Errf("processed_events for %s: %d (err %v), want 1", c, n, err)
+				return harness.Errf("applied marker for %s: %d (err %v), want 1", c, n, err)
 			}
 		}
 		msgs, err := s.Mailpit.MessagesToWithSubject(student.Email, "enrolled")
@@ -355,7 +358,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 		}
 		return nil
 	}
-	harness.Eventually(t, time.Minute, "one processed_events row per consumer and one mail", oneEffect)
+	harness.Eventually(t, time.Minute, "one applied marker per consumer and one mail", oneEffect)
 
 	// Step 2: the counters to compare against.
 	admin := s.Login(t, s.AdminEmail())
@@ -376,7 +379,7 @@ func TestE2E_E03_DuplicateDelivery(t *testing.T) {
 	}
 	before := duplicates()
 
-	// Step 3: re-deliver the exact same record twice more, bypassing the relay.
+	// Step 3: re-deliver the exact same record twice more, bypassing the publish step.
 	recs, err := s.ReadTopic("enrollment.events")
 	if err != nil {
 		t.Fatal(err)

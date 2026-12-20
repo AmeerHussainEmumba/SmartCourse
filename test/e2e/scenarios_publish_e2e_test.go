@@ -18,21 +18,22 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/test/e2e/harness"
 )
 
-// Operational scenarios on the nine-binary harness. A publish is run by two
-// binaries: course-api claims it and starts the workflow, course-worker runs
-// the workflow and its activities and the stale-publish reconciler. "The
-// worker" of the old spec is course-worker.
+// Operational scenarios on the nine-binary harness. A publish is run by three
+// binaries: course-api claims the draft and starts the workflow, the
+// orchestrator runs the workflow (each step a call to course's internal API),
+// and course-worker runs the stale-publish job. "The worker" of the old spec
+// is the orchestrator.
 
-// liveCourse is what the public GET /courses/{slug} serves.
+// liveCourse is what the public GET /courses/{slug} serves. The public outline
+// carries no version id; a version is told apart by its title and its content.
 type liveCourse struct {
-	VersionID string
-	Title     string
-	Modules   int
-	Lessons   int
+	Title   string
+	Modules int
+	Lessons int
 }
 
 func (l liveCourse) String() string {
-	return fmt.Sprintf("version %s %q with %d modules and %d lessons", l.VersionID, l.Title, l.Modules, l.Lessons)
+	return fmt.Sprintf("%q with %d modules and %d lessons", l.Title, l.Modules, l.Lessons)
 }
 
 func fetchLive(courseURL, slug string) (liveCourse, error) {
@@ -48,10 +49,7 @@ func parseLive(code int, raw []byte, err error) (liveCourse, error) {
 		return liveCourse{}, fmt.Errorf("HTTP %d %s", code, raw)
 	}
 	var d struct {
-		Version struct {
-			ID    string `json:"id"`
-			Title string `json:"title"`
-		} `json:"version"`
+		Title   string `json:"title"`
 		Modules []struct {
 			Lessons []json.RawMessage `json:"lessons"`
 		} `json:"modules"`
@@ -59,58 +57,78 @@ func parseLive(code int, raw []byte, err error) (liveCourse, error) {
 	if err := json.Unmarshal(raw, &d); err != nil {
 		return liveCourse{}, err
 	}
-	l := liveCourse{VersionID: d.Version.ID, Title: d.Version.Title, Modules: len(d.Modules)}
+	l := liveCourse{Title: d.Title, Modules: len(d.Modules)}
 	for _, m := range d.Modules {
 		l.Lessons += len(m.Lessons)
 	}
 	return l, nil
 }
 
-// TestE2E_E12_PublishUnderFault is E12, matrix row E12 (Phase 1 lease
-// reconciliation; Phase 3 for the event side).
+// publishStatus is GET /courses/{id}/publish-status.
+type publishStatus struct {
+	Status     string `json:"status"`
+	FailedStep string `json:"failed_step"`
+	Reason     string `json:"reason"`
+}
+
+func readPublishStatus(t *testing.T, s *harness.Stack, inst *harness.User, c *harness.Course) publishStatus {
+	t.Helper()
+	var st publishStatus
+	if err := json.Unmarshal(mustGet(t, s.CourseURL+"/api/v1/courses/"+c.ID.String()+"/publish-status", inst.Token), &st); err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// versionID reads the id of a course's version in slot (live or draft).
+func versionID(t *testing.T, s *harness.Stack, c *harness.Course, slot string) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := s.DB().Raw(`SELECT id FROM course.course_versions WHERE course_id = ? AND slot = ?`, c.ID, slot).Row().Scan(&id); err != nil {
+		t.Fatalf("the %s version of %s: %v", slot, c.Slug, err)
+	}
+	return id
+}
+
+// TestE2E_E12_PublishUnderFault is E12, matrix row E12 (sequence doc, flows 7
+// and 8: the publish run and the stale-publish release).
 //
 // Steps:
-//  1. Real Temporal (the shared container), the worker a killable subprocess.
-//     The instructor publishes version 1 (two lessons) to "ready". Note the live
-//     version and fetch GET /courses/{slug}.
-//  2. A version 2 draft is made. The API has no route that creates a draft of a
-//     course that has a published version (PATCH, add-module and add-lesson
-//     answer "no draft" once the draft pointer is cleared by the first
-//     publish), so the test creates version 2 with SQL, copying version 1's
-//     modules, as a later API would (PRODUCT GAP, reported; asserted below
-//     as a log line, not as a failure of this scenario).
-//  3. Fault A, an activity fault with no hook in the product: version 2 is
-//     given modules but no lessons, so the ValidateMetadata activity (no retry)
-//     fails. POST /courses/{id}/publish (202); wait for publish-status.
-//  4. Fault B, a killed worker: the draft is repaired through the API (a
-//     lesson is added), the course worker is kill -9'd, publish is requested (202,
-//     the workflow starts on Temporal with nobody to run it), an immediate
-//     second publish is refused (409 publish_in_progress), and the workflow is
-//     terminated in Temporal as a dead process leaves it. A new worker starts.
-//  5. Fault C, retry completes it: a second course; the worker is killed, a
-//     publish is requested, the worker is started again, and the workflow
-//     that waited on Temporal runs to completion.
+//  1. Real Temporal (the shared container), the orchestrator a killable
+//     subprocess. The instructor publishes the first version (two lessons) to
+//     "live" and fetches GET /courses/{slug}.
+//  2. A new draft is made through the API (POST /courses/{id}/draft copies the
+//     live version, PATCH /courses/{id}/draft retitles it "... Version 2").
+//  3. Fault A, a step failure with no hook in the product: both lessons are
+//     deleted from the draft, so the Validate step (never retried) refuses it.
+//     POST /courses/{id}/publish?confirm_removals=true (202); wait for
+//     publish-status.
+//  4. Fault B, a lost run: the draft is repaired through the API (a lesson is
+//     added), the orchestrator is kill -9'd, publish is requested (202, the
+//     workflow starts on Temporal with nobody to run it), a second click gets
+//     the same run back (202 already_running), and the workflow is terminated
+//     in Temporal. The draft stays claimed; the stale-publish job releases a
+//     claim publishflow.ReleaseAfter (17 minutes) after it was taken, so the
+//     test moves publish_started_at back 18 minutes instead of waiting. The
+//     orchestrator starts again.
+//  5. Fault C, a retry completes it: a second course; the orchestrator is
+//     killed, a publish is requested, the orchestrator is started again, and
+//     the workflow that waited on Temporal runs to completion.
 //
 // Assertions:
-//   - After Fault A: publish-status is "publish_failed" with the activity's own
-//     message (not Temporal's wrapped text); GET /courses/{slug} still serves
-//     version 1 unchanged (same version id and outline); the topics hold no
-//     course.published event for version 2.
-//   - After Fault B: the claim does not block a republish for 15 minutes:
-//     within the reconciliation interval plus the one-minute grace the stale
-//     claim is released (publish-status publish_failed, the workflow not
-//     running in Temporal) and a new POST /publish returns 202, not 409;
-//     publish-status ends "ready" and GET /courses/{slug} now serves version 2.
-//   - After Fault C: the course reaches "ready" without a second request.
+//   - After Fault A: publish-status is "failed" at the Validate step with the
+//     step's own reason (not Temporal's wrapped text); GET /courses/{slug}
+//     still serves the first version unchanged; one course.publish_failed event
+//     (archived by audit) and no second course_published.
+//   - After Fault B: within the job interval the stale claim is released
+//     (publish-status failed at step "reconciler", no version claimed) and a
+//     new POST /publish returns 202 with a new run; publish-status ends "live"
+//     and GET /courses/{slug} now serves version 2.
+//   - After Fault C: the course reaches "live" without a second request.
 //   - Throughout, the live version was never absent or half-promoted: the
 //     public GET is polled every 100 ms and each response is a complete
-//     version 1 or a complete version 2 (the right module and lesson counts).
-//
-// Deviation: the spec's worker "fault hook" and "reconciliation interval
-// configured short for the test" do not exist (no test code in the product;
-// the cron scheduler's minimum is one minute and the stale-claim grace is one
-// minute), so the faults are the ones above and the wait for the release is
-// up to about three minutes.
+//     version 1 or a complete version 2 (the right title, module and lesson
+//     counts).
 func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -120,11 +138,8 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	s.WaitSettled(t, time.Minute)
 
 	v1, err := fetchLive(s.CourseURL, course.Slug)
-	if err != nil || v1.Lessons != 2 || v1.Modules != 1 {
-		t.Fatalf("live course after the first publish: %v (err %v), want one module and two lessons", v1, err)
-	}
-	if _, err := fetchLive(s.CourseURL, course.Slug); err != nil {
-		t.Fatal(err)
+	if err != nil || v1.Lessons != 2 || v1.Modules != 1 || v1.Title != course.Title {
+		t.Fatalf("live course after the first publish: %v (err %v), want %q with one module and two lessons", v1, err, course.Title)
 	}
 	// The events of this course that reached a topic (published by the workflow's
 	// last step), counted from the topics.
@@ -155,13 +170,8 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	}
 	expectEvents("course.course_published events after the first publish", publishedEvents, 1)
 
-	// Step 2: the API cannot make a version 2 draft.
-	if code, body, _ := harness.Do("PATCH", s.CourseURL+"/api/v1/courses/"+course.ID.String(), inst.Token, map[string]any{"title": "v2"}); code == http.StatusOK {
-		t.Logf("PATCH on a published course created or edited a draft (%s): the API can now start version 2, switch the test to it", body)
-	} else {
-		t.Logf("PRODUCT GAP confirmed: PATCH /courses/{id} on a published course answers HTTP %d %s: no API route makes a version 2 draft", code, strings.TrimSpace(string(body)))
-	}
-	v2Module := makeDraftV2(t, s, course, "Version 2")
+	// Step 2: a version 2 draft through the API.
+	draft := newDraft(t, s, inst, course, "Version 2")
 
 	// The poller: the live version is always a complete v1 or a complete v2.
 	var mu sync.Mutex
@@ -184,9 +194,9 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 			switch {
 			case err != nil:
 				violations = append(violations, "the live course was not served: "+err.Error())
-			case l.VersionID == v1.VersionID:
+			case l.Title == v1.Title:
 				seen["v1"]++
-				if l.Modules != v1.Modules || l.Lessons != v1.Lessons || l.Title != v1.Title {
+				if l != v1 {
 					violations = append(violations, "half-changed version 1: "+l.String())
 				}
 			default:
@@ -208,38 +218,34 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	defer stop()
 
 	// Step 3: Fault A, no lessons in the draft.
-	s.StartPublish(t, inst, course)
-	var status struct {
-		State string  `json:"state"`
-		Error *string `json:"error"`
-	}
-	harness.Eventually(t, 2*time.Minute, "publish-status publish_failed for the empty draft", func() error {
-		status.State, status.Error = "", nil
-		raw := mustGet(t, s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/publish-status", inst.Token)
-		if err := json.Unmarshal(raw, &status); err != nil {
-			return err
+	for _, l := range draft.Lessons {
+		if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/lessons/"+l.String(), inst.Token, nil); err != nil || code != http.StatusNoContent {
+			t.Fatalf("delete a draft lesson: HTTP %d %s (err %v), want 204", code, body, err)
 		}
-		if status.State != "publish_failed" {
-			return harness.Errf("publish-status %q", status.State)
+	}
+	s.StartPublish(t, inst, course)
+	var status publishStatus
+	harness.Eventually(t, 2*time.Minute, "publish-status failed for the empty draft", func() error {
+		status = readPublishStatus(t, s, inst, course)
+		if status.Status != "failed" {
+			return harness.Errf("publish-status %+v", status)
 		}
 		return nil
 	})
-	if status.Error == nil || !strings.Contains(*status.Error, "at least one lesson is required") {
-		t.Errorf("publish-status error %v, want the validation activity's own message (at least one lesson is required)", status.Error)
+	if !strings.Contains(status.Reason, "no lessons") || !strings.Contains(status.FailedStep, "Validate") {
+		t.Errorf("publish-status %+v, want the Validate step's own reason (the course has no lessons)", status)
 	}
-	if status.Error != nil {
-		for _, noise := range []string{"activity error", "ActivityError", "scheduledEventID", "ApplicationError", "(type:"} {
-			if strings.Contains(*status.Error, noise) {
-				t.Errorf("publish-status error carries Temporal's wrapper text %q: %s", noise, *status.Error)
-			}
+	for _, noise := range []string{"activity error", "ActivityError", "scheduledEventID", "ApplicationError", "(type:"} {
+		if strings.Contains(status.Reason, noise) {
+			t.Errorf("publish-status reason carries Temporal's wrapper text %q: %s", noise, status.Reason)
 		}
 	}
 	if l, err := fetchLive(s.CourseURL, course.Slug); err != nil || l != v1 {
 		t.Errorf("after Fault A the live course is %v (err %v), want version 1 unchanged: %v", l, err, v1)
 	}
 	expectEvents("course.course_published events after Fault A (none for version 2)", publishedEvents, 1)
-	// The failure is an event too (RFC 6.5 CoursePublishFailed), written with
-	// the state change, and it reaches the archive and the audit log.
+	// The failure is an event too (course.publish_failed, described by the
+	// Release step), and it reaches the archive.
 	var failedEventID string
 	harness.Eventually(t, time.Minute, "one course.publish_failed event for the course", func() error {
 		ids := eventsOfCourse("course.publish_failed")
@@ -249,7 +255,6 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 		failedEventID = ids[0]
 		return nil
 	})
-	expectEvents("course.publish_failed events after Fault A", publishFailedEvents, 1)
 	harness.Eventually(t, time.Minute, "the publish_failed event to be archived", func() error {
 		if n, err := s.Mongo.ArchivedEvents(failedEventID); err != nil || n != 1 {
 			return harness.Errf("archived %d times (err %v), want 1", n, err)
@@ -257,16 +262,8 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 		return nil
 	})
 
-	// Step 4: Fault B. Repair the draft through the API, then lose the worker.
-	harness.Eventually(t, 10*time.Second, "a lesson to be added to the version 2 draft through the API", func() error {
-		code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/modules/"+v2Module.String()+"/lessons", inst.Token, map[string]any{
-			"title": "Lesson 1 (v2)", "position": 1, "content_type": "text", "content": map[string]string{"body": "v2"}, "duration_s": 30,
-		})
-		if err != nil || code != http.StatusCreated {
-			return harness.Errf("add lesson: HTTP %d %s (err %v)", code, body, err)
-		}
-		return nil
-	})
+	// Step 4: Fault B. Repair the draft through the API, then lose the run.
+	addLesson(t, s, inst, draft.Module, 0, "Lesson 1 (v2)")
 	mu.Lock()
 	v2Lessons = 1
 	mu.Unlock()
@@ -276,41 +273,55 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	if st := s.PublishState(t, inst, course); st != "publishing" {
 		t.Fatalf("publish-status %q right after the claim with the worker dead, want publishing", st)
 	}
-	if code, body, _ := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/publish", inst.Token, nil); code != http.StatusConflict {
-		t.Errorf("a second publish while the claim is fresh: HTTP %d %s, want 409", code, body)
+	if again := publishRaw(t, s, inst, course); again != workflowID {
+		t.Errorf("a second publish while the run holds the draft answered run %s, want the running %s", again, workflowID)
 	}
 	tc, err := temporalclient.Dial(temporalclient.Options{HostPort: s.TemporalAddr})
 	if err != nil {
 		t.Fatalf("dial temporal: %v", err)
 	}
 	defer tc.Close()
-	if err := tc.TerminateWorkflow(context.Background(), workflowID, "", "e2e: the worker died mid-publish"); err != nil {
+	if err := tc.TerminateWorkflow(context.Background(), workflowID, "", "e2e: the run was lost mid-publish"); err != nil {
 		t.Fatalf("terminate workflow %s: %v", workflowID, err)
 	}
+	// The release waits publishflow.ReleaseAfter (17 minutes) from the claim;
+	// move the claim back instead of waiting.
+	if err := s.DB().Exec(`UPDATE course.course_versions SET publish_started_at = now() - interval '18 minutes' WHERE course_id = ? AND slot = 'draft' AND workflow_id = ?`, course.ID, workflowID).Error; err != nil {
+		t.Fatalf("age the claim: %v", err)
+	}
 	startPublishWorkers(t, s)
-	claimed := time.Now()
-	harness.Eventually(t, 4*time.Minute, "the reconciler to release the stale claim (publish_failed)", func() error {
-		if st := s.PublishState(t, inst, course); st != "publish_failed" {
-			return harness.Errf("publish-status %q", st)
+	aged := time.Now()
+	harness.Eventually(t, 4*time.Minute, "the stale-publish job to release the claim (failed at reconciler)", func() error {
+		if st := readPublishStatus(t, s, inst, course); st.Status != "failed" || st.FailedStep != "reconciler" {
+			return harness.Errf("publish-status %+v", st)
 		}
 		return nil
 	})
-	t.Logf("the stale claim was released %s after it was taken (the lease is 15 minutes)", time.Since(claimed).Round(time.Second))
-	expectEvents("course.publish_failed events after the reconciler's release (Fault A and the release)", publishFailedEvents, 2)
-	if n := s.MustCount(t, `SELECT count(*) FROM course.course_versions WHERE course_id = ? AND state = 'publishing'`, course.ID); n != 0 {
-		t.Errorf("%d versions are still publishing after the release", n)
+	t.Logf("the stale claim was released %s after it was aged past the 17 minute limit", time.Since(aged).Round(time.Second))
+	expectEvents("course.publish_failed events after the job's release (Fault A and the release)", publishFailedEvents, 2)
+	if n := s.MustCount(t, `SELECT count(*) FROM course.course_versions WHERE course_id = ? AND workflow_id IS NOT NULL`, course.ID); n != 0 {
+		t.Errorf("%d versions are still claimed by a run after the release", n)
 	}
+	var republished string
 	harness.Eventually(t, time.Minute, "a republish to be accepted (202) after the release", func() error {
-		code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/publish", inst.Token, nil)
+		code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/publish?confirm_removals=true", inst.Token, nil)
 		if err != nil || code != http.StatusAccepted {
 			return harness.Errf("POST publish: HTTP %d %s (err %v), want 202", code, body, err)
 		}
+		var r struct {
+			WorkflowID string `json:"workflow_id"`
+		}
+		_ = json.Unmarshal(body, &r)
+		republished = r.WorkflowID
 		return nil
 	})
+	if republished == workflowID {
+		t.Errorf("the republish answered the released run %s, want a new run", workflowID)
+	}
 	s.WaitPublished(t, inst, course)
 	harness.Eventually(t, 30*time.Second, "the live course to be version 2", func() error {
 		l, err := fetchLive(s.CourseURL, course.Slug)
-		if err != nil || l.VersionID == v1.VersionID || l.Lessons != 1 {
+		if err != nil || !strings.HasSuffix(l.Title, "Version 2") || l.Lessons != 1 {
 			return harness.Errf("live course %v (err %v), want the complete version 2", l, err)
 		}
 		return nil
@@ -336,17 +347,13 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// Step 5: Fault C, the worker is down when the publish is requested and
-	// returns before the claim goes stale: the workflow waited on Temporal.
+	// Step 5: Fault C, the orchestrator is down when the publish is requested
+	// and returns: the workflow waited on Temporal.
 	other := s.NewCourse(t, inst, 1, 100)
 	s.StartPublish(t, inst, other)
 	s.WaitPublished(t, inst, other)
-	otherModule := makeDraftV2(t, s, other, "Retry")
-	if code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/modules/"+otherModule.String()+"/lessons", inst.Token, map[string]any{
-		"title": "Lesson 1 (v2)", "position": 1, "content_type": "text", "content": map[string]string{"body": "v2"}, "duration_s": 30,
-	}); err != nil || code != http.StatusCreated {
-		t.Fatalf("add a lesson to the second course's draft: HTTP %d %s (err %v)", code, body, err)
-	}
+	otherDraft := newDraft(t, s, inst, other, "Retry")
+	addLesson(t, s, inst, otherDraft.Module, 1, "Lesson 2 (v2)")
 	killPublishWorkers(s)
 	publishRaw(t, s, inst, other)
 	harness.Never(t, 3*time.Second, "the course staying in publishing while no worker runs", func() error {
@@ -357,42 +364,81 @@ func TestE2E_E12_PublishUnderFault(t *testing.T) {
 	})
 	startPublishWorkers(t, s)
 	s.WaitPublished(t, inst, other)
-	if l, err := fetchLive(s.CourseURL, other.Slug); err != nil || !strings.HasSuffix(l.Title, "Retry") || l.Lessons != 1 {
-		t.Errorf("after Fault C the live course is %v (err %v), want the complete version 2", l, err)
+	if l, err := fetchLive(s.CourseURL, other.Slug); err != nil || !strings.HasSuffix(l.Title, "Retry") || l.Lessons != 2 {
+		t.Errorf("after Fault C the live course is %v (err %v), want the complete version 2 (two lessons)", l, err)
 	}
 }
 
-// makeDraftV2 creates the version 2 draft the API cannot create: a copy of the
-// published version's modules (without lessons), the title suffixed, and the
-// course's draft pointer set to it. It returns the id of the new module.
-func makeDraftV2(t *testing.T, s *harness.Stack, c *harness.Course, titleSuffix string) uuid.UUID {
+// draftOf is a new draft: its version, its first module and that module's lessons.
+type draftOf struct {
+	Version uuid.UUID
+	Module  uuid.UUID
+	Lessons []uuid.UUID
+}
+
+// newDraft makes a draft of a live course through the API: POST
+// /courses/{id}/draft copies the live version (keys kept), PATCH
+// /courses/{id}/draft appends titleSuffix to the title.
+func newDraft(t *testing.T, s *harness.Stack, inst *harness.User, c *harness.Course, titleSuffix string) draftOf {
 	t.Helper()
-	var v1 uuid.UUID
-	if err := s.DB().Raw(`SELECT published_version_id FROM course.courses WHERE id = ?`, c.ID).Row().Scan(&v1); err != nil {
-		t.Fatalf("read the published version: %v", err)
+	code, raw, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+c.ID.String()+"/draft", inst.Token, nil)
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("POST /courses/{id}/draft: HTTP %d %s (err %v), want 201", code, raw, err)
 	}
-	v2, module := uuid.New(), uuid.New()
-	for _, q := range []struct {
-		sql  string
-		args []any
-	}{
-		{`INSERT INTO course.course_versions (id, course_id, version_number, state, title, description, tags)
-			SELECT ?, course_id, version_number + 1, 'draft', title || ' ' || ?, description, tags FROM course.course_versions WHERE id = ?`, []any{v2, titleSuffix, v1}},
-		{`INSERT INTO course.modules (id, course_version_id, module_key, position, title)
-			SELECT ?, ?, module_key, position, title FROM course.modules WHERE course_version_id = ? ORDER BY position LIMIT 1`, []any{module, v2, v1}},
-		{`UPDATE course.courses SET draft_version_id = ? WHERE id = ?`, []any{v2, c.ID}},
-	} {
-		if err := s.DB().Exec(q.sql, q.args...).Error; err != nil {
-			t.Fatalf("make the version 2 draft: %v", err)
-		}
+	var v struct {
+		ID          string `json:"id"`
+		Title       string `json:"title"`
+		Description string `json:"description"`
+		Level       string `json:"level"`
+		Modules     []struct {
+			ID      string `json:"id"`
+			Lessons []struct {
+				ID string `json:"id"`
+			} `json:"lessons"`
+		} `json:"modules"`
 	}
-	return module
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("draft %s: %v", raw, err)
+	}
+	// The 201 lists no modules (the response is not loaded with the copy);
+	// the owner's view (GET /courses/{id}) has the copied content.
+	var view struct {
+		Draft *json.RawMessage `json:"draft"`
+	}
+	if err := json.Unmarshal(mustGet(t, s.CourseURL+"/api/v1/courses/"+c.ID.String(), inst.Token), &view); err != nil || view.Draft == nil {
+		t.Fatalf("the owner's view has no draft (err %v)", err)
+	}
+	if err := json.Unmarshal(*view.Draft, &v); err != nil || len(v.Modules) == 0 {
+		t.Fatalf("draft %s: no module (err %v)", *view.Draft, err)
+	}
+	d := draftOf{Version: uuid.MustParse(v.ID), Module: uuid.MustParse(v.Modules[0].ID)}
+	for _, l := range v.Modules[0].Lessons {
+		d.Lessons = append(d.Lessons, uuid.MustParse(l.ID))
+	}
+	if code, raw, err := harness.Do("PATCH", s.CourseURL+"/api/v1/courses/"+c.ID.String()+"/draft", inst.Token, map[string]any{
+		"title": v.Title + " " + titleSuffix, "description": v.Description, "level": v.Level,
+	}); err != nil || code != http.StatusOK {
+		t.Fatalf("PATCH /courses/{id}/draft: HTTP %d %s (err %v), want 200", code, raw, err)
+	}
+	return d
 }
 
-// publishRaw requests a publish (202) and returns the workflow id.
+// addLesson adds a text lesson to a draft module at position (201).
+func addLesson(t *testing.T, s *harness.Stack, inst *harness.User, module uuid.UUID, position int, title string) {
+	t.Helper()
+	code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/modules/"+module.String()+"/lessons", inst.Token, map[string]any{
+		"title": title, "position": position, "content_type": "text", "content": map[string]string{"body": title},
+	})
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("add lesson %q: HTTP %d %s (err %v), want 201", title, code, body, err)
+	}
+}
+
+// publishRaw requests a publish, removals confirmed (202), and returns the
+// workflow id (the running one on a second click).
 func publishRaw(t *testing.T, s *harness.Stack, inst *harness.User, c *harness.Course) string {
 	t.Helper()
-	code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+c.ID.String()+"/publish", inst.Token, nil)
+	code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+c.ID.String()+"/publish?confirm_removals=true", inst.Token, nil)
 	if err != nil || code != http.StatusAccepted {
 		t.Fatalf("POST publish: HTTP %d %s (err %v), want 202", code, body, err)
 	}
@@ -416,7 +462,7 @@ func mustGet(t *testing.T, url, token string) []byte {
 
 // killPublishWorkers is the death of "the worker" of a publish: the orchestrator,
 // which hosts the publish workflow and its steps (ADR-0039), with kill -9. The
-// stale-publish reconciler runs in course-worker and keeps running; the release
+// stale-publish release job runs in course-worker and keeps running; the release
 // workflow it starts waits for the orchestrator.
 func killPublishWorkers(s *harness.Stack) {
 	s.Kill(harness.OrchestratorWorker)

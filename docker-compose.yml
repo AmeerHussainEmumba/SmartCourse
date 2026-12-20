@@ -3,11 +3,11 @@ name: smartcourse
 # Compose profiles (ADR-0018, docs/plans/microservices-split.md section 6):
 #   core          Postgres, Redis, MinIO (+init), Mailpit, Kafka (+init), Schema
 #                 Registry (+schema-init), MongoDB, Temporal, Swagger UI and all
-#                 nine binaries: identity-api/-worker, course-api/-worker,
-#                 analytics-api/-worker, notification-worker, audit-api/-worker.
-#                 Temporal is in core because every write that publishes an event
-#                 (registration, enrollment, progress, publishing) is a Temporal
-#                 workflow (ADR-0037).
+#                 ten binaries: identity-api/-worker, course-api/-worker,
+#                 orchestrator-worker, analytics-api/-worker, notification-worker,
+#                 audit-api/-worker. Temporal is in core because every write that
+#                 publishes an event (activation, role changes, enrollment,
+#                 progress, publishing, archiving) is a Temporal workflow (ADR-0037).
 #   workflow      core + Temporal UI.
 #   observability workflow + Prometheus, Grafana, Jaeger, Kafka UI, pgAdmin,
 #                 Redis Commander, Mongo Express.
@@ -26,12 +26,13 @@ x-profiles-observability: &profiles-observability [observability, full]
 # ---------------------------------------------------------------------------
 # Environment shared by the binaries. Every value is a local-dev-only
 # placeholder, like the hardcoded postgres/minio credentials below; never reuse
-# JWT_SIGNING_KEY beyond local dev. Environment is set here, not via env_file:
+# JWT_PRIVATE_KEY beyond local dev. Environment is set here, not via env_file:
 # .env, so `docker compose up` works on a fresh clone and because in-network
 # values (service names) differ from what env.example gives a host-side `go run`.
 # Each binary below takes only the groups env.example section 2 lists for it.
 # ---------------------------------------------------------------------------
 x-env-base: &env-base
+  GOMEMLIMIT: 450MiB # under the 512M container limit (x-limits-binary)
   APP_ENV: development
   LOG_LEVEL: info
   # Internal listener of every binary: /metrics, /health/live, /health/ready.
@@ -46,19 +47,34 @@ x-env-base: &env-base
   OTEL_TRACES_SAMPLER_ARG: "1.0"
 
 x-env-redis: &env-redis
-  REDIS_ADDR: redis:6379
+  REDIS_AUTH_ADDR: redis-auth:6379
+  REDIS_AUTH_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+  REDIS_QUEUES_ADDR: redis-queues:6379
+  REDIS_QUEUES_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+  REDIS_CACHE_ADDR: redis-cache:6379
+  REDIS_CACHE_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
+# Access tokens: every API verifies with the public key; only identity-api signs
+# (x-env-jwt-signer). Dev placeholders, refused outside APP_ENV=development.
 x-env-jwt: &env-jwt
-  JWT_SIGNING_KEY: local-dev-only-signing-key-do-not-use-elsewhere-32b
+  JWT_PUBLIC_KEYS: k1=OvhepbGK7dEjh5MMQQP8t8eZY9OQk26QSBUCr2jzAUE=
+
+x-env-jwt-signer: &env-jwt-signer
+  JWT_KEY_ID: k1
+  JWT_PRIVATE_KEY: c21hcnRjb3Vyc2UtZGV2LWp3dC1lZDI1NTE5LXNlZWQ=
+  REFRESH_TOKEN_KEY: c21hcnRjb3Vyc2UtZGV2LXJlZnJlc2gtdG9rZW4tazE=
+  APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
 
 x-env-http: &env-http
   HTTP_PORT: "8080"
   CORS_ALLOWED_ORIGINS: http://localhost:8089
 
+# The services use a scoped account (scripts/minio/assets-policy.json: list,
+# get, put and delete in smartcourse-assets only), never the MinIO root user.
 x-env-minio: &env-minio
   MINIO_ENDPOINT: http://minio:9000
-  MINIO_ACCESS_KEY_ID: smartcourse
-  MINIO_SECRET_ACCESS_KEY: smartcourse123
+  MINIO_ACCESS_KEY_ID: ${MINIO_ASSETS_ACCESS_KEY:-svc-assets}
+  MINIO_SECRET_ACCESS_KEY: ${MINIO_ASSETS_SECRET_KEY:-svc-assets-dev-secret}
   MINIO_BUCKET_ASSETS: smartcourse-assets
 
 x-env-kafka: &env-kafka
@@ -73,9 +89,33 @@ x-env-kafka-brokers: &env-kafka-brokers
 # The internal API between the orchestrator and the services (ADR-0039): the shared
 # signing key (a local-dev-only placeholder like the keys above, refused outside
 # APP_ENV=development; generate one with openssl rand -base64 32).
-x-env-internal-api: &env-internal-api
-  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWludGVybmFsLWFwaS1rZXk=
+# Each service has its own internal-API key (dev placeholders, refused outside
+# APP_ENV=development); the orchestrator holds every one, a service only its own.
+x-env-internal-api-course: &env-internal-api-course
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWNvdXJzZS1pbnRlcm5hbC0=
   INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-identity: &env-internal-api-identity
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
+  INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-analytics: &env-internal-api-analytics
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWFuYWx5dGljcy1pbnRlcm4=
+  INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-notification: &env-internal-api-notification
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LW5vdGlmaWNhdGlvbi1pbnQ=
+  INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-client: &env-internal-api-client
+  INTERNAL_API_COURSE_URL: http://course-api:8191
+  INTERNAL_API_COURSE_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWNvdXJzZS1pbnRlcm5hbC0=
+  INTERNAL_API_IDENTITY_URL: http://identity-api:8190
+  INTERNAL_API_IDENTITY_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
+  INTERNAL_API_ANALYTICS_URL: http://analytics-api:8192
+  INTERNAL_API_ANALYTICS_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWFuYWx5dGljcy1pbnRlcm4=
+  INTERNAL_API_NOTIFICATION_URL: http://notification-worker:8193
+  INTERNAL_API_NOTIFICATION_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LW5vdGlmaWNhdGlvbi1pbnQ=
 
 x-env-mongo: &env-mongo
   MONGO_URI: mongodb://mongodb:27017
@@ -109,6 +149,31 @@ x-healthcheck-internal: &healthcheck-internal
 
 x-restart-dev: &restart-dev on-failure:5
 
+# Container limits (schema redesign 0.7): a runaway binary is killed and
+# restarted instead of starving its neighbours. GOMEMLIMIT (x-env-base) makes
+# the Go garbage collector work before the hard limit is hit.
+x-limits-binary: &limits-binary
+  resources:
+    limits: { cpus: "1.0", memory: 512M }
+    reservations: { memory: 128M }
+
+# Small sidecars (the Redis exporters): far less than a binary needs.
+x-limits-sidecar: &limits-sidecar
+  resources:
+    limits: { cpus: "0.25", memory: 64M }
+    reservations: { memory: 16M }
+
+# One redis_exporter per Redis (oliver006/redis_exporter, MIT; pinned by tag and
+# digest), scraped by Prometheus on :9121 over the compose network and never
+# published. Each reads its instance's password from the same variable the
+# instance uses. Feeds the RedisMemoryNearLimit, RedisDown and
+# RedisAuthStandbyDown alerts (observability/prometheus/rules/smartcourse.yml).
+x-redis-exporter: &redis-exporter
+  image: oliver006/redis_exporter:v1.90.0@sha256:a129504e65b87c54f79bc92f1afc403475e8ff646a3d7512de469904ceddf986
+  profiles: *profiles-observability
+  restart: unless-stopped
+  deploy: *limits-sidecar
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -136,21 +201,109 @@ services:
       # tables themselves come from `make migrate-up` (never on container
       # start, RFC section 5.8).
       - ./scripts/db-roles.sh:/docker-entrypoint-initdb.d/10-db-roles.sh:ro
+    command: ["postgres", "-c", "max_connections=100"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U smartcourse -d smartcourse"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  redis:
-    image: redis:7-alpine
+  # PgBouncer (transaction pooling) between the services and Postgres; every
+  # service DSN points here (scripts/pgbouncer/pgbouncer.ini says what that
+  # relies on). Migrations and operators use Postgres directly.
+  pgbouncer:
+    image: edoburu/pgbouncer:v1.24.1-p1
     profiles: *profiles-core
-    ports: ["127.0.0.1:6380:6379"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/opt/pgbouncer/entrypoint.sh"]
+    environment:
+      SVC_IDENTITY_PASSWORD: ${SVC_IDENTITY_PASSWORD:-svc_identity_dev}
+      SVC_COURSE_PASSWORD: ${SVC_COURSE_PASSWORD:-svc_course_dev}
+      SVC_ANALYTICS_PASSWORD: ${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}
+      SVC_NOTIFICATION_PASSWORD: ${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}
+    volumes:
+      - ./scripts/pgbouncer/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./scripts/pgbouncer/entrypoint.sh:/opt/pgbouncer/entrypoint.sh:ro
+    ports: ["127.0.0.1:6432:6432"]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 6432"]
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Three Redis instances, each with its own job (system design, "Redis"), a
+  # password and maxmemory. auth holds the authorization entries: AOF and
+  # noeviction, with a standby that confirms every delete (WAIT 1), so a role
+  # change is never undone by a failover. queues holds the Asynq queues and the
+  # rate limits, login's included (AOF, noeviction): a full queue refuses new
+  # jobs rather than dropping old ones.
+  # cache holds only what Postgres can rebuild (allkeys-LRU).
+  redis-auth:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--masterauth", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6380:6379"]
+    volumes:
+      - redisauthdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+      REDISCLI_AUTH: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+
+  redis-auth-standby:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--replicaof", "redis-auth", "6379", "--masterauth", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--requirepass", "${REDIS_AUTH_PASSWORD:-redis_auth_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisauthstandbydata:/data
+    depends_on:
+      redis-auth:
+        condition: service_healthy
+    healthcheck:
+      # Healthy only while it is replicating: WAIT 1 needs a live link.
+      test: ["CMD-SHELL", "redis-cli info replication | grep -q master_link_status:up"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+      REDISCLI_AUTH: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+
+  redis-queues:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_QUEUES_PASSWORD:-redis_queues_dev}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    ports: ["127.0.0.1:6381:6379"]
+    volumes:
+      - redisqueuesdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+      REDISCLI_AUTH: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+
+  redis-cache:
+    image: redis:7-alpine
+    profiles: *profiles-core
+    command: ["redis-server", "--requirepass", "${REDIS_CACHE_PASSWORD:-redis_cache_dev}", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:6382:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
+      REDISCLI_AUTH: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
 
   # Object store: pgsty/minio, a community fork of MinIO with prebuilt images,
   # because the official minio/minio and minio/mc images can no longer be pulled
@@ -161,8 +314,8 @@ services:
     profiles: *profiles-core
     command: server /data --console-address ":9001"
     environment:
-      MINIO_ROOT_USER: smartcourse
-      MINIO_ROOT_PASSWORD: smartcourse123
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
     ports:
       - "127.0.0.1:9002:9000" # S3 API
       - "127.0.0.1:9003:9001" # console
@@ -182,12 +335,17 @@ services:
       minio:
         condition: service_healthy
     restart: "no"
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 smartcourse smartcourse123 &&
-      mc mb -p local/smartcourse-assets &&
-      exit 0
-      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-smartcourse}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-smartcourse123}
+      MINIO_ASSETS_ACCESS_KEY: ${MINIO_ASSETS_ACCESS_KEY:-svc-assets}
+      MINIO_ASSETS_SECRET_KEY: ${MINIO_ASSETS_SECRET_KEY:-svc-assets-dev-secret}
+    volumes:
+      - ./scripts/minio/assets-policy.json:/opt/minio/assets-policy.json:ro
+      - ./scripts/minio/init.sh:/opt/minio/init.sh:ro
+    # A private bucket (no anonymous access) and a scoped account for the
+    # services; idempotent, so it runs on every start.
+    entrypoint: ["/bin/sh", "/opt/minio/init.sh"]
 
   # Mail sink: self-hosted SMTP with a web UI (Week 3 decision D6); the project
   # deliberately uses NO real mail provider. notification-worker sends to
@@ -233,14 +391,13 @@ services:
       retries: 20
       start_period: 10s
 
-  # Topic provisioning as code (RFC section 6.5): one topic per aggregate plus
-  # one retry topic per consumer (retry.<consumer>, docs/plans/microservices-split.md
-  # section 4). One-shot and idempotent (--if-not-exists), so `up` can be re-run
-  # safely. Uses the CLI already inside the pinned kafka image. Partitions and
-  # replication come from env with single-broker defaults; they only apply when
-  # a topic is first created (Kafka never shrinks partitions, and --if-not-exists
-  # will not change an existing topic): use kafka-topics.sh --alter to grow one.
-  # libs/kafka/topics has a test that compares the list below with topics.All().
+  # Topic provisioning from config (RFC section 6.5): scripts/kafka-topics.conf
+  # lists every topic with its partitions and retention.ms; replication and
+  # min.insync.replicas come from env with single-broker defaults. One-shot and
+  # idempotent (--if-not-exists), so `up` can be re-run safely. Settings only
+  # apply when a topic is first created: use kafka-topics.sh / kafka-configs.sh
+  # --alter to change an existing one. libs/kafka/topics has a test that compares
+  # the file with topics.Provisioned().
   kafka-init:
     image: apache/kafka:3.7.0
     profiles: *profiles-core
@@ -249,16 +406,22 @@ services:
         condition: service_healthy
     restart: "no"
     environment:
-      KAFKA_TOPIC_PARTITIONS: ${KAFKA_TOPIC_PARTITIONS:-3}
       KAFKA_TOPIC_REPLICATION_FACTOR: ${KAFKA_TOPIC_REPLICATION_FACTOR:-1}
+      KAFKA_MIN_INSYNC_REPLICAS: ${KAFKA_MIN_INSYNC_REPLICAS:-1}
       KAFKA_HEAP_OPTS: -Xms64m -Xmx128m
+    volumes:
+      - ./scripts/kafka-topics.conf:/etc/kafka-topics.conf:ro
     entrypoint: ["/bin/bash", "-c"]
     command:
       - |
         set -euo pipefail
-        for t in identity.events course.events enrollment.events progress.events retry.certificate-issuer retry.analytics-aggregator retry.course-instructor-mirror retry.enrollment-course-archival retry.notification-dispatcher retry.audit-archiver; do
+        if [ "$$KAFKA_MIN_INSYNC_REPLICAS" -gt "$$KAFKA_TOPIC_REPLICATION_FACTOR" ]; then
+          echo "KAFKA_MIN_INSYNC_REPLICAS exceeds KAFKA_TOPIC_REPLICATION_FACTOR: no write could succeed" >&2; exit 1
+        fi
+        grep -v '^[[:space:]]*\(#\|$$\)' /etc/kafka-topics.conf | while read -r name partitions retention; do
           /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists \
-            --topic "$$t" --partitions "$$KAFKA_TOPIC_PARTITIONS" --replication-factor "$$KAFKA_TOPIC_REPLICATION_FACTOR"
+            --topic "$$name" --partitions "$$partitions" --replication-factor "$$KAFKA_TOPIC_REPLICATION_FACTOR" \
+            --config retention.ms="$$retention" --config min.insync.replicas="$$KAFKA_MIN_INSYNC_REPLICAS" </dev/null
         done
         /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
 
@@ -289,7 +452,7 @@ services:
   schema-init:
     build:
       context: .
-      dockerfile: Dockerfile.schema-init
+      dockerfile: libs/events/cmd/register-schemas/Dockerfile
     profiles: *profiles-core
     restart: "no"
     environment:
@@ -331,7 +494,8 @@ services:
     ports: ["127.0.0.1:8089:8080"]
 
   # -------------------------------------------------------------------------
-  # The nine long-running binaries (docs/plans/microservices-split.md sections 2 and 6).
+  # The ten long-running binaries (ADR-0033, ADR-0039; first laid out in
+  # docs/plans/microservices-split.md sections 2 and 6, now historical).
   # Each connects to Postgres with its OWN role (svc_<service>, created by
   # scripts/db-roles.sh) and a search_path of `<schema>,public` (ADR-0024).
   # API host ports: identity 8090, course 8091, analytics 8092, audit 8093
@@ -347,12 +511,13 @@ services:
   identity-api:
     build:
       context: .
-      dockerfile: Dockerfile.identity-api
+      dockerfile: core/identity/cmd/identity-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-temporal, *env-internal-api]
-      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
+      <<: [*env-base, *env-redis, *env-jwt-signer, *env-http, *env-temporal, *env-internal-api-identity]
+      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       # The internal listener (the identity flows' steps, called by the
       # orchestrator): reachable on the compose network only, never published to
@@ -363,9 +528,15 @@ services:
       - "127.0.0.1:9101:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       temporal:
         condition: service_started
@@ -373,24 +544,35 @@ services:
   identity-worker:
     build:
       context: .
-      dockerfile: Dockerfile.identity-worker
+      dockerfile: core/identity/cmd/identity-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       # No Kafka and no Schema Registry: identity-worker hosts no workflow and
-      # publishes no event (ADR-0039); it runs jobs, the re-seeder and the sweeper.
+      # publishes no event (ADR-0039); it sends the verification and reset links,
+      # removes expired signups, restarts stuck activations and prunes sessions.
       <<: [*env-base, *env-redis, *env-mongo, *env-temporal]
-      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@postgres:5432/smartcourse?sslmode=disable
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM: no-reply@smartcourse.local
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:3000}
+      POSTGRES_DSN: postgres://svc_identity:${SVC_IDENTITY_PASSWORD:-svc_identity_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: identity,public
       JOBS_PRUNE_INTERVAL: 1h # the flow_results prune runs on this interval until the setting is renamed
       JOBS_PENDING_USERS_INTERVAL: 1m # the sweeper that activates users the API saved as pending (ADR-0038)
-      PENDING_USER_GRACE: 2m
     ports: ["127.0.0.1:9111:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       temporal:
         condition: service_started
@@ -402,12 +584,13 @@ services:
   course-api:
     build:
       context: .
-      dockerfile: Dockerfile.course-api
+      dockerfile: core/course/cmd/course-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api]
-      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-minio, *env-temporal, *env-internal-api-course]
+      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       # The internal listener (the publish flow's steps, called by the
       # orchestrator): reachable on the compose network only, never published to
@@ -421,39 +604,49 @@ services:
       - "127.0.0.1:9102:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
 
-  # course-worker: the consumers (instructor mirror, enrollment archival,
-  # certificate issuer), the jobs, and the Temporal worker that runs the course
-  # flows (enroll, withdraw, complete lesson, archive, issue certificate) on
-  # TEMPORAL_COURSE_TASK_QUEUE. The publish flow runs in orchestrator-worker.
+  # course-worker: the user-directory consumer, the jobs (housekeeping, stale-publish release, restart of
+  # stopped archives and deletes, unused-file cleanup in MinIO). It starts
+  # workflows; orchestrator-worker runs them.
   course-worker:
     build:
       context: .
-      dockerfile: Dockerfile.course-worker
+      dockerfile: core/course/cmd/course-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal]
-      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@postgres:5432/smartcourse?sslmode=disable
+      <<: [*env-base, *env-redis, *env-kafka-brokers, *env-mongo, *env-temporal, *env-minio]
+      POSTGRES_DSN: postgres://svc_course:${SVC_COURSE_PASSWORD:-svc_course_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: course,public
       FLOW_RESULTS_RETENTION: 168h
-      PROCESSED_EVENTS_RETENTION: 336h
       JOBS_RECONCILE_PUBLISHES_INTERVAL: 1m
-      JOBS_ENROLLMENT_COUNT_INTERVAL: 1h
       JOBS_IDEMPOTENCY_PRUNE_INTERVAL: 1h
       JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9112:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
@@ -463,41 +656,54 @@ services:
   analytics-api:
     build:
       context: .
-      dockerfile: Dockerfile.analytics-api
+      dockerfile: core/analytics/cmd/analytics-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo]
-      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@postgres:5432/smartcourse?sslmode=disable
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-internal-api-analytics]
+      INTERNAL_API_ADDR: ":8192"
+      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: analytics,public
     ports:
       - "127.0.0.1:8092:8080"
       - "127.0.0.1:9103:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
 
   analytics-worker:
     build:
       context: .
-      dockerfile: Dockerfile.analytics-worker
+      dockerfile: core/analytics/cmd/analytics-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-redis, *env-kafka, *env-mongo]
-      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@postgres:5432/smartcourse?sslmode=disable
+      POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: analytics,public
-      PROCESSED_EVENTS_RETENTION: 336h
-      JOBS_ANALYTICS_RECONCILE_INTERVAL: 1m
     ports: ["127.0.0.1:9113:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
@@ -508,24 +714,31 @@ services:
   notification-worker:
     build:
       context: .
-      dockerfile: Dockerfile.notification-worker
+      dockerfile: core/notification/cmd/notification-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-kafka, *env-mongo]
-      POSTGRES_DSN: postgres://svc_notification:${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}@postgres:5432/smartcourse?sslmode=disable
+      <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-internal-api-notification]
+      INTERNAL_API_ADDR: ":8193"
+      POSTGRES_DSN: postgres://svc_notification:${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}@pgbouncer:6432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: notification,public
       SMTP_HOST: mailpit
       SMTP_PORT: "1025"
       SMTP_FROM: no-reply@smartcourse.local
-      PROCESSED_EVENTS_RETENTION: 336h
       JOBS_PRUNE_INTERVAL: 1h
     ports: ["127.0.0.1:9114:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
-      postgres:
+      pgbouncer:
         condition: service_healthy
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       mailpit:
         condition: service_healthy
@@ -536,22 +749,31 @@ services:
 
   # audit-api: failed-event list, get and replay (admin JWT only). No Postgres.
   # Needs Redis (token freshness), the JWT key, the Kafka brokers (replay
-  # produces to retry.<consumer>) and MongoDB. It does not talk to the registry.
+  # produces to retry.<consumer>), MongoDB and Temporal with the payload key (a
+  # replay of a parked course side starts the workflow again). It does not talk
+  # to the registry.
   audit-api:
     build:
       context: .
-      dockerfile: Dockerfile.audit-api
+      dockerfile: core/audit/cmd/audit-api/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-temporal]
       KAFKA_BROKERS: kafka:9092
     ports:
       - "127.0.0.1:8093:8080"
       - "127.0.0.1:9104:9100"
     healthcheck: *healthcheck-internal
     depends_on:
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
       mongodb:
         condition: service_healthy
@@ -563,9 +785,10 @@ services:
   audit-worker:
     build:
       context: .
-      dockerfile: Dockerfile.audit-worker
+      dockerfile: core/audit/cmd/audit-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
     environment:
       <<: [*env-base, *env-mongo]
       KAFKA_BROKERS: kafka:9092
@@ -583,13 +806,15 @@ services:
   orchestrator-worker:
     build:
       context: .
-      dockerfile: Dockerfile.orchestrator-worker
+      dockerfile: core/orchestrator/cmd/orchestrator-worker/Dockerfile
     profiles: *profiles-core
     restart: *restart-dev
+    deploy: *limits-binary
+    # Workers drain running activities for up to 20 s (WorkerStopTimeout) inside
+    # the 25 s runtime shutdown; Docker's default 10 s would kill them first.
+    stop_grace_period: 30s
     environment:
-      <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api]
-      INTERNAL_API_COURSE_URL: http://course-api:8191
-      INTERNAL_API_IDENTITY_URL: http://identity-api:8190
+      <<: [*env-base, *env-kafka, *env-mongo, *env-temporal, *env-internal-api-client]
     ports: ["127.0.0.1:9117:9100"]
     healthcheck: *healthcheck-internal
     depends_on:
@@ -606,6 +831,25 @@ services:
 
   # --- Temporal (core) and its UI (workflow profile) --------------------------
 
+  # Temporal has its own Postgres, so its history and visibility load never
+  # competes with the services' database, and the application database can be
+  # backed up, restored or wiped on its own. Closed workflow histories are kept
+  # DEFAULT_NAMESPACE_RETENTION (7 days); every workflow's timeout is shorter
+  # than the flow_results prune period.
+  temporal-db:
+    image: postgres:16-alpine
+    profiles: *profiles-core
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: ${TEMPORAL_DB_PASSWORD:-temporal_dev}
+    volumes:
+      - temporaldata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   temporal:
     image: temporalio/auto-setup:1.29.3
     profiles: *profiles-core
@@ -613,12 +857,13 @@ services:
     environment:
       DB: postgres12
       DB_PORT: 5432
-      POSTGRES_USER: smartcourse
-      POSTGRES_PWD: smartcourse
-      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: temporal
+      POSTGRES_PWD: ${TEMPORAL_DB_PASSWORD:-temporal_dev}
+      POSTGRES_SEEDS: temporal-db
+      DEFAULT_NAMESPACE_RETENTION: ${TEMPORAL_RETENTION:-7d}
     ports: ["127.0.0.1:7233:7233"]
     depends_on:
-      postgres:
+      temporal-db:
         condition: service_healthy
 
   temporal-ui:
@@ -641,6 +886,42 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports: ["127.0.0.1:9090:9090"]
+
+  redis-auth-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth:
+        condition: service_healthy
+
+  redis-auth-standby-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-auth-standby:6379
+      REDIS_PASSWORD: ${REDIS_AUTH_PASSWORD:-redis_auth_dev}
+    depends_on:
+      redis-auth-standby:
+        condition: service_started
+
+  redis-queues-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-queues:6379
+      REDIS_PASSWORD: ${REDIS_QUEUES_PASSWORD:-redis_queues_dev}
+    depends_on:
+      redis-queues:
+        condition: service_healthy
+
+  redis-cache-exporter:
+    <<: *redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis-cache:6379
+      REDIS_PASSWORD: ${REDIS_CACHE_PASSWORD:-redis_cache_dev}
+    depends_on:
+      redis-cache:
+        condition: service_healthy
 
   grafana:
     image: grafana/grafana:13.3.1
@@ -725,19 +1006,25 @@ services:
         condition: service_healthy
 
   # Redis Commander (MIT), started with READ_ONLY=true so keys can be browsed but
-  # not written or deleted. Redis has no password in the local stack.
+  # not written or deleted. It shows the three Redis instances.
   redis-commander:
     image: ghcr.io/joeferner/redis-commander:0.12.0@sha256:5161a28cf3057d7945798a7aea60999d3b0f4ebf35dde1dc4d924861daab01ad
     profiles: *profiles-observability
     restart: unless-stopped
     environment:
-      REDIS_HOSTS: local:redis:6379
+      REDIS_HOSTS: auth:redis-auth:6379:0:${REDIS_AUTH_PASSWORD:-redis_auth_dev},queues:redis-queues:6379:0:${REDIS_QUEUES_PASSWORD:-redis_queues_dev},cache:redis-cache:6379:0:${REDIS_CACHE_PASSWORD:-redis_cache_dev}
       HTTP_USER: ""
       HTTP_PASSWORD: ""
       READ_ONLY: "true"
     ports: ["127.0.0.1:8096:8081"]
     depends_on:
-      redis:
+      redis-auth:
+        condition: service_healthy
+      redis-auth-standby:
+        condition: service_healthy
+      redis-queues:
+        condition: service_healthy
+      redis-cache:
         condition: service_healthy
 
   # Mongo Express (MIT), read-only. The MongoDB service runs without
@@ -758,4 +1045,8 @@ services:
 volumes:
   pgdata:
   miniodata:
+  temporaldata:
+  redisauthdata:
+  redisauthstandbydata:
+  redisqueuesdata:
 

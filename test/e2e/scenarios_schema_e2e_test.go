@@ -297,7 +297,7 @@ func TestE2E_E11_SchemaIncompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		// analytics-worker does not exit on a missing subject: runConsumers
-		// (services/analytics/cmd/analytics-worker/wire.go) retries
+		// (core/analytics/cmd/analytics-worker/wire.go) retries
 		// eventbus.Prepare instead of crash-looping the pod. (course-worker and
 		// notification-worker do exit on a Prepare error; they are not tested
 		// here.) So the contract is: no consumer starts, and the log names the subject.

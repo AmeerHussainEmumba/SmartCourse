@@ -12,10 +12,12 @@ import (
 
 type ctxKey struct{}
 
+// Identity is the signed-in caller of a request: the user and session from the
+// access token, the role from the authorization entry read on this request.
 type Identity struct {
-	UserID       uuid.UUID
-	Role         string
-	TokenVersion int16
+	UserID    uuid.UUID
+	SessionID uuid.UUID
+	Role      string
 }
 
 func WithIdentity(ctx context.Context, id Identity) context.Context {
@@ -25,7 +27,7 @@ func WithIdentity(ctx context.Context, id Identity) context.Context {
 // FromContext returns the authenticated identity. ok is false for
 // unauthenticated requests (public endpoints) — callers on an
 // authenticated-only path can treat !ok as a programming error (the route
-// should have RequireAuth), not a normal case to handle gracefully.
+// should have Authenticator.Require), not a normal case to handle gracefully.
 func FromContext(ctx context.Context) (Identity, bool) {
 	id, ok := ctx.Value(ctxKey{}).(Identity)
 	return id, ok

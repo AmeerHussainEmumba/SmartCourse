@@ -6,10 +6,10 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 "Fail-fast" means two specific things here, both load-bearing enough to be worth stating explicitly rather than left implicit in the code:
 
-- **No secret has a default.** `JWT_SIGNING_KEY`, `POSTGRES_DSN`, `REDIS_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
+- **No secret has a default.** `JWT_PRIVATE_KEY`, `POSTGRES_DSN`, `REDIS_AUTH_ADDR`, and the rest of the `req()`-wrapped vars have no fallback value — a missing one fails boot, not first use. The alternative (silently falling back to a development constant) is exactly the kind of mistake that reaches production unnoticed.
 - **Every error is collected, not just the first.** `Load()` doesn't return on the first missing/malformed var; it appends every validation failure into one slice and returns them together. An operator fixing a broken `.env` sees every problem in one run instead of fixing one var, rerunning, hitting the next one, repeating.
 
-`PostgresConfig.SearchPath` and `TemporalConfig` are the two fields worth knowing about if you're new to this codebase: the former is the connection-level `search_path` (`<schema>,public`; ADR-0024, ADR-0033), which differs per service and is paired with that service's own Postgres role in its `POSTGRES_DSN`; the latter is all-optional with working defaults, deliberately — see `TemporalConfig`'s own doc comment for why requiring it would be disproportionate (the course and identity binaries use it, and only when a flow starts or runs, not at boot — ADR-0025, ADR-0037). `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`) and `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`) are each service's one queue for its workflows and their activities; `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16, at least 1) caps the activities one worker process runs at once.
+`PostgresConfig.SearchPath` and `TemporalConfig` are the two fields worth knowing about if you're new to this codebase: the former is the connection-level `search_path` (`<schema>,public`; ADR-0024, ADR-0033), which differs per service and is paired with that service's own Postgres role in its `POSTGRES_DSN`; the latter is all-optional with working defaults, deliberately — see `TemporalConfig`'s own doc comment for why requiring it would be disproportionate (`orchestrator-worker` hosts every workflow; the course and identity binaries only start flows, and only when a flow starts, not at boot — ADR-0025, ADR-0037, ADR-0039). `TEMPORAL_COURSE_TASK_QUEUE` (default `course-flows`), `TEMPORAL_IDENTITY_TASK_QUEUE` (`identity-flows`) and `TEMPORAL_PUBLISH_FLOW_TASK_QUEUE` (`publish-flows`) are the queues of the course, identity and publish flows and their steps; `TEMPORAL_PUBLISH_TASK_QUEUE` (`publish-events`) is the Kafka publish activity's own queue. All are served by `orchestrator-worker`. `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16, at least 1) caps the steps one orchestrator process runs at once, `TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES` (default 16) the publish attempts.
 
 ## Argon2 settings
 
@@ -17,13 +17,13 @@ Fail-fast environment configuration (RFC §11.8). `Load()` (or `LoadWith` for a 
 
 ## Temporal activity cap and the Postgres pool
 
-`SMTP_*` (`smtp.go`) points the notification dispatcher at a mail server: `SMTP_HOST` unset means no provider (deliveries stay pending), `SMTP_PORT`, `SMTP_FROM`, optional `SMTP_STARTTLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_ALLOW_INSECURE_AUTH` (credentials are refused over a cleartext link unless explicitly allowed) and the connect and send timeouts. The local stack uses Mailpit with no auth. `ASYNQ_*`, `FLOW_RESULTS_RETENTION` and `JOBS_*_INTERVAL` configure the Asynq pools, retry policy and scheduled jobs of the workers that run them (`asynq.go`; names, defaults and ranges are in `env.example`). Intervals are whole minutes dividing 60 or whole hours dividing 24, because every replica of a worker must derive the same cron tick (`CronSpec`). `Load` does not check the Asynq pool sizes against `POSTGRES_MAX_OPEN_CONNS`: which handlers use the database is each worker's wiring (RFC §10.2).
+`SMTP_*` (`smtp.go`) points the mail senders (notification's dispatcher, identity-worker's link mails) at a mail server: `SMTP_HOST` unset means no provider (deliveries stay pending), `SMTP_PORT`, `SMTP_FROM`, optional `SMTP_STARTTLS`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_ALLOW_INSECURE_AUTH` (credentials are refused over a cleartext link unless explicitly allowed) the connect and send timeouts, and the connection pool (`SMTP_POOL_SIZE`, `SMTP_POOL_IDLE_TIMEOUT`). The local stack uses Mailpit with no auth. `ASYNQ_*`, `FLOW_RESULTS_RETENTION` and `JOBS_*_INTERVAL` configure the Asynq pools, retry policy and scheduled jobs of the workers that run them (`asynq.go`; names, defaults and ranges are in `env.example`). Intervals are whole minutes dividing 60 or whole hours dividing 24, because every replica of a worker must derive the same cron tick (`CronSpec`). `Load` does not check the Asynq pool sizes against `POSTGRES_MAX_OPEN_CONNS`: which handlers use the database is each worker's wiring (RFC §10.2).
 
-`TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16) bounds the database steps a worker runs at once, and so the load a burst of retries (Kafka or Postgres coming back after an outage) puts on the pool; keep it below `POSTGRES_MAX_OPEN_CONNS` (default 20) with headroom for the consumers' in-flight handlers. This is not checked at startup: a larger cap only makes activities wait for a connection. The relay pool rule (`RELAY_WORKERS`, `Requirements.Relay`) was removed with the relay (ADR-0037).
+`TEMPORAL_MAX_CONCURRENT_ACTIVITIES` (default 16) bounds the steps `orchestrator-worker` runs at once. Each step is an HTTP call to a service's internal API, whose handler runs the database transaction on that service's pool, so the cap bounds the load a burst of retries (Postgres coming back after an outage) puts on the services' pools; keep it below their `POSTGRES_MAX_OPEN_CONNS` (default 20) with headroom for their own requests and consumers. This is not checked at startup: a larger cap only makes the internal API calls wait for a connection. The relay pool rule (`RELAY_WORKERS`, `Requirements.Relay`) was removed with the relay (ADR-0037).
 
 ## Testing
 
-`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), `JWT_SIGNING_KEY`'s length check, and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
+`config_test.go` (no build tag — pure env-var logic, no infra) verifies the fail-fast behavior directly: every required var missing individually and in combination (confirming the aggregation, not just that *an* error comes back), the JWT key checks (`JWT_PRIVATE_KEY`, `JWT_PUBLIC_KEYS`; in `auth_test.go`), and that a malformed optional var (an int/bool/duration that fails to parse) is rejected rather than silently falling back to its default.
 
 ## Kafka
 
@@ -35,9 +35,7 @@ Kafka is the only event transport (ADR-0029, ADR-0033, `docs/plans/microservices
 
 ## Retention
 
-`FLOW_RESULTS_RETENTION` (`Config.Jobs.FlowResultsRetention`, default `168h` = 7 days, between 1 h and 365 days; validated at startup) is meant to be how long a `flow_results` row (the stored result of a workflow's database step, `libs/eventflow`) is kept before the prune job deletes it; it must exceed Temporal's workflow retention. **Not wired yet:** `course-worker` and `identity-worker` currently prune with a fixed 7-day constant and do not read this setting. `JOBS_PRUNE_INTERVAL` (`Config.Jobs.PruneInterval`, default `1h`) is the shared cadence of the maintenance prunes (`flow_results`, `processed_events`, idempotency keys).
-
-`PROCESSED_EVENTS_RETENTION` (`Config.Jobs.ProcessedEventsRetention`, a Go duration, default `336h` = 14 days) is how long a consumer's `processed_events` marker is kept before the prune job deletes it. A zero, negative or unparsable value stops the binary at startup. Keep it longer than the Kafka topic retention and than the longest wait before a parked event is replayed. `course-worker`, `analytics-worker` and `notification-worker` read it from here.
+`FLOW_RESULTS_RETENTION` (`Config.Jobs.FlowResultsRetention`, default `168h` = 7 days, between 1 h and 365 days; validated at startup) is meant to be how long a `flow_results` row (the stored result of a workflow's database step, `libs/eventflow`) is kept before the prune job deletes it; it must exceed Temporal's workflow retention. `course-worker` and `identity-worker` pass it to `libs/jobs.PruneFlowResults`. `JOBS_PRUNE_INTERVAL` (`Config.Jobs.PruneInterval`, default `1h`) is the shared cadence of the maintenance prunes (`flow_results`, idempotency keys).
 
 ## Telemetry (Phase 7)
 
@@ -59,11 +57,20 @@ All optional; validated at `Load`, never dialled (an unreachable collector must 
 | Group | Required when requested |
 |---|---|
 | `Postgres` | `POSTGRES_DSN`, `POSTGRES_SEARCH_PATH`; pool sizes are checked |
-| `Redis` | `REDIS_ADDR` |
+| `Redis` | `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR` (each with optional `_PASSWORD` and `_DB`) |
 | `MinIO` | `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY_ID`, `MINIO_SECRET_ACCESS_KEY` |
-| `JWT` | `JWT_SIGNING_KEY` (length and strength rules), TTLs checked |
+| `JWT` | `JWT_PUBLIC_KEYS` (Ed25519, `kid=base64`), `JWT_ACCESS_TTL` checked |
+| `JWTSigner` | `JWT_PRIVATE_KEY` (Ed25519 seed) and `REFRESH_TOKEN_KEY`; the session settings (`auth.go`) |
 | `Argon` | `ARGON2_*` validated (they have defaults) |
 | `Kafka` | `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL`, both validated |
 | `Mongo` | `MONGO_URI` |
 
 Unrequested groups are not required and not validated; their fields keep their zero value or documented default. Optional settings (Temporal, Telemetry, SMTP, Asynq and jobs, the Kafka and Mongo tuning, HTTP limits) are always read and shape-validated. The per-binary choices are in `env.example` and each `cmd/*/README.md`; `LoadWith(config.Requirements{})` asks for no required group. Tests: `requirements_test.go`, `kafka_test.go`, `mongo_test.go`, `asynq_test.go`.
+
+## Internal API keys
+
+A service that exposes steps (`InternalAPIServer`) reads its own key, `INTERNAL_API_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`), and `INTERNAL_API_ISSUERS` (default `orchestrator`), the services allowed to call it. The orchestrator (`InternalAPIClient`) reads, for every service in `InternalAPITargets`, `INTERNAL_API_<NAME>_URL` and that service's key, `INTERNAL_API_<NAME>_SIGNING_KEY` (`_KEY_ID`, `_PREVIOUS_KEYS`). A key that leaks from one service cannot forge calls to another. A target URL is `scheme://host:port` only (no path, query or credentials): the token is bound to the request path, so a path prefix would make every call fail with 401. Every key id (`TEMPORAL_PAYLOAD_KEY_ID`, the `INTERNAL_API_*_KEY_ID`s and the ids in `_PREVIOUS_KEYS`) is 1 to 32 letters, digits, `_` or `-`.
+
+## Production checks
+
+`APP_ENV` must be `development`, `test`, `staging` or `production`. In every environment but `development` (so `test`, `staging` and `production`), `Load` also refuses a configuration that would send data or credentials in the clear or with a development default: `POSTGRES_DSN` must set `sslmode=require`, `verify-ca` or `verify-full` and carry a non-default password; every configured Redis needs a non-default password; MinIO needs TLS and a non-default secret; `MONGO_URI` needs TLS (`tls=true` or `mongodb+srv`); certificate checks may not be disabled, and it must authenticate, with a user and a non-default password or with `authMechanism=MONGODB-X509`; SMTP needs `SMTP_STARTTLS=true`. Redis has no TLS setting in this config: only its passwords are checked, and its transport must be a private network or TLS at a proxy. Kafka and Temporal have neither a credential nor a TLS setting here: their transport and authentication are the network's alone. The development defaults are listed in `production.go`.

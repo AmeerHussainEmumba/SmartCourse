@@ -17,11 +17,13 @@ func setValidEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("POSTGRES_DSN", "postgres://user:pass@localhost:5432/db")
 	t.Setenv("POSTGRES_SEARCH_PATH", "course,public")
-	t.Setenv("REDIS_ADDR", "localhost:6379")
+	t.Setenv("REDIS_AUTH_ADDR", "localhost:6379")
+	t.Setenv("REDIS_QUEUES_ADDR", "localhost:6379")
+	t.Setenv("REDIS_CACHE_ADDR", "localhost:6379")
 	t.Setenv("MINIO_ENDPOINT", "http://localhost:9000")
 	t.Setenv("MINIO_ACCESS_KEY_ID", "minioadmin")
 	t.Setenv("MINIO_SECRET_ACCESS_KEY", "minioadmin")
-	t.Setenv("JWT_SIGNING_KEY", strings.Repeat("x", 32))
+	t.Setenv("JWT_PUBLIC_KEYS", "k1="+devJWTPublicKey)
 }
 
 func TestLoad_ValidEnv_Succeeds(t *testing.T) {
@@ -59,11 +61,11 @@ func TestLoad_MissingRequiredVar_NamesItInError(t *testing.T) {
 	requiredVars := []string{
 		"POSTGRES_DSN",
 		"POSTGRES_SEARCH_PATH",
-		"REDIS_ADDR",
+		"REDIS_AUTH_ADDR", "REDIS_QUEUES_ADDR", "REDIS_CACHE_ADDR",
 		"MINIO_ENDPOINT",
 		"MINIO_ACCESS_KEY_ID",
 		"MINIO_SECRET_ACCESS_KEY",
-		"JWT_SIGNING_KEY",
+		"JWT_PUBLIC_KEYS",
 	}
 	for _, missing := range requiredVars {
 		t.Run(missing, func(t *testing.T) {
@@ -84,59 +86,18 @@ func TestLoad_MissingRequiredVar_NamesItInError(t *testing.T) {
 func TestLoad_MultipleRequiredVarsMissing_AggregatesAllInOneError(t *testing.T) {
 	setValidEnv(t)
 	t.Setenv("POSTGRES_DSN", "")
-	t.Setenv("REDIS_ADDR", "")
+	t.Setenv("REDIS_AUTH_ADDR", "")
 	t.Setenv("MINIO_ENDPOINT", "")
 
 	_, err := Load()
 	if err == nil {
 		t.Fatal("Load: expected an error with three required vars missing, got nil")
 	}
-	for _, missing := range []string{"POSTGRES_DSN", "REDIS_ADDR", "MINIO_ENDPOINT"} {
+	for _, missing := range []string{"POSTGRES_DSN", "REDIS_AUTH_ADDR", "MINIO_ENDPOINT"} {
 		if !strings.Contains(err.Error(), missing) {
 			t.Errorf("Load error does not name %s — aggregation lost it: %v", missing, err)
 		}
 	}
-}
-
-func TestLoad_JWTSigningKeyLength(t *testing.T) {
-	t.Run("under 32 bytes is rejected", func(t *testing.T) {
-		setValidEnv(t)
-		t.Setenv("JWT_SIGNING_KEY", "too-short")
-
-		_, err := Load()
-		if err == nil {
-			t.Fatal("Load: expected an error for a JWT_SIGNING_KEY under 32 bytes, got nil")
-		}
-		if !strings.Contains(err.Error(), "JWT_SIGNING_KEY must be at least 32 bytes") {
-			t.Errorf("Load error does not mention the length requirement: %v", err)
-		}
-	})
-
-	t.Run("exactly 32 bytes is accepted", func(t *testing.T) {
-		setValidEnv(t)
-		t.Setenv("JWT_SIGNING_KEY", strings.Repeat("y", 32))
-
-		cfg, err := Load()
-		if err != nil {
-			t.Fatalf("Load: unexpected error with a 32-byte key: %v", err)
-		}
-		if len(cfg.JWT.SigningKey) != 32 {
-			t.Errorf("JWT.SigningKey length = %d, want 32", len(cfg.JWT.SigningKey))
-		}
-	})
-
-	t.Run("missing key reports only the presence error, not also a length error", func(t *testing.T) {
-		setValidEnv(t)
-		t.Setenv("JWT_SIGNING_KEY", "")
-
-		_, err := Load()
-		if err == nil {
-			t.Fatal("Load: expected an error for a missing JWT_SIGNING_KEY, got nil")
-		}
-		if strings.Contains(err.Error(), "at least 32 bytes") {
-			t.Errorf("Load error mentions the length check for an absent key — config.go's own comment says that check only applies once the key is present: %v", err)
-		}
-	})
 }
 
 func TestLoad_MalformedOptionalVar_ReturnsErrorRatherThanSilentFallback(t *testing.T) {
