@@ -5,6 +5,7 @@ package enrollment_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -19,25 +20,34 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 )
 
 // inProcess runs each flow's step in process, as the orchestrator would, and
-// keeps the events (by workflow id, the first run's answer for a repeat).
+// keeps the events. A workflow id that has finished replays its answer, as
+// eventflow.TemporalRunner does (REJECT_DUPLICATE, then the latest run's
+// result): a success and a rejection (a 4xx, which closes the run) alike. Any
+// other error leaves the run open and retrying in Temporal, so it is not kept.
 type inProcess struct {
 	svc    *enrollmentsvc.Service
 	mu     sync.Mutex
 	events []eventflow.EventInput
-	runs   map[string]json.RawMessage
+	runs   map[string]runAnswer
+}
+
+type runAnswer struct {
+	out json.RawMessage
+	err error
 }
 
 func (p *inProcess) Run(ctx context.Context, name, id string, in any) (json.RawMessage, error) {
 	p.mu.Lock()
-	if out, ok := p.runs[id]; ok {
+	if a, ok := p.runs[id]; ok {
 		p.mu.Unlock()
-		return out, nil
+		return a.out, a.err
 	}
 	p.mu.Unlock()
 	f := step.Flow{Key: id + "/1", WorkflowID: id, Step: name}
@@ -64,12 +74,17 @@ func (p *inProcess) Run(ctx context.Context, name, id string, in any) (json.RawM
 		return nil, fmt.Errorf("unexpected input %T", in)
 	}
 	if err != nil {
+		if eventflow.IsRejection(eventflow.Fail(err)) {
+			p.mu.Lock()
+			p.runs[id] = runAnswer{err: err}
+			p.mu.Unlock()
+		}
 		return nil, err
 	}
 	out, _ := json.Marshal(res)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.runs[id] = out
+	p.runs[id] = runAnswer{out: out}
 	p.events = append(p.events, evs...)
 	return out, nil
 }
@@ -93,7 +108,7 @@ type env struct {
 func setup(t *testing.T) env {
 	e := coursetest.Setup(t)
 	svc := enrollmentsvc.NewService(e.DB).WithEntries(authtest.Entries(e.RDB))
-	r := &inProcess{svc: svc, runs: map[string]json.RawMessage{}}
+	r := &inProcess{svc: svc, runs: map[string]runAnswer{}}
 	svc.WithRunner(r)
 	return env{Env: e, svc: svc, runner: r}
 }
@@ -157,7 +172,18 @@ func TestEnroll_RefusalsAndTheEvent(t *testing.T) {
 	sus := uuid.New()
 	authtest.TokenWithStatus(t, e.RDB, sus, "student", "suspended")
 	_, err = e.svc.Enroll(ctx, sus, c.ID, "k")
-	require.Error(t, err)
+	requireNotAuthorized(t, err)
+	var n int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM enrollments WHERE student_id = ?`, sus).Scan(&n).Error)
+	require.Zero(t, n, "nothing is written for a refused student")
+}
+
+// requireNotAuthorized checks err is the deciding step's not_authorized refusal.
+func requireNotAuthorized(t *testing.T, err error) {
+	t.Helper()
+	var ae *apperrors.AppError
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, "not_authorized", ae.Code)
 }
 
 // The seat limit holds under concurrent enrollments.
@@ -418,22 +444,124 @@ func TestStepChecksActorAndName(t *testing.T) {
 	f := func(n string) step.Flow { return step.Flow{Key: n, WorkflowID: n, Step: "Withdraw"} }
 	in := courseflow.WithdrawInput{EnrollmentID: got.EnrollmentID, Reason: courseflow.ReasonSelf}
 	_, _, err = e.svc.StepWithdraw(ctx, f("a"), in)
-	require.Error(t, err, "no actor")
+	requireNotAuthorized(t, err) // no actor
 	_, _, err = e.svc.StepWithdraw(as(e.student(t, "Bob")), f("b"), in)
-	require.Error(t, err, "another student")
+	requireNotAuthorized(t, err) // another student
 	other := uuid.New()
 	authtest.Token(t, e.RDB, other, "instructor")
 	_, _, err = e.svc.StepWithdraw(as(other), f("c"), courseflow.WithdrawInput{EnrollmentID: got.EnrollmentID, Reason: courseflow.ReasonRemoved})
-	require.Error(t, err, "an instructor who does not own the course")
+	requireNotAuthorized(t, err) // an instructor who does not own the course
+	still, err := e.svc.Get(ctx, ann, got.EnrollmentID)
+	require.NoError(t, err)
+	require.Equal(t, domain.EnrollmentActive, still.Status(), "no refused withdrawal changed the enrollment")
 
-	// Nobody in the directory: the completion is retried, not issued nameless.
+	// Nobody in the directory: the completion is refused (the workflow retries
+	// it a few times), not issued nameless, and nothing is written.
 	ghost := uuid.New()
 	authtest.Token(t, e.RDB, ghost, "student")
 	g, err := e.svc.Enroll(ctx, ghost, c.ID, "k")
 	require.NoError(t, err)
 	_, _, err = e.svc.StepComplete(as(ghost), step.Flow{Key: "d", WorkflowID: "d", Step: "Complete"}, courseflow.CompleteInput{EnrollmentID: g.EnrollmentID, LessonKey: l.LessonKey})
-	require.ErrorIs(t, err, enrollmentsvc.ErrNameNotKnown)
+	require.ErrorIs(t, err, enrollmentsvc.ErrNamePending)
+	var ae *apperrors.AppError
+	require.True(t, eventflow.IsRejection(eventflow.Fail(err)), "a rejection, so the run closes")
+	require.ErrorAs(t, err, &ae)
+	require.Equal(t, courseflow.CodeNamePending, ae.Code)
+	var progress int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM lesson_progress WHERE enrollment_id = ?`, g.EnrollmentID).Scan(&progress).Error)
+	require.Zero(t, progress, "the refusal wrote nothing")
 	var certs int64
 	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ?`, g.EnrollmentID).Scan(&certs).Error)
 	require.Zero(t, certs)
+}
+
+// Review fix (PR 5): a completion that was refused (the student suspended, the
+// name not known yet) is not replayed for a later click; once the cause is
+// gone, the next click completes the course.
+func TestCompletion_ARefusalIsNotReplayedForTheNextClick(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	c, l := liveCourse(t, e, "Go")
+
+	// Suspended at the click: the deciding step refuses; reinstated, the next
+	// click completes.
+	ann := e.student(t, "Ann")
+	a, err := e.svc.Enroll(ctx, ann, c.ID, "k")
+	require.NoError(t, err)
+	authtest.TokenWithStatus(t, e.RDB, ann, "student", "suspended")
+	_, err = e.svc.CompleteLesson(as(ann), ann, a.EnrollmentID, l.LessonKey)
+	requireNotAuthorized(t, err)
+	authtest.Token(t, e.RDB, ann, "student")
+	res, err := e.svc.CompleteLesson(as(ann), ann, a.EnrollmentID, l.LessonKey)
+	require.NoError(t, err)
+	require.True(t, res.Completed, "the earlier refusal must not answer this click")
+
+	// No name yet: refused; once the name has arrived, the next click completes.
+	ghost := uuid.New()
+	authtest.Token(t, e.RDB, ghost, "student")
+	g, err := e.svc.Enroll(ctx, ghost, c.ID, "k")
+	require.NoError(t, err)
+	_, err = e.svc.CompleteLesson(as(ghost), ghost, g.EnrollmentID, l.LessonKey)
+	require.ErrorIs(t, err, enrollmentsvc.ErrNamePending)
+	coursetest.Name(t, e.DB, ghost, "Ghost")
+	res, err = e.svc.CompleteLesson(as(ghost), ghost, g.EnrollmentID, l.LessonKey)
+	require.NoError(t, err)
+	require.True(t, res.Completed)
+	require.NotNil(t, res.CertificateID)
+}
+
+// Review fix (PR 5): a double click starts two completion runs; the second
+// finds the enrollment completed and answers the same certificate, with no
+// event and no second certificate.
+func TestCompletion_DoubleClickIsHarmless(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	ann := e.student(t, "Ann")
+	c, l := liveCourse(t, e, "Go")
+	a, err := e.svc.Enroll(ctx, ann, c.ID, "k")
+	require.NoError(t, err)
+	in := courseflow.CompleteInput{EnrollmentID: a.EnrollmentID, LessonKey: l.LessonKey}
+	first, evs, err := e.svc.StepComplete(as(ann), step.Flow{Key: "complete-1/1", WorkflowID: "complete-1", Step: "Complete"}, in)
+	require.NoError(t, err)
+	require.True(t, first.Completed)
+	require.Len(t, evs, 2)
+	second, evs, err := e.svc.StepComplete(as(ann), step.Flow{Key: "complete-2/1", WorkflowID: "complete-2", Step: "Complete"}, in)
+	require.NoError(t, err)
+	require.Equal(t, first, second, "the second click answers the first one's certificate")
+	require.Empty(t, evs, "nothing happened twice")
+	var certs int64
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ?`, a.EnrollmentID).Scan(&certs).Error)
+	require.EqualValues(t, 1, certs)
+
+	// Through the public call, concurrently: every click that is not refused as
+	// already completed answers the same certificate.
+	bob := e.student(t, "Bob")
+	b, err := e.svc.Enroll(ctx, bob, c.ID, "k")
+	require.NoError(t, err)
+	var wg sync.WaitGroup
+	results := make([]courseflow.Completed, 4)
+	errs := make([]error, 4)
+	for i := range results {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], errs[i] = e.svc.CompleteLesson(as(bob), bob, b.EnrollmentID, l.LessonKey)
+		}()
+	}
+	wg.Wait()
+	var certID *uuid.UUID
+	for i, err := range errs {
+		if errors.Is(err, domain.ErrEnrollmentInactive) {
+			continue // the click came after the completion had committed
+		}
+		require.NoError(t, err)
+		require.True(t, results[i].Completed)
+		if certID == nil {
+			certID = results[i].CertificateID
+		}
+		require.Equal(t, *certID, *results[i].CertificateID)
+	}
+	require.NotNil(t, certID)
+	require.NoError(t, e.DB.Raw(`SELECT count(*) FROM certificates WHERE enrollment_id = ?`, b.EnrollmentID).Scan(&certs).Error)
+	require.EqualValues(t, 1, certs)
 }

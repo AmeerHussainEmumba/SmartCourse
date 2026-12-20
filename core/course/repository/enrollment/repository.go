@@ -232,6 +232,19 @@ func (r *Repository) InsertCertificate(ctx context.Context, c domain.Certificate
 	return at, err
 }
 
+// CertificateOf reads the id and verification code of the enrollment's
+// certificate; found is false when it has none.
+func (r *Repository) CertificateOf(ctx context.Context, enrollmentID uuid.UUID) (id uuid.UUID, code string, found bool, err error) {
+	err = r.q(ctx).Raw(`SELECT id, verification_code FROM certificates WHERE enrollment_id = ?`, enrollmentID).Row().Scan(&id, &code)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.UUID{}, "", false, nil
+	}
+	if err != nil {
+		return uuid.UUID{}, "", false, err
+	}
+	return id, code, true, nil
+}
+
 // ActiveAfter lists the ids of the course's active enrollments after after
 // (by id), at most limit.
 func (r *Repository) ActiveAfter(ctx context.Context, courseID uuid.UUID, after *uuid.UUID, limit int) ([]uuid.UUID, error) {

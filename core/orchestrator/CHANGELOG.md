@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 5 review fix (2026-12-20): `CompleteCourseWorkflow` retries the step's `name_pending` refusal `courseflow.CompleteNameAttempts` (5) times in all, waiting 1, 2, 4 and 8 s, then ends with it, so a completion whose student's name never arrives closes instead of retrying for ever. The workflow's commands changed (timers between step attempts): drain running `CompleteCourseWorkflow` runs before deploying (nothing is deployed yet). Test of the recheck's suggested continue-as-new branch added.
+
 - Schema redesign PR 2 review fix (2026-12-18): when `BootstrapAdminWorkflow`'s make-admin step fails after the activation committed (refused because an active admin exists, or the workflow is cancelled), user_activated is still handed off, on a disconnected context, before the workflow returns the error.
 
 - Schema redesign PR 1 review fix (2026-12-18): `BootstrapAdminWorkflow` runs its two steps with `eventflow.RunStep` and hands both events to one detached publish (`eventflow.HandOffOutcomes`), so user_activated always reaches Kafka before user_role_changed; every `Change` flow already gets one publish per outcome, in order.

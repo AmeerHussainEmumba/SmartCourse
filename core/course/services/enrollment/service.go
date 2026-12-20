@@ -211,7 +211,10 @@ var errLast = errors.New("the last lesson")
 // CompleteLesson is POST /enrollments/{id}/lessons/{lessonKey}/complete. An
 // ordinary lesson is one transaction (no event). The lesson that finishes the
 // course is rolled back here and recorded by the completion workflow, which
-// completes the enrollment and issues the certificate together.
+// completes the enrollment and issues the certificate together. Each click is
+// its own workflow (courseflow.CompleteWorkflowID has a request id), so a
+// refused or not-finished completion is never replayed for a later click; a
+// double click's second run answers the first one's certificate.
 func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey uuid.UUID) (courseflow.Completed, error) {
 	e, err := s.own(ctx, studentID, id)
 	if err != nil {
@@ -250,7 +253,7 @@ func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey u
 	})
 	if errors.Is(err, errLast) {
 		var out courseflow.Completed
-		err = s.run(ctx, courseflow.CompleteCourseWorkflowName, courseflow.CompleteWorkflowID(e.ID, lessonKey),
+		err = s.run(ctx, courseflow.CompleteCourseWorkflowName, courseflow.CompleteWorkflowID(e.ID, lessonKey, uuid.Must(uuid.NewV7())),
 			courseflow.CompleteInput{EnrollmentID: e.ID, LessonKey: lessonKey}, &out)
 		return out, err
 	}
@@ -445,6 +448,12 @@ type completedResult struct {
 // lessons again (a publish may have added one: then it answers not finished)
 // and otherwise completes the enrollment and issues the certificate, with
 // course_completed and certificate_issued in that order.
+//
+// An enrollment already completed (the first run of a double click, or the
+// recheck, got there first) is answered with its certificate and no event, so
+// a second run changes nothing. A student whose name is not in user_directory
+// yet is refused with ErrNamePending, writing nothing; the workflow retries
+// that a bounded number of times (courseflow.CompleteNameAttempts).
 func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.CompleteInput) (courseflow.Completed, []eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (completedResult, error) {
 		repo := s.repo.WithTx(tx)
@@ -466,6 +475,15 @@ func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.C
 		if e, err = repo.Lock(ctx, in.EnrollmentID); err != nil {
 			return completedResult{}, err
 		}
+		if e.Status() == domain.EnrollmentCompleted {
+			id, code, found, err := repo.CertificateOf(ctx, e.ID)
+			if err != nil {
+				return completedResult{}, err
+			}
+			if found {
+				return completedResult{Result: courseflow.Completed{Completed: true, CertificateID: &id, VerificationCode: code}}, nil
+			}
+		}
 		if e.Status() != domain.EnrollmentActive {
 			return completedResult{}, domain.ErrEnrollmentInactive
 		}
@@ -482,11 +500,20 @@ func (s *Service) StepComplete(ctx context.Context, f step.Flow, in courseflow.C
 		out, evs, err := s.completeIfDone(ctx, tx, repo, f, e)
 		return completedResult{Result: out, Events: evs}, err
 	})
+	if errors.Is(err, ErrNameNotKnown) {
+		return courseflow.Completed{}, nil, ErrNamePending
+	}
 	return res.Result, res.Events, err
 }
 
-// ErrNameNotKnown is a completion whose student is not in user_directory yet;
-// the step is retried until the directory catches up.
+// ErrNamePending is the completion step's refusal while the student's name is
+// not in user_directory: nothing was written, and the click can be repeated.
+var ErrNamePending = apperrors.New(409, courseflow.CodeNamePending,
+	"Your certificate cannot be issued yet because your profile is still being set up. Please try again in a minute.")
+
+// ErrNameNotKnown is a completion whose student is not in user_directory yet.
+// The recheck counts the student as waiting; StepComplete answers
+// ErrNamePending.
 var ErrNameNotKnown = errors.New("enrollment: the student's name is not in the user directory yet")
 
 // completeIfDone completes e and issues its certificate when no live lesson
