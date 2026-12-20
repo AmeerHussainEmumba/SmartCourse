@@ -63,7 +63,7 @@ func TestAccessToken_Refusals(t *testing.T) {
 	none, _ := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"sub": uid.String(), "sid": sid.String(), "exp": time.Now().Add(time.Hour).Unix()}).SignedString(jwt.UnsafeAllowNoneSignatureType)
 	for name, tok := range map[string]string{
 		"expired": expired, "signed by another key": foreign, "wrong audience": aud, "unknown kid": kid,
-		"HS256": hs, "alg none": none, "garbage": "a.b.c", "tampered": good[:len(good)-2] + "AA",
+		"HS256": hs, "alg none": none, "garbage": "a.b.c", "tampered": tamper(good),
 	} {
 		if _, _, err := ParseAccessToken(cfg, tok); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -80,4 +80,16 @@ func TestIssueAccessToken_NeedsThePrivateKey(t *testing.T) {
 	if _, _, err := IssueAccessToken(cfg, uuid.New(), uuid.New(), time.Now()); err == nil {
 		t.Fatal("a service without the private key issued a token")
 	}
+}
+
+// tamper changes one character well inside the signature (the last characters
+// of a base64url signature can carry padding bits, so changing them may leave
+// the decoded signature as it was).
+func tamper(tok string) string {
+	i := len(tok) - 10
+	c := byte('A')
+	if tok[i] == 'A' {
+		c = 'B'
+	}
+	return tok[:i] + string(c) + tok[i+1:]
 }
