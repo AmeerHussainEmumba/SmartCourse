@@ -28,7 +28,7 @@ func bootEngine(t *testing.T) (*gin.Engine, *testenv.Env) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	cfg := &config.Config{JWT: authtest.JWT()}
-	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil)
+	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil, nil)
 	return r, env
 }
 

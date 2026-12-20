@@ -11,8 +11,10 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/outlinecache"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	cataloguerepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/catalogue"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
@@ -21,6 +23,7 @@ import (
 
 // Service runs the catalogue reads.
 type Service struct {
+	cache   *redis.Client // outline cache; nil reads Postgres every time
 	db      *gorm.DB
 	repo    *cataloguerepo.Repository
 	courses *courserepo.Repository
@@ -124,8 +127,14 @@ func (s *Service) Outline(ctx context.Context, slug string, viewer Viewer) (Deta
 	return d, nil
 }
 
+// WithCache reads outlines through the cache Redis.
+func (s *Service) WithCache(rdb *redis.Client) *Service {
+	s.cache = rdb
+	return s
+}
+
 func (s *Service) withTx(tx *gorm.DB) *Service {
-	return &Service{db: tx, repo: s.repo.WithTx(tx), courses: s.courses.WithTx(tx)}
+	return &Service{cache: s.cache, db: tx, repo: s.repo.WithTx(tx), courses: s.courses.WithTx(tx)}
 }
 
 func (s *Service) outline(ctx context.Context, slug string, viewer Viewer) (Detail, error) {
@@ -143,7 +152,7 @@ func (s *Service) outline(ctx context.Context, slug string, viewer Viewer) (Deta
 	if err != nil {
 		return Detail{}, apperrors.ErrUnavailable.Wrap(err)
 	}
-	o, err := s.courses.Outline(ctx, live)
+	o, err := s.liveOutline(ctx, live)
 	if err != nil {
 		return Detail{}, apperrors.ErrUnavailable.Wrap(err)
 	}
@@ -169,4 +178,19 @@ func (s *Service) outline(ctx context.Context, slug string, viewer Viewer) (Deta
 		}
 	}
 	return d, nil
+}
+
+// liveOutline reads a live version's outline through the cache: a live
+// version never changes, so its key holds until Promote replaces the version.
+// A cache error is a miss.
+func (s *Service) liveOutline(ctx context.Context, live domain.Version) (domain.Outline, error) {
+	if modules, ok, err := outlinecache.Get(ctx, s.cache, live.ID); err == nil && ok {
+		return domain.Outline{Version: live, Modules: modules}, nil
+	}
+	o, err := s.courses.Outline(ctx, live)
+	if err != nil {
+		return domain.Outline{}, err
+	}
+	_ = outlinecache.Put(ctx, s.cache, live.ID, o.Modules)
+	return o, nil
 }

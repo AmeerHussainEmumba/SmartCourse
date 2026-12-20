@@ -126,6 +126,11 @@ func (r *Repository) Version(ctx context.Context, courseID uuid.UUID, slot domai
 	return scanVersion(r.q(ctx).Raw(`SELECT `+versionColumns+` FROM course_versions WHERE course_id = ? AND slot = ?`, courseID, string(slot)).Row())
 }
 
+// VersionByID reads a version by its id.
+func (r *Repository) VersionByID(ctx context.Context, id uuid.UUID) (domain.Version, error) {
+	return scanVersion(r.q(ctx).Raw(`SELECT `+versionColumns+` FROM course_versions WHERE id = ?`, id).Row())
+}
+
 // LockDraft locks the course's draft row (FOR UPDATE) and reads it.
 func (r *Repository) LockDraft(ctx context.Context, courseID uuid.UUID) (domain.Version, error) {
 	var one int

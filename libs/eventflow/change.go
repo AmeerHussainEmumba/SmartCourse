@@ -19,6 +19,9 @@ type Outcome struct {
 	Events []EventInput
 }
 
+// All lists every event of the outcome, Event first.
+func (o Outcome) All() []EventInput { return o.all() }
+
 // all lists every event of the outcome, Event first.
 func (o Outcome) all() []EventInput {
 	var evs []EventInput

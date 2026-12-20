@@ -1,5 +1,3 @@
-# libs/contracts/publishflow
+# publishflow
 
-The contract of the publish flows, shared by the orchestrator and the services that start them: workflow names, workflow ids and id helpers, activity names, input and result types, and the internal-API paths and bodies (`contract.go`, `internal.go`). `imports_test.go` keeps this package free of database and service imports.
-
-The workflow functions themselves live in [`core/orchestrator/workflows/publish`](../../../core/orchestrator/workflows/publish/README.md), with the only process that runs them. Never rename a name, id or JSON field here without a versioning plan: running workflows replay against them.
+The publish workflow's contract (ADR-0039): workflow names (`PublishCourseWorkflow`, `ReleasePublishWorkflow`), the default task queue, the step activity names and internal paths, the workflow ids (`WorkflowID(draft, request)`, `ReleaseWorkflowID`), the publish deadline (`Timeout`, the time after the claim by which a run must begin Promote; the run has no execution timeout) and the release job's cutoff (`ReleaseAfter`), the inputs (`Input`, ids and the deadline `PromoteBy`; `ReleaseInput`) and results (`Promoted`, `Released`), and `FailureType`, the error type of a recordable step failure. The workflow functions are in `core/orchestrator/workflows/publish`; the steps in `core/course/handlers/internalapi`. `imports_test.go` keeps this package free of service and data-access imports.

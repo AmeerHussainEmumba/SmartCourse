@@ -119,6 +119,15 @@ func TestAuthoringOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusConflict, call(r, "POST", "/api/v1/courses/"+pre.ID.String()+"/prerequisites", tok, `{"prerequisite_id":"`+id+`"}`).Code, "cycle")
 	require.Equal(t, http.StatusNoContent, call(r, "DELETE", "/api/v1/courses/"+id+"/prerequisites/"+pre.ID.String(), tok, "").Code)
 
+	w = call(r, "GET", "/api/v1/courses/"+id+"/draft/changes", tok, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"lessons_added"`)
+	require.Equal(t, http.StatusServiceUnavailable, call(r, "POST", "/api/v1/courses/"+id+"/publish", tok, "").Code, "no starter configured")
+	w = call(r, "GET", "/api/v1/courses/"+id+"/publish-status", tok, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, "live", decode(t, w)["status"])
+	require.Equal(t, http.StatusNotFound, call(r, "GET", "/api/v1/courses/"+id+"/publish-status", other, "").Code)
+
 	require.Equal(t, http.StatusServiceUnavailable, call(r, "POST", "/api/v1/assets/upload-url", tok, `{"course_id":"`+id+`","file_name":"a.mp4","content_type":"video/mp4","size":10}`).Code)
 
 	w = call(r, "GET", "/api/v1/courses/"+id, tok, "")

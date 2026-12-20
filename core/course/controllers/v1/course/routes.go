@@ -41,6 +41,9 @@ func RegisterRoutes(r *gin.RouterGroup, catalogue *cataloguehandler.Handler, h *
 	courses.POST("/:id/prerequisites", h.AddPrerequisite)
 	courses.DELETE("/:id/prerequisites/:prerequisiteId", h.RemovePrerequisite)
 	courses.GET("/:id/students", h.Students)
+	courses.GET("/:id/draft/changes", h.Changes)
+	courses.POST("/:id/publish", h.Publish)
+	courses.GET("/:id/publish-status", h.PublishStatus)
 
 	modules := r.Group("/modules", instructor...)
 	modules.PATCH("/:id", h.UpdateModule)

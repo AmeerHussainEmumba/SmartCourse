@@ -10,7 +10,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/lib/pq v1.10.9 // indirect
-	github.com/redis/go-redis/v9 v9.22.0 // indirect
+	github.com/redis/go-redis/v9 v9.22.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0 // indirect
 	github.com/testcontainers/testcontainers-go/modules/redis v0.44.0 // indirect
 	go.temporal.io/sdk v1.50.0
@@ -153,7 +153,7 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0
@@ -178,6 +178,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth => ../../libs/auth
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache => ../../libs/cache
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../../libs/config
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts => ../../libs/contracts
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
@@ -196,6 +197,7 @@ replace github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry => ../../libs/t
 
 require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0-00010101000000-000000000000
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0

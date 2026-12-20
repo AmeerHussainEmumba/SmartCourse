@@ -312,3 +312,46 @@ func (h *Handler) Students(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, out)
 }
+
+// Changes is GET /courses/{id}/draft/changes.
+func (h *Handler) Changes(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	ch, err := h.svc.Changes(c.Request.Context(), handlersv1.Caller(c), id)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, mappers.Changes(ch))
+}
+
+// Publish is POST /courses/{id}/publish[?confirm_removals=true]: 202 with the
+// run (the running one on a second click).
+func (h *Handler) Publish(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	started, err := h.svc.Publish(c.Request.Context(), handlersv1.Caller(c), id, c.Query("confirm_removals") == "true")
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, apiv1.PublishResponse{Status: coursesvc.StatusPublishing, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
+}
+
+// PublishStatus is GET /courses/{id}/publish-status.
+func (h *Handler) PublishStatus(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	st, err := h.svc.Status(c.Request.Context(), handlersv1.Caller(c), id)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, apiv1.PublishStatusResponse{Status: st.Status, StartedAt: st.StartedAt, FailedStep: st.Step, Reason: st.Reason})
+}

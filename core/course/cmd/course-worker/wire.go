@@ -2,6 +2,7 @@ package main
 
 import (
 	coursejobs "github.com/AmeerHussainEmumba/SmartCourse/core/course/jobs"
+	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 
 	"context"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	temporalclient "go.temporal.io/sdk/client"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka"
@@ -75,7 +77,9 @@ func wire(p *runtime.Process) error {
 	// workflows and starts the release workflow, so the jobs share the lazy
 	// client built above: a Temporal outage fails that job's tick, never the
 	// process.
-	js, err := coursejobs.Build(deps.DB, cfg)
+	// The release job starts ReleasePublishWorkflow on the publish queue.
+	releaser := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.PublishFlowTaskQueue}
+	js, err := coursejobs.Build(deps.DB, cfg, coursesvc.NewService(deps.DB), releaser)
 	if err != nil {
 		return fmt.Errorf("jobs: %w", err)
 	}
