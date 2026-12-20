@@ -38,6 +38,19 @@ func NewFlow() Flow {
 	return Flow{Key: id, WorkflowID: id, Step: "direct"}
 }
 
+// PerWorkflow returns f keyed on its workflow id, its step and part instead of
+// on the run: a later run of the same workflow id (started again after a
+// failed, terminated or timed-out run, or continued as new) that calls the
+// same step with the same part gets the result the first run stored, events
+// included, so it hands off what a stopped run committed but never published.
+// part tells apart the calls of one step within a workflow (a batch number);
+// the caller must make it deterministic. Only for a step whose workflow id
+// is never reused for a different decision.
+func (f Flow) PerWorkflow(part string) Flow {
+	f.Key = "workflow/" + f.WorkflowID + "/" + f.Step + "/" + part
+	return f
+}
+
 // Event describes an event for the change tx is making, with the id this flow
 // gives it. See NewEvent. A nil actor falls back to the user who started the
 // flow (eventflow.ActorFrom), so the event keeps its actor_id.

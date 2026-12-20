@@ -60,6 +60,9 @@ func (s *Service) List(ctx context.Context, f cataloguerepo.Filter, after *catal
 // Search is GET /courses/search.
 func (s *Service) Search(ctx context.Context, q string, f cataloguerepo.Filter, after *cataloguerepo.SearchCursor) (Page, error) {
 	q = strings.TrimSpace(q)
+	if err := domain.CheckText(q); err != nil {
+		return Page{}, err
+	}
 	if q == "" || len(q) > 200 {
 		return Page{}, apperrors.ErrValidation.Wrap(errors.New("q must be 1 to 200 characters"))
 	}
@@ -106,6 +109,9 @@ type Detail struct {
 // Every read runs in one REPEATABLE READ snapshot, so an archive or a Promote
 // committing in between cannot give a mixed answer.
 func (s *Service) Outline(ctx context.Context, slug string, viewer Viewer) (Detail, error) {
+	if !domain.ValidText(slug) {
+		return Detail{}, domain.ErrCourseNotFound // no course has such a slug
+	}
 	var d Detail
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error

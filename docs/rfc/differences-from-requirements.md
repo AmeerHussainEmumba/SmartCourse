@@ -705,6 +705,24 @@ If enrollment history must outlive a deleted course, the delete would keep the e
 
 ---
 
+## DR-039 — A delete run stopped after the course row is gone does not re-send course_deleted
+
+**Category:** Known gap · **Date:** 2026-12-20 · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
+
+### What differs
+
+The sequence doc says a stopped archive or delete is restarted and finishes. Since the PR 6 review fix, the archive, withdraw, enrollment-delete and course-delete steps store their results per workflow id, so a run started again by its id replays what a stopped run committed and hands its events off again. The restart job finds a stopped run by the course's lifecycle claim, which lives on the course row. Once the course-delete step has committed, that row is gone: if the run then stops before it hands `course.course_deleted` off (a terminated run; a hand-off error), nothing starts it again, and the event is not published by this run.
+
+### Why
+
+The window is one hand-off on a disconnected context with no execution timeout, so only an operator's terminate or a Temporal failure can open it. Closing it fully needs a record that outlives the course row (a tombstone row, or a pending-hand-off table) and a job to sweep it: one more table and job for a single event. The consumers that care are covered elsewhere: analytics and the stats reconciliation (rd-09b) compare course state with the course service, and the course's MinIO files are removed by the hourly cleanup.
+
+### If this turns out to be wrong
+
+Keep a tombstone (course id and delete workflow id) written in the course-delete step's transaction and deleted after the hand-off, and let the restart job start the delete workflow again for a tombstone older than 10 minutes; the stored course-delete result then re-hands-off `course_deleted` with the same event id.
+
+---
+
 ## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
 
 **Category:** Interpretation · **Date:** 2026-12-20 · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)

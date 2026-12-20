@@ -56,6 +56,7 @@ func TestAsynqx(t *testing.T) {
 	sub("RetryWithBackoffThenSuccess", testRetryBackoff)
 	sub("ExhaustedRetriesInvokeHookOnce", testExhaustedOnce)
 	sub("SkipRetryInvokesHookOnce", testSkipRetry)
+	sub("DiscardInvokesHookOnceAndArchivesNothing", testDiscard)
 	sub("ConcurrencyIsBounded", testBoundedConcurrency)
 	sub("WeightedQueuesDrainInProportion", testWeightedQueues)
 	sub("GracefulShutdownDrainsInFlight", testShutdownDrains)
@@ -305,6 +306,39 @@ func testSkipRetry(t *testing.T, redis asynqx.RedisOpt) {
 	eventually(t, 15*time.Second, "task archived", func() bool { return state(t, insp, asynqx.QueueDefault, "skip") == "archived" })
 	if hook.Load() != 1 || retried.Load() != 0 {
 		t.Fatalf("hook calls=%d retried=%d, want 1 and 0", hook.Load(), retried.Load())
+	}
+}
+
+// Discard on the first attempt: the hook runs once, with the error, and the
+// task is deleted, not archived (its payload is not kept by Asynq).
+func testDiscard(t *testing.T, redis asynqx.RedisOpt) {
+	c := newClient(t, redis)
+	insp := newInspector(t, redis)
+	var hook, calls atomic.Int32
+	var gotErr atomic.Value
+	srv := newServer(t, asynqx.ServerConfig{
+		Redis: redis,
+		OnExhausted: func(_ context.Context, f asynqx.FailedTask) {
+			gotErr.Store(f.Err)
+			hook.Add(1)
+		},
+	})
+	srv.Handle(taskType, func(context.Context, *asynqx.Task) error {
+		calls.Add(1)
+		return fmt.Errorf("%w: secret link refused", asynqx.Discard)
+	})
+	mustEnqueue(t, c, asynqx.Job{Type: taskType, ID: "discard", Payload: []byte(`{"token":"secret"}`), MaxRetry: 9})
+	runServer(t, srv)
+	eventually(t, 15*time.Second, "hook called", func() bool { return hook.Load() == 1 })
+	eventually(t, 15*time.Second, "task gone", func() bool { return state(t, insp, asynqx.QueueDefault, "discard") == "absent" })
+	if calls.Load() != 1 || hook.Load() != 1 {
+		t.Fatalf("attempts=%d hook calls=%d, want 1 and 1", calls.Load(), hook.Load())
+	}
+	if err, _ := gotErr.Load().(error); !errors.Is(err, asynqx.Discard) {
+		t.Errorf("hook error = %v", err)
+	}
+	if s, err := insp.Stats(asynqx.QueueDefault); err != nil || len(s) != 1 || s[0].Archived != 0 {
+		t.Errorf("stats = %+v, %v; want nothing archived", s, err)
 	}
 }
 
