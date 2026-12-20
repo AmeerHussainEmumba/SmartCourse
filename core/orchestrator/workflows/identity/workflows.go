@@ -215,11 +215,13 @@ type CourseStepsChange struct {
 
 // CourseStepsWorkflowID names the course side of a user's role changes: one
 // per user, so a later change reaches the running one.
-func CourseStepsWorkflowID(userID uuid.UUID) string { return "role-change-courses-" + userID.String() }
+func CourseStepsWorkflowID(userID uuid.UUID) string {
+	return identityflow.CourseStepsWorkflowID(userID)
+}
 
 // CourseStepsWorkflowName is the course side of a role change that suspends,
 // deletes, demotes or (re)promotes a user.
-const CourseStepsWorkflowName = "RoleChangeCourseStepsWorkflow"
+const CourseStepsWorkflowName = identityflow.CourseStepsWorkflowName
 
 // CourseTaskQueue is the queue the system archives start on (the course
 // workers'); the worker sets it at start-up from its configuration.

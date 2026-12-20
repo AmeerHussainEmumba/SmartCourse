@@ -58,6 +58,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Proposed (2026-12-20); awaiting the project owner's call |
 | [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Proposed (2026-12-20); awaiting the project owner's call |
 | [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
+| [DR-042](#dr-042--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Proposed 2026-12-20 (pre-merge review fix, rd-10); built; pending the project owner's confirmation |
 
 ---
 
@@ -759,6 +760,30 @@ Closing the window entirely means holding a row lock on the recipient (`SELECT .
 ### If this turns out to be wrong
 
 Hold the recipient row `FOR SHARE` in a transaction from the `BeforeSend` read until `MarkSent`, in the delivery service only; `Apply` then waits for in-flight sends of that user. The send timeout must then stay well below the Postgres statement and idle-in-transaction timeouts.
+
+---
+
+## DR-042 — Failed events expire: replayed after 7 days, parked after 89
+
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (pre-merge review of PR #70, finding B1); built; pending the project owner's confirmation · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
+
+### What differs
+
+The design gave `failed_events` no retention: a parked record stayed until an admin replayed it, and a replayed one stayed forever. Its payload is the event or workflow input (email, full name), and a replay older than 89 days is refused, so an unreplayable record kept personal data with no way to remove it. Now no record is kept forever:
+
+- **Replayed records** expire 7 days after the replay (`mongostore.ReplayedRetention`, a TTL index on `replayed_at`, partial on `status=replayed`). The replay itself is in `audit_log` (120 days). Parking a record again unsets `replayed_at`, so a re-parked record is not removed.
+- **Parked records** expire when they can no longer be replayed (`mongostore.FailedEvent.ExpiresAt`): a consumer or job record 89 days after its event occurred (after its first failure when the event time is missing; `ReplayLimit`), a workflow record (`workflow:<type>`) 89 days after it last parked (`WorkflowParkRetention`). `audit-worker` deletes them at start and hourly (`ExpireFailedEvents`), each after an `audit_log` entry (actor `system`, action `failed_event_expired`, resource the event id; consumer, event type, attempts and failure times, never the payload). A TTL index is not used for these because it cannot write the audit entry.
+- **Workflow records are not bound by the event age.** A replay starts the workflow again on the current state, and no consumer tombstone judges it, so the 89-day event limit does not apply; the expiry rule above (89 days from the last parking) does, and replay answers `409 replay_too_old` past it.
+
+No admin discard endpoint was added: expiry closes the gap without a new write route.
+
+### Why
+
+Zero privacy window: no stored copy of personal data without an end date. An expired parked record could not be replayed anyway, so deleting it loses nothing an operator can act on, and the audit entry keeps the fact that it existed.
+
+### If this turns out to be wrong
+
+Change `ReplayedRetention` or `WorkflowParkRetention` in `libs/mongostore` (the consumer limit must stay below the consumers' 90-day tombstones). If operators need to remove a record sooner, add `DELETE /api/v1/admin/failed-events/{event_id}` (admin, audited) over the same delete.
 
 ---
 

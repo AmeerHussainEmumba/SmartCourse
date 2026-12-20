@@ -369,3 +369,55 @@ func TestReplay_ConcurrentDoubleReplay_MarksOnceProducesAtMostN(t *testing.T) {
 		t.Fatal("a replay after the mark produced again")
 	}
 }
+
+// An event older than the archive's 90 days is not replayed: past the
+// consumers' tombstones it could resurrect what was deleted. Nothing is
+// produced and the record stays parked.
+func TestReplay_OlderThanRetentionIsTooOld(t *testing.T) {
+	s, p := &fakeStore{}, &fakeProducer{}
+	id := uuid.New()
+	rec := validRecord(id)
+	rec.OccurredAt = time.Now().UTC().Add(-mongostore.EventRetention - time.Minute)
+	s.add(rec)
+	res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+	if err != nil || !res.TooOld() || res.Outcomes[0].Status != replay.StatusTooOld || len(p.sent) != 0 {
+		t.Fatalf("res = %+v, err = %v, sent %d", res, err, len(p.sent))
+	}
+	if s.status(id.String(), consumer) != mongostore.StatusParked {
+		t.Fatal("a too-old record was marked")
+	}
+}
+
+// A record whose event time is missing (1970) is judged by when it first
+// failed, not refused forever.
+func TestReplay_MissingEventTimeUsesFirstFailure(t *testing.T) {
+	s, p := &fakeStore{}, &fakeProducer{}
+	id := uuid.New()
+	rec := validRecord(id)
+	rec.OccurredAt, rec.FirstFailedAt = time.Unix(0, 0).UTC(), time.Now().UTC()
+	s.add(rec)
+	res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+	if err != nil || !res.Replayed() {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+// A record that can never be replayed (a job, an unknown consumer) is refused
+// whatever its age: the refusal (422) comes before the age gate (409), so an
+// old job record is not reported as if a younger one could be replayed.
+func TestReplay_UnreplayableRecordIsRefusedBeforeTheAgeGate(t *testing.T) {
+	old := time.Now().UTC().Add(-mongostore.ReplayLimit - time.Hour)
+	for name, c := range map[string]string{"job": mongostore.JobConsumerPrefix + "identity:send-link", "unknown consumer": "nobody"} {
+		t.Run(name, func(t *testing.T) {
+			s, p := &fakeStore{}, &fakeProducer{}
+			id := uuid.New()
+			rec := validRecord(id)
+			rec.Consumer, rec.OccurredAt = c, old
+			s.add(rec)
+			res, err := newReplayer(s, p).Replay(context.Background(), id.String())
+			if err != nil || !res.Refused() || res.TooOld() {
+				t.Fatalf("res = %+v, err = %v: want refused", res, err)
+			}
+		})
+	}
+}

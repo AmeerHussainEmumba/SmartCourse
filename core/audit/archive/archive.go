@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -27,10 +28,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
-// Consumer is the consumer name: the processed_events marker, the failed_events
+// Consumer is the consumer name: the failed_events
 // consumer and the Kafka consumer group all use it (RFC §6.5).
 const Consumer = "audit-archiver"
 
@@ -64,7 +66,7 @@ type archiver struct {
 }
 
 // Handlers returns the audit-archiver's relay handlers: one that consumes
-// every event type in the catalogue (libs/events). A nil store yields a
+// every event type in the catalogue (libs/events) except the resync ones. A nil store yields a
 // handler that fails every event with ErrNoStore instead of panicking.
 func Handlers(store Store, opts ...Option) []delivery.Handler {
 	a := &archiver{store: store, schemaID: func(string, int) int32 { return 0 }, now: func() time.Time { return time.Now().UTC() }}
@@ -74,6 +76,12 @@ func Handlers(store Store, opts ...Option) []delivery.Handler {
 	types := events.Types()
 	names := make([]string, 0, len(types))
 	for _, t := range types {
+		// Resync events are repair copies of state the domain events already
+		// archived (the stats check re-sends rows): archiving them would only
+		// store more copies of users' emails and names.
+		if t.Topic == topics.Resync {
+			continue
+		}
 		names = append(names, t.EventType)
 	}
 	return []delivery.Handler{delivery.NewHandler(Consumer, names, a.handle)}
@@ -81,8 +89,7 @@ func Handlers(store Store, opts ...Option) []delivery.Handler {
 
 // handle archives one event. The Postgres transaction is not used: MongoDB is
 // not part of it, and both writes are idempotent by event_id, so a crash
-// between them, or between them and the processed_events marker, is repaired
-// by the redelivery.
+// between them, is repaired by the redelivery.
 func (a *archiver) handle(ctx context.Context, _ *gorm.DB, evt eventing.DecodedEvent) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
@@ -140,6 +147,11 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 		Headers:       h,
 		ArchivedAt:    a.now(),
 	}
+	if doc.OccurredAt.Year() < 2020 {
+		// No usable time (a nil timestamp decodes to 1970): the TTL index on
+		// occurred_at would expire the document at once, so it ages from now.
+		doc.OccurredAt = doc.ArchivedAt
+	}
 	src, fromBroker := eventing.SourceFrom(ctx)
 	if fromBroker && src.SchemaID != 0 {
 		doc.SchemaID = int32(src.SchemaID)
@@ -166,21 +178,26 @@ func (a *archiver) eventDoc(ctx context.Context, evt eventing.DecodedEvent) mong
 // publish, publish failure, archive, unarchive, course deletion, an admin's
 // category delete (DR-031), certificate issuance. Every other catalogue type
 // is "archive" only in the table.
-// "Enrollment overrides" have no event type in the catalogue; when one is
-// added it must be listed here. Admin replays of failed events are audited by
-// the admin API, not through events.
+// An instructor removing a student is enrollment.student_withdrawn with reason
+// "removed" (the student's own withdrawal and the withdrawals an archive,
+// delete, suspension or account deletion cause are not audited: the cause is).
+// Admin replays of failed events are audited by the admin API, not through
+// events.
 var auditSpec = map[string]struct {
 	resourceType string
 	idKey        string // payload field naming the resource; the aggregate id otherwise
+	// onlyReason, when set, audits the event only when its payload's reason is it.
+	onlyReason string
 }{
-	"identity.user_role_changed":  {"user", "user_id"},
-	"course.course_published":     {"course", "course_id"},
-	"course.course_archived":      {"course", "course_id"},
-	"course.course_unarchived":    {"course", "course_id"},
-	"course.course_deleted":       {"course", "course_id"},
-	"course.publish_failed":       {"course", "course_id"},
-	"course.category_deleted":     {"category", "category_id"},
-	"progress.certificate_issued": {"certificate", "certificate_id"},
+	"enrollment.student_withdrawn": {"enrollment", "enrollment_id", "removed"},
+	"identity.user_role_changed":   {"user", "user_id", ""},
+	"course.course_published":      {"course", "course_id", ""},
+	"course.course_archived":       {"course", "course_id", ""},
+	"course.course_unarchived":     {"course", "course_id", ""},
+	"course.course_deleted":        {"course", "course_id", ""},
+	"course.publish_failed":        {"course", "course_id", ""},
+	"course.category_deleted":      {"category", "category_id", ""},
+	"progress.certificate_issued":  {"certificate", "certificate_id", ""},
 }
 
 // AuditTypes lists the event types that also produce an audit_log record.
@@ -202,6 +219,11 @@ func auditEntry(evt eventing.DecodedEvent) (mongostore.AuditEntry, bool) {
 	}
 	var payload map[string]any
 	_ = json.Unmarshal(evt.Payload, &payload) // not JSON: the record just has no "after"
+	if spec.onlyReason != "" {
+		if r, _ := payload["reason"].(string); r != spec.onlyReason {
+			return mongostore.AuditEntry{}, false
+		}
+	}
 	resource := evt.AggregateID.String()
 	if v, ok := payload[spec.idKey].(string); ok && v != "" {
 		resource = v
@@ -216,11 +238,39 @@ func auditEntry(evt eventing.DecodedEvent) (mongostore.AuditEntry, bool) {
 		Action:       evt.EventType,
 		ResourceType: spec.resourceType,
 		ResourceID:   resource,
-		At:           evt.OccurredAt.UTC(),
+		At:           auditTime(evt.OccurredAt),
 		TraceID:      evt.TraceID,
 	}
 	if payload != nil {
-		e.After = payload
+		e.After = auditable(payload)
 	}
 	return e, true
+}
+
+// auditable keeps the fields of a payload an audit record needs (ids, times,
+// role, status, reason, titles) and drops personal ones (email, names): the
+// record outlives a deleted user's account by up to 120 days.
+func auditable(p map[string]any) map[string]any {
+	out := make(map[string]any, len(p))
+	for k, v := range p {
+		switch {
+		case strings.HasSuffix(k, "_id"), strings.HasSuffix(k, "_at"), auditFields[k]:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+var auditFields = map[string]bool{
+	"role": true, "status": true, "previous_role": true, "previous_status": true, "reason": true,
+	"title": true, "course_title": true, "failed_activity": true, "slug": true,
+}
+
+// auditTime is when the audited thing happened, or now when the event has no
+// usable time (the record would otherwise expire at once by its TTL).
+func auditTime(t time.Time) time.Time {
+	if t.Year() < 2020 {
+		return time.Now().UTC()
+	}
+	return t.UTC()
 }

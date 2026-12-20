@@ -54,6 +54,7 @@ core/notification/
 `runtime.Main("notification-worker", wire)`. Components: `consumers`, `asynq` (critical, default, low pools from `ASYNQ_*`), `scheduler` (the prune job on `JOBS_PRUNE_INTERVAL`), `sweeper` (only with a provider), `mongodb` (only with `MONGO_URI`). Readiness: `postgres` and `redis` fatal; `kafka`, `mongodb` and `smtp` non-fatal.
 
 - **Dead letters.** An event that exhausts `KAFKA_CONSUMER_MAX_ATTEMPTS` is parked in MongoDB `failed_events` when `MONGO_URI` is set; without it it is logged in full and dropped.
+- **No mail for an old event.** An event older than the delivery retention less a day (29 days) queues no mail: its dedupe row may be pruned, so it could mail twice, and the mail is stale. This covers an admin replay of an event 29 to 89 days old, which audit-api still reports as `replayed` (the recipient copy is updated). The skip is logged at warn with the event id and counted (`dispatcher.StaleSkipped()`).
 - **Provider.** `SMTP_HOST` unset: no provider, no delivery task, no sweeper; deliveries stay pending and a warning says so. Locally the provider is Mailpit (SMTP 1025, UI 8025).
 - **Asynq namespace.** Queues are prefixed `notification:`.
 

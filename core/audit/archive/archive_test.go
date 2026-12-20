@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/audit/archive"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/kafka/topics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 )
 
@@ -63,7 +65,7 @@ func eventOf(eventType string, resourceKey string, resource uuid.UUID) eventing.
 func TestAuditTypes_MatchTheRFC(t *testing.T) {
 	want := []string{
 		"course.category_deleted", "course.course_archived", "course.course_deleted", "course.course_published", "course.course_unarchived",
-		"course.publish_failed", "identity.user_role_changed", "progress.certificate_issued",
+		"course.publish_failed", "enrollment.student_withdrawn", "identity.user_role_changed", "progress.certificate_issued",
 	}
 	got := archive.AuditTypes()
 	sort.Strings(got)
@@ -89,6 +91,7 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 		{"course.publish_failed", "course_id", "course"},
 		{"course.category_deleted", "category_id", "category"},
 		{"progress.certificate_issued", "certificate_id", "certificate"},
+		{"enrollment.student_withdrawn", "enrollment_id", "enrollment"},
 	}
 	if len(cases) != len(archive.AuditTypes()) {
 		t.Fatalf("%d cases for %d audited types: add the missing one", len(cases), len(archive.AuditTypes()))
@@ -98,6 +101,7 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 			store := &fakeStore{}
 			resource, actor := uuid.New(), uuid.New()
 			evt := eventOf(c.eventType, c.key, resource)
+			evt.Payload, _ = json.Marshal(map[string]any{c.key: resource.String(), "reason": "removed"})
 			evt.ActorID = &actor
 			deliver(t, context.Background(), store, evt)
 			if len(store.events) != 1 || len(store.audits) != 1 {
@@ -112,6 +116,21 @@ func TestAuditedTypes_EachWritesAnAuditEntry(t *testing.T) {
 	}
 }
 
+// Only an instructor's removal of a student is audited; the student's own
+// withdrawal and the ones a course or account change causes are not (the cause
+// is, or it is the student's own choice).
+func TestStudentWithdrawn_OnlyARemovalIsAudited(t *testing.T) {
+	for reason, want := range map[string]int{"removed": 1, "self": 0, "archived": 0, "deleted": 0, "suspended": 0, "user_deleted": 0, "": 0} {
+		store := &fakeStore{}
+		evt := eventOf("enrollment.student_withdrawn", "enrollment_id", uuid.New())
+		evt.Payload, _ = json.Marshal(map[string]any{"enrollment_id": uuid.NewString(), "reason": reason})
+		deliver(t, context.Background(), store, evt)
+		if len(store.events) != 1 || len(store.audits) != want {
+			t.Errorf("reason %q: %d archived, %d audited; want 1 and %d", reason, len(store.events), len(store.audits), want)
+		}
+	}
+}
+
 func TestSystemEventsAuditedAsSystem_AndOthersNotAudited(t *testing.T) {
 	store := &fakeStore{}
 	deliver(t, context.Background(), store, eventOf("progress.certificate_issued", "certificate_id", uuid.New()))
@@ -123,7 +142,7 @@ func TestSystemEventsAuditedAsSystem_AndOthersNotAudited(t *testing.T) {
 		audited[ty] = true
 	}
 	for _, ty := range events.Types() {
-		if audited[ty.EventType] {
+		if audited[ty.EventType] || ty.Topic == topics.Resync {
 			continue
 		}
 		s := &fakeStore{}
@@ -166,6 +185,53 @@ func TestArchive_InProcessStoresNoSource(t *testing.T) {
 		archive.WithSchemaResolver(func(string, int) int32 { return 5 }))
 	if d := store.events[1]; d.SchemaID != 5 || d.Headers["schema_id_source"] != "resolver" {
 		t.Errorf("with a resolver: schema id %d (%s), want 5 (resolver)", d.SchemaID, d.Headers["schema_id_source"])
+	}
+}
+
+// Resync events (the stats check's repair copies) are not archived: the
+// handler is not registered for them.
+func TestHandlers_LeaveResyncOut(t *testing.T) {
+	h := archive.Handlers(&fakeStore{})[0]
+	for _, ty := range events.Types() {
+		if got, want := h.Handles(ty.EventType), ty.Topic != topics.Resync; got != want {
+			t.Errorf("%s: handled %v, want %v", ty.EventType, got, want)
+		}
+	}
+}
+
+// The audit record keeps ids, role, status and reason but no email or name:
+// it outlives a deleted account.
+func TestAuditEntry_DropsPersonalFields(t *testing.T) {
+	store := &fakeStore{}
+	evt := eventOf("identity.user_role_changed", "user_id", uuid.New())
+	evt.Payload, _ = json.Marshal(map[string]any{"user_id": uuid.NewString(), "email": "a@example.com", "full_name": "Ada",
+		"role": "instructor", "previous_role": "student", "status": "active"})
+	deliver(t, context.Background(), store, evt)
+	if len(store.audits) != 1 {
+		t.Fatal("not audited")
+	}
+	b, _ := json.Marshal(store.audits[0].After)
+	for _, bad := range []string{"a@example.com", "Ada"} {
+		if strings.Contains(string(b), bad) {
+			t.Errorf("after keeps %q: %s", bad, b)
+		}
+	}
+	for _, good := range []string{`"role":"instructor"`, `"previous_role":"student"`, `"user_id"`} {
+		if !strings.Contains(string(b), good) {
+			t.Errorf("after lacks %s: %s", good, b)
+		}
+	}
+}
+
+// An event with no usable time is archived and audited as of now, not 1970
+// (which the TTL indexes would expire at once).
+func TestArchive_MissingTimeAgesFromNow(t *testing.T) {
+	store := &fakeStore{}
+	evt := eventOf("course.course_published", "course_id", uuid.New())
+	evt.OccurredAt = time.Unix(0, 0).UTC()
+	deliver(t, context.Background(), store, evt)
+	if store.events[0].OccurredAt.Year() < 2020 || store.audits[0].At.Year() < 2020 {
+		t.Fatalf("archived at %v, audited at %v", store.events[0].OccurredAt, store.audits[0].At)
 	}
 }
 

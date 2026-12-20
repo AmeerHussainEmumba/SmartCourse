@@ -1,5 +1,5 @@
 # The analytics-worker image (docs/plans/microservices-split.md): the analytics
-# Kafka consumers, the reconciler job and processed_events pruning. No public
+# Kafka consumers, and the reconciler job. No public
 # port; /metrics and health on the internal listener :9100.
 # Both analytics binaries build from the one core/analytics module, so both
 # images copy the same module set: the COPY list must equal the module's go.mod

@@ -86,7 +86,7 @@ Archive and delete claim `courses.lifecycle_workflow_id` (only if empty, course 
 | produces | `course.course_archived`, `course.course_unarchived`, `course.course_deleted` | the lifecycle steps |
 | produces | `course.category_deleted` (category id; the admin is the actor), keyed by the category id | the category delete step (`DeleteCategoryWorkflow`) |
 | produces | `enrollment.student_enrolled` (with the course title), `enrollment.student_withdrawn` (title, reason, time), `progress.course_completed` (course and title) then `progress.certificate_issued` | described by the enrollment steps, published by the orchestrator |
-| consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) and writes no `processed_events` marker; the course schema has no `processed_events` table. A suspended or deleted user's row stays (certificates still need the name). |
+| consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-user-directory`: upserts the name, guarded by `last_event_seq`, so a late or repeated event changes nothing. It is a keyed handler (`delivery.NewKeyedHandler`) (as every handler now is). A suspended or deleted user's row stays (certificates still need the name). |
 
 The course events come back with their workflows (PRs 4 to 6). Each consumer name is its own Kafka consumer group and also reads `retry.<consumer-name>`.
 

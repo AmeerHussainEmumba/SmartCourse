@@ -4,7 +4,21 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Pre-merge review fixes (PR #70, 2026-12-20):
+  - `failed_events` keeps nothing forever (DR-042). `audit-worker` runs `failed-events-expiry` at start and hourly: parked records past `mongostore.FailedEvent.ExpiresAt` (89 days after the event, or after the last parking for a workflow record) are deleted, each after an `audit_log` entry `failed_event_expired` (actor `system`, no payload). Replayed records expire 7 days after the replay (TTL index in `libs/mongostore`). Tests: `TestExpireAll_DrainsFullBatches`, and `TestExpireFailedEvents_DeletesExpiredParkedRecordsWithAnAuditEntry` in `libs/mongostore`.
+  - A workflow record is not judged by the 89-day event limit; it is `too_old` only past its expiry (89 days after it last parked). Tests: `TestReplay_AWorkflowRecordIsNotBoundByTheEventAge`, `TestReplay_AWorkflowRecordPastItsExpiryIsTooOld`.
+  - A job record or unknown consumer is refused (`422`) before the age gate, not answered `409 replay_too_old`. Test: `TestReplay_UnreplayableRecordIsRefusedBeforeTheAgeGate`.
+  - A replay that replayed any of the event's records answers `202` with every outcome; `409` and `422` only when it replayed nothing. Test: `TestAdmin/replay:_a_partial_replay_is_202_with_every_outcome`.
+  - A replayed workflow runs as the admin who replayed it (`eventflow.WithActor` on the start), so its events are not audited as `system`; `libs/eventflow` is now a direct requirement. The `WorkflowExecutionAlreadyStarted` mapping is tested at the Temporal client boundary. Tests: `TestWorkflowStarter_TheReplayingAdminIsTheActor`, `TestWorkflowStarter_MapsAlreadyStarted`.
+  - The `started_not_marked` comment no longer says a second start joins the running workflow (it answers `already_running`).
+
+- Owner decision (2026-12-19): a replay of a parked workflow record (consumer `workflow:<type>`, written by the orchestrator when the course side of a role change waited an hour for held courses) starts the workflow again through audit-api's new lazy Temporal client (`replay.WithWorkflows`, `replay.CourseStepsReplay`), under the user's course-side id with the stored queue and input, then marks it; outcomes gain `workflow_id` and the statuses `start_failed`, `started_not_marked` and `already_running` (a run still open under the id, the parked one possibly still closing: nothing started or marked, `409 replay_workflow_running`; review fix). audit-api now requires `TEMPORAL_PAYLOAD_KEY` (Compose passes the Temporal settings); its Dockerfiles copy `libs/contracts`, `libs/eventflow` and `libs/temporal`. Job records are still refused.
+
 - Schema redesign PR 6: `course.course_unarchived` and `course.course_deleted` are audited. An admin's category delete (`course.category_deleted`, resource `category`, the admin as actor) is audited too, now that it is a workflow with an event (owner's decision on DR-031).
+
+- Review fixes: `audit_log` records keep only ids, times, role, status, reason and titles (no email or name); the replay limit is 89 days; an event without a usable time is archived and audited as of now.
+
+- Audit: an instructor removing a student (`enrollment.student_withdrawn`, reason `removed`) is audited; `resync.*` events are not archived; the archive keeps 90 days and `audit_log` 120 days (TTL indexes). A replay of an event older than 90 days answers `409 replay_too_old`; a successful replay answers `202` (was `200`). New `GET /api/v1/admin/audit-log` (admin only; `actor`, `resource`, `from`, `to`, `cursor`, `limit`; newest first). An admin's category delete is audited (`course.category_deleted`, owner's decision on DR-031). No `processed_events` anywhere: the archiver stays idempotent by event id.
 
 - `replay` refuses a record whose consumer is `job:<task type>` (an Asynq job that used its retries, parked by a worker): `422 replay_refused`, the record stays parked. Test: `TestReplay_UndecodableRecordIsRefused/a_failed_Asynq_job`.
 

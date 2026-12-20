@@ -1,7 +1,7 @@
 // Package directory keeps course's user_directory from identity's events. Both
 // events are full-state, so one handler applies either; the row's
 // last_event_seq makes a redelivered or late event harmless, so the handler is
-// keyed (no processed_events marker).
+// idempotent by itself.
 package directory
 
 import (

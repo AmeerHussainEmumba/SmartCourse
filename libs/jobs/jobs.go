@@ -7,8 +7,8 @@
 // nothing.
 //
 // Housekeeping every service worker needs (pruning its own flow results, its own
-// idempotency keys and its own processed_events) lives here. Reconciliations
-// that belong to one service (stale publishes, enrollment counters, analytics)
+// idempotency keys) lives here. Reconciliations
+// that belong to one service (stale publishes, lifecycle restarts, file cleanup)
 // are built by that service from Job and Runner.
 package jobs
 
@@ -22,7 +22,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus/consume"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency"
 )
 
@@ -31,7 +30,6 @@ import (
 const (
 	TypeIdempotencyPrune = "maintenance:idempotency-prune"
 	TypeFlowResultsPrune = "maintenance:flow-results-prune"
-	TypeProcessedPrune   = "maintenance:processed-events-prune"
 )
 
 // Per-attempt timeouts. A job that runs every minute must end inside it, or the
@@ -156,23 +154,6 @@ func PruneFlowResults(db *gorm.DB, retention time.Duration, spec string) (Job, e
 		n, err := pruneFlowResults(ctx, db, retention)
 		if err == nil && n > 0 {
 			slog.Info("flow_results pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
-		}
-		return err
-	}}, nil
-}
-
-// PruneProcessedEvents deletes the service's processed_events rows older than
-// retention. The retention is the duplicate-absorption window: it must exceed
-// both the Kafka topic retention and the longest park-to-replay delay, or a
-// redelivered event could be applied twice (consume.PruneProcessed).
-func PruneProcessedEvents(db *gorm.DB, retention time.Duration, spec string) (Job, error) {
-	if retention <= 0 {
-		return Job{}, errors.New("jobs: processed_events retention must be positive")
-	}
-	return Job{Name: TypeProcessedPrune, Spec: spec, Timeout: HourlyTimeout, Run: func(ctx context.Context) error {
-		n, err := consume.PruneProcessed(ctx, db, retention)
-		if err == nil && n > 0 {
-			slog.Info("processed_events pruned", slog.Int64("rows", n), slog.Duration("retention", retention))
 		}
 		return err
 	}}, nil

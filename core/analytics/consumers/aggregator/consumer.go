@@ -1,7 +1,6 @@
 // Package aggregator is analytics' Kafka consumer (analytics-aggregator): it
 // keeps the user, course and enrollment mirrors and records failed
-// workflows. Keyed by last_event_seq and event ids, so there is no
-// processed_events marker.
+// workflows. Idempotent by last_event_seq and event ids.
 package aggregator
 
 import (

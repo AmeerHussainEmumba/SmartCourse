@@ -32,6 +32,6 @@ Unit: consumers' group and topics (source topics plus the retry topic), jobs and
 
 **Required:** `POSTGRES_DSN` (`svc_analytics`), `POSTGRES_SEARCH_PATH=analytics,public`, `REDIS_AUTH_ADDR`, `REDIS_QUEUES_ADDR`, `REDIS_CACHE_ADDR`, `KAFKA_BROKERS`, `SCHEMA_REGISTRY_URL` (groups Postgres, Redis, Kafka).
 
-**Optional:** `MONGO_URI` and `MONGO_*` (dead-letter parking), `KAFKA_*` tuning, `ASYNQ_*`, `PROCESSED_EVENTS_RETENTION` (from `libs/config`, default `336h`, zero, negative or unparsable stops startup), `METRICS_HTTP_ADDR`, `OTEL_*`.
+**Optional:** `MONGO_URI` and `MONGO_*` (dead-letter parking), `KAFKA_*` tuning, `ASYNQ_*`, `METRICS_HTTP_ADDR`, `OTEL_*`.
 
 **Not read:** the JWT keys, MinIO, Argon. Declared in `main.go` as `requirements` and loaded with `config.LoadWith` through `runtime.WithConfig`; `config_test.go` proves the binary loads with only these variables and names a missing one. Per-variable reference: `env.example` and `libs/config/README.md`.

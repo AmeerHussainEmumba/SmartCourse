@@ -44,12 +44,6 @@ type JobsConfig struct {
 	// 7 days); it must exceed Temporal's workflow retention.
 	FlowResultsRetention time.Duration
 
-	// ProcessedEventsRetention is how long a consumer's processed_events row
-	// (the idempotency ledger) is kept before the prune job may delete it
-	// (PROCESSED_EVENTS_RETENTION, default 336h = 14 days). It must exceed the
-	// Kafka topic retention. A non-positive or unparsable value fails startup.
-	ProcessedEventsRetention time.Duration
-
 	// NotificationRequeueAfter is how long notification-worker treats a pending
 	// delivery as already queued before its sweep enqueues it again
 	// (NOTIFICATION_REQUEUE_AFTER, default 5m, 15s to 1h). It is also how long
@@ -66,9 +60,6 @@ const (
 	defaultAsynqLow      = 3
 	maxAsynqConcurrency  = 256
 	maxAsynqRetry        = 25
-
-	// DefaultProcessedEventsRetention is PROCESSED_EVENTS_RETENTION's default.
-	DefaultProcessedEventsRetention = 14 * 24 * time.Hour
 
 	// NOTIFICATION_REQUEUE_AFTER bounds: below 15s a normal queue delay would
 	// make every sweep queue a duplicate; above 1h a lost task waits too long.
@@ -157,7 +148,6 @@ func loadAsynq(
 		PruneInterval:              optDuration("JOBS_PRUNE_INTERVAL", time.Hour),
 		PendingUsersInterval:       optDuration("JOBS_PENDING_USERS_INTERVAL", time.Minute),
 		FlowResultsRetention:       optDuration("FLOW_RESULTS_RETENTION", 7*24*time.Hour),
-		ProcessedEventsRetention:   optDuration("PROCESSED_EVENTS_RETENTION", DefaultProcessedEventsRetention),
 		NotificationRequeueAfter:   optDuration("NOTIFICATION_REQUEUE_AFTER", 5*time.Minute),
 	}
 	for key, d := range map[string]time.Duration{
@@ -175,9 +165,6 @@ func loadAsynq(
 	}
 	if j.NotificationRequeueAfter < minNotificationRequeueAfter || j.NotificationRequeueAfter > maxNotificationRequeueAfter {
 		bad("NOTIFICATION_REQUEUE_AFTER must be between %v and %v", minNotificationRequeueAfter, maxNotificationRequeueAfter)
-	}
-	if j.ProcessedEventsRetention <= 0 {
-		bad("PROCESSED_EVENTS_RETENTION must be a positive duration such as 336h")
 	}
 	return a, j
 }

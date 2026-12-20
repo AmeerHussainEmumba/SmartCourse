@@ -83,7 +83,7 @@ func (e *env) deliver(t *testing.T, typ string, payload map[string]any, id uuid.
 	t.Helper()
 	e.seq++
 	raw, _ := json.Marshal(payload)
-	evt := eventing.DecodedEvent{EventID: id, EventType: typ, Payload: raw, Seq: e.seq}
+	evt := eventing.DecodedEvent{EventID: id, EventType: typ, Payload: raw, Seq: e.seq, OccurredAt: time.Now()}
 	h := dispatcher.Handlers()[0]
 	require.NoError(t, e.db.Transaction(func(tx *gorm.DB) error { return h.Handle(context.Background(), tx, evt) }))
 }
@@ -147,6 +147,19 @@ func TestConsumer_RecipientsAndDeliveries(t *testing.T) {
 	e.deliver(t, "course.publish_failed", map[string]any{"instructor_id": uuid.New(), "title": "Go", "failed_activity": "PublishValidate", "reason": "no lessons"}, uuid.New())
 	e.deliver(t, "progress.course_completed", map[string]any{"student_id": uuid.New(), "course_title": "Go"}, uuid.New())
 	require.EqualValues(t, 3, e.count(t, `SELECT count(*) FROM deliveries WHERE kind IN ('course_published', 'publish_failed', 'course_completed')`))
+}
+
+// An event older than the delivery retention (a late replay) updates the
+// recipient but mails nothing: its delivery row could already be pruned.
+func TestConsumer_AnEventPastTheDeliveryRetentionMailsNothing(t *testing.T) {
+	e := setup(t)
+	id := uuid.New()
+	raw, _ := json.Marshal(map[string]any{"user_id": id, "email": id.String()[:8] + "@example.com", "full_name": "Old", "role": "student", "status": "active"})
+	old := eventing.DecodedEvent{EventID: uuid.New(), EventType: "identity.user_activated", Payload: raw, Seq: 1,
+		OccurredAt: time.Now().Add(-deliverysvc.Retention)}
+	require.NoError(t, e.db.Transaction(func(tx *gorm.DB) error { return dispatcher.Handlers()[0].Handle(context.Background(), tx, old) }))
+	require.EqualValues(t, 1, e.count(t, `SELECT count(*) FROM recipients WHERE user_id = ?`, id))
+	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ?`, id))
 }
 
 func TestSend_SweepSendMarkAndTheirFailures(t *testing.T) {

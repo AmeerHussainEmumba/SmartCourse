@@ -104,8 +104,8 @@ func (e *Env) ServiceDSN(t *testing.T, svc string) string {
 
 // ServiceDB opens a pool connected as the service's own Postgres role (for
 // example svc_course) with search_path "<schema>,public". This is the
-// connection a real service binary has, so unqualified outbox,
-// processed_events and idempotency_keys resolve to that service's tables, and
+// connection a real service binary has, so unqualified flow_results
+// and idempotency_keys resolve to that service's tables, and
 // anything outside its schema fails with "permission denied". Service tests
 // should use this rather than Env.DB. The pool is closed on test cleanup.
 func (e *Env) ServiceDB(t *testing.T, svc string) *gorm.DB {
