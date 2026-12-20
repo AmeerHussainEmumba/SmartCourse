@@ -230,7 +230,10 @@ func TestChangeRole_RunTwiceChangesOnceDeletesTheEntryAndKeepsOneEvent(t *testin
 	entries := auth.NewEntries(f.env.RDB, config.AuthRedisConfig{})
 	require.NoError(t, entries.Write(context.Background(), uid, auth.UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
 	ctx := retryCtx("wf-role-" + uid.String())
-	admin := uuid.New()
+	// The deciding step re-reads the acting admin's row under the admin-set lock
+	// (PR 2 review fix), so the admin is a real active admin row, not only an entry.
+	admin := f.seed(t, "admin@example.com", "active")
+	require.NoError(t, f.env.DB.Exec(`UPDATE user_roles SET role_id = 3 WHERE user_id = ?`, admin).Error)
 	require.NoError(t, entries.Write(context.Background(), admin, auth.UserEntry{Role: "admin", Status: "active"}, uuid.New(), time.Minute))
 	change := identityflow.RoleChangeInput{ActorID: admin, TargetUserID: uid, Role: "instructor", Status: "active"}
 
