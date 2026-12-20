@@ -28,11 +28,11 @@
     },
     "TestE2E_E07_SMTPProviderDown": {
       "services": ["identity", "course", "analytics", "notification", "orchestrator"],
-      "note": "SMTP outage, notification retries"
+      "note": "SMTP outage, notification retries by claim lease; slow, ~7 min"
     },
     "TestE2E_E08_CounterDrift": {
       "services": ["identity", "course", "analytics", "notification", "orchestrator"],
-      "note": "scheduled jobs repair drifted counters"
+      "note": "stats check (StatsCheckWorkflow) repairs corrupted analytics mirror rows; slow, ~7 min"
     },
     "TestE2E_E09_EnrollmentUnderLoad": {
       "services": ["identity", "course", "analytics", "orchestrator"],

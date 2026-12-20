@@ -96,11 +96,23 @@ x-env-internal-api-identity: &env-internal-api-identity
   INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
   INTERNAL_API_KEY_ID: k1
 
+x-env-internal-api-analytics: &env-internal-api-analytics
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWFuYWx5dGljcy1pbnRlcm4=
+  INTERNAL_API_KEY_ID: k1
+
+x-env-internal-api-notification: &env-internal-api-notification
+  INTERNAL_API_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LW5vdGlmaWNhdGlvbi1pbnQ=
+  INTERNAL_API_KEY_ID: k1
+
 x-env-internal-api-client: &env-internal-api-client
   INTERNAL_API_COURSE_URL: http://course-api:8191
   INTERNAL_API_COURSE_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWNvdXJzZS1pbnRlcm5hbC0=
   INTERNAL_API_IDENTITY_URL: http://identity-api:8190
   INTERNAL_API_IDENTITY_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWlkZW50aXR5LWludGVybmE=
+  INTERNAL_API_ANALYTICS_URL: http://analytics-api:8192
+  INTERNAL_API_ANALYTICS_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LWFuYWx5dGljcy1pbnRlcm4=
+  INTERNAL_API_NOTIFICATION_URL: http://notification-worker:8193
+  INTERNAL_API_NOTIFICATION_SIGNING_KEY: c21hcnRjb3Vyc2UtZGV2LW5vdGlmaWNhdGlvbi1pbnQ=
 
 x-env-mongo: &env-mongo
   MONGO_URI: mongodb://mongodb:27017
@@ -584,7 +596,8 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo]
+      <<: [*env-base, *env-redis, *env-jwt, *env-http, *env-mongo, *env-internal-api-analytics]
+      INTERNAL_API_ADDR: ":8192"
       POSTGRES_DSN: postgres://svc_analytics:${SVC_ANALYTICS_PASSWORD:-svc_analytics_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: analytics,public
     ports:
@@ -639,7 +652,8 @@ services:
     profiles: *profiles-core
     restart: *restart-dev
     environment:
-      <<: [*env-base, *env-redis, *env-kafka, *env-mongo]
+      <<: [*env-base, *env-redis, *env-kafka, *env-mongo, *env-internal-api-notification]
+      INTERNAL_API_ADDR: ":8193"
       POSTGRES_DSN: postgres://svc_notification:${SVC_NOTIFICATION_PASSWORD:-svc_notification_dev}@postgres:5432/smartcourse?sslmode=disable
       POSTGRES_SEARCH_PATH: notification,public
       SMTP_HOST: mailpit

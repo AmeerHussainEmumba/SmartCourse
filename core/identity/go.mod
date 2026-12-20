@@ -24,7 +24,7 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
+	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal v0.0.0

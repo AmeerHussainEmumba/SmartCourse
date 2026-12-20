@@ -1,0 +1,38 @@
+syntax = "proto3";
+
+// Full-state repair events of the twice-daily stats check (sequence doc, flow
+// 21): the owner re-sends a row that a copy has wrong, with an event_seq taken
+// under the owner's row lock, so it overwrites the copy unless the copy has
+// already seen something newer. Only the copies consume them: they never
+// cause mail.
+package smartcourse.resync.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/resync/v1;resyncv1";
+
+// UserState is a user's full state (identity owns it).
+message UserState {
+  string user_id = 1;
+  string email = 2;
+  string full_name = 3;
+  string role = 4;
+  string status = 5;
+}
+
+// CourseState is a course's status for the copies: live, archived or deleted.
+message CourseState {
+  string course_id = 1;
+  string instructor_id = 2;
+  string status = 3;
+}
+
+// EnrollmentState is an enrollment's full state.
+message EnrollmentState {
+  string enrollment_id = 1;
+  string course_id = 2;
+  string student_id = 3;
+  string status = 4;
+  google.protobuf.Timestamp enrolled_at = 5;
+  google.protobuf.Timestamp completed_at = 6;
+}

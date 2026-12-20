@@ -27,6 +27,7 @@ func Handlers() []delivery.Handler {
 		"course.course_published", "course.course_archived", "course.course_unarchived", "course.course_deleted",
 		"course.publish_failed",
 		"enrollment.student_enrolled", "enrollment.student_withdrawn", "progress.course_completed",
+		"resync.user_state", "resync.course_state", "resync.enrollment_state",
 	}, handle)}
 }
 
@@ -51,7 +52,8 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return fmt.Errorf("decode %s payload: %w", evt.EventType, err)
 	}
 	m := mirrorrepo.New(tx)
-	if p.CourseID == uuid.Nil && evt.EventType != "identity.user_activated" && evt.EventType != "identity.user_role_changed" && evt.EventType != "course.publish_failed" {
+	if p.CourseID == uuid.Nil && evt.EventType != "identity.user_activated" && evt.EventType != "identity.user_role_changed" &&
+		evt.EventType != "resync.user_state" && evt.EventType != "course.publish_failed" {
 		return fmt.Errorf("%s without a course id", evt.EventType)
 	}
 	enrollment := func(status string) error {
@@ -64,13 +66,31 @@ func handle(ctx context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		if gone, err := m.CourseDeleted(ctx, p.CourseID); err != nil || gone {
 			return err // a late event of a deleted course
 		}
-		return m.ApplyEnrollment(ctx, mirrorrepo.Enrollment{
+		e := mirrorrepo.Enrollment{
 			EnrollmentID: p.EnrollmentID, CourseID: p.CourseID, StudentID: p.StudentID, Status: status,
 			EnrolledAt: p.EnrolledAt, CompletedAt: p.CompletedAt,
-		}, evt.Seq)
+		}
+		if evt.EventType == "resync.enrollment_state" {
+			// The owner's full state: it overwrites every column.
+			return m.ApplyEnrollmentState(ctx, e, evt.Seq)
+		}
+		return m.ApplyEnrollment(ctx, e, evt.Seq)
 	}
 	switch evt.EventType {
-	case "identity.user_activated", "identity.user_role_changed":
+	case "resync.course_state":
+		if err := m.LockCourse(ctx, p.CourseID); err != nil {
+			return err
+		}
+		if err := m.ApplyCourseState(ctx, p.CourseID, p.InstructorID, p.Status, evt.Seq); err != nil {
+			return err
+		}
+		if p.Status == "deleted" {
+			return m.DeleteCourseEnrollments(ctx, p.CourseID)
+		}
+		return nil
+	case "resync.enrollment_state":
+		return enrollment(p.Status)
+	case "identity.user_activated", "identity.user_role_changed", "resync.user_state":
 		if p.UserID == uuid.Nil {
 			return fmt.Errorf("%s without a user id", evt.EventType)
 		}

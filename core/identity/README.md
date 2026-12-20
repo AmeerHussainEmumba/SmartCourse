@@ -62,6 +62,10 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
 - **Password reset** (direct): the link lives 1 hour. Confirming it deletes every session entry (confirmed by the standby, 503 if not), then sets the hash and deletes the sessions.
 - **Bootstrap**: `identity-admin` saves the first admin as pending with the password it was given, then runs `BootstrapAdminWorkflow`: activate, then make admin, both events in order. Run again, it confirms and changes nothing; if it stopped before activating, a rerun with the same email resumes it (a pending user with a password and no verification link is the CLI's own), unless another admin is active by then. If the make-admin step is refused after the activation committed, the workflow still publishes user_activated. The make-admin step runs with no actor, which the `ChangeRole` step allows only to make the first active admin.
 
+## Stats check
+
+`services/stats` serves the orchestrator's twice-daily check on the internal API: users who are not pending counted by role and status; for the 07:00 row-by-row compare of course's user_directory and notification's recipients, a page of those users (or given ids) as salted digests of what each copy should hold (directory: the name, nothing for a deleted user, whose row is compared by presence; recipients: email, name and status, a deleted user's without email or name); and the full-state resend (`resync.user_state`, an `event_seq` taken while the page is share-locked) of every user a page at a time or of given users. A deleted user is sent without email or name.
+
 ## Events
 
 `identity.user_activated` and `identity.user_role_changed` (topic `identity.events`). Both are full-state: user id, email, full name, role, status. Each carries the `event_seq` taken in its transaction, so a mirror skips an event whose number is not greater than the one it holds.

@@ -1,16 +1,22 @@
-package internalapi
+package token
 
 import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
 )
+
+// ErrUnauthorized is what token verification returns for any bad token. It never
+// says why (a wrong signature, an unknown key id, an expired token, a wrong
+// audience look the same to the caller), so it is no oracle.
+var ErrUnauthorized = errors.New("internalapi: unauthorized")
 
 const (
 	// DefaultTokenTTL is how long a token the Signer makes stays valid. Each call
@@ -48,6 +54,34 @@ type Claims struct {
 // claimsVersion is the Claims shape this package makes and accepts. Version 2
 // added the flow identity and the actor; a version 1 token is refused.
 const claimsVersion = 2
+
+// Request headers of an internal call: the identity of the workflow activity
+// making it and the actor. internalapi re-exports them.
+const (
+	HeaderWorkflowID = "X-Flow-Workflow-Id"
+	HeaderRunID      = "X-Flow-Run-Id"
+	HeaderActivityID = "X-Flow-Activity-Id"
+	// HeaderStep is the activity's type name (the step), part of every event id.
+	HeaderStep  = "X-Flow-Step"
+	HeaderActor = "X-Actor-Id"
+)
+
+// Identity is who is calling: one run of one activity of one workflow.
+type Identity struct {
+	WorkflowID string
+	RunID      string
+	ActivityID string
+	// Step is the activity's type name; with WorkflowID it names the events.
+	Step string
+}
+
+// Valid reports whether every part is set.
+func (i Identity) Valid() bool {
+	return i.WorkflowID != "" && i.RunID != "" && i.ActivityID != "" && i.Step != ""
+}
+
+// Key is the identity of the activity run: the same on every retry of it.
+func (i Identity) Key() string { return i.WorkflowID + "/" + i.RunID + "/" + i.ActivityID }
 
 // Binding is the request a token is made for: the method, path and body, and the
 // values of the flow identity headers and of the actor header (empty when the

@@ -58,7 +58,7 @@ import (
 //     number of enrollments made.
 func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
-		"JOBS_ANALYTICS_RECONCILE_INTERVAL": "1m",
+		"JOBS_PENDING_USERS_INTERVAL": "1m", // identity-worker's per-minute jobs
 	}})
 	ctx := context.Background()
 	flush := func() {
@@ -318,8 +318,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 		return nil
 	})
 	harness.Eventually(t, 3*time.Minute, "the scheduled jobs to tick after the flushes", func() error {
-		if completedTicks(t, s)["maintenance:analytics-reconcile"] == 0 {
-			return harness.Errf("no completed analytics-reconcile tick in Redis")
+		if completedTicks(t, s)["identity:cleanup-signups"] == 0 {
+			return harness.Errf("no completed identity:cleanup-signups tick in Redis")
 		}
 		return nil
 	})

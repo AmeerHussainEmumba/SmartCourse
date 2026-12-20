@@ -20,6 +20,7 @@ import (
 
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/actor"
 )
 
 const (
@@ -131,7 +132,7 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 	req.Header.Set(HeaderRunID, id.RunID)
 	req.Header.Set(HeaderActivityID, id.ActivityID)
 	req.Header.Set(HeaderStep, id.Step)
-	if actor, ok := eventflow.ActorFrom(ctx); ok {
+	if actor, ok := actor.From(ctx); ok {
 		bind.Actor = actor.String()
 		req.Header.Set(HeaderActor, bind.Actor)
 	}

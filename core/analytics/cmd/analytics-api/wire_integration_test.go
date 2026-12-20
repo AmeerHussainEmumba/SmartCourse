@@ -32,7 +32,8 @@ const issuesPath = "/api/v1/analytics/issues"
 
 func cfgFor(mongoURI string) *config.Config {
 	return &config.Config{
-		JWT: authtest.JWT(),
+		JWT:         authtest.JWT(),
+		InternalAPI: config.InternalAPIConfig{Addr: "127.0.0.1:0", KeyID: "k1", SigningKey: []byte("0123456789abcdef0123456789abcdef"), Issuers: []string{"orchestrator"}},
 		Mongo: config.MongoConfig{
 			URI: mongoURI, Database: "analytics_wire_test", ConnectTimeout: time.Second,
 			ServerSelectionTimeout: 500 * time.Millisecond, OpTimeout: time.Second,

@@ -1,4 +1,4 @@
-package internalapi
+package token
 
 import (
 	"encoding/json"

@@ -15,10 +15,11 @@ func TestAll_IsTheRFCList(t *testing.T) {
 		"identity.events":   "user_id",
 		"course.events":     "course_id",
 		"enrollment.events": "enrollment_id",
+		"resync.events":     "aggregate_id",
 	}
 	all := All()
 	if len(all) != len(want) {
-		t.Fatalf("All() has %d topics, RFC §6.5 lists %d", len(all), len(want))
+		t.Fatalf("All() has %d topics, want %d", len(all), len(want))
 	}
 	for _, tp := range all {
 		if key, ok := want[tp.Name]; !ok || tp.Key != key {

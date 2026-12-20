@@ -17,7 +17,7 @@ func main() {
 
 // requirements are the configuration groups this binary needs; it starts without
 // the variables of any other group. It serves the HTTP API and verifies JWTs; MONGO_URI stays optional (failed-events metric).
-var requirements = config.Requirements{Postgres: true, Redis: true, JWT: true}
+var requirements = config.Requirements{Postgres: true, Redis: true, JWT: true, InternalAPIServer: true, InternalAPIAddr: ":8192"}
 
 // loadConfig is the runtime's configuration loader for this binary.
 func loadConfig() (*config.Config, error) { return config.LoadWith(requirements) }

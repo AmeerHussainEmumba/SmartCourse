@@ -136,12 +136,14 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0-00010101000000-000000000000
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi v0.0.0-00010101000000-000000000000
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore v0.0.0
@@ -158,14 +160,17 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/auth => ../../libs/auth
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache => ../../libs/cache
 	github.com/AmeerHussainEmumba/SmartCourse/libs/config => ../../libs/config
+	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts => ../../libs/contracts
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db => ../../libs/db
 	github.com/AmeerHussainEmumba/SmartCourse/libs/errors => ../../libs/errors
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus => ../../libs/eventbus
+	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow => ../../libs/eventflow
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventing => ../../libs/eventing
 	github.com/AmeerHussainEmumba/SmartCourse/libs/events => ../../libs/events
 	github.com/AmeerHussainEmumba/SmartCourse/libs/httpx => ../../libs/httpx
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency => ../../libs/idempotency
 	github.com/AmeerHussainEmumba/SmartCourse/libs/infra => ../../libs/infra
+	github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi => ../../libs/internalapi
 	github.com/AmeerHussainEmumba/SmartCourse/libs/jobs => ../../libs/jobs
 	github.com/AmeerHussainEmumba/SmartCourse/libs/kafka => ../../libs/kafka
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging => ../../libs/logging

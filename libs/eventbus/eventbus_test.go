@@ -26,20 +26,27 @@ import (
 func samplePayloads(agg uuid.UUID) map[string]map[string]any {
 	now := time.Date(2026, 11, 20, 9, 30, 15, 123456000, time.FixedZone("PKT", 5*3600))
 	return map[string]map[string]any{
-		"identity.user_activated":      {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "student", "status": "active"},
-		"identity.user_role_changed":   {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "instructor", "status": "active"},
-		"course.course_published":      {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems", "instructor_id": uuid.New()},
-		"course.course_archived":       {"course_id": agg},
-		"course.course_unarchived":     {"course_id": agg},
-		"course.course_deleted":        {"course_id": agg},
-		"course.category_deleted":      {"category_id": agg},
-		"enrollment.student_enrolled":  {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now},
-		"enrollment.student_withdrawn": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg},
-		"progress.course_completed":    {"enrollment_id": agg, "student_id": uuid.New(), "completed_at": now},
+		"identity.user_activated":    {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "student", "status": "active"},
+		"identity.user_role_changed": {"user_id": agg, "email": "ada@example.com", "full_name": "Ada Lovelace", "role": "instructor", "status": "active"},
+		"course.course_published":    {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems", "instructor_id": uuid.New()},
+		"course.course_archived":     {"course_id": agg},
+		"course.course_unarchived":   {"course_id": agg},
+		"course.course_deleted":      {"course_id": agg},
+		"course.category_deleted":    {"category_id": agg},
+		"enrollment.student_enrolled": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg, "enrolled_at": now,
+			"course_title": "Distributed Systems"},
+		"enrollment.student_withdrawn": {"enrollment_id": uuid.New(), "student_id": uuid.New(), "course_id": agg,
+			"course_title": "Distributed Systems", "reason": "self", "withdrawn_at": now},
+		"progress.course_completed": {"enrollment_id": agg, "student_id": uuid.New(), "completed_at": now, "course_id": uuid.New(),
+			"course_title": "Distributed Systems"},
 		"progress.certificate_issued": {"certificate_id": uuid.New(), "enrollment_id": agg, "student_id": uuid.New(), "course_id": uuid.New(),
 			"course_title": "Distributed Systems", "issued_at": now},
-		"course.publish_failed": {"course_id": agg, "version_id": uuid.New(), "version_number": 2, "title": "Distributed Systems",
-			"instructor_id": uuid.New(), "failed_activity": "VerifyAssets", "reason": "asset missing", "failed_at": now},
+		"course.publish_failed": {"course_id": agg, "version_id": uuid.New(), "title": "Distributed Systems",
+			"instructor_id": uuid.New(), "failed_activity": "PublishVerifyAssets", "reason": "asset missing", "failed_at": now},
+		"resync.user_state":   {"user_id": agg, "email": "ada@example.com", "full_name": "Ada", "role": "student", "status": "active"},
+		"resync.course_state": {"course_id": agg, "instructor_id": uuid.New(), "status": "archived"},
+		"resync.enrollment_state": {"enrollment_id": agg, "course_id": uuid.New(), "student_id": uuid.New(), "status": "completed",
+			"enrolled_at": now, "completed_at": now},
 	}
 }
 
@@ -262,5 +269,63 @@ func TestLoadSchemas_FailsWhenTheRegistryIsUnreachable(t *testing.T) {
 	_, err := eventbus.LoadSchemas(ctx, registry.New("http://127.0.0.1:1"))
 	if err == nil || !strings.Contains(err.Error(), "127.0.0.1:1") {
 		t.Fatalf("want an error naming the registry address, got %v", err)
+	}
+}
+
+// The resync payloads the stats check builds with empty or null fields go
+// through the codec: a deleted course without an instructor, a deleted user
+// without email or name, an active enrollment without completed_at. The
+// handler reads the empty fields as their zero value.
+func TestCodec_ResyncPayloadsWithEmptyFields(t *testing.T) {
+	codec := eventbus.NewCodec(testSchemas(t))
+	agg := uuid.New()
+	cases := map[string]struct {
+		in   map[string]any
+		want map[string]any
+		gone []string
+	}{
+		"resync.course_state": {
+			in:   map[string]any{"course_id": agg, "instructor_id": nil, "status": "deleted"},
+			want: map[string]any{"course_id": agg.String(), "status": "deleted"},
+			gone: []string{"instructor_id"},
+		},
+		"resync.user_state": {
+			in:   map[string]any{"user_id": agg, "email": "", "full_name": "", "role": "student", "status": "deleted"},
+			want: map[string]any{"user_id": agg.String(), "role": "student", "status": "deleted"},
+			gone: []string{"email", "full_name"},
+		},
+		"resync.enrollment_state": {
+			in: map[string]any{"enrollment_id": agg, "course_id": agg, "student_id": agg, "status": "active",
+				"enrolled_at": "2026-12-01T00:00:00Z", "completed_at": nil},
+			want: map[string]any{"status": "active", "enrolled_at": "2026-12-01T00:00:00Z"},
+			gone: []string{"completed_at"},
+		},
+	}
+	for typ, c := range cases {
+		t.Run(typ, func(t *testing.T) {
+			row := rowFor(t, typ, c.in, agg)
+			msg, err := codec.Encode(row)
+			if err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			got, err := eventbus.Decode(kafka.Record{Topic: msg.Topic, Key: msg.Key, Value: msg.Value, Headers: msg.Headers})
+			if err != nil {
+				t.Fatalf("Decode: %v", err)
+			}
+			var out map[string]any
+			if err := json.Unmarshal(got.Payload, &out); err != nil {
+				t.Fatal(err)
+			}
+			for k, v := range c.want {
+				if out[k] != v {
+					t.Errorf("%s = %v, want %v (%s)", k, out[k], v, got.Payload)
+				}
+			}
+			for _, k := range c.gone {
+				if v, ok := out[k]; ok && v != "" {
+					t.Errorf("%s = %v, want empty (%s)", k, v, got.Payload)
+				}
+			}
+		})
 	}
 }

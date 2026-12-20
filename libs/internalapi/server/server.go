@@ -4,10 +4,8 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -20,38 +18,12 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/httpx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/plain"
 )
 
 // RequireToken refuses every request that does not carry a valid service token
 // for this service. The answer never says why.
-func RequireToken(v *internalapi.Verifier) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		h := c.GetHeader("Authorization")
-		const p = "Bearer "
-		if len(h) <= len(p) || h[:len(p)] != p {
-			httpx.Fail(c, apperrors.ErrUnauthorized)
-			return
-		}
-		// The token is bound to this request: read the body (already capped by the
-		// listener's body limit), hash it, and put it back for the handler.
-		var body []byte
-		if c.Request.Body != nil {
-			b, err := io.ReadAll(c.Request.Body)
-			if err != nil {
-				httpx.Fail(c, apperrors.ErrUnauthorized)
-				return
-			}
-			body = b
-			c.Request.Body = io.NopCloser(bytes.NewReader(b))
-		}
-		// The flow identity and actor headers are bound too, so Handle may trust them.
-		if _, err := v.Verify(h[len(p):], internalapi.BindingOf(c.Request, body)); err != nil {
-			httpx.Fail(c, apperrors.ErrUnauthorized)
-			return
-		}
-		c.Next()
-	}
-}
+func RequireToken(v *internalapi.Verifier) gin.HandlerFunc { return plain.RequireToken(v) }
 
 // StepFailed marks a failure of a step that the workflow may record: reason is a
 // fixed-vocabulary text and failureType the Temporal error type the caller turns

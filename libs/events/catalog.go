@@ -11,6 +11,7 @@ import (
 	eventsv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/events/v1"
 	identityv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/identity/v1"
 	progressv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/progress/v1"
+	resyncv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/resync/v1"
 	protos "github.com/AmeerHussainEmumba/SmartCourse/libs/events/proto"
 )
 
@@ -22,6 +23,8 @@ const (
 	TopicIdentity   = "identity.events"
 	TopicCourse     = "course.events"
 	TopicEnrollment = "enrollment.events"
+	// TopicResync carries the stats check's repair events.
+	TopicResync = "resync.events"
 )
 
 // Type describes one event the services write to the outbox: its name, the
@@ -63,6 +66,9 @@ func Types() []Type {
 		{"enrollment.student_withdrawn", TopicEnrollment, func() proto.Message { return new(enrollmentv1.StudentWithdrawn) }},
 		{"progress.course_completed", TopicEnrollment, func() proto.Message { return new(progressv1.CourseCompleted) }},
 		{"progress.certificate_issued", TopicEnrollment, func() proto.Message { return new(progressv1.CertificateIssued) }},
+		{"resync.user_state", TopicResync, func() proto.Message { return new(resyncv1.UserState) }},
+		{"resync.course_state", TopicResync, func() proto.Message { return new(resyncv1.CourseState) }},
+		{"resync.enrollment_state", TopicResync, func() proto.Message { return new(resyncv1.EnrollmentState) }},
 	}
 }
 
@@ -76,9 +82,9 @@ func Lookup(eventType string) (Type, bool) {
 	return Type{}, false
 }
 
-// Topics lists the three topics in a stable order.
+// Topics lists the topics in a stable order.
 func Topics() []string {
-	return []string{TopicIdentity, TopicCourse, TopicEnrollment}
+	return []string{TopicIdentity, TopicCourse, TopicEnrollment, TopicResync}
 }
 
 // EnvelopeSubject is the registry subject for the envelope on topic (Kafka's

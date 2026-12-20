@@ -2,12 +2,20 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"strconv"
 	"time"
+
+	notificationia "github.com/AmeerHussainEmumba/SmartCourse/core/notification/handlers/internalapi"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/plain"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi/token"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/router"
+	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/consumers/dispatcher"
 	notificationjobs "github.com/AmeerHussainEmumba/SmartCourse/core/notification/jobs"
@@ -102,6 +110,9 @@ func wire(p *runtime.Process) error {
 		scheduler.Shutdown()
 		return err
 	}
+	if err := runInternalAPI(p, db); err != nil {
+		return err
+	}
 	p.Go("asynq", servers.Run)
 	p.Go("scheduler", scheduler.Run)
 
@@ -191,4 +202,38 @@ func smtpCheck(c config.SMTPConfig) runtime.Check {
 		}
 		return conn.Close()
 	}
+}
+
+// runInternalAPI serves the internal listener (INTERNAL_API_ADDR, default
+// :8193): the recipients count of the 07:00 stats check, behind the service
+// token.
+func runInternalAPI(p *runtime.Process, db *gorm.DB) error {
+	cfg := p.Config
+	ring := token.KeyRing{CurrentID: cfg.InternalAPI.KeyID, Current: cfg.InternalAPI.SigningKey, Previous: cfg.InternalAPI.PreviousKeys}
+	v, err := token.NewVerifier("notification", ring, cfg.InternalAPI.Issuers...)
+	if err != nil {
+		return fmt.Errorf("internal API: %w", err)
+	}
+	r, err := router.NewWithOptions(router.Options{Env: cfg.Env, MaxBodyBytes: 1 << 20, Observe: p.Obs.Middleware()})
+	if err != nil {
+		return fmt.Errorf("invalid internal router configuration: %w", err)
+	}
+	notificationia.Register(r.Group("/", plain.RequireToken(v)), db)
+	srv := router.NewServer(cfg.InternalAPI.Addr, r, router.ServerOptions{ReadTimeout: 10 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second})
+	p.Go("internal-api", func(ctx context.Context) error {
+		errc := make(chan error, 1)
+		go func() { errc <- srv.ListenAndServe() }()
+		select {
+		case err := <-errc:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		case <-ctx.Done():
+			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			return srv.Shutdown(sctx)
+		}
+	}, runtime.Critical())
+	return nil
 }

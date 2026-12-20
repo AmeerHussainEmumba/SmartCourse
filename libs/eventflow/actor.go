@@ -3,6 +3,8 @@ package eventflow
 import (
 	"context"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/actor"
+
 	"github.com/google/uuid"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/workflow"
@@ -12,11 +14,14 @@ import (
 // the request that started a flow to the activities of that flow.
 const actorHeader = "smartcourse-actor-id"
 
+// actorKey holds the actor in a workflow context (workflow.Context values are
+// separate from context.Context ones).
 type actorKey struct{}
 
-// WithActor returns ctx carrying id as the user behind the work.
+// WithActor returns ctx carrying id as the user behind the work (package
+// actor holds the key, so code without Temporal can read it).
 func WithActor(ctx context.Context, id uuid.UUID) context.Context {
-	return context.WithValue(ctx, actorKey{}, id)
+	return actor.With(ctx, id)
 }
 
 // ActorFrom is the user behind the work running in ctx, if any: set by
@@ -24,8 +29,7 @@ func WithActor(ctx context.Context, id uuid.UUID) context.Context {
 // activity. It is how an event keeps its actor_id (RFC §6.4) now that the
 // activity that writes the event does not run in the request's context.
 func ActorFrom(ctx context.Context) (uuid.UUID, bool) {
-	id, ok := ctx.Value(actorKey{}).(uuid.UUID)
-	return id, ok
+	return actor.From(ctx)
 }
 
 // ActorPropagator is the Temporal context propagator that carries the actor:

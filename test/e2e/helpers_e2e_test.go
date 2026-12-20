@@ -57,10 +57,14 @@ func abs(f float64) float64 {
 
 func redisZ(score float64, member string) redis.Z { return redis.Z{Score: score, Member: member} }
 
-// maintenanceJobs are the scheduler entry names (jobs.Type*).
+// maintenanceJobs are the scheduler entry names (libs/jobs Type* and the
+// services' own job types). identity:cleanup-signups and
+// identity:restart-activations tick every minute (JOBS_PENDING_USERS_INTERVAL);
+// the rest are hourly or slower.
 var maintenanceJobs = []string{
-	"maintenance:reconcile-stale-publishes", "maintenance:analytics-reconcile",
-	"maintenance:enrollment-counts", "maintenance:idempotency-prune", "maintenance:flow-results-prune",
+	"identity:cleanup-signups", "identity:restart-activations",
+	"analytics:prune_tombstones", "notification:prune_deliveries",
+	"maintenance:idempotency-prune", "maintenance:flow-results-prune",
 }
 
 // completedTicks counts, per maintenance job type, the scheduler ticks that

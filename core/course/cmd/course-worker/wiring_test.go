@@ -33,7 +33,7 @@ func TestBuildConsumers_TheUserDirectoryReadsIdentityAndItsRetryTopic(t *testing
 	if got := c.Groups(); !reflect.DeepEqual(got, []string{topics.ConsumerCourseUserDirectory}) {
 		t.Fatalf("groups = %v", got)
 	}
-	want := []string{topics.Identity, topics.Retry(topics.ConsumerCourseUserDirectory)}
+	want := []string{topics.Identity, topics.Resync, topics.Retry(topics.ConsumerCourseUserDirectory)}
 	slices.Sort(want)
 	got := c.Topics(topics.ConsumerCourseUserDirectory)
 	slices.Sort(got)

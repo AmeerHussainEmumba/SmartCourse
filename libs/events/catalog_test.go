@@ -18,6 +18,9 @@ func TestTypes_Catalogue(t *testing.T) {
 		"enrollment.student_withdrawn": TopicEnrollment,
 		"progress.course_completed":    TopicEnrollment,
 		"progress.certificate_issued":  TopicEnrollment,
+		"resync.user_state":            TopicResync,
+		"resync.course_state":          TopicResync,
+		"resync.enrollment_state":      TopicResync,
 	}
 	got := map[string]string{}
 	for _, ty := range Types() {

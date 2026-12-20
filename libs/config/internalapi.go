@@ -11,7 +11,7 @@ import (
 
 // InternalAPITargets are the services the orchestrator calls, in the order their
 // settings are read. Each has its own URL and its own signing key.
-var InternalAPITargets = []string{"course", "identity"}
+var InternalAPITargets = []string{"course", "identity", "analytics", "notification"}
 
 // InternalAPIConfig is the settings of the internal API between the orchestrator
 // and the services (ADR-0039). A service that exposes steps asks for the server

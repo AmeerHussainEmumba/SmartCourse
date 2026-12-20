@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
-- `courseflow`: `BatchInput.Batch` (the batch's number within its phase) and `LifecycleInput.Batch` (carried across continue-as-new); the lifecycle steps store their results per workflow id and batch number (schema redesign PR 6 review fix).
+- **Breaking:** `courseflow.CompleteWorkflowID(enrollment, lesson, request)` takes a request id, so a refused or not-finished completion is never replayed for a later click (PR 5 review fix, 2026-12-20). New: `CodeNamePending`, `CompleteNameAttempts`, `CompleteNameRetryFirst`.
 
 - `publishflow.Input` gains `PromoteBy` (`promote_by`, omitted when zero): the deadline for the publish run to begin Promote (claim plus `Timeout`). `Timeout` is no longer the run's execution timeout (the run has none, so a committed Promote is always handed off); `ReleaseAfter` is unchanged (2026-12-20, PR 4 review).
 
-- **Breaking:** `courseflow.CompleteWorkflowID(enrollment, lesson, request)` takes a request id, so a refused or not-finished completion is never replayed for a later click (PR 5 review fix, 2026-12-20). New: `CodeNamePending`, `CompleteNameAttempts`, `CompleteNameRetryFirst`.
+- `courseflow`: `BatchInput.Batch` (the batch's number within its phase) and `LifecycleInput.Batch` (carried across continue-as-new); the lifecycle steps store their results per workflow id and batch number (schema redesign PR 6 review fix).
+
+- `statsflow` review fix (2026-12-20): **breaking** the 07:00 copy compare is row by row: `ActivityCourseDirectory`/`PathCourseDirectory` and `ActivityRecipients`/`PathRecipients` now read digests (`DigestInput`, `Digests`, `Digest`), new `ActivityIdentityDigests`/`PathIdentityDigests` (`UserDigests`, `UserDigest`), `DirectoryDigest` and `RecipientDigest` (first 8 bytes of salted SHA-256), `ResendInput.IDs`, `MaxUserRepairs` (5,000).
+
+- `statsflow`: the twice-daily stats check contract (names, schedule, paths, inputs and results).
 
 - `courseflow`: the role change's course steps (`StudentBatchInput`, `ClaimArchivesInput`, `ClaimedArchives` with `Waiting`, `SystemArchiveRequest`) and reasons `suspended` and `user_deleted`. DR-036: `ClaimArchivesInput.Demoted`, `LifecycleInput.Demoted`, `DemotionArchiveWorkflowID` (read back by `InputFromWorkflowID`), `ArchiveCauseDemoted`, and the unarchive step of a promotion (`ActivityUnarchiveDemoted`, `PathUnarchiveDemoted`, `UnarchiveDemotedInput`, `UnarchivedDemoted`). Review fixes (2026-12-18): `Seq` on `StudentBatchInput`, `ClaimArchivesInput` and `UnarchiveDemotedInput`; `UnarchiveDemotedInput.RoleChangeWorkflow` (required); `UnarchivedDemoted.Released`; the reactivation's step `ActivityRecordRoleChange`, `PathRecordRoleChange`, `RoleChangeSeqInput`, `RoleChangeRecorded`.
 

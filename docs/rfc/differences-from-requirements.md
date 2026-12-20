@@ -740,7 +740,7 @@ The owner chose bounded retries then parking over retrying without end. The cour
 
 ### If this turns out to be wrong
 
-If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the nightly user resync (rd-09b) is the repair, and it compares totals only (DR-033).
+If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would park a second workflow record (a `PublishEventWorkflow` with the event as its payload) and audit-api would gain a replay spec for it (`replay.CourseStepsReplay`'s map, rd-10). Until then the 07:00 stats check (rd-09b) is the repair: it compares identity's users with the course and notification copies row by row (salted digests per page of 1,000 users) and re-sends the users that still differ, so a copy that missed a lost `user_role_changed` is found and repaired within a day. Analytics' user counts are compared by role and status, and a difference at both checks re-sends every user.
 
 ---
 
