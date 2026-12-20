@@ -27,7 +27,7 @@ func isAppErr(err error, status int, code string) bool {
 func TestVerifyAssets_LessonsWithoutAssetsPass_EvenWithNoStore(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	instr := coursetest.SeedInstructor(t, env)
 	courseID, draftID := coursetest.NewCourse(t, svc, instr, "noassets", "No assets")
 	authorDraft(t, svc, courseID, instr, 1, 2)
@@ -153,7 +153,7 @@ func TestAssetKey_TraversalAndMalformedKeysRejectedAtWrite(t *testing.T) {
 func TestVerifyAssets_AssetReferencedButNoStore_FailsClosed(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	instr := coursetest.SeedInstructor(t, env)
 	courseID, draftID := coursetest.NewCourse(t, svc, instr, "nostore", "No store")
 	mod, err := svc.AddModule(context.Background(), courseID, instr, apiv1.CreateModuleRequest{Title: "M", Position: 1})
@@ -183,7 +183,7 @@ func TestVerifyAssets_StorageUnreachable_IsTransient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := coursesvc.NewService(courserepo.NewRepository(w.Env.DB), w.Env.RDB, w.Env.RDB, nil, "").WithAssetStore(dead).WithRunner(flowtest.Runner(w.Env.DB))
+	svc := coursesvc.NewService(courserepo.NewRepository(w.Env.DB), w.Env.RDB, nil, "").WithAssetStore(dead).WithRunner(flowtest.Runner(w.Env.DB))
 	if err := svc.VerifyAssets(context.Background(), w.DraftID); !isAppErr(err, 503, "temporarily_unavailable") {
 		t.Fatalf("err = %v, want 503 temporarily_unavailable", err)
 	}
@@ -304,7 +304,7 @@ func TestCreateUploadURL_OwnershipLessonScopeAndLifecycle(t *testing.T) {
 	}
 
 	// No storage configured: 503.
-	bare := coursesvc.NewService(courserepo.NewRepository(w.Env.DB), w.Env.RDB, w.Env.RDB, nil, "")
+	bare := coursesvc.NewService(courserepo.NewRepository(w.Env.DB), w.Env.RDB, nil, "")
 	if _, err := bare.CreateUploadURL(ctx, w.Instr, req); !isAppErr(err, 503, "assets_unavailable") {
 		t.Errorf("no store: %v", err)
 	}

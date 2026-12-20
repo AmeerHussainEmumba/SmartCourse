@@ -12,10 +12,12 @@ import (
 
 type ctxKey struct{}
 
+// Identity is the signed-in caller of a request: the user and session from the
+// access token, the role from the authorization entry read on this request.
 type Identity struct {
-	UserID       uuid.UUID
-	Role         string
-	TokenVersion int16
+	UserID    uuid.UUID
+	SessionID uuid.UUID
+	Role      string
 }
 
 func WithIdentity(ctx context.Context, id Identity) context.Context {

@@ -68,19 +68,54 @@ type fake struct {
 	xff            map[string]bool
 	seenXFF        int
 
-	identity, course, analytics *httptest.Server
+	pendingTokens map[string]string // verification link token -> email
+	mails         []fakeMail
+
+	identity, course, analytics, mailpit *httptest.Server
+}
+
+// fakeMail is a verification mail the fake identity "sent" to its fake Mailpit.
+type fakeMail struct{ to, token string }
+
+// serveMailpit is the two Mailpit API calls the tool makes: search the
+// verification mail to an address, read its text.
+func (f *fake) serveMailpit(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.URL.Path == "/api/v1/search":
+		q := r.URL.Query().Get("query")
+		var out []map[string]string
+		for i := len(f.mails) - 1; i >= 0; i-- {
+			if strings.Contains(q, "to:"+f.mails[i].to+" ") {
+				out = append(out, map[string]string{"ID": fmt.Sprint(i)})
+			}
+		}
+		writeJSON(w, 200, map[string]any{"messages": out})
+	case strings.HasPrefix(r.URL.Path, "/api/v1/message/"):
+		var i int
+		if _, err := fmt.Sscan(strings.TrimPrefix(r.URL.Path, "/api/v1/message/"), &i); err != nil || i < 0 || i >= len(f.mails) {
+			w.WriteHeader(404)
+			return
+		}
+		writeJSON(w, 200, map[string]string{"Text": "Open http://app/verify-email?token=" + f.mails[i].token})
+	default:
+		w.WriteHeader(404)
+	}
 }
 
 func init() { enrollPoll = time.Millisecond }
 
 func newFake(t *testing.T) *fake {
 	f := &fake{t: t, users: map[string]*fakeUser{}, tokens: map[string]*fakeUser{}, courses: map[string]*fakeCourse{},
-		byID: map[string]*fakeCourse{}, moduleOf: map[string]moduleRef{}, counts: map[string]int{}, xff: map[string]bool{}}
+		byID: map[string]*fakeCourse{}, moduleOf: map[string]moduleRef{}, counts: map[string]int{}, xff: map[string]bool{},
+		pendingTokens: map[string]string{}}
 	f.addUser(testAdminEmail, "Admin", testAdminPW, "admin")
 	f.identity = httptest.NewServer(http.HandlerFunc(f.serveIdentity))
 	f.course = httptest.NewServer(http.HandlerFunc(f.serveCourse))
 	f.analytics = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) }))
-	t.Cleanup(func() { f.identity.Close(); f.course.Close(); f.analytics.Close() })
+	f.mailpit = httptest.NewServer(http.HandlerFunc(f.serveMailpit))
+	t.Cleanup(func() { f.identity.Close(); f.course.Close(); f.analytics.Close(); f.mailpit.Close() })
 	return f
 }
 
@@ -141,7 +176,25 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		}
 		tok := "tok-" + f.id("t")
 		f.tokens[tok] = u
-		writeJSON(w, 200, map[string]any{"access_token": tok, "user": map[string]string{"id": u.id, "role": u.role}})
+		writeJSON(w, 200, map[string]any{"access_token": tok})
+	case r.URL.Path == "/api/v1/me":
+		u := f.caller(r)
+		if u == nil {
+			apiErr(w, 401, "unauthorized")
+			return
+		}
+		writeJSON(w, 200, map[string]string{"id": u.id, "role": u.role})
+	case r.URL.Path == "/api/v1/auth/verify-email/confirm":
+		b := decode(r)
+		email := f.pendingTokens[fmt.Sprint(b["token"])]
+		if email == "" {
+			apiErr(w, 400, "link_invalid")
+			return
+		}
+		if f.users[email] == nil {
+			f.addUser(email, fmt.Sprint(b["full_name"]), fmt.Sprint(b["password"]), "student")
+		}
+		writeJSON(w, 200, map[string]string{"message": "active"})
 	case r.URL.Path == "/api/v1/auth/register":
 		if f.registerLimits > 0 {
 			f.registerLimits--
@@ -151,7 +204,9 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		b := decode(r)
 		email := fmt.Sprint(b["email"])
 		if f.users[email] == nil {
-			f.addUser(email, fmt.Sprint(b["full_name"]), fmt.Sprint(b["password"]), "student")
+			tok := "link-" + f.id("l")
+			f.pendingTokens[tok] = email
+			f.mails = append(f.mails, fakeMail{to: email, token: tok})
 		}
 		writeJSON(w, 202, map[string]string{"message": "accepted"})
 	case strings.HasPrefix(r.URL.Path, "/api/v1/admin/users/") && strings.HasSuffix(r.URL.Path, "/role"):

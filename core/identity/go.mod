@@ -6,10 +6,10 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/contracts v0.0.0
 	github.com/gin-gonic/gin v1.12.0
 	github.com/go-redis/redis_rate/v10 v10.0.1 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1
+	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
 	github.com/golang-migrate/migrate/v4 v4.20.1 // indirect
 	github.com/google/uuid v1.6.0
-	github.com/jackc/pgx/v5 v5.10.0
+	github.com/jackc/pgx/v5 v5.10.0 // indirect
 	github.com/lib/pq v1.10.9 // indirect
 	github.com/redis/go-redis/v9 v9.22.0
 	github.com/testcontainers/testcontainers-go/modules/postgres v0.44.0 // indirect
@@ -24,7 +24,7 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/cache v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/db v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow v0.0.0
-	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/events v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/idempotency v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/logging v0.0.0 // indirect
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal v0.0.0
@@ -147,6 +147,7 @@ require (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime v0.0.0
+	github.com/AmeerHussainEmumba/SmartCourse/libs/smtp v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry v0.0.0
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv v0.0.0
 	go.opentelemetry.io/otel/sdk v1.47.0
@@ -199,6 +200,7 @@ replace (
 	github.com/AmeerHussainEmumba/SmartCourse/libs/ratelimit => ../../libs/ratelimit
 	github.com/AmeerHussainEmumba/SmartCourse/libs/router => ../../libs/router
 	github.com/AmeerHussainEmumba/SmartCourse/libs/runtime => ../../libs/runtime
+	github.com/AmeerHussainEmumba/SmartCourse/libs/smtp => ../../libs/smtp
 	github.com/AmeerHussainEmumba/SmartCourse/libs/temporal => ../../libs/temporal
 	github.com/AmeerHussainEmumba/SmartCourse/libs/testenv => ../../libs/testenv
 )

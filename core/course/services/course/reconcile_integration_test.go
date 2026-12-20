@@ -49,7 +49,7 @@ type reconcileFake struct {
 // newReconcileSvc is a course service on fake, which it also gives the service the
 // release workflow's step runs on.
 func newReconcileSvc(env *testenv.Env, fake *reconcileFake) *coursesvc.Service {
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
 	fake.svc = svc
 	return svc
 }

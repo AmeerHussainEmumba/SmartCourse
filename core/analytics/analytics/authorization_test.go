@@ -8,10 +8,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 )
 
-// Analytics routes were RequireAuth only, so any student could read any
+// Analytics routes once checked only that the caller was signed in, so any student could read any
 // course's stats. Rule now: platform totals for any authenticated user;
 // per-course routes for admin, the owning instructor, or a student with an active or
 // completed enrollment in that course; everyone else gets 404.
@@ -33,11 +33,7 @@ func TestBug_Analytics_StudentCanReadAnyCoursesStatsAndPlatformTotals(t *testing
 		}
 	}
 	tok := func(id uuid.UUID, role string) string {
-		v, err := auth.IssueAccessToken(testJWTCfg(), id, role, 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return v
+		return authtest.Token(t, s.env.RDB, id, role)
 	}
 	suffixes := []string{"", "/daily-enrollments"}
 	for _, sfx := range suffixes {

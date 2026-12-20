@@ -132,7 +132,7 @@ func publishViaService(t *testing.T, svc *coursesvc.Service, in publishflow.Publ
 func TestFlowSteps_LostAck_EveryStepChangesTheDataOnceAndReturnsTheSameEvent(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	steps := newFlowCaller(t, env, svc)
 
 	// A published course with one lesson.
@@ -220,7 +220,7 @@ func TestFlowSteps_LostAck_EveryStepChangesTheDataOnceAndReturnsTheSameEvent(t *
 func TestFlowSteps_ARejectionIsANonRetryableFailureWithTheOriginalCode(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	steps := newFlowCaller(t, env, svc).as("reject-wf")
 
 	_, err := steps.call(courseflow.PathEnroll, courseflow.EnrollInput{EnrollmentID: uuid.New(), StudentID: uuid.New(), CourseID: uuid.New()})
@@ -243,7 +243,7 @@ func TestFlowSteps_ARejectionIsANonRetryableFailureWithTheOriginalCode(t *testin
 func TestFlowSteps_RequireTheServiceToken(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	v, err := internalapi.NewVerifier("course", internalapi.KeyRing{CurrentID: "k1", Current: signingKey}, "orchestrator")
 	if err != nil {
 		t.Fatal(err)

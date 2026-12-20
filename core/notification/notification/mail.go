@@ -1,6 +1,6 @@
 package notification
 
-import "github.com/AmeerHussainEmumba/SmartCourse/core/notification/clients/smtp"
+import "github.com/AmeerHussainEmumba/SmartCourse/libs/smtp"
 
 // The mail types live with the SMTP client (clients/smtp); these aliases keep
 // the notification package's names.

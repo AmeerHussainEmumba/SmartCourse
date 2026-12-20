@@ -9,7 +9,6 @@
 package securitytest_test
 
 import (
-	"context"
 	"fmt"
 	"net/url"
 	"strings"
@@ -34,21 +33,6 @@ func TestBug_OwnerCanDeleteModuleAndLessonsOfPublishedVersion(t *testing.T) {
 	rec = w.do(instrA, "DELETE", "/api/v1/modules/"+pub.ModuleID.String(), nil)
 	if okStatus(rec.Code) {
 		t.Errorf("DELETE /modules/:id on a PUBLISHED module succeeded (%d); the live course now has no modules", rec.Code)
-	}
-}
-
-// RequireAuth trusts the role claim for the whole access-token TTL. A demoted
-// (or suspended) instructor keeps authoring/publishing/archiving rights until
-// the 15 min token expires: only the admin routes call RequireFreshPrivilege.
-func TestBug_DemotedInstructor_StaleTokenStillWrites(t *testing.T) {
-	w := newWorld(t)
-	// Simulate what identity.UpdateUserRole does: bump token_version to 2 in Redis.
-	if err := w.env.RDB.Set(context.Background(), "user:tv:"+w.actors[instrA].id.String(), 2, 0).Err(); err != nil {
-		t.Fatal(err)
-	}
-	rec := w.do(instrA, "POST", "/api/v1/courses", map[string]any{"title": "Still here", "slug": "stale-" + strings.ToLower(uuid.NewString()[:6])})
-	if okStatus(rec.Code) {
-		t.Fatalf("an instructor whose token_version is stale (role revoked) created a course: %d. Instructor write routes should use RequireFreshPrivilege (or a tv check)", rec.Code)
 	}
 }
 

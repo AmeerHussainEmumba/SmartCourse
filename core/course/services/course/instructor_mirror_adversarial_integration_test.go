@@ -61,9 +61,9 @@ func TestAdvInstructorMirror_DuplicatedAndReorderedIdentityEvents(t *testing.T) 
 	svc := newTestService(env)
 	uid := uuid.New()
 	events := []mirrorEvt{
-		{10, uuid.New(), "identity.user_registered", map[string]any{"user_id": uid, "full_name": "First", "role": "instructor"}},
-		{20, uuid.New(), "identity.user_profile_updated", map[string]any{"user_id": uid, "full_name": "Second"}},
-		{30, uuid.New(), "identity.user_profile_updated", map[string]any{"user_id": uid, "full_name": "Third"}},
+		{10, uuid.New(), "identity.user_activated", map[string]any{"user_id": uid, "full_name": "First", "role": "instructor"}},
+		{20, uuid.New(), "identity.user_role_changed", map[string]any{"user_id": uid, "full_name": "Second"}},
+		{30, uuid.New(), "identity.user_role_changed", map[string]any{"user_id": uid, "full_name": "Third"}},
 	}
 	for seed := int64(0); seed < 8; seed++ {
 		if err := env.DB.Exec(`DELETE FROM instructor_mirror`).Error; err != nil || env.DB.Exec(`DELETE FROM processed_events`).Error != nil {
@@ -116,8 +116,8 @@ func TestAdvInstructorMirror_ProfileBeforeRegisteredAndMissingMirror(t *testing.
 		t.Fatalf("course with no mirror row must still be listed: %v %+v", err, cat)
 	}
 
-	deliverMirror(t, env, mirrorEvt{50, uuid.New(), "identity.user_profile_updated", map[string]any{"user_id": uid, "full_name": "Updated"}})
-	deliverMirror(t, env, mirrorEvt{40, uuid.New(), "identity.user_registered", map[string]any{"user_id": uid, "full_name": "Original"}})
+	deliverMirror(t, env, mirrorEvt{50, uuid.New(), "identity.user_role_changed", map[string]any{"user_id": uid, "full_name": "Updated"}})
+	deliverMirror(t, env, mirrorEvt{40, uuid.New(), "identity.user_activated", map[string]any{"user_id": uid, "full_name": "Original"}})
 	var name string
 	env.DB.Raw(`SELECT full_name FROM instructor_mirror WHERE user_id = ?`, uid).Row().Scan(&name)
 	if name != "Updated" {

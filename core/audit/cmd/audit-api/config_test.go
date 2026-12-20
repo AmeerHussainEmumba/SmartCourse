@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// audit-api needs Redis, the JWT key, MongoDB and Kafka and nothing else: no
+// audit-api needs Redis, the JWT public keys, MongoDB and Kafka and nothing else: no
 // POSTGRES_*, MINIO_* or SCHEMA_REGISTRY_URL has to be set.
 func TestLoadConfig_NeedsNoPostgresOrMinIO(t *testing.T) {
 	for _, k := range []string{"POSTGRES_DSN", "POSTGRES_SEARCH_PATH", "MINIO_ENDPOINT", "MINIO_ACCESS_KEY_ID",
@@ -15,7 +15,7 @@ func TestLoadConfig_NeedsNoPostgresOrMinIO(t *testing.T) {
 	t.Setenv("REDIS_AUTH_ADDR", "127.0.0.1:6379")
 	t.Setenv("REDIS_QUEUES_ADDR", "127.0.0.1:6379")
 	t.Setenv("REDIS_CACHE_ADDR", "127.0.0.1:6379")
-	t.Setenv("JWT_SIGNING_KEY", "test-signing-key-0123456789-abcdefghij")
+	t.Setenv("JWT_PUBLIC_KEYS", "k1=OvhepbGK7dEjh5MMQQP8t8eZY9OQk26QSBUCr2jzAUE=")
 	t.Setenv("MONGO_URI", "mongodb://127.0.0.1:27017")
 	t.Setenv("KAFKA_BROKERS", "127.0.0.1:9092")
 	if _, err := loadConfig(); err != nil {
@@ -31,8 +31,8 @@ func TestLoadConfig_NeedsNoPostgresOrMinIO(t *testing.T) {
 	t.Setenv("REDIS_AUTH_ADDR", "127.0.0.1:6379")
 	t.Setenv("REDIS_QUEUES_ADDR", "127.0.0.1:6379")
 	t.Setenv("REDIS_CACHE_ADDR", "127.0.0.1:6379")
-	t.Setenv("JWT_SIGNING_KEY", "short")
-	if _, err := loadConfig(); err == nil {
-		t.Error("a weak JWT_SIGNING_KEY must be refused")
+	t.Setenv("JWT_PUBLIC_KEYS", "k1=dG9vc2hvcnQ=") // not a 32-byte Ed25519 public key
+	if _, err := loadConfig(); err == nil || !strings.Contains(err.Error(), "JWT_PUBLIC_KEYS") {
+		t.Errorf("a malformed JWT_PUBLIC_KEYS must be refused, naming it: %v", err)
 	}
 }

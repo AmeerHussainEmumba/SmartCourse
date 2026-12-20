@@ -1,28 +1,29 @@
-// Payloads of identity.events (RFC §6.5), keyed by user_id. Fields mirror
-// what core/identity writes to the outbox.
+// Identity events (redesign of 2026-12-17). Both are full-state: they carry the
+// whole user row a mirror keeps, so a consumer overwrites its copy and never
+// needs an earlier event. The ordering number travels in the event_seq header;
+// a mirror skips an event whose number is not greater than the one it holds.
 syntax = "proto3";
 
 package smartcourse.identity.v1;
 
 option go_package = "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/identity/v1;identityv1";
 
-// identity.user_registered
-message UserRegistered {
+// UserActivated: a user clicked the verification link (or the first admin was
+// bootstrapped) and is now active.
+message UserActivated {
   string user_id = 1;
   string email = 2;
-  string role = 3;
-  string full_name = 4;
+  string full_name = 3;
+  string role = 4;
+  string status = 5;
 }
 
-// identity.user_profile_updated
-message UserProfileUpdated {
-  string user_id = 1;
-  string full_name = 2;
-}
-
-// identity.user_role_changed
+// UserRoleChanged: an admin changed the user's role or status (suspended,
+// deleted, active again).
 message UserRoleChanged {
   string user_id = 1;
-  string role = 2;
-  string status = 3;
+  string email = 2;
+  string full_name = 3;
+  string role = 4;
+  string status = 5;
 }

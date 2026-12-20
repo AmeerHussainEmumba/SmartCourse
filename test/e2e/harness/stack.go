@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"sort"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,7 +69,9 @@ type Stack struct {
 	mongoC     *mongoContainer
 	serviceDSN map[string]string // schema -> DSN of that service's role
 	redisAddr  string
-	jwtKey     string
+	jwtSeed    string // identity-api signs with it (base64 Ed25519 seed)
+	jwtPublic  string // every API verifies with it ("e2e=<base64>")
+	refreshKey string // identity-api refresh-token HMAC key (base64)
 	// payloadKey is the Temporal payload codec key (base64, 32 random bytes) every
 	// binary of the stack is started with (ADR-0038).
 	payloadKey string
@@ -133,8 +135,18 @@ func Start(t *testing.T, opts Options) *Stack {
 		s.serviceDSN[svc] = s.Env.ServiceDSN(t, svc)
 	}
 	s.redisAddr = s.Env.RDB.Options().Addr
-	s.jwtKey = "e2e-signing-key-" + strings.ReplaceAll(uuid.NewString(), "-", "") // 48 bytes
-	pk := make([]byte, 32)                                                        // AES-256
+	seed := make([]byte, ed25519.SeedSize)
+	if _, err := rand.Read(seed); err != nil {
+		t.Fatal(err)
+	}
+	s.jwtSeed = base64.StdEncoding.EncodeToString(seed)
+	s.jwtPublic = "e2e=" + base64.StdEncoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	rk := make([]byte, 32)
+	if _, err := rand.Read(rk); err != nil {
+		t.Fatal(err)
+	}
+	s.refreshKey = base64.StdEncoding.EncodeToString(rk)
+	pk := make([]byte, 32) // AES-256
 	if _, err := rand.Read(pk); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +251,7 @@ func (s *Stack) createFirstAdmin(t testing.TB) {
 		"POSTGRES_DSN="+s.serviceDSN["identity"],
 		"POSTGRES_SEARCH_PATH=identity,public",
 		"POSTGRES_MAX_OPEN_CONNS=10",
-		"REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr,
+		"REDIS_AUTH_ADDR="+s.redisAddr, "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr, "AUTH_REDIS_WAIT_REPLICAS=0",
 		"ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1",
 		"IDENTITY_ADMIN_EMAIL="+s.adminEmail,
 		"IDENTITY_ADMIN_PASSWORD="+Password,

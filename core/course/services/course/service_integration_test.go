@@ -43,7 +43,7 @@ import (
 func newTestService(env *testenv.Env) *coursesvc.Service {
 	r := flowtest.Runner(env.DB)
 	testRunners.Store(env.DB, r)
-	return coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "").WithRunner(r)
+	return coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "").WithRunner(r)
 }
 
 // testRunners holds the in-process flow runner of each service newTestService

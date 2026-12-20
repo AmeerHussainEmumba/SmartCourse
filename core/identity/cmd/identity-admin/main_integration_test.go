@@ -7,27 +7,21 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identity"
-	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/identitytest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
 // The CLI against a real database as the identity role: the first run creates
-// the admin (registration + role change events, an Argon2id hash; the workflow
-// runs in process here, no Temporal server), the second is
-// a no-op that exits 0, and neither prints the password.
+// the admin (activation and role change events, an Argon2id hash; the workflow
+// runs in process, no Temporal server), the second is a no-op that exits 0, and
+// neither prints the password.
 func TestAdminCLI_CreatesTheFirstAdminOnceAgainstRealPostgres(t *testing.T) {
 	tenv := testenv.Setup(t)
 	db := tenv.ServiceDB(t, "identity")
-	jwt := config.JWTConfig{SigningKey: "integration-test-signing-key-32-bytes!!", AccessTokenTTL: 15 * time.Minute, RefreshTokenTTL: time.Hour, Issuer: "t"}
-	argon := config.Argon2Config{MemoryKiB: 8 * 1024, Iterations: 1, Parallelism: 1, SaltLength: 16, KeyLength: 32}
-	svc := identity.NewService(identity.NewRepository(db), tenv.RDB, jwt, argon, identity.LoggingEmailSender{})
-	flows := identitytest.NewInline(svc)
-	svc.WithRunner(flows)
-	open := func(context.Context) (bootstrapper, func(), error) { return svc, func() {}, nil }
+	kit := identitytest.New(t, db, tenv.RDB)
+	b := adminBootstrapper{svc: kit.Users, argon: identitytest.Argon()}
+	open := func(context.Context) (bootstrapper, func(), error) { return b, func() {}, nil }
 	m := map[string]string{"IDENTITY_ADMIN_EMAIL": "root@example.com", "IDENTITY_ADMIN_PASSWORD": secretPW, "IDENTITY_ADMIN_NAME": "Root"}
 
 	var out1, err1 bytes.Buffer
@@ -43,17 +37,22 @@ func TestAdminCLI_CreatesTheFirstAdminOnceAgainstRealPostgres(t *testing.T) {
 			t.Fatalf("secret material in output: %q", s)
 		}
 	}
-
 	var admins, users int
-	events := len(flows.Events())
 	var hash string
-	db.Raw(`SELECT count(*) FROM users WHERE role = 'admin'`).Row().Scan(&admins)
+	db.Raw(`SELECT count(*) FROM user_roles ur JOIN users u ON u.id = ur.user_id WHERE ur.role_id = 3 AND u.status = 'active'`).Row().Scan(&admins)
 	db.Raw(`SELECT count(*) FROM users`).Row().Scan(&users)
 	db.Raw(`SELECT password_hash FROM users`).Row().Scan(&hash)
-	if admins != 1 || users != 1 || events != 2 {
-		t.Errorf("admins=%d users=%d events=%d, want 1/1/2", admins, users, events)
+	if admins != 1 || users != 1 || len(kit.Flows.Events()) != 2 {
+		t.Errorf("admins=%d users=%d events=%d, want 1/1/2", admins, users, len(kit.Flows.Events()))
 	}
 	if !strings.HasPrefix(hash, "$argon2id$") {
 		t.Error("password is not stored as an Argon2id hash")
+	}
+
+	// A second admin cannot be bootstrapped: a usage error.
+	other := map[string]string{"IDENTITY_ADMIN_EMAIL": "other@example.com", "IDENTITY_ADMIN_PASSWORD": secretPW}
+	var out3, err3 bytes.Buffer
+	if code := run(context.Background(), env(other), &out3, &err3, open); code != 2 {
+		t.Fatalf("second admin: exit %d, want 2 (%s)", code, err3.String())
 	}
 }

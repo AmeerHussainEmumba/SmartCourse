@@ -13,22 +13,46 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 )
 
-func tokenFor(t *testing.T, id uuid.UUID, role string) string {
+// tokenFor signs id in with role: both authorization entries go to rdb.
+func tokenFor(t *testing.T, rdb *redis.Client, id uuid.UUID, role string) string {
 	t.Helper()
-	tok, err := auth.IssueAccessToken(testJWTCfg(), id, role, 1)
+	return authtest.Token(t, rdb, id, role)
+}
+
+// setUserEntry rewrites the user entry behind tok (same session), as identity
+// does when it changes the user's role or status: the token itself is unchanged.
+func setUserEntry(t *testing.T, rdb *redis.Client, tok, role, status string) {
+	t.Helper()
+	userID, sessionID, err := auth.ParseAccessToken(authtest.JWT(), tok)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tok
+	if err := authtest.Entries(rdb).Write(context.Background(), userID, auth.UserEntry{Role: role, Status: status}, sessionID, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wantEntryMissing checks the answer for a token whose entries are gone: 401
+// auth_entry_missing with a Retry-After telling the client when to refresh.
+func wantEntryMissing(t *testing.T, rec *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	if rec.Code != 401 || !strings.Contains(rec.Body.String(), "auth_entry_missing") || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("%s: want 401 auth_entry_missing with Retry-After, got %d %s (Retry-After %q)", what, rec.Code, rec.Body.String(), rec.Header().Get("Retry-After"))
+	}
 }
 
 type fakeFailedEvents struct {
@@ -51,11 +75,11 @@ func (f *fakeWorkflowIssues) SummarizeWorkflowIssues(context.Context) (*analytic
 
 func issuesEnv(t *testing.T, fe analytics.FailedEventsSource, wf analytics.WorkflowIssuesSource) *secEnv {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB).WithPopularCache(env.RDB)
+	svc := analytics.NewService(analytics.NewRepository(env.DB)).WithPopularCache(env.RDB)
 	if fe != nil || wf != nil {
 		svc = svc.WithIssueSources(fe, wf)
 	}
-	return &secEnv{t: t, env: env, r: newTestEngine(t, svc)}
+	return &secEnv{t: t, env: env, r: newTestEngine(t, svc, env.RDB)}
 }
 
 const issuesPath = "/api/v1/analytics/issues"
@@ -176,47 +200,66 @@ func TestIssues_SourceFailure_Is500WithoutLeakingTheCause(t *testing.T) {
 	}
 }
 
-// The E10 / access-scenario defect: GET /analytics/issues had no token-version
-// check, so a demoted admin's old token kept reading failed-event aggregates.
-func TestIssues_StaleAdminToken_Is401TokenStale(t *testing.T) {
+// The E10 / access-scenario defect: a demoted admin's old token kept reading
+// failed-event aggregates. Now every request reads the user entry, so the
+// demotion (identity rewrites the entry) takes effect on the next request.
+func TestIssues_DemotedAdminToken_Is403(t *testing.T) {
 	s := issuesEnv(t, &fakeFailedEvents{sum: &analytics.FailedEventsSummary{}}, &fakeWorkflowIssues{sum: &analytics.WorkflowIssuesSummary{}})
-	id := uuid.New()
-	tok, err := auth.IssueAccessToken(testJWTCfg(), id, "admin", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key := auth.TokenVersionRedisKey(id.String())
-	ctx := context.Background()
-
-	// Demoted and promoted again since the token was issued: cached version 2.
-	if err := s.env.RDB.Set(ctx, key, 2, 0).Err(); err != nil {
-		t.Fatal(err)
-	}
-	if rec := s.get(issuesPath, tok); rec.Code != 401 || !strings.Contains(rec.Body.String(), "token_stale") {
-		t.Errorf("stale version: want 401 token_stale, got %d %s", rec.Code, rec.Body.String())
-	}
-	// A Redis flush: the miss must NOT read as version 1 (fail closed).
-	if err := s.env.RDB.Del(ctx, key).Err(); err != nil {
-		t.Fatal(err)
-	}
-	if rec := s.get(issuesPath, tok); rec.Code != 401 || !strings.Contains(rec.Body.String(), "token_stale") {
-		t.Errorf("after a flush: want 401 token_stale, got %d %s", rec.Code, rec.Body.String())
-	}
-	// Re-seeded (identity's re-seeder, or a login): the same token passes.
-	if err := s.env.RDB.Set(ctx, key, 1, 0).Err(); err != nil {
-		t.Fatal(err)
-	}
+	tok := s.token("admin")
 	if rec := s.get(issuesPath, tok); rec.Code != 200 {
-		t.Errorf("fresh admin token: want 200, got %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("precondition: admin token: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	setUserEntry(t, s.env.RDB, tok, "instructor", auth.StatusActive)
+	if rec := s.get(issuesPath, tok); rec.Code != 403 {
+		t.Errorf("demoted admin: want 403, got %d %s", rec.Code, rec.Body.String())
+	}
+	setUserEntry(t, s.env.RDB, tok, "admin", "suspended")
+	if rec := s.get(issuesPath, tok); rec.Code != 401 {
+		t.Errorf("suspended admin: want 401, got %d %s", rec.Code, rec.Body.String())
 	}
 }
 
-// Without a Redis client the check cannot run: 503, never an unchecked 200.
-func TestIssues_NoRedisClient_Is503(t *testing.T) {
+// A Redis flush (or nothing ever written) fails closed: 401 auth_entry_missing
+// with Retry-After, never an unchecked 200. Signing in again (identity writes
+// the entries) makes a fresh token work.
+func TestIssues_EntriesMissing_Is401AuthEntryMissing(t *testing.T) {
+	s := issuesEnv(t, &fakeFailedEvents{sum: &analytics.FailedEventsSummary{}}, &fakeWorkflowIssues{sum: &analytics.WorkflowIssuesSummary{}})
+	ctx := context.Background()
+
+	// Nothing written: a validly signed token with no entries.
+	bare, _, err := auth.IssueAccessToken(authtest.JWT(), uuid.New(), uuid.New(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantEntryMissing(t, s.get(issuesPath, bare), "no entries")
+
+	tok := s.token("admin")
+	if rec := s.get(issuesPath, tok); rec.Code != 200 {
+		t.Fatalf("precondition: admin token: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if err := s.env.RDB.FlushAll(ctx).Err(); err != nil {
+		t.Fatal(err)
+	}
+	wantEntryMissing(t, s.get(issuesPath, tok), "after a flush")
+	if rec := s.get(issuesPath, s.token("admin")); rec.Code != 200 {
+		t.Errorf("fresh admin token after the flush: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Redis unreachable: the entries cannot be read, so 503, never an unchecked 200.
+func TestIssues_AuthRedisDown_Is503(t *testing.T) {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB), nil).WithIssueSources(&fakeFailedEvents{sum: &analytics.FailedEventsSummary{}}, nil)
-	s := &secEnv{t: t, env: env, r: newTestEngine(t, svc)}
+	svc := analytics.NewService(analytics.NewRepository(env.DB)).WithIssueSources(&fakeFailedEvents{sum: &analytics.FailedEventsSummary{}}, nil)
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	_ = l.Close() // nothing listens there now
+	down := redis.NewClient(&redis.Options{Addr: addr, MaxRetries: -1})
+	t.Cleanup(func() { _ = down.Close() })
+	s := &secEnv{t: t, env: env, r: newTestEngine(t, svc, down)}
 	if rec := s.get(issuesPath, s.token("admin")); rec.Code != 503 {
-		t.Errorf("no Redis client: want 503, got %d", rec.Code)
+		t.Errorf("auth Redis down: want 503, got %d %s", rec.Code, rec.Body.String())
 	}
 }

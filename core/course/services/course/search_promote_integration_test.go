@@ -184,7 +184,7 @@ func TestBugrepro_PublishAcceptedForArchivedCourse(t *testing.T) {
 		started++
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q").WithRunner(flowtest.Runner(env.DB))
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q").WithRunner(flowtest.Runner(env.DB))
 	courseID, _ := coursetest.NewCourse(t, svc, instr, "publish-archived", "Publish Archived")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 	if err := svc.ArchiveCourse(ctx, courseID, instr); err != nil {

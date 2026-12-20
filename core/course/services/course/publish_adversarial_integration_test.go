@@ -281,7 +281,7 @@ func TestAdvPublish_ConcurrentPublishRequests_OneWinsRestGet409(t *testing.T) {
 		mu.Unlock()
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
 	courseID, draftID := coursetest.NewCourse(t, svc, instr, "conc-publish", "Concurrent")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 
@@ -332,7 +332,7 @@ func TestAdvPublish_RefusedWithoutStartingWorkflow(t *testing.T) {
 		calls.Add(1)
 		return &fakeWorkflowRun{id: o.ID}, nil
 	}}
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, fake, "q")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, fake, "q")
 	courseID, _ := coursetest.NewCourse(t, svc, instr, "refuse-pub", "Refuse")
 	authorDraft(t, svc, courseID, instr, 1, 1)
 

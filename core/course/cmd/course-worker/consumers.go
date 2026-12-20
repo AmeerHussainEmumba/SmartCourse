@@ -25,7 +25,7 @@ import (
 const lagGaugeInterval = 15 * time.Second
 
 // consumerHandlers is the one list of every consumer the course service runs:
-// the instructor mirror (identity.user_registered, identity.user_profile_updated),
+// the instructor mirror (identity.user_activated, identity.user_role_changed),
 // enrollment archival (course.course_archived) and the certificate issuer
 // (progress.course_completed). One consumer set runs them all; each consumer
 // name is its own group, and every group also reads retry.<consumer-name>.

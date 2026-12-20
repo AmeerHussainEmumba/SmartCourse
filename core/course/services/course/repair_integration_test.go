@@ -644,7 +644,7 @@ func TestRepairDerivedData_RedisDownStillRepairsTheIndex(t *testing.T) {
 
 	dead := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond, MaxRetries: -1})
 	t.Cleanup(func() { _ = dead.Close() })
-	svc := coursesvc.NewService(courserepo.NewRepository(r.env.DB), dead, dead, nil, "").WithRunner(flowtest.Runner(r.env.DB))
+	svc := coursesvc.NewService(courserepo.NewRepository(r.env.DB), dead, nil, "").WithRunner(flowtest.Runner(r.env.DB))
 	res, err := svc.RepairDerivedData(context.Background())
 	if err == nil || res.Errors == 0 {
 		t.Fatalf("want the Redis failure reported, got %+v, %v", res, err)

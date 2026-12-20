@@ -11,7 +11,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -27,11 +28,7 @@ func bootEngine(t *testing.T) *gin.Engine {
 	env.DB = env.ServiceDB(t, "course")
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	cfg := &config.Config{JWT: config.JWTConfig{
-		SigningKey:     "test-signing-key-at-least-32-bytes-long!!",
-		Issuer:         "smartcourse-test",
-		AccessTokenTTL: 15 * time.Minute,
-	}}
+	cfg := &config.Config{JWT: authtest.JWT()}
 	registerRoutes(r, &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, cfg, nil, nil)
 	return r
 }

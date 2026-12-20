@@ -24,14 +24,14 @@ Delivery statuses: `pending`, `sending`, `sent`, `parked` (recipient unknown, pr
 
 | Event | Mail | Recipient |
 |---|---|---|
-| `identity.user_registered` | welcome | the user |
+| `identity.user_activated` | welcome | the user |
 | `enrollment.student_enrolled` | enrollment confirmation | the student |
 | `progress.course_completed` | congratulation | the student |
 | `course.course_published` | "is now published" | the instructor (`instructor_id`; older events without it notify nobody) |
 | `progress.certificate_issued` | "your certificate for ... has been issued" (no verification code) | the student |
 | `course.publish_failed` | "publishing ... failed", naming the failed step and a bounded reason | the instructor (`instructor_id`; an event without it notifies nobody) |
 
-`course.course_archived` is not consumed: the RFC's event table has no notification column for it and the event carries no recipient. `identity.user_profile_updated` only refreshes the recipient mirror. The RFC rows for `CoursePublishFailed` (instructor job) and `CertificateIssued` (delivery job) are built (DR-026, 2026-11-24). Both templates escape every interpolated value in the HTML part, the subject carries only the course title (cleaned to one line and capped), and the publish-failed reason appears only in the body, flattened to one line and capped at 500 characters. One delivery per event, as for the other kinds; an unknown recipient is parked. Events written before this change were not mailed.
+`course.course_archived` is not consumed: the RFC's event table has no notification column for it and the event carries no recipient. `identity.user_role_changed` only refreshes the recipient mirror. The RFC rows for `CoursePublishFailed` (instructor job) and `CertificateIssued` (delivery job) are built (DR-026, 2026-11-24). Both templates escape every interpolated value in the HTML part, the subject carries only the course title (cleaned to one line and capped), and the publish-failed reason appears only in the body, flattened to one line and capped at 500 characters. One delivery per event, as for the other kinds; an unknown recipient is parked. Events written before this change were not mailed.
 
 `student_enrolled` and `course_completed` carry ids, not emails, so the module keeps its own mirror (`migrations/notification`, schema `notification`): `recipients` (id, email, name, status, `last_event_id`), `course_titles`, `enrollment_courses`. It never reads `identity` or `course` tables (ADR-0024). The name is only overwritten by an event with a higher `event_seq` (the producer's ordering number), the same out-of-order guard as `analytics.user_role_mirror`; a profile update that beats the registration creates the row without an email, and the email is filled in when the registration arrives. SQL is qualified `notification.`. The binary connects as `svc_notification` with `search_path` `notification,public`, so the qualification is belt and braces here; keep it, because tests and tools that use the owner connection (search path `public` only) rely on it.
 

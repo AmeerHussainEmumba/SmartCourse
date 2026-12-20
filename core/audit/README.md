@@ -44,7 +44,7 @@ Guarantee under N concurrent replays of one record: exactly one caller reports `
 
 ## Auth and errors
 
-Admin role only, `RequireFreshPrivilegeStrict`: a Redis miss on the token-version key is `401 token_stale` (fail closed; DR-022), a Redis error is `503`. Errors are `{code, message, details}`. Router hardening as the other services (body cap, headers, request id, no CORS). `/metrics` is never on the API port. Public `/health/live` and `/health/ready` on the API port.
+Admin role only, through `libs/auth`: the role and status are read from the auth Redis on the request; a missing entry is `401 auth_entry_missing`, a Redis error is `503`. Errors are `{code, message, details}`. Router hardening as the other services (body cap, headers, request id, no CORS). `/metrics` is never on the API port. Public `/health/live` and `/health/ready` on the API port.
 
 ## Readiness (judgement, unverified against any orchestrator)
 

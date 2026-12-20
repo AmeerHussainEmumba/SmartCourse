@@ -144,7 +144,7 @@ func eventOf(tp events.Type, actor *uuid.UUID) eventing.DecodedEvent {
 
 func profileEvent(agg uuid.UUID, name string) eventing.DecodedEvent {
 	return eventing.DecodedEvent{
-		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_profile_updated",
+		EventID: uuid.New(), AggregateType: "user", AggregateID: agg, EventType: "identity.user_activated",
 		Payload: []byte(fmt.Sprintf(`{"user_id":%q,"full_name":%q}`, agg, name)), OccurredAt: time.Now().UTC(),
 	}
 }
@@ -372,7 +372,7 @@ func (s *stack) effectsOf(consumer string, eventID uuid.UUID) int64 {
 }
 
 func effectHandler(consumer string) delivery.Handler {
-	return delivery.NewHandler(consumer, []string{"identity.user_profile_updated"}, func(_ context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
+	return delivery.NewHandler(consumer, []string{"identity.user_activated"}, func(_ context.Context, tx *gorm.DB, evt eventing.DecodedEvent) error {
 		return tx.Exec(`INSERT INTO public.test_effects (consumer, event_id) VALUES (?, ?)`, consumer, evt.EventID).Error
 	})
 }

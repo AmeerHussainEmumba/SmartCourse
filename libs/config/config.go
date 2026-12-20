@@ -7,7 +7,6 @@ package config
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -26,15 +25,22 @@ type Config struct {
 	Temporal    TemporalConfig
 	InternalAPI InternalAPIConfig
 	SMTP        SMTPConfig
-	Asynq       AsynqConfig
-	Jobs        JobsConfig
-	Mongo       MongoConfig
-	Kafka       KafkaConfig
+	// AppPublicURL is APP_PUBLIC_URL (default http://localhost:3000): the
+	// frontend's address, which the emailed links point at.
+	AppPublicURL string
+	Asynq        AsynqConfig
+	Jobs         JobsConfig
+	Mongo        MongoConfig
+	Kafka        KafkaConfig
 
 	Telemetry TelemetryConfig
 
-	JWT   JWTConfig
-	Argon Argon2Config
+	JWT JWTConfig
+	// Session and AuthRedis are identity's session and auth-entry settings
+	// (auth.go).
+	Session   SessionConfig
+	AuthRedis AuthRedisConfig
+	Argon     Argon2Config
 
 	CORSAllowedOrigins []string
 
@@ -154,13 +160,6 @@ type TemporalConfig struct {
 	PreviousPayloadKeys map[string][]byte
 }
 
-type JWTConfig struct {
-	SigningKey      string
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	Issuer          string
-}
-
 type Argon2Config struct {
 	MemoryKiB   uint32
 	Iterations  uint32
@@ -225,8 +224,12 @@ type Requirements struct {
 	Redis bool
 	// MinIO requires MINIO_ENDPOINT, MINIO_ACCESS_KEY_ID and MINIO_SECRET_ACCESS_KEY.
 	MinIO bool
-	// JWT requires JWT_SIGNING_KEY (length and strength rules) and validates the TTLs.
+	// JWT requires JWT_PUBLIC_KEYS (the Ed25519 keys access tokens may be signed
+	// with) and validates JWT_*: every API that checks access tokens.
 	JWT bool
+	// JWTSigner requires JWT_PRIVATE_KEY and REFRESH_TOKEN_KEY and validates the
+	// session settings: identity-api, the only service that issues tokens.
+	JWTSigner bool
 	// Argon validates the ARGON2_* settings.
 	Argon bool
 	// Kafka requires KAFKA_BROKERS (host:port seeds) and SCHEMA_REGISTRY_URL
@@ -383,12 +386,6 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublishMaxConcurrentActivities: optInt("TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES", 16),
 			MaxConcurrentActivities:        optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
 		},
-		JWT: JWTConfig{
-			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
-			AccessTokenTTL:  optDuration("JWT_ACCESS_TTL", 15*time.Minute),
-			RefreshTokenTTL: optDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
-			Issuer:          envOr("JWT_ISSUER", "smartcourse"),
-		},
 		Argon: Argon2Config{
 			MemoryKiB:   uint32(argonMem),
 			Iterations:  uint32(argonIter),
@@ -410,6 +407,7 @@ func LoadWith(need Requirements) (*Config, error) {
 
 	var smtpErrs []string
 	cfg.SMTP, smtpErrs = loadSMTP()
+	cfg.AppPublicURL = strings.TrimRight(envOr("APP_PUBLIC_URL", "http://localhost:3000"), "/")
 	errs = append(errs, smtpErrs...)
 	cfg.Asynq, cfg.Jobs = loadAsynq(optInt, optDuration, &errs)
 	var mongoErrs []string
@@ -420,22 +418,13 @@ func LoadWith(need Requirements) (*Config, error) {
 	errs = append(errs, mongoErrs...)
 	cfg.Kafka = loadKafka(need.Kafka || need.KafkaBrokers, need.Kafka, os.Getenv, optInt, optDuration, &errs)
 
-	if need.JWT {
-		if len(cfg.JWT.SigningKey) < 32 {
-			// Only enforced once the key is present; the presence check above
-			// already reported a missing key.
-			if cfg.JWT.SigningKey != "" {
-				errs = append(errs, "JWT_SIGNING_KEY must be at least 32 bytes")
-			}
-		}
-
-		if cfg.JWT.AccessTokenTTL <= 0 {
-			errs = append(errs, "JWT_ACCESS_TTL must be greater than zero")
-		}
-		if cfg.JWT.RefreshTokenTTL <= 0 {
-			errs = append(errs, "JWT_REFRESH_TTL must be greater than zero")
-		}
-	}
+	var jwtErrs, sessErrs, authRedisErrs []string
+	cfg.JWT, jwtErrs = loadJWT(cfg.Env, need.JWT, need.JWTSigner)
+	cfg.Session, sessErrs = loadSession(cfg.Env, need.JWTSigner, optInt)
+	cfg.AuthRedis, authRedisErrs = loadAuthRedis(cfg.Env, optInt)
+	errs = append(errs, jwtErrs...)
+	errs = append(errs, sessErrs...)
+	errs = append(errs, authRedisErrs...)
 
 	if cfg.MaxBodyBytes <= 0 {
 		errs = append(errs, "MAX_BODY_BYTES must be greater than zero")
@@ -445,11 +434,6 @@ func LoadWith(need Requirements) (*Config, error) {
 	} {
 		if d <= 0 {
 			errs = append(errs, key+" must be greater than zero")
-		}
-	}
-	if need.JWT && cfg.Env != "development" && len(cfg.JWT.SigningKey) >= 32 {
-		if reason := weakSigningKey(cfg.JWT.SigningKey); reason != "" {
-			errs = append(errs, "JWT_SIGNING_KEY is not acceptable outside APP_ENV=development: "+reason)
 		}
 	}
 
@@ -477,43 +461,6 @@ const (
 	maxArgonIterations  = 100
 	maxArgonParallelism = 64
 )
-
-// knownPlaceholderKeyMarkers are fragments of the signing keys published in
-// env.example and docker-compose.yml (and typical placeholders); a key
-// containing any of them is a public value.
-var knownPlaceholderKeyMarkers = []string{
-	"replace-with", "local-dev-only", "do-not-use", "changeme", "change-me",
-	"your-secret", "your_secret", "example", "placeholder",
-}
-
-// weakSigningKey returns a non-empty reason when key is a known placeholder
-// or obviously low-entropy. It never echoes the key.
-func weakSigningKey(key string) string {
-	lower := strings.ToLower(key)
-	for _, m := range knownPlaceholderKeyMarkers {
-		if strings.Contains(lower, m) {
-			return "it looks like a published placeholder/default key"
-		}
-	}
-	freq := map[rune]int{}
-	n := 0
-	for _, r := range key {
-		freq[r]++
-		n++
-	}
-	if len(freq) < 10 {
-		return "it has too few distinct characters"
-	}
-	var h float64
-	for _, c := range freq {
-		p := float64(c) / float64(n)
-		h -= p * math.Log2(p)
-	}
-	if h < 3.0 {
-		return "its entropy is too low"
-	}
-	return ""
-}
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {

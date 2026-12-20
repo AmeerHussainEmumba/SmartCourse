@@ -145,7 +145,7 @@ func newInternalServer(p *runtime.Process, svc *coursesvc.Service) (*http.Server
 // built (bad MinIO settings), upload-url answers 503 and VerifyAssets fails every
 // publish whose lessons reference an asset (fail closed).
 func newCourseService(deps *infra.Dependencies, cfg *config.Config, tc temporalclient.Client) *coursesvc.Service {
-	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.Cache, deps.Auth, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
+	svc := coursesvc.NewService(courserepo.NewRepository(deps.DB), deps.Cache, tc, cfg.Temporal.PublishFlowTaskQueue).WithCourseQueue(cfg.Temporal.CourseTaskQueue)
 	if store, err := objectstore.New(cfg.MinIO); err != nil {
 		slog.Error("asset storage unavailable; POST /assets/upload-url answers 503 and publishes that reference assets fail VerifyAssets", slog.Any("error", err))
 	} else {
@@ -194,6 +194,9 @@ func newRouter(p *runtime.Process, tc temporalclient.Client) (*gin.Engine, error
 // configured.
 func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, temporal temporalclient.Client, conv converter.DataConverter) {
 	api := r.Group("/api/v1")
+	// Every protected route reads the caller's authorization entries in the auth
+	// Redis; a missing one answers 401 auth_entry_missing.
+	authn := auth.NewAuthenticator(cfg.JWT, auth.NewEntries(deps.Auth, cfg.AuthRedis))
 
 	// Idempotency-Key (RFC §15.1) on the non-idempotent POST routes.
 	idem := idempotency.Middleware(deps.DB, idempotency.Options{
@@ -205,19 +208,19 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 
 	runner := eventflow.TemporalRunner{Client: temporal, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, Converter: conv}
 	courseSvc := newCourseService(deps, cfg, temporal)
-	coursecontroller.RegisterRoutes(api, courseSvc, cfg.JWT, idem)
+	coursecontroller.RegisterRoutes(api, courseSvc, authn, idem)
 
 	enrollmentSvc := enrollmentsvc.NewService(enrollmentrepo.NewRepository(deps.DB)).WithRunner(runner).WithLookup(runner)
-	enrollmentcontroller.RegisterRoutes(api, enrollmentSvc, cfg.JWT, idem)
+	enrollmentcontroller.RegisterRoutes(api, enrollmentSvc, authn, idem)
 
 	progressSvc := progresssvc.NewService(progressrepo.NewRepository(deps.DB)).WithRunner(runner)
-	progresscontroller.RegisterRoutes(api, progressSvc, cfg.JWT)
+	progresscontroller.RegisterRoutes(api, progressSvc, authn)
 
 	// The public verification route (RFC §8.4) takes a per-IP limit, 30 a
 	// minute like the identity module's other token-guessing surfaces.
 	certificateSvc := certificatesvc.NewService(certificaterepo.NewRepository(deps.DB))
 	limiter := ratelimit.New(deps.Auth)
-	certificatecontroller.RegisterRoutes(api, certificateSvc, cfg.JWT,
+	certificatecontroller.RegisterRoutes(api, certificateSvc, authn,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
 }
 

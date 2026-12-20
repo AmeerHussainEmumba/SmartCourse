@@ -72,9 +72,10 @@ type ServerConfig struct {
 	RetryDelay RetryDelayFunc
 
 	// OnExhausted is called once for a task whose final attempt failed (retries
-	// used up, or SkipRetry), so the caller can park it, for example as a failed
-	// event. It runs on the worker goroutine before the task is archived; keep
-	// it short. A panic inside the hook is recovered and logged.
+	// used up, SkipRetry or ErrDiscard), so the caller can park it, for example as
+	// a failed event. It runs on the worker goroutine before the task is
+	// archived (deleted, for ErrDiscard); keep it short. A panic inside the hook is
+	// recovered and logged.
 	OnExhausted func(ctx context.Context, f FailedTask)
 
 	// DelayedTaskCheckInterval is how often scheduled and retry-waiting tasks
@@ -264,14 +265,15 @@ func (s *Server) ExhaustedCount() int64 { return s.exhausted.Load() }
 // onError is Asynq's error handler: called after every failed attempt. It
 // detects the final one and invokes OnExhausted.
 func (s *Server) onError(ctx context.Context, t *asynq.Task, err error) {
-	if errors.Is(err, asynq.RevokeTask) {
+	discard := errors.Is(err, ErrDiscard)
+	if errors.Is(err, asynq.RevokeTask) && !discard {
 		return // deliberate discard, not a failure to park
 	}
 	meta, ok := MetaFrom(ctx)
 	if !ok {
 		return
 	}
-	if !errors.Is(err, asynq.SkipRetry) && meta.Retried < meta.MaxRetry {
+	if !discard && !errors.Is(err, asynq.SkipRetry) && meta.Retried < meta.MaxRetry {
 		return // a retry is still scheduled
 	}
 	s.exhausted.Add(1)

@@ -34,4 +34,4 @@ The service and flow are described in `core/notification/README.md`.
 
 **Optional:** `SMTP_*` (no delivery without `SMTP_HOST`), `MONGO_URI` and `MONGO_*` (dead-letter parking), `KAFKA_*` tuning, `ASYNQ_*`, `JOBS_PRUNE_INTERVAL`, `PROCESSED_EVENTS_RETENTION`, `METRICS_HTTP_ADDR`, `OTEL_*`.
 
-**Not read:** `JWT_SIGNING_KEY`, MinIO, Argon. Declared in `main.go` as `requirements` and loaded with `config.LoadWith` through `runtime.WithConfig`; `config_test.go` proves the binary loads with only these variables and names a missing one. Per-variable reference: `env.example` and `libs/config/README.md`.
+**Not read:** the JWT keys, MinIO, Argon. Declared in `main.go` as `requirements` and loaded with `config.LoadWith` through `runtime.WithConfig`; `config_test.go` proves the binary loads with only these variables and names a missing one. Per-variable reference: `env.example` and `libs/config/README.md`.

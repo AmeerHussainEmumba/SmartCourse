@@ -86,15 +86,14 @@ func TestRegisterIdentityFlows_WorkflowsAndEveryStepOnTheIdentityWorker(t *testi
 	rec := &recorder{}
 	registerIdentityFlows(rec, activities.NewIdentity(nil))
 	wantWorkflows := []string{
-		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName, identityflow.ProfileWorkflowName,
+		identityflow.ActivateWorkflowName, identityflow.RoleChangeWorkflowName,
 		identityflow.BootstrapAdminWorkflowName, eventflow.PublishEventWorkflowName,
 	}
 	if !reflect.DeepEqual(rec.workflows, wantWorkflows) {
 		t.Fatalf("workflows = %v, want %v", rec.workflows, wantWorkflows)
 	}
 	wantActivities := []string{
-		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole, identityflow.ActivityUpdateProfile,
-		identityflow.ActivitySetSessionVersion,
+		identityflow.ActivityActivateUser, identityflow.ActivityChangeRole,
 	}
 	if !reflect.DeepEqual(rec.activities, wantActivities) {
 		t.Fatalf("activities = %v, want %v", rec.activities, wantActivities)

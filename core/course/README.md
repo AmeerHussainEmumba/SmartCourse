@@ -20,7 +20,7 @@ Both binaries connect as the Postgres role `svc_course` (`POSTGRES_DSN`, `POSTGR
 | Direction | Event | Where |
 |---|---|---|
 | produces | `course.*` (`course_published`, `course_archived`, `publish_failed`, ...), `enrollment.*`, `progress.*` (`lesson_completed`, `course_completed`, `certificate_issued`) | described in the workflow's database step (one transaction with the state change, which takes the `event_seq` ordering number) and published by the workflow's detached publish step (`libs/eventflow`, ADR-0037); no outbox |
-| consumes | `identity.user_registered`, `identity.user_profile_updated` | consumer `course-instructor-mirror`: keeps `instructor_mirror` current |
+| consumes | `identity.user_activated`, `identity.user_role_changed` (full-state) | consumer `course-instructor-mirror`: keeps `instructor_mirror` current |
 | consumes | `course.course_archived` | consumer `enrollment-course-archival`: withdraws the active enrollments of an archived course |
 | consumes | `progress.course_completed` | consumer `certificate-issuer`: issues one certificate per completed enrollment |
 

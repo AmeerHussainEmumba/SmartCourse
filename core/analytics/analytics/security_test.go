@@ -4,7 +4,6 @@
 package analytics_test
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
@@ -28,24 +27,15 @@ type secEnv struct {
 
 func newSecEnv(t *testing.T) *secEnv {
 	env := setup(t)
-	svc := analytics.NewService(analytics.NewRepository(env.DB), env.RDB).WithPopularCache(env.RDB)
-	return &secEnv{t: t, env: env, r: newTestEngine(t, svc)}
+	svc := analytics.NewService(analytics.NewRepository(env.DB)).WithPopularCache(env.RDB)
+	return &secEnv{t: t, env: env, r: newTestEngine(t, svc, env.RDB)}
 }
 
-// token issues a version-1 token. An admin's version is also written to Redis
-// as identity does at login: the admin-only issues route fails closed on a miss.
+// token signs a new user in with role, as identity's login would: it writes
+// the user and session entries to Redis and returns the access token. Every
+// route fails closed (401 auth_entry_missing) when an entry is missing.
 func (s *secEnv) token(role string) string {
-	id := uuid.New()
-	tok, err := auth.IssueAccessToken(testJWTCfg(), id, role, 1)
-	if err != nil {
-		s.t.Fatal(err)
-	}
-	if role == "admin" {
-		if err := s.env.RDB.Set(context.Background(), auth.TokenVersionRedisKey(id.String()), 1, 0).Err(); err != nil {
-			s.t.Fatal(err)
-		}
-	}
-	return tok
+	return authtest.Token(s.t, s.env.RDB, uuid.New(), role)
 }
 
 func (s *secEnv) get(path, token string) *httptest.ResponseRecorder {

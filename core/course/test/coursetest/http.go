@@ -5,24 +5,26 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
-	identityauth "github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 )
 
-func TestJWTCfg() config.JWTConfig {
-	return config.JWTConfig{
-		SigningKey:      "test-signing-key-at-least-32-bytes-long!!",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		Issuer:          "smartcourse-test",
-	}
+// authRedis is the Redis the last engine reads authorization entries from;
+// BearerToken writes them there. The tests run one Redis.
+var authRedis *redis.Client
+
+// Authenticator is the tests' authenticator over rdb (and remembers rdb for
+// BearerToken).
+func Authenticator(rdb *redis.Client) *auth.Authenticator {
+	authRedis = rdb
+	return authtest.Authenticator(rdb)
 }
 
 // newTestEngine boots RegisterRoutes for real — the act of calling this is
@@ -33,17 +35,16 @@ func NewTestEngine(svc *coursesvc.Service) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	api := r.Group("/api/v1")
-	coursecontroller.RegisterRoutes(api, svc, TestJWTCfg())
+	coursecontroller.RegisterRoutes(api, svc, Authenticator(svc.RDB()))
 	return r
 }
 
 func BearerToken(t *testing.T, userID uuid.UUID, role string) string {
 	t.Helper()
-	tok, err := identityauth.IssueAccessToken(TestJWTCfg(), userID, role, 1)
-	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
+	if authRedis == nil {
+		t.Fatal("coursetest: build the engine (Authenticator) before signing a user in")
 	}
-	return tok
+	return authtest.Token(t, authRedis, userID, role)
 }
 
 func DoJSON(t *testing.T, r *gin.Engine, method, path, token string, body any) *httptest.ResponseRecorder {
@@ -62,4 +63,10 @@ func DoJSON(t *testing.T, r *gin.Engine, method, path, token string, body any) *
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	return rec
+}
+
+// IssueToken is BearerToken in the (token, error) shape of the older helpers.
+func IssueToken(t *testing.T, userID uuid.UUID, role string) (string, error) {
+	t.Helper()
+	return BearerToken(t, userID, role), nil
 }

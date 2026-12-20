@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/mongostore"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/telemetry"
@@ -33,7 +34,7 @@ func (f *fakeParker) ParkFailedEvent(_ context.Context, in mongostore.ParkInput)
 }
 
 func sampleJob() asynqx.FailedTask {
-	return asynqx.FailedTask{Queue: "identity:low", ID: "task-1", Type: typeActivatePending, Payload: []byte(`{}`), Retried: 4, Err: errors.New("boom")}
+	return asynqx.FailedTask{Queue: "identity:low", ID: "task-1", Type: "identity:cleanup-signups", Payload: []byte(`{}`), Retried: 4, Err: errors.New("boom")}
 }
 
 func TestParkSink_ParksTheJobAndCountsOnlyWhatWasParked(t *testing.T) {
@@ -119,5 +120,30 @@ func TestMongoConn_NotConnectedMeansNotParked(t *testing.T) {
 	}
 	if mc.Ping(context.Background()) == nil {
 		t.Error("Ping succeeded without a connection")
+	}
+}
+
+// A link mail that failed for good is parked without its raw token (a live
+// reset or verification link) and without the address, also in the error.
+func TestParkSink_RedactsALinkMail(t *testing.T) {
+	store := &fakeParker{}
+	s := newParkSink(store, nil)
+	const email, token = "victim@example.com", "raw-token-abc123"
+	f := asynqx.FailedTask{
+		Queue: "identity:critical", ID: "link-1", Type: linkmail.TaskSendLink,
+		Payload: []byte(`{"Kind":"verify","Email":"` + email + `","Token":"` + token + `"}`),
+		Retried: 2, Err: errors.New("550 mailbox unavailable <" + email + ">"),
+	}
+	if err := s.ParkJob(context.Background(), f); err != nil {
+		t.Fatal(err)
+	}
+	in := store.got[0]
+	for _, part := range []string{string(in.Payload), in.Err} {
+		if strings.Contains(part, email) || strings.Contains(part, token) {
+			t.Fatalf("parked %q leaks the link", part)
+		}
+	}
+	if string(in.Payload) != `{"Kind":"verify","Redacted":true}` || in.Attempts != 3 {
+		t.Errorf("parked %+v", in)
 	}
 }

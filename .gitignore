@@ -32,8 +32,16 @@ profile.cov
 
 # Binaries from a bare `go build` inside a module directory
 /core/*/identity-api
+/core/*/identity-worker
+/core/*/identity-admin
 /core/*/course-api
+/core/*/course-worker
 /core/*/analytics-api
+/core/*/analytics-worker
+/core/*/notification-worker
+/core/*/audit-api
+/core/*/audit-worker
+/core/*/orchestrator-worker
 /core/worker/worker
 /tools/seed/seed
 
@@ -48,5 +56,6 @@ profile.cov
 /core/*/cmd/*/notification-worker
 /core/*/cmd/*/audit-api
 /core/*/cmd/*/audit-worker
+/core/*/cmd/*/orchestrator-worker
 /bin/
 /tools/guardcheck/guardcheck

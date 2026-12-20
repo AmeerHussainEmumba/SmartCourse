@@ -1,37 +1,38 @@
 go 1.26.12
 
 use (
-	./libs/asynqx
-	./libs/auth
-	./libs/cache
-	./libs/config
-	./libs/contracts
-	./libs/db
-	./libs/eventbus
-	./libs/errors
-	./libs/eventflow
-	./libs/events
-	./libs/httpx
-	./libs/idempotency
-	./libs/internalapi
-	./libs/infra
-	./libs/jobs
-	./libs/kafka
-	./libs/logging
-	./libs/mongostore
-	./libs/ratelimit
-	./libs/eventing
-	./libs/runtime
-	./libs/router
-	./libs/telemetry
-	./libs/temporal
-	./libs/testenv
 	./core/analytics
 	./core/audit
 	./core/course
 	./core/identity
 	./core/notification
 	./core/orchestrator
+	./libs/asynqx
+	./libs/auth
+	./libs/cache
+	./libs/config
+	./libs/contracts
+	./libs/db
+	./libs/errors
+	./libs/eventbus
+	./libs/eventflow
+	./libs/eventing
+	./libs/events
+	./libs/httpx
+	./libs/idempotency
+	./libs/infra
+	./libs/internalapi
+	./libs/jobs
+	./libs/kafka
+	./libs/logging
+	./libs/mongostore
+	./libs/ratelimit
+	./libs/router
+	./libs/runtime
+	./libs/smtp
+	./libs/telemetry
+	./libs/temporal
+	./libs/testenv
 	./test/e2e
 	./tools/guardcheck
 	./tools/seed

@@ -46,7 +46,7 @@ func TestSchemaIsolation_AnalyticsHandlersAndReadsOnOwnSchemaOnly(t *testing.T) 
 	}
 	course, enr, stu, usr := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 	at := time.Now().UTC().Add(-time.Hour)
-	deliver(1, "identity.user_registered", map[string]any{"user_id": usr, "role": "student"})
+	deliver(1, "identity.user_activated", map[string]any{"user_id": usr, "role": "student"})
 	deliver(2, "course.course_published", map[string]any{"course_id": course})
 	deliver(3, "enrollment.student_enrolled", map[string]any{"enrollment_id": enr, "student_id": stu, "course_id": course, "enrolled_at": at})
 	deliver(4, "progress.course_completed", map[string]any{"enrollment_id": enr, "student_id": stu, "completed_at": at.Add(time.Minute)})
@@ -54,7 +54,7 @@ func TestSchemaIsolation_AnalyticsHandlersAndReadsOnOwnSchemaOnly(t *testing.T) 
 	deliver(5, "enrollment.student_enrolled", map[string]any{"enrollment_id": e2, "student_id": uuid.New(), "course_id": course, "enrolled_at": at})
 	deliver(6, "enrollment.student_withdrawn", map[string]any{"enrollment_id": e2, "course_id": course})
 
-	svc := analytics.NewService(analytics.NewRepository(conn), nil)
+	svc := analytics.NewService(analytics.NewRepository(conn))
 	snap, err := svc.GetPlatformSnapshot(ctx)
 	if err != nil || snap.TotalStudents != 1 || snap.TotalCoursesPublished != 1 {
 		t.Fatalf("snapshot: %v %+v", err, snap)

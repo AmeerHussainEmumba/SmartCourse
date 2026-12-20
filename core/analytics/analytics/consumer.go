@@ -31,7 +31,7 @@ const consumerName = "analytics-aggregator"
 // here, so a binary only links the modules it actually runs.
 func Handlers() []delivery.Handler {
 	return []delivery.Handler{
-		delivery.NewHandler(consumerName, []string{"identity.user_registered", "identity.user_role_changed"}, handlePlatformCounts),
+		delivery.NewHandler(consumerName, []string{"identity.user_activated", "identity.user_role_changed"}, handlePlatformCounts),
 		delivery.NewHandler(consumerName, []string{"course.course_published"}, handleCoursePublished),
 		delivery.NewHandler(consumerName, []string{"enrollment.student_enrolled"}, handleStudentEnrolled),
 		delivery.NewHandler(consumerName, []string{"enrollment.student_withdrawn"}, handleStudentWithdrawn),

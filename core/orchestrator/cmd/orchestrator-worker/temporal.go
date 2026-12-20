@@ -104,8 +104,6 @@ func registerIdentityFlows(r interface {
 	}{
 		{identityflow.ActivityActivateUser, a.ActivateUser},
 		{identityflow.ActivityChangeRole, a.ChangeRole},
-		{identityflow.ActivityUpdateProfile, a.UpdateProfile},
-		{identityflow.ActivitySetSessionVersion, a.SetTokenVersion},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})
 	}

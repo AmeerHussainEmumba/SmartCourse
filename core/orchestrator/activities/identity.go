@@ -43,16 +43,3 @@ func (a *Identity) ActivateUser(ctx context.Context, in identityflow.ActivateInp
 func (a *Identity) ChangeRole(ctx context.Context, in identityflow.RoleChangeInput) (eventflow.Outcome, error) {
 	return a.call(ctx, identityflow.PathChangeRole, in)
 }
-
-// UpdateProfile is the database step of UpdateProfileWorkflow.
-func (a *Identity) UpdateProfile(ctx context.Context, in identityflow.ProfileInput) (eventflow.Outcome, error) {
-	return a.call(ctx, identityflow.PathUpdateProfile, in)
-}
-
-// SetTokenVersion writes a committed token version to Redis through the identity
-// service, which owns that cache. It only raises the stored value, so it is safe to
-// repeat.
-func (a *Identity) SetTokenVersion(ctx context.Context, in identityflow.TokenVersionInput) error {
-	var out identityflow.Empty
-	return a.identity.Call(ctx, identityflow.PathSetSessionVersion, in, &out)
-}

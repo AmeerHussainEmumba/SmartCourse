@@ -8,7 +8,7 @@ The Redis connection. `Open` connects to one of the three instances (auth: login
 
 ## Who uses it, and for what
 
-- `libs/auth` — refresh-token rotation state, `RequireFreshPrivilege`'s token-version cache (ADR-0015 addendum).
+- `libs/auth`: the authorization entries (user and session) in the auth Redis.
 - `libs/ratelimit` — GCRA rate-limit counters (ADR-0020), the one piece of shared state across replicas that must never live behind a Go `sync.Mutex` (RFC §10.3).
 - `core/course/services/course` — the version-scoped course-detail cache `GetPublishedDetail` reads through and the publish workflow's `WarmCache` activity writes (ADR-0025).
 

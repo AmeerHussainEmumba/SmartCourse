@@ -19,7 +19,6 @@ import (
 
 	coursecontroller "github.com/AmeerHussainEmumba/SmartCourse/core/course/controllers/v1/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
-	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 )
 
 // HELD: hostile upload-url requests through the real handler.
@@ -27,10 +26,10 @@ func TestAdversarial_UploadURL_HostileRequests(t *testing.T) {
 	w := coursetest.NewAssetWorld(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	coursecontroller.RegisterRoutes(r.Group("/api/v1"), w.Svc, coursetest.TestJWTCfg())
-	tok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), w.Instr, "instructor", 1)
-	otherTok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), coursetest.SeedInstructor(t, w.Env), "instructor", 1)
-	studentTok, _ := auth.IssueAccessToken(coursetest.TestJWTCfg(), uuid.New(), "student", 1)
+	coursecontroller.RegisterRoutes(r.Group("/api/v1"), w.Svc, coursetest.Authenticator(w.Env.RDB))
+	tok, _ := coursetest.IssueToken(t, w.Instr, "instructor")
+	otherTok, _ := coursetest.IssueToken(t, coursetest.SeedInstructor(t, w.Env), "instructor")
+	studentTok, _ := coursetest.IssueToken(t, uuid.New(), "student")
 	do := func(token, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/assets/upload-url", strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+token)

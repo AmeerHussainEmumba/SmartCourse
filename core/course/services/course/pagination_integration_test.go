@@ -25,7 +25,7 @@ import (
 func TestListCatalogue_SecondPage_ViaCursor(t *testing.T) {
 	env := testenv.Setup(t)
 	env.DB = env.ServiceDB(t, "course")
-	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, env.RDB, nil, "")
+	svc := coursesvc.NewService(courserepo.NewRepository(env.DB), env.RDB, nil, "")
 	ctx := context.Background()
 	instructorID := coursetest.SeedInstructor(t, env)
 

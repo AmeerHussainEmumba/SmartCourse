@@ -95,6 +95,26 @@ func (l *Limiter) Middleware(keyPrefix string, limit goredisrate.Limit) gin.Hand
 	}
 }
 
+// MiddlewareBy is Middleware keyed by who(c) instead of the client address: a
+// per-user limit on an authenticated route (who reads the signed-in user).
+// An empty identity falls back to the client address.
+func (l *Limiter) MiddlewareBy(keyPrefix string, limit goredisrate.Limit, who func(*gin.Context) string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id := who(c)
+		key := "ratelimit:" + keyPrefix + ":user:" + id
+		if id == "" {
+			key = "ratelimit:" + keyPrefix + ":ip:" + c.ClientIP()
+		}
+		if wait, err := l.allow(c.Request.Context(), key, limit); err != nil {
+			secs := int((wait + time.Second - 1) / time.Second)
+			c.Header("Retry-After", strconv.Itoa(max(secs, 1)))
+			httpx.Fail(c, err)
+			return
+		}
+		c.Next()
+	}
+}
+
 // AccountKey builds the Redis key for a per-account limit (RFC §11.3:
 // "Rate limiting per IP and per account") — exported so callers stay
 // consistent with Middleware's key format without duplicating the prefix
