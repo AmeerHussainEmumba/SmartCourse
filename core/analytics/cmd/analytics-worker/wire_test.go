@@ -4,12 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
+
+	analyticsjobs "github.com/AmeerHussainEmumba/SmartCourse/core/analytics/jobs"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -62,8 +61,8 @@ func TestBuildConsumers_OneGroupOnSourceTopicsAndRetryTopic(t *testing.T) {
 	}
 }
 
-// topicCarries: topics follow the event type's prefix (libs/eventbus routing),
-// so "enrollment.student_enrolled" travels on the enrollment topic.
+// topicCarries: the topic comes from libs/eventbus routing (progress.* events
+// travel on the enrollment topic).
 func topicCarries(topic, eventType string) bool {
 	want, err := eventbus.TopicFor(eventType)
 	return err == nil && topic == want
@@ -78,75 +77,22 @@ func TestBuildConsumers_NeedsBrokers(t *testing.T) {
 }
 
 func jobsCfg() *config.Config {
-	return &config.Config{Jobs: config.JobsConfig{AnalyticsReconcileInterval: time.Minute, ProcessedEventsRetention: 14 * 24 * time.Hour}}
+	return &config.Config{Jobs: config.JobsConfig{PruneInterval: time.Hour}}
 }
 
-// The reconciler runs every minute and processed_events is pruned; nothing
-// else (analytics owns no outbox or idempotency keys).
-func TestBuildJobs_ReconcilerEveryMinuteAndProcessedPrune(t *testing.T) {
+// The worker schedules the course tombstone prune and nothing else.
+func TestBuildJobs_TheTombstonePrune(t *testing.T) {
 	js, err := buildJobs(&gorm.DB{}, nil, jobsCfg())
 	if err != nil {
 		t.Fatal(err)
 	}
-	byName := map[string]string{}
-	for _, j := range js {
-		byName[j.Name] = j.Spec
-		if j.Run == nil || j.Timeout <= 0 {
-			t.Errorf("job %s has no Run or timeout", j.Name)
-		}
+	if len(js) != 1 || js[0].Name != analyticsjobs.TypePruneTombstones || js[0].Run == nil {
+		t.Fatalf("jobs = %+v, want the tombstone prune only", js)
 	}
-	if byName[TypeReconcile] != "* * * * *" {
-		t.Errorf("reconciler spec = %q, want every minute (all jobs: %v)", byName[TypeReconcile], byName)
-	}
-	if _, ok := byName["maintenance:processed-events-prune"]; !ok || len(js) != 2 {
-		t.Errorf("jobs = %v, want the reconciler and the processed_events prune only", byName)
-	}
-}
-
-func TestBuildJobs_ReconcileIntervalComesFromConfig(t *testing.T) {
-	cfg := jobsCfg()
-	cfg.Jobs.AnalyticsReconcileInterval = 5 * time.Minute
-	js, err := buildJobs(&gorm.DB{}, nil, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if js[0].Name != TypeReconcile || js[0].Spec != "*/5 * * * *" {
-		t.Fatalf("reconciler job = %s %q", js[0].Name, js[0].Spec)
-	}
-}
-
-// The prune retention comes from configuration; a non-positive one is refused.
-func TestBuildJobs_ProcessedRetentionFromConfig(t *testing.T) {
-	cfg := jobsCfg()
-	cfg.Jobs.ProcessedEventsRetention = 0
-	if _, err := buildJobs(&gorm.DB{}, nil, cfg); err == nil {
-		t.Error("buildJobs accepted a zero retention")
-	}
-}
-
-// Analytics produces no events: this binary must have no outbox and no eventing.
-// A source scan, so a later edit that adds either fails loudly.
-func TestWorkerHasNoOutboxOrRelay(t *testing.T) {
-	var offenders []string
-	for _, dir := range []string{".", "../../analytics", "../../failedevents"} {
-		files, _ := filepath.Glob(filepath.Join(dir, "*.go"))
-		for _, f := range files {
-			if strings.HasSuffix(f, "_test.go") {
-				continue
-			}
-			b, err := os.ReadFile(f)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, bad := range []string{"eventing.New(", "outbox.Write", "libs/outbox\"", "NewPublisher", "WithOutbox"} {
-				if strings.Contains(string(b), bad) {
-					offenders = append(offenders, f+": "+bad)
-				}
-			}
-		}
-	}
-	if len(offenders) > 0 {
-		t.Fatalf("analytics must not publish events: %v", offenders)
+	bad := jobsCfg()
+	bad.Jobs.PruneInterval = 7 * time.Minute
+	if _, err := buildJobs(&gorm.DB{}, nil, bad); err == nil {
+		t.Error("an interval with no cron tick was accepted")
 	}
 }
 

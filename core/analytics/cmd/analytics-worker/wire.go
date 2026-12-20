@@ -11,7 +11,8 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
-	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/analytics"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/consumers/aggregator"
+	analyticsjobs "github.com/AmeerHussainEmumba/SmartCourse/core/analytics/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
@@ -35,10 +36,6 @@ const asynqNamespace = "analytics"
 const queueGaugeInterval = 15 * time.Second
 
 const (
-	// TypeReconcile is the reconciler's task type and scheduler entry name: the
-	// same string on every replica (it was jobs.TypeAnalyticsReconcile).
-	TypeReconcile = "maintenance:analytics-reconcile"
-
 	// lagGaugeInterval is how often kafka_consumer_lag asks the brokers.
 	lagGaugeInterval = 15 * time.Second
 )
@@ -148,7 +145,7 @@ func buildConsumers(k config.KafkaConfig, db *gorm.DB, sink eventing.DeadLetterS
 	if sink != nil {
 		opts = append(opts, consume.WithSink(sink))
 	}
-	c, err := consume.NewConsumers(k, analytics.Handlers(), db, opts...)
+	c, err := consume.NewConsumers(k, aggregator.Handlers(), db, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("build consumers: %w", err)
 	}
@@ -190,26 +187,11 @@ func runConsumers(ctx context.Context, logger *slog.Logger, k config.KafkaConfig
 	return nil
 }
 
-// buildJobs assembles the scheduled jobs: the analytics reconciler (RFC §9.1,
-// every JOBS_ANALYTICS_RECONCILE_INTERVAL, default 1 minute) and the pruning of
-// analytics.processed_events.
-func buildJobs(db *gorm.DB, rdb *redis.Client, cfg *config.Config) ([]jobs.Job, error) {
-	reconcileSpec, err := config.CronSpec(cfg.Jobs.AnalyticsReconcileInterval)
-	if err != nil {
-		return nil, fmt.Errorf("analytics reconcile interval: %w", err)
-	}
-	pruneSpec, err := config.CronSpec(time.Hour)
-	if err != nil {
-		return nil, fmt.Errorf("prune interval: %w", err)
-	}
-	prune, err := jobs.PruneProcessedEvents(db, cfg.Jobs.ProcessedEventsRetention, pruneSpec)
-	if err != nil {
-		return nil, err
-	}
-	return []jobs.Job{
-		jobs.RunnerJob(TypeReconcile, reconcileSpec, jobs.EveryMinuteTimeout, analytics.NewReconciler(db, rdb)),
-		prune,
-	}, nil
+// buildJobs assembles the scheduled jobs: the course tombstone prune. The
+// counts are computed on read, so nothing is reconciled on a timer here (the
+// twice-daily stats check is a workflow in the orchestrator).
+func buildJobs(db *gorm.DB, _ *redis.Client, cfg *config.Config) ([]jobs.Job, error) {
+	return analyticsjobs.Build(db, cfg)
 }
 
 // buildAsynq builds the Asynq side: one server per queue with RFC §10.2's pool

@@ -1,77 +1,60 @@
--- Analytics (RFC §5.3.6, §9). Owns its own schema (ADR-0024): every table
--- here is written only by internal/analytics, fed only by relay events
--- (internal/analytics/handlers.go) — never a direct query into
--- course.courses or course.enrollments.
---
--- Mirror tables hold exactly the fields analytics' Recompute* functions
--- need, upserted row-by-row as each event is consumed. The Recompute*
--- functions still recompute aggregates from these (not incremental
--- counters) rather than maintaining running totals directly — ADR-0017's
--- rebuildability principle, now scoped to analytics' own mirrored data
--- instead of another service's live tables: a bug in a counter is still
--- fixable by recomputing, it just recomputes from here now.
+-- analytics: fed only by Kafka (schema redesign). Three mirrors, guarded by
+-- last_event_seq (an event whose event_seq is not newer changes nothing), and
+-- one row per failed workflow. Every figure is counted from the mirrors when
+-- asked (cached 10 s); no stored totals, no processed_events.
 CREATE SCHEMA IF NOT EXISTS analytics;
 SET search_path TO analytics, public;
 
--- last_event_id (platform.outbox's own BIGSERIAL id, monotonic by
--- insertion order) guards against out-of-order delivery: the relay's
--- worker pool (default 4 workers, internal/platform/relay) has no
--- per-aggregate ordering, so a user's user_registered and a later
--- user_role_changed for the same user can commit out of order. Without
--- this guard, whichever event's handler happens to finish last wins,
--- which can silently revert a promotion back to the registration event's
--- role. repository.go's UpsertUserRoleMirror only applies an update when
--- EXCLUDED.last_event_id is actually newer than what's stored.
-CREATE TABLE user_role_mirror (
-    user_id       UUID PRIMARY KEY,
-    role          TEXT NOT NULL,
-    last_event_id BIGINT NOT NULL DEFAULT 0,
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+-- user_mirror: each user's role and status, from identity's events.
+CREATE TABLE user_mirror (
+    user_id        UUID        PRIMARY KEY,
+    role           TEXT        NOT NULL,
+    status         TEXT        NOT NULL,
+    last_event_seq BIGINT      NOT NULL,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_user_mirror_role_active ON user_mirror (role) WHERE status = 'active';
 
+-- course_mirror: each course's instructor and status. deleted is a tombstone
+-- (pruned after 90 days) so a late event cannot bring the course back.
+-- published is set only by course_published: an archive or unarchive event
+-- that arrives first (late publish, or a course never published) still
+-- records its status and seq, so the older publish cannot win, and a course
+-- never published is not counted even when its status says live.
 CREATE TABLE course_mirror (
-    course_id  UUID PRIMARY KEY,
-    published  BOOLEAN NOT NULL DEFAULT false,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    course_id      UUID        PRIMARY KEY,
+    instructor_id  UUID,
+    status         TEXT        NOT NULL CHECK (status IN ('live', 'archived', 'deleted')),
+    published      BOOLEAN     NOT NULL DEFAULT false,
+    last_event_seq BIGINT      NOT NULL,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_course_mirror_live ON course_mirror (course_id) WHERE status = 'live' AND published;
+CREATE INDEX idx_course_mirror_instructor ON course_mirror (instructor_id);
 
+-- enrollment_mirror: each enrollment's course, student, status and dates.
 CREATE TABLE enrollment_mirror (
-    enrollment_id UUID PRIMARY KEY,
-    course_id     UUID NOT NULL,
-    student_id    UUID NOT NULL,
-    status        TEXT NOT NULL CHECK (status IN ('active','completed','withdrawn')),
-    enrolled_at   TIMESTAMPTZ NOT NULL,
-    completed_at  TIMESTAMPTZ,
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    enrollment_id  UUID        PRIMARY KEY,
+    course_id      UUID        NOT NULL,
+    student_id     UUID        NOT NULL,
+    status         TEXT        NOT NULL CHECK (status IN ('active', 'completed', 'withdrawn')),
+    enrolled_at    TIMESTAMPTZ,
+    completed_at   TIMESTAMPTZ,
+    last_event_seq BIGINT      NOT NULL,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_enrollment_mirror_course ON enrollment_mirror(course_id);
+CREATE INDEX idx_enrollment_mirror_course ON enrollment_mirror (course_id, enrolled_at);
+CREATE INDEX idx_enrollment_mirror_kept ON enrollment_mirror (course_id) WHERE status <> 'withdrawn';
+CREATE INDEX idx_enrollment_mirror_student ON enrollment_mirror (student_id) WHERE status <> 'withdrawn';
 
--- Aggregate read models — same shape as before ADR-0024, renamed now that
--- the `analytics_` prefix is redundant inside the analytics schema, and no
--- longer FK'd into course.courses (no cross-schema FKs, ADR-0024).
-
-CREATE TABLE course_stats (
-    course_id            UUID PRIMARY KEY,
-    total_enrollments    BIGINT NOT NULL DEFAULT 0,
-    active_enrollments   BIGINT NOT NULL DEFAULT 0,
-    completions          BIGINT NOT NULL DEFAULT 0,
-    completion_rate      NUMERIC(5,4) NOT NULL DEFAULT 0,
-    avg_completion_s     BIGINT,
-    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now()
+-- workflow_failures: one row per failed workflow, with its step and reason.
+CREATE TABLE workflow_failures (
+    event_id    UUID        PRIMARY KEY,
+    workflow    TEXT        NOT NULL,
+    course_id   UUID,
+    failed_step TEXT        NOT NULL,
+    reason      TEXT        NOT NULL,
+    failed_at   TIMESTAMPTZ NOT NULL
 );
-
-CREATE TABLE daily_enrollments (
-    day       DATE NOT NULL,
-    course_id UUID NOT NULL,
-    count     INT  NOT NULL DEFAULT 0,
-    PRIMARY KEY (day, course_id)
-);
-
-CREATE TABLE platform_snapshot (
-    id                       BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (id),
-    total_students           BIGINT NOT NULL DEFAULT 0,
-    total_instructors        BIGINT NOT NULL DEFAULT 0,
-    total_courses_published  BIGINT NOT NULL DEFAULT 0,
-    avg_courses_per_student  NUMERIC(8,3) NOT NULL DEFAULT 0,
-    updated_at               TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE INDEX idx_workflow_failures_workflow ON workflow_failures (workflow, failed_at);
+CREATE INDEX idx_workflow_failures_failed_at ON workflow_failures (failed_at DESC);
