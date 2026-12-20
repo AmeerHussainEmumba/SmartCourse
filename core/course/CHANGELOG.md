@@ -4,15 +4,11 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-  - Tests: the second-click restart asserts one more start with the same input and options; Release with a live version leaves it; Promote refuses an instructor with no authorization entry; Promote of a deleted course; late restart keeps the claim's deadline; the release job's start options.
-
-  - Promote of a course deleted meanwhile answers 409 `publish_superseded` (not retried) instead of 503 (retried for ever).
-
-  - The stale-publish job starts the release with `eventflow.RetryFailedRuns()`, so a release run that closed without completing no longer leaves the draft locked; it logs "stale publish release started".
-
-  - `POST /courses/{id}/publish` starts `PublishCourseWorkflow` without an execution timeout and with `promote_by` = `publish_started_at` + `publishflow.Timeout` (`ClaimPublish` now returns the `publish_started_at` it wrote). A timeout could close the run after Promote committed and before `course_published` was handed off; the workflow now checks the deadline before Promote instead, so a committed Promote is always handed off (see `core/orchestrator` CHANGELOG for why refusing Promote near the timeout was not enough). A second click restarts the stored run with the claim's deadline, so a run started late is released at once instead of outliving the release job's cutoff.
-
 - Schema redesign PR 4 review fixes (2026-12-20):
+  - `POST /courses/{id}/publish` starts `PublishCourseWorkflow` without an execution timeout and with `promote_by` = `publish_started_at` + `publishflow.Timeout` (`ClaimPublish` now returns the `publish_started_at` it wrote). A timeout could close the run after Promote committed and before `course_published` was handed off; the workflow now checks the deadline before Promote instead, so a committed Promote is always handed off (see `core/orchestrator` CHANGELOG for why refusing Promote near the timeout was not enough). A second click restarts the stored run with the claim's deadline, so a run started late is released at once instead of outliving the release job's cutoff.
+  - The stale-publish job starts the release with `eventflow.RetryFailedRuns()`, so a release run that closed without completing no longer leaves the draft locked; it logs "stale publish release started".
+  - Promote of a course deleted meanwhile answers 409 `publish_superseded` (not retried) instead of 503 (retried for ever).
+  - Tests: the second-click restart asserts one more start with the same input and options; Release with a live version leaves it; Promote refuses an instructor with no authorization entry; Promote of a deleted course; late restart keeps the claim's deadline; the release job's start options.
 
 - Pre-merge review fix (2026-12-20): **breaking (API)**: `coursesvc.NewService(repo, cache, authRDB, temporal, queue)` takes the auth Redis as a required argument and `WithAuthRedis` is gone. `RDB()` no longer falls back to the cache client, which holds no token versions, so a wiring that forgot the auth client can no longer pass a demoted instructor through the fresh-privilege check.
 
@@ -52,7 +48,6 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 - Added `core/course/flowtest` (test support: the flows in process, without Temporal) and `courseflow/README.md`.
 - `course-worker`: the relay component, `RELAY_*` configuration use and the outbox prune job are gone; added the `flow_results` prune job (7 days). `course-api` and `course-worker` no longer export the outbox gauges. The Temporal worker serves the new workflows and activities and `libs/eventflow`'s publish workflow, with `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` as its activity cap; the queue is now `course-flows` (`TEMPORAL_COURSE_TASK_QUEUE`).
 - Tests: the tests that asserted outbox rows now assert the events the steps return; the reconciler tests run the release step in process; new Temporal test-environment tests for every workflow and lost-ack tests for every database step.
-
 
 - Changed (breaking, exported API): `publishing-worker` and `services/publishing` are folded into `course-worker` (ADR-0036). The workflow, `Register` and the contract are the new package `core/course/publishflow` (`libs/contracts/publishing` is deleted); `course-worker` runs one Temporal worker (component `temporal`, non-fatal `temporal` readiness check, `runtime.WithWorkflows`) serving the workflow and the activities on one queue, `TEMPORAL_TASK_QUEUE` (default `course-publish`). Removed: `Service.WithActivityQueue`, `PublishWorkflowInput.ActivityQueue` and `ActivityQueueOrDefault`, the `WorkflowQueue`/`ActivityQueue` constants (now `publishflow.TaskQueue`). `cmd/course-worker/activities.go` is `temporal.go`; `runActivities` is `runTemporal`. Workflows started on the old `publish-workflows` queue are not picked up: drain them before deploying.
 - Added `POST /api/v1/courses/{id}/draft` (`Service.CreateDraft`): owner-only; creates the next draft of a published course by copying the live version's metadata, modules and lessons with the same `module_key` and `lesson_key`; `201`, or `409` `draft_exists` / `course_archived` / `not_published`; no outbox event; closes DR-029. Additive (`api/openapi.yaml`). Tests: `new_draft_integration_test.go`, a row in the authorization matrix.
