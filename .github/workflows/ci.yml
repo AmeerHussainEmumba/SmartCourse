@@ -459,8 +459,8 @@ jobs:
           { echo "### E2E"; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
 
   # Secrets and dependencies, on every run whatever was selected: gitleaks
-  # over the whole history (.gitleaks.toml allows only the documented dev
-  # defaults and test fixtures), and Trivy over the Go modules (go.sum).
+  # over the whole history (.gitleaks.toml allows only the exact published dev
+  # default and test-fixture values, never a path), and Trivy over the Go modules (go.sum).
   security:
     runs-on: ubuntu-latest
     timeout-minutes: 15
