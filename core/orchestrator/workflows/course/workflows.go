@@ -7,6 +7,7 @@ package course
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -52,8 +53,43 @@ func WithdrawWorkflow(ctx workflow.Context, in courseflow.WithdrawInput) (json.R
 
 // CompleteCourseWorkflow is the completion step and the hand-off of
 // course_completed and certificate_issued, in that order.
+//
+// The step refuses with courseflow.CodeNamePending, writing nothing, while the
+// student's name has not reached course's user_directory. That refusal is
+// retried courseflow.CompleteNameAttempts times in all, waiting
+// courseflow.CompleteNameRetryFirst and doubling, and then ends the run with
+// it: the run always closes, and the student's next click is a new run (the id
+// has a request part), not a replay of this answer.
 func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (json.RawMessage, error) {
-	return eventflow.Change(ctx, courseflow.ActivityCompleteCourse, in)
+	wait := courseflow.CompleteNameRetryFirst
+	for attempt := 1; ; attempt++ {
+		out, err := eventflow.RunStep(ctx, courseflow.ActivityCompleteCourse, in)
+		if err == nil {
+			if err := eventflow.HandOffOutcomes(ctx, out); err != nil {
+				return nil, err
+			}
+			return out.Result, nil
+		}
+		if attempt >= courseflow.CompleteNameAttempts || !namePending(err) {
+			return nil, err
+		}
+		if err := workflow.Sleep(ctx, wait); err != nil {
+			return nil, err
+		}
+		wait *= 2
+	}
+}
+
+// namePending reports whether err is the completion step's name_pending
+// refusal.
+func namePending(err error) bool {
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != eventflow.AppErrorType {
+		return false
+	}
+	var status int
+	var code string
+	return appErr.Details(&status, &code) == nil && code == courseflow.CodeNamePending
 }
 
 // RecheckGaveUpType is the error type of a recheck that stopped after

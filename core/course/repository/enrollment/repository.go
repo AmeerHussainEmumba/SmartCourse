@@ -185,6 +185,14 @@ func (r *Repository) InsertProgress(ctx context.Context, enrollmentID, lessonKey
 	return r.q(ctx).Exec(`INSERT INTO lesson_progress (enrollment_id, lesson_key) VALUES (?, ?) ON CONFLICT DO NOTHING`, enrollmentID, lessonKey).Error
 }
 
+// HasProgress reports whether lessonKey is recorded as completed for the
+// enrollment.
+func (r *Repository) HasProgress(ctx context.Context, enrollmentID, lessonKey uuid.UUID) (bool, error) {
+	var ok bool
+	err := r.q(ctx).Raw(`SELECT EXISTS (SELECT 1 FROM lesson_progress WHERE enrollment_id = ? AND lesson_key = ?)`, enrollmentID, lessonKey).Scan(&ok).Error
+	return ok, err
+}
+
 // Remaining counts the live lessons of the course the enrollment has not
 // completed.
 func (r *Repository) Remaining(ctx context.Context, enrollmentID, courseID uuid.UUID) (int64, error) {
@@ -232,6 +240,19 @@ func (r *Repository) InsertCertificate(ctx context.Context, c domain.Certificate
 		VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING issued_at`,
 		c.ID, c.VerificationCode, c.EnrollmentID, c.StudentID, c.CourseID, c.StudentName, c.CourseTitle).Row().Scan(&at)
 	return at, err
+}
+
+// CertificateOf reads the id and verification code of the enrollment's
+// certificate; found is false when it has none.
+func (r *Repository) CertificateOf(ctx context.Context, enrollmentID uuid.UUID) (id uuid.UUID, code string, found bool, err error) {
+	err = r.q(ctx).Raw(`SELECT id, verification_code FROM certificates WHERE enrollment_id = ?`, enrollmentID).Row().Scan(&id, &code)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.UUID{}, "", false, nil
+	}
+	if err != nil {
+		return uuid.UUID{}, "", false, err
+	}
+	return id, code, true, nil
 }
 
 // ActiveAfter lists the ids of the course's active enrollments after after

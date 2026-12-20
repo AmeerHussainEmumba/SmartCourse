@@ -14,8 +14,12 @@ func TestWorkflowIDs(t *testing.T) {
 		t.Errorf("enroll ids: %q %q", a, b)
 	}
 	e, l := uuid.New(), uuid.New()
-	if !strings.HasPrefix(WithdrawWorkflowID(e, uuid.New()), "withdraw-"+e.String()+"-") || CompleteWorkflowID(e, l) != "complete-"+e.String()+"-"+l.String() {
-		t.Error("withdraw or complete id")
+	if !strings.HasPrefix(WithdrawWorkflowID(e, uuid.New()), "withdraw-"+e.String()+"-") {
+		t.Error("withdraw id")
+	}
+	r1, r2 := uuid.New(), uuid.New()
+	if c1 := CompleteWorkflowID(e, l, r1); c1 != "complete-"+e.String()+"-"+l.String()+"-"+r1.String() || c1 == CompleteWorkflowID(e, l, r2) {
+		t.Error("complete id: each click is its own request, so a refusal is never replayed for a later click")
 	}
 	if RecheckWorkflowID("publish-x") != "recheck-publish-x" {
 		t.Error("recheck id")

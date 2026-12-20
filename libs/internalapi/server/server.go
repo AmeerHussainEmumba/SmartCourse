@@ -44,8 +44,8 @@ func RequireToken(v *internalapi.Verifier) gin.HandlerFunc {
 			body = b
 			c.Request.Body = io.NopCloser(bytes.NewReader(b))
 		}
-		binding := internalapi.Binding{Method: c.Request.Method, Path: c.Request.URL.Path, Body: body}
-		if _, err := v.Verify(h[len(p):], binding); err != nil {
+		// The flow identity and actor headers are bound too, so Handle may trust them.
+		if _, err := v.Verify(h[len(p):], internalapi.BindingOf(c.Request, body)); err != nil {
 			httpx.Fail(c, apperrors.ErrUnauthorized)
 			return
 		}
@@ -116,8 +116,12 @@ func fail(c *gin.Context, err error) {
 		// 401, 403, 408, 423, 425 and 429 mean something to the client about the
 		// call itself (a key problem, "try later"). A step refusing for a business
 		// reason with one of them would be retried forever or raise a false key
-		// alert, so it is answered as a final 409 with its own code.
-		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"code": ae.Code, "message": ae.Message, "details": ae.Details})
+		// alert, so it is answered as a final 409 with its own code. The step's own
+		// status rides along (original_status) so the client restores it.
+		c.AbortWithStatusJSON(http.StatusConflict, gin.H{
+			"code": ae.Code, "message": ae.Message, "details": ae.Details,
+			internalapi.FieldOriginalStatus: ae.HTTPStatus,
+		})
 		return
 	}
 	httpx.Fail(c, err) // an AppError keeps its status and code; anything else is a 500 without its text

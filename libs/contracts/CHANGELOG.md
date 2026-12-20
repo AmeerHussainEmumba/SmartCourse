@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- **Breaking:** `courseflow.CompleteWorkflowID(enrollment, lesson, request)` takes a request id, so a refused or not-finished completion is never replayed for a later click (PR 5 review fix, 2026-12-20). New: `CodeNamePending`, `CompleteNameAttempts`, `CompleteNameRetryFirst`.
+
+- `publishflow.Input` gains `PromoteBy` (`promote_by`, omitted when zero): the deadline for the publish run to begin Promote (claim plus `Timeout`). `Timeout` is no longer the run's execution timeout (the run has none, so a committed Promote is always handed off); `ReleaseAfter` is unchanged (2026-12-20, PR 4 review).
+
 - `courseflow`: `BatchInput.Batch` (the batch's number within its phase) and `LifecycleInput.Batch` (carried across continue-as-new); the lifecycle steps store their results per workflow id and batch number (schema redesign PR 6 review fix).
 
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs. The category delete (DR-031, option A) adds `DeleteCategoryWorkflowName`, `ActivityDeleteCategory`, `PathDeleteCategory`, `DeleteCategoryInput` (actor and category) and `DeleteCategoryWorkflowID` (`category.go`).
