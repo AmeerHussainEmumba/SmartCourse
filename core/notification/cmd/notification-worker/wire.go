@@ -19,7 +19,6 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/consumers/dispatcher"
 	notificationjobs "github.com/AmeerHussainEmumba/SmartCourse/core/notification/jobs"
-	deliverysvc "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -97,7 +96,7 @@ func wire(p *runtime.Process) error {
 		// are QUIT once the Asynq servers have stopped.
 		p.OnShutdown("smtp", func(context.Context) error { return c.Close() })
 	}
-	svc := deliverysvc.NewService(db, provider)
+	svc := newDeliveryService(db, provider, cfg)
 	js, err := notificationjobs.Build(cfg, svc)
 	if err != nil {
 		return err
@@ -135,11 +134,7 @@ func wire(p *runtime.Process) error {
 		client := asynqx.NewClient(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 		p.OnShutdown("asynq-client", func(context.Context) error { return client.Close() })
 		p.Go("sweeper", func(ctx context.Context) error {
-			requeue := cfg.Jobs.NotificationRequeueAfter
-			if requeue <= 0 {
-				requeue = defaultRequeueAfter
-			}
-			svc.RunSweeper(ctx, notificationEnqueuer{c: client, bucket: requeue}, sweepInterval, sweepBatch)
+			svc.RunSweeper(ctx, notificationEnqueuer{c: client, bucket: requeueAfter(cfg)}, sweepInterval, sweepBatch)
 			return nil
 		})
 		p.Ready("smtp", smtpCheck(cfg.SMTP), runtime.NonFatal())

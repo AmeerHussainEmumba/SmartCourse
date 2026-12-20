@@ -123,16 +123,20 @@ func (s *Service) Popular(ctx context.Context, limit int) ([]domain.PopularCours
 }
 
 // MayRead reports whether the caller may read a course's figures: an admin,
-// or the course's instructor. Anyone else (and an unknown course) is a 404.
+// or the instructor who owns the course. Anyone else, and a course that is
+// unknown, deleted or never published (for an admin too), is a 404.
 func (s *Service) MayRead(ctx context.Context, who auth.Identity, courseID uuid.UUID) error {
-	if who.Role == "admin" {
-		return nil
-	}
 	owner, found, err := s.repo.Owner(ctx, courseID)
 	if err != nil {
 		return apperrors.ErrUnavailable.Wrap(err)
 	}
-	if !found || owner == nil || *owner != who.UserID {
+	if !found {
+		return apperrors.ErrNotFound
+	}
+	if who.Role == "admin" {
+		return nil
+	}
+	if who.Role != "instructor" || owner == nil || *owner != who.UserID {
 		return apperrors.ErrNotFound
 	}
 	return nil

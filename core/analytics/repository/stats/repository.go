@@ -30,7 +30,7 @@ func (r *Repository) Platform(ctx context.Context) (domain.Platform, error) {
 	err := r.q(ctx).Raw(`SELECT
 		  (SELECT count(*) FROM user_mirror WHERE status = 'active' AND role = 'student'),
 		  (SELECT count(*) FROM user_mirror WHERE status = 'active' AND role = 'instructor'),
-		  (SELECT count(*) FROM course_mirror WHERE status = 'live'),
+		  (SELECT count(*) FROM course_mirror WHERE status = 'live' AND published),
 		  (SELECT count(*) FROM enrollment_mirror e JOIN user_mirror u ON u.user_id = e.student_id
 		     WHERE e.status <> 'withdrawn' AND u.status = 'active' AND u.role = 'student')`).
 		Row().Scan(&p.TotalStudents, &p.TotalInstructors, &p.PublishedCourses, &enrollments)
@@ -44,7 +44,7 @@ func (r *Repository) Platform(ctx context.Context) (domain.Platform, error) {
 func (r *Repository) Popular(ctx context.Context, limit int) ([]domain.PopularCourse, error) {
 	rows, err := r.q(ctx).Raw(`SELECT c.course_id, count(e.enrollment_id) AS n FROM course_mirror c
 		JOIN enrollment_mirror e ON e.course_id = c.course_id AND e.status <> 'withdrawn'
-		WHERE c.status = 'live' GROUP BY c.course_id ORDER BY n DESC, c.course_id LIMIT ?`, limit).Rows()
+		WHERE c.status = 'live' AND c.published GROUP BY c.course_id ORDER BY n DESC, c.course_id LIMIT ?`, limit).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -101,9 +101,10 @@ func (r *Repository) Daily(ctx context.Context, courseID uuid.UUID, from, to tim
 	return out, rows.Err()
 }
 
-// Owner is the course's instructor; found is false for an unknown course.
+// Owner is the course's instructor; found is false for a course that is
+// unknown, deleted or never published.
 func (r *Repository) Owner(ctx context.Context, courseID uuid.UUID) (owner *uuid.UUID, found bool, err error) {
-	err = r.q(ctx).Raw(`SELECT instructor_id FROM course_mirror WHERE course_id = ? AND status <> 'deleted'`, courseID).Row().Scan(&owner)
+	err = r.q(ctx).Raw(`SELECT instructor_id FROM course_mirror WHERE course_id = ? AND status <> 'deleted' AND published`, courseID).Row().Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}

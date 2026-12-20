@@ -90,7 +90,7 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //     token 401. Issues (the failed-events metric): admin 200 and counts the
 //     parked event; student and instructor 403; no token 401.
 //   - Per-course analytics: the owning instructor 200, an instructor who does
-//     not own it 404, an enrolled student 200, another student 404, the admin
+//     not own it 404, any student 404 (enrolled or not), the admin
 //     200, a malformed id 400.
 //   - Certificates (student routes): the owner 200 on its list and by id,
 //     another student 404 on the id, an instructor or admin 403, no token 401;
@@ -235,7 +235,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 			course     int
 		}{
 			{"no token", "", 401, 401, 401},
-			{"enrolled student", enrolled.Token, 200, 403, 200},
+			{"enrolled student", enrolled.Token, 200, 403, 404}, // only the owner or an admin (stats.MayRead)
 			{"outsider student", outsider.Token, 200, 403, 404},
 			{"owner instructor", owner.Token, 200, 403, 200},
 			{"other instructor", other.Token, 200, 403, 404},

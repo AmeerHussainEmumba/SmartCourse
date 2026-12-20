@@ -3,9 +3,11 @@
 package delivery_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -16,23 +18,39 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/consumers/dispatcher"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/notification/domain"
+	deliveryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/notification/repository/delivery"
 	deliverysvc "github.com/AmeerHussainEmumba/SmartCourse/core/notification/services/delivery"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventing"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
 
-// provider records sent mail; fail makes the next sends fail with it.
+// provider records sent mail; fail makes the next sends fail with it. Like the
+// SMTP client it calls BeforeSend once it is ready to send: waiting runs before
+// that (a send waiting for a pool slot), onWire after it (the SMTP exchange).
 type provider struct {
-	mu   sync.Mutex
-	sent []domain.Message
-	fail error
+	mu      sync.Mutex
+	sent    []domain.Message
+	fail    error
+	waiting func()
+	onWire  func()
 }
 
-func (p *provider) Send(_ context.Context, m domain.Message) error {
+func (p *provider) Send(ctx context.Context, m domain.Message) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.fail != nil {
 		return p.fail
+	}
+	if p.waiting != nil {
+		p.waiting()
+	}
+	if m.BeforeSend != nil {
+		if err := m.BeforeSend(ctx); err != nil {
+			return err
+		}
+	}
+	if p.onWire != nil {
+		p.onWire()
 	}
 	p.sent = append(p.sent, m)
 	return nil
@@ -201,4 +219,88 @@ func TestDeletedUserAndStaleClaims(t *testing.T) {
 	require.Empty(t, email)
 	require.Empty(t, name)
 	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ?`, ann), "the welcome was dropped")
+}
+
+// A stale sender (its claim taken over after its lease) writes nothing: every
+// claimed write matches claimed_at.
+func TestStaleClaimWritesNothing(t *testing.T) {
+	e := setup(t)
+	ann := e.user(t, "active")
+	repo := deliveryrepo.New(e.db)
+	var k domain.Key
+	require.NoError(t, e.db.Raw(`SELECT event_id, kind, recipient_id FROM deliveries WHERE recipient_id = ?`, ann).Row().Scan(&k.EventID, &k.Kind, &k.RecipientID))
+	ctx := context.Background()
+
+	stale, ok, err := repo.Claim(ctx, k, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, e.db.Exec(`UPDATE deliveries SET claimed_at = now() - interval '2 minutes' WHERE recipient_id = ?`, ann).Error) // the lease passes
+	fresh, ok, err := repo.Claim(ctx, k, time.Minute)
+	require.NoError(t, err)
+	require.True(t, ok, "the expired claim is taken over")
+
+	marked, err := repo.MarkSent(ctx, stale)
+	require.NoError(t, err)
+	require.False(t, marked)
+	require.NoError(t, repo.MarkFailed(ctx, stale))
+	require.NoError(t, repo.Release(ctx, stale))
+	require.NoError(t, repo.Delete(ctx, stale))
+	var status string
+	var claimedAt time.Time
+	require.NoError(t, e.db.Raw(`SELECT status, claimed_at FROM deliveries WHERE recipient_id = ?`, ann).Row().Scan(&status, &claimedAt))
+	require.Equal(t, "pending", status)
+	require.WithinDuration(t, fresh.ClaimedAt, claimedAt, time.Microsecond, "the newer claim still holds the row")
+
+	marked, err = repo.MarkSent(ctx, fresh)
+	require.NoError(t, err)
+	require.True(t, marked)
+}
+
+// A pending row for a recipient who is already suspended (the enrollment
+// insert and the suspension come from different topics, so the insert can
+// land after it): Send's own status check deletes the row and sends nothing.
+func TestSend_RowForAnAlreadySuspendedRecipient(t *testing.T) {
+	e := setup(t)
+	bob := e.user(t, "active")
+	e.sendAll(t) // the welcome
+	e.deliver(t, "identity.user_role_changed", map[string]any{"user_id": bob, "email": "b@example.com", "full_name": "B", "status": "suspended"}, uuid.New())
+	k := domain.Key{EventID: uuid.New(), Kind: domain.KindEnrollmentConfirm, RecipientID: bob}
+	require.NoError(t, e.db.Exec(`INSERT INTO deliveries (event_id, kind, recipient_id, params) VALUES (?, ?, ?, '{"title":"Go"}')`, k.EventID, k.Kind, k.RecipientID).Error)
+
+	require.NoError(t, e.svc.Send(context.Background(), deliverysvc.Payload(k)))
+	require.Len(t, e.prov.sent, 1, "only the welcome")
+	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE event_id = ?`, k.EventID))
+}
+
+// The recipient is suspended while the send waits for the provider (a pool
+// slot): the re-read right before the send stops it.
+func TestSend_SuspendedWhileWaitingForTheProvider(t *testing.T) {
+	e := setup(t)
+	bob := e.user(t, "active")
+	e.prov.waiting = func() {
+		e.deliver(t, "identity.user_role_changed", map[string]any{"user_id": bob, "email": "b@example.com", "full_name": "B", "status": "suspended"}, uuid.New())
+	}
+	e.sendAll(t)
+	require.Empty(t, e.prov.sent)
+	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ?`, bob))
+}
+
+// A suspension committed inside the SMTP exchange is the remaining window
+// (DR-041): the mail goes, and MarkSent finds the row gone and says so.
+func TestSend_SuspendedOnTheWireIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	e := setup(t)
+	bob := e.user(t, "active")
+	e.prov.onWire = func() {
+		e.deliver(t, "identity.user_role_changed", map[string]any{"user_id": bob, "email": "b@example.com", "full_name": "B", "status": "suspended"}, uuid.New())
+	}
+	e.sendAll(t)
+	require.Len(t, e.prov.sent, 1)
+	require.EqualValues(t, 0, e.count(t, `SELECT count(*) FROM deliveries WHERE recipient_id = ?`, bob))
+	require.Contains(t, logs.String(), "delivery row was gone")
+	require.Contains(t, logs.String(), bob.String())
 }

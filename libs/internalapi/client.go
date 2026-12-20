@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -60,6 +61,11 @@ type Client struct {
 func NewClient(cfg ClientConfig) (*Client, error) {
 	if cfg.BaseURL == "" || cfg.Audience == "" || cfg.Signer == nil {
 		return nil, errors.New("internalapi: the client needs a base URL, an audience and a signer")
+	}
+	if u, err := url.Parse(cfg.BaseURL); err != nil || u.Host == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" {
+		// The token binds the path Call is given; a path prefix in the base URL
+		// would be sent but not signed, and every call refused.
+		return nil, errors.New("internalapi: the base URL must be scheme://host:port with no path or query")
 	}
 	if !cfg.Signer.Signs(cfg.Audience) {
 		return nil, fmt.Errorf("internalapi: the signer has no key for %s", cfg.Audience)
@@ -120,15 +126,17 @@ func (c *Client) Call(ctx context.Context, path string, in, out any) error {
 	if err != nil {
 		return fmt.Errorf("internalapi: build request: %w", err)
 	}
+	bind := Binding{Method: http.MethodPost, Path: path, Body: body, Flow: id}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.signer.Token(c.audience, Binding{Method: http.MethodPost, Path: path, Body: body}))
 	req.Header.Set(HeaderWorkflowID, id.WorkflowID)
 	req.Header.Set(HeaderRunID, id.RunID)
 	req.Header.Set(HeaderActivityID, id.ActivityID)
 	req.Header.Set(HeaderStep, id.Step)
 	if actor, ok := actor.From(ctx); ok {
-		req.Header.Set(HeaderActor, actor.String())
+		bind.Actor = actor.String()
+		req.Header.Set(HeaderActor, bind.Actor)
 	}
+	req.Header.Set("Authorization", "Bearer "+c.signer.Token(c.audience, bind))
 	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(req.Header))
 
 	resp, err := c.hc.Do(req)
@@ -173,7 +181,14 @@ type answer struct {
 	Code    string         `json:"code"`
 	Message string         `json:"message"`
 	Details map[string]any `json:"details"`
+	// OriginalStatus is set on a 409 that stands in for a step's refusal with a
+	// reserved status (401, 403, 408, 423, 425, 429): see server.Handle.
+	OriginalStatus int `json:"original_status"`
 }
+
+// FieldOriginalStatus is the answer field carrying the status a step refused
+// with when the server had to answer 409 instead (a reserved status).
+const FieldOriginalStatus = "original_status"
 
 // ErrorFromAnswer is the mapping Call applies to a non-2xx answer; exported so
 // the rule is testable on its own.
@@ -191,6 +206,9 @@ func ErrorFromAnswer(status int, body []byte) error {
 	case status >= 400 && status < 500:
 		if a.Code == "" {
 			a.Code = "rejected"
+		}
+		if status == http.StatusConflict && a.OriginalStatus >= 400 && a.OriginalStatus < 500 {
+			status = a.OriginalStatus // still final: the answer was a 409
 		}
 		if a.Message == "" {
 			a.Message = http.StatusText(status)

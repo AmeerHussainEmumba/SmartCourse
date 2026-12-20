@@ -66,20 +66,29 @@ func WorkflowID(draftID, requestID uuid.UUID) string {
 // a stale lock twice starts one release.
 func ReleaseWorkflowID(publishWorkflowID string) string { return "release-" + publishWorkflowID }
 
-// Timeout bounds a publish run (its workflow execution timeout). course-worker
-// releases a draft still locked ReleaseAfter after its publish started: by
-// then its run is certainly closed.
+// Timeout is how long after its claim (publish_started_at) a publish run may
+// still begin Promote; Input.PromoteBy is the claim plus Timeout. It is not a
+// workflow execution timeout: the run has none, so a Promote that began in
+// time and committed is always followed by the hand-off of course_published,
+// however long its retries take. course-worker releases a draft still locked
+// ReleaseAfter after its claim; by then the run either ended, or is in a
+// Promote that the release races under the draft lock (one of the two wins,
+// the other changes nothing).
 const (
 	Timeout      = 15 * time.Minute
 	ReleaseAfter = Timeout + 2*time.Minute
 )
 
-// Input is the publish workflow's input and every step's: ids only, never the
+// Input is the publish workflow's input and every step's: ids, never the
 // content. The step checks that the calling run (the workflow id in its
 // identity headers) still owns the draft's lock.
 type Input struct {
 	CourseID  uuid.UUID `json:"course_id" binding:"required"`
 	VersionID uuid.UUID `json:"version_id" binding:"required"`
+	// PromoteBy is the claim's publish_started_at plus Timeout: the workflow
+	// does not begin Promote after it (the run is released instead). Zero
+	// means the run's start time plus Timeout. The steps ignore it.
+	PromoteBy time.Time `json:"promote_by,omitzero"`
 }
 
 // ReleaseInput unlocks the draft of WorkflowID's run and records the failed

@@ -39,6 +39,14 @@ type (
 // instead of retrying. It counts as exhausted for the OnExhausted hook.
 var SkipRetry = asynq.SkipRetry
 
+// Discard, returned (or wrapped) from a handler, ends the task at once like
+// SkipRetry and counts as exhausted for the OnExhausted hook, but the task is
+// then deleted instead of archived (with a Retention it is kept as completed
+// for that long). For a task whose payload must not outlive it, such as a
+// secret link: the hook parks what it chooses to keep, Asynq's archive (kept
+// for 90 days) gets nothing.
+var Discard = fmt.Errorf("asynqx: discard the task: %w", asynq.RevokeTask)
+
 // RedisClient is a convenience constructor for a single-node Redis.
 func RedisClient(addr, password string, db int) RedisOpt {
 	return asynq.RedisClientOpt{Addr: addr, Password: password, DB: db}
