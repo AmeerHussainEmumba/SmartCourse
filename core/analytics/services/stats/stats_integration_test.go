@@ -13,6 +13,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/analytics/consumers/aggregator"
+	mirrorrepo "github.com/AmeerHussainEmumba/SmartCourse/core/analytics/repository/mirror"
 	statssvc "github.com/AmeerHussainEmumba/SmartCourse/core/analytics/services/stats"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -109,18 +110,28 @@ func TestMirrorsAndDashboards(t *testing.T) {
 	e.deliver(50, "course.course_deleted", map[string]any{"course_id": c2})
 	enroll(51, uuid.New(), s2, c2)
 	e.deliver(49, "course.course_published", map[string]any{"course_id": c2, "instructor_id": inst})
+	// Events newer than the deletion do not revive the tombstone either.
+	e.deliver(52, "course.course_published", map[string]any{"course_id": c2, "instructor_id": inst})
+	e.deliver(53, "course.course_unarchived", map[string]any{"course_id": c2})
 	var n int64
 	require.NoError(t, e.db.Raw(`SELECT count(*) FROM enrollment_mirror WHERE course_id = ?`, c2).Scan(&n).Error)
 	require.Zero(t, n)
 	var status string
 	require.NoError(t, e.db.Raw(`SELECT status FROM course_mirror WHERE course_id = ?`, c2).Scan(&status).Error)
 	require.Equal(t, "deleted", status)
+	p, _ = fresh.Platform(ctx)
+	require.EqualValues(t, 1, p.PublishedCourses, "the deleted course stays deleted")
 
 	// Who may read a course's figures.
 	require.NoError(t, fresh.MayRead(ctx, auth.Identity{UserID: inst, Role: "instructor"}, c1))
 	require.NoError(t, fresh.MayRead(ctx, auth.Identity{UserID: uuid.New(), Role: "admin"}, c1))
 	require.ErrorIs(t, fresh.MayRead(ctx, auth.Identity{UserID: uuid.New(), Role: "instructor"}, c1), apperrors.ErrNotFound)
 	require.ErrorIs(t, fresh.MayRead(ctx, auth.Identity{UserID: inst, Role: "instructor"}, c2), apperrors.ErrNotFound, "a deleted course")
+	admin := auth.Identity{UserID: uuid.New(), Role: "admin"}
+	require.ErrorIs(t, fresh.MayRead(ctx, admin, c2), apperrors.ErrNotFound, "a deleted course, for an admin too")
+	require.ErrorIs(t, fresh.MayRead(ctx, admin, uuid.New()), apperrors.ErrNotFound, "an unknown course, for an admin too")
+	require.ErrorIs(t, fresh.MayRead(ctx, auth.Identity{UserID: inst, Role: "student"}, c1), apperrors.ErrNotFound,
+		"the owner demoted to student no longer reads the course's figures")
 }
 
 func TestWorkflowFailures(t *testing.T) {
@@ -170,4 +181,84 @@ func TestOutOfOrderEvents(t *testing.T) {
 	e.deliver(32, "course.course_archived", map[string]any{"course_id": c2})
 	e.deliver(31, "course.course_published", map[string]any{"course_id": c2, "instructor_id": i2})
 	require.NoError(t, statssvc.NewService(e.db, nil).MayRead(ctx, auth.Identity{UserID: i2, Role: "instructor"}, c2))
+}
+
+// Review fixes (PR 9a, pre-merge): a status event that arrives before the
+// course's publish is recorded, so the older publish cannot make the course
+// live; a course never published does not count or answer even when its
+// status says live.
+func TestStatusBeforePublish(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	fresh := func() *statssvc.Service { return statssvc.NewService(e.db, nil) }
+	row := func(id uuid.UUID) (status string, published bool) {
+		t.Helper()
+		require.NoError(t, e.db.Raw(`SELECT status, published FROM course_mirror WHERE course_id = ?`, id).Row().Scan(&status, &published))
+		return status, published
+	}
+	admin := auth.Identity{UserID: uuid.New(), Role: "admin"}
+
+	// archived(6) then the late published(5): the course ends archived, but
+	// published and owned.
+	c, inst := uuid.New(), uuid.New()
+	e.deliver(6, "course.course_archived", map[string]any{"course_id": c})
+	e.deliver(5, "course.course_published", map[string]any{"course_id": c, "instructor_id": inst})
+	status, published := row(c)
+	require.Equal(t, "archived", status)
+	require.True(t, published)
+	p, err := fresh().Platform(ctx)
+	require.NoError(t, err)
+	require.Zero(t, p.PublishedCourses, "an archived course is not live")
+	require.NoError(t, fresh().MayRead(ctx, auth.Identity{UserID: inst, Role: "instructor"}, c))
+	e.deliver(7, "course.course_unarchived", map[string]any{"course_id": c})
+	p, _ = fresh().Platform(ctx)
+	require.EqualValues(t, 1, p.PublishedCourses)
+
+	// unarchived(4) before the late published(3): live and counted.
+	c2 := uuid.New()
+	e.deliver(4, "course.course_unarchived", map[string]any{"course_id": c2})
+	e.deliver(3, "course.course_published", map[string]any{"course_id": c2, "instructor_id": inst})
+	status, published = row(c2)
+	require.Equal(t, "live", status)
+	require.True(t, published)
+	p, _ = fresh().Platform(ctx)
+	require.EqualValues(t, 2, p.PublishedCourses)
+
+	// A draft-only course archived and unarchived: recorded, never counted,
+	// a 404 even for an admin; its first publish makes it live.
+	draft := uuid.New()
+	e.deliver(1, "course.course_archived", map[string]any{"course_id": draft})
+	e.deliver(2, "course.course_unarchived", map[string]any{"course_id": draft})
+	status, published = row(draft)
+	require.Equal(t, "live", status)
+	require.False(t, published)
+	p, _ = fresh().Platform(ctx)
+	require.EqualValues(t, 2, p.PublishedCourses, "a course never published does not count")
+	pop, err := fresh().Popular(ctx, 10)
+	require.NoError(t, err)
+	for _, pc := range pop {
+		require.NotEqual(t, draft, pc.CourseID)
+	}
+	require.ErrorIs(t, fresh().MayRead(ctx, admin, draft), apperrors.ErrNotFound)
+	e.deliver(9, "course.course_published", map[string]any{"course_id": draft, "instructor_id": inst})
+	p, _ = fresh().Platform(ctx)
+	require.EqualValues(t, 3, p.PublishedCourses)
+	require.NoError(t, fresh().MayRead(ctx, admin, draft))
+}
+
+// PruneTombstones deletes only tombstones older than the age.
+func TestPruneTombstones(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	oldGone, newGone, oldLive := uuid.New(), uuid.New(), uuid.New()
+	e.deliver(1, "course.course_deleted", map[string]any{"course_id": oldGone})
+	e.deliver(1, "course.course_deleted", map[string]any{"course_id": newGone})
+	e.deliver(1, "course.course_published", map[string]any{"course_id": oldLive})
+	require.NoError(t, e.db.Exec(`UPDATE course_mirror SET updated_at = now() - interval '91 days' WHERE course_id IN (?, ?)`, oldGone, oldLive).Error)
+	n, err := mirrorrepo.New(e.db).PruneTombstones(ctx, 90*24*time.Hour)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	var left []uuid.UUID
+	require.NoError(t, e.db.Raw(`SELECT course_id FROM course_mirror WHERE course_id IN (?, ?, ?) ORDER BY course_id`, oldGone, newGone, oldLive).Scan(&left).Error)
+	require.ElementsMatch(t, []uuid.UUID{newGone, oldLive}, left)
 }
