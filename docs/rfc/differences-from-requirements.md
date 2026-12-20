@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
-| Last updated | 2026-12-17 |
+| Last updated | 2026-12-20 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
@@ -55,6 +55,7 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-028](#dr-028--the-instructor-roster-endpoint-is-not-built) | The instructor roster endpoint is not built | Correction | Proposed, rejected as not needed (project owner, final review 2026-12-01); not built (no baseline requirement names a roster; our own PRD wording) |
 | [DR-029](#dr-029--a-published-course-cannot-be-edited-and-republished-through-the-api) | A published course cannot be edited and republished through the API | Correction | Accepted; implemented 2026-12-01 (`POST /courses/{id}/draft`); the original entry is kept |
 | [DR-030](#dr-030--enrollment-history-is-kept-for-every-course-that-is-not-deleted) | Enrollment history is kept for every course that is not deleted | Interpretation | Accepted by the project owner (2026-12-15); part of the schema redesign under review, not yet built |
+| [DR-039](#dr-039--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
 
 ---
 
@@ -702,6 +703,24 @@ Deleting a course is a deliberate, owner-only action that the redesign adds (arc
 ### If this turns out to be wrong
 
 If enrollment history must outlive a deleted course, the delete would keep the enrollment and progress rows (with the course row reduced to a tombstone) instead of removing them, and analytics would keep its copies. The schema allows that without new tables.
+
+---
+
+## DR-039 — A suspension inside the last SMTP exchange does not stop that mail
+
+**Category:** Clarification · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
+
+### What differs
+
+The redesign asks for no privacy window: a user who is suspended or deleted gets no further mail. Notification meets that up to one SMTP exchange. `Send` reads the recipient after its claim, and the SMTP client reads it again through `Message.BeforeSend` once it holds a pool slot and a live connection, just before `MAIL`. A suspension or deletion committed after that second read and before the server's reply to the final `.` of `DATA` (the `MAIL`, `RCPT` and `DATA` exchange: milliseconds against Mailpit, bounded by `SMTP_SEND_TIMEOUT`, 30 s by default) does not stop that one mail. The suspension's own transaction has already deleted the pending row, so `MarkSent` matches no row; the worker logs a warning ("delivery row was gone") with the kind, recipient and event ids. Nothing stays stored: the row, its params and the address went with the suspension.
+
+### Why
+
+Closing the window entirely means holding a row lock on the recipient (`SELECT ... FOR SHARE`) in a transaction kept open across the network send, so the suspension waits until the mail is out. That costs one open Postgres transaction and connection per send in flight (up to `SMTP_POOL_SIZE`, 4 by default, per worker) for as long as the SMTP server takes to answer, up to the send timeout, and it makes identity's suspension consumer wait on a third-party server. It would also only reorder the race: a mail whose `DATA` was accepted cannot be recalled, so the suspension would still land after a mail the user was sent. The re-read before `MAIL` removes the long part of the window (the pool-slot wait, the dial, the handshake); what is left is the time an SMTP server takes to accept one message.
+
+### If this turns out to be wrong
+
+Hold the recipient row `FOR SHARE` in a transaction from the `BeforeSend` read until `MarkSent`, in the delivery service only; `Apply` then waits for in-flight sends of that user. The send timeout must then stay well below the Postgres statement and idle-in-transaction timeouts.
 
 ---
 

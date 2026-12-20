@@ -63,6 +63,13 @@ func (s *Service) WithLease(d time.Duration) *Service {
 	return s
 }
 
+// Lease reports how long a send holds its delivery.
+func (s *Service) Lease() time.Duration { return s.lease }
+
+// errRecipientGone stops a send whose recipient stopped being active while it
+// waited for the provider.
+var errRecipientGone = errors.New("notification: recipient no longer active")
+
 // Payload is a task's payload: the delivery's key.
 func Payload(k domain.Key) []byte {
 	b, _ := json.Marshal(k)
@@ -118,7 +125,13 @@ func (s *Service) RunSweeper(ctx context.Context, enq Enqueuer, interval time.Du
 // Send is one task: it claims the delivery, re-reads the recipient (one who is
 // no longer active has the row deleted), renders and sends the mail, and
 // marks it sent (clearing params and traceparent). A send that fails is
-// released for a later attempt; a permanent failure marks it failed.
+// held for one lease, then due again; a permanent failure marks it failed.
+//
+// The provider re-reads the recipient once more through Message.BeforeSend,
+// after its pool-slot wait and dial, so a suspension or deletion that lands
+// while the send waits still stops it. What is left is the one SMTP exchange
+// (MAIL, RCPT, DATA) after that read: a suspension committed inside it does not
+// stop the mail, and MarkSent then finds the row gone and logs it (DR-039).
 func (s *Service) Send(ctx context.Context, payload []byte) error {
 	var k domain.Key
 	if err := json.Unmarshal(payload, &k); err != nil || k.Kind == "" {
@@ -156,7 +169,11 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 	msgID := k.EventID.String() + "." + k.Kind + "." + k.RecipientID.String()
 	if err := s.provider.Send(ctx, domain.Message{
 		ID: msgID, To: rcpt.Email, ToName: sanitize.DisplayName(rcpt.FullName), Subject: subject, Text: text, HTML: html,
+		BeforeSend: func(ctx context.Context) error { return s.stillActive(ctx, k) },
 	}); err != nil {
+		if errors.Is(err, errRecipientGone) {
+			return s.deliveries.Delete(context.WithoutCancel(ctx), c)
+		}
 		if errors.Is(err, domain.ErrPermanent) {
 			_ = s.deliveries.MarkFailed(context.WithoutCancel(ctx), c)
 			return err
@@ -169,13 +186,34 @@ func (s *Service) Send(ctx context.Context, payload []byte) error {
 	defer cancel()
 	var markErr error
 	for attempt := 0; attempt < 3; attempt++ {
-		if markErr = s.deliveries.MarkSent(mctx, c); markErr == nil {
+		var marked bool
+		if marked, markErr = s.deliveries.MarkSent(mctx, c); markErr == nil {
+			if !marked {
+				// The row went while the mail was on the wire: the recipient
+				// was suspended or deleted inside the last SMTP exchange
+				// (DR-039), or this claim outlived its lease.
+				slog.WarnContext(ctx, "mail sent but its delivery row was gone; the recipient stopped being active during the send, or the claim expired",
+					slog.String("kind", k.Kind), slog.String("recipient_id", k.RecipientID.String()), slog.String("event_id", k.EventID.String()))
+			}
 			return nil
 		}
 		time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
 	}
 	slog.ErrorContext(ctx, "mail sent but not marked sent; it may be sent again once the lease expires", slog.Any("error", markErr))
 	return fmt.Errorf("mark sent: %w", markErr)
+}
+
+// stillActive re-reads the recipient right before the provider sends: the
+// first read can be a pool-slot wait old.
+func (s *Service) stillActive(ctx context.Context, k domain.Key) error {
+	rcpt, found, err := s.recipients.Get(ctx, k.RecipientID)
+	if err != nil {
+		return fmt.Errorf("re-read recipient: %w", err) // held for a lease, then due again
+	}
+	if !found || rcpt.Status != domain.StatusActive {
+		return errRecipientGone
+	}
+	return nil
 }
 
 func (s *Service) release(c deliveryrepo.Claimed) {

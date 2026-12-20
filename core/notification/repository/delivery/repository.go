@@ -99,9 +99,12 @@ func (r *Repository) Claim(ctx context.Context, k domain.Key, lease time.Duratio
 }
 
 // MarkSent marks the claimed delivery sent and clears what it must not keep.
-func (r *Repository) MarkSent(ctx context.Context, c Claimed) error {
-	return r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'sent', params = NULL, traceparent = NULL
-		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND claimed_at = ?`, c.EventID, c.Kind, c.RecipientID, c.ClaimedAt).Error
+// It reports false when no row matched: the row was deleted (its recipient
+// stopped being active) or a newer claim holds it.
+func (r *Repository) MarkSent(ctx context.Context, c Claimed) (bool, error) {
+	res := r.db.WithContext(ctx).Exec(`UPDATE deliveries SET status = 'sent', params = NULL, traceparent = NULL
+		WHERE event_id = ? AND kind = ? AND recipient_id = ? AND claimed_at = ?`, c.EventID, c.Kind, c.RecipientID, c.ClaimedAt)
+	return res.RowsAffected == 1, res.Error
 }
 
 // MarkFailed marks the claimed delivery failed for good.
