@@ -86,14 +86,20 @@ type LifecycleInput struct {
 	CourseID uuid.UUID `json:"course_id" binding:"required"`
 	Delete   bool      `json:"delete"`
 	BySystem bool      `json:"by_system"`
-	// Phase and the cursor survive a continue-as-new.
+	// Phase and Batch (the number of the next batch of the phase) survive a
+	// continue-as-new. A restarted run starts again from zero.
 	Phase int `json:"phase"`
+	Batch int `json:"batch"`
 }
 
-// BatchInput is a batch step: the course and the withdrawal reason.
+// BatchInput is a batch step: the course, the withdrawal reason and the
+// batch's number within its phase (0, 1, ...). The step stores its result per
+// workflow id and batch number, so a restarted run that replays batch n gets
+// batch n's stored result and events, not a new batch.
 type BatchInput struct {
 	CourseID uuid.UUID `json:"course_id" binding:"required"`
 	Reason   string    `json:"reason"`
+	Batch    int       `json:"batch"`
 }
 
 // Batch is a batch step's result: More says another batch has work.

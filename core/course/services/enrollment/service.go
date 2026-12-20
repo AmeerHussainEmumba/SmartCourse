@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -653,8 +654,11 @@ func ownsCourse(ctx context.Context, repo *enrollmentrepo.Repository, courseID u
 // StepWithdrawBatch withdraws up to courseflow.LifecycleBatch active
 // enrollments of an archived or deleted course (locked in id order; one that
 // ended meanwhile is skipped), one student_withdrawn each with the reason and
-// the course title.
+// the course title. The result is stored per workflow id and in.Batch
+// (step.Flow.PerWorkflow), so a restarted run replaying batch n hands off the
+// events batch n committed.
 func (s *Service) StepWithdrawBatch(ctx context.Context, f step.Flow, in courseflow.BatchInput) (courseflow.Batch, []eventflow.EventInput, error) {
+	f = f.PerWorkflow(strconv.Itoa(in.Batch))
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (batchResult, error) {
 		repo := s.repo.WithTx(tx)
 		c, err := ownsCourse(ctx, repo, in.CourseID, f.WorkflowID)
@@ -701,6 +705,7 @@ func (s *Service) StepWithdrawBatch(ctx context.Context, f step.Flow, in coursef
 // StepDeleteEnrollments deletes up to courseflow.LifecycleBatch enrollments of
 // a course being deleted, with their progress (certificates stay).
 func (s *Service) StepDeleteEnrollments(ctx context.Context, f step.Flow, in courseflow.BatchInput) (courseflow.Batch, error) {
+	f = f.PerWorkflow(strconv.Itoa(in.Batch))
 	return step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (courseflow.Batch, error) {
 		repo := s.repo.WithTx(tx)
 		if _, err := ownsCourse(ctx, repo, in.CourseID, f.WorkflowID); err != nil {

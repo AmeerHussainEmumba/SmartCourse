@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `courseflow`: `BatchInput.Batch` (the batch's number within its phase) and `LifecycleInput.Batch` (carried across continue-as-new); the lifecycle steps store their results per workflow id and batch number (schema redesign PR 6 review fix).
+
 - `courseflow` lifecycle: archive, unarchive and delete names, paths, ids (with `SystemArchiveWorkflowID` and `InputFromWorkflowID` for the restart job) and inputs. The category delete (DR-031, option A) adds `DeleteCategoryWorkflowName`, `ActivityDeleteCategory`, `PathDeleteCategory`, `DeleteCategoryInput` (actor and category) and `DeleteCategoryWorkflowID` (`category.go`).
 
 - **Breaking:** `courseflow` rewritten: enroll (id from student, course and key), withdraw (reason self or removed), complete course, recheck (batches of 500; `Rechecked.Waiting` and `RecheckInput.Pass`/`Waiting` drive the retry passes, `RecheckRetryDelay`, `RecheckRunTimeout`, and since the PR 5 review fix `RecheckMaxPasses` = 48); `internal.go` and the archive and certificate flows are gone.
