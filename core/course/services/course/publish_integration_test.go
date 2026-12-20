@@ -16,6 +16,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/outlinecache"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
+	coursejobs "github.com/AmeerHussainEmumba/SmartCourse/core/course/jobs"
 	cataloguesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/catalogue"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
@@ -127,7 +128,13 @@ func TestPublish_FirstPublishGoesLiveAndIsCached(t *testing.T) {
 	call := e.last()
 	require.Equal(t, publishflow.WorkflowName, call.Name)
 	require.Equal(t, started.WorkflowID, call.ID)
-	require.Equal(t, publishflow.Timeout, call.Settings.ExecutionTimeout)
+	// No execution timeout (it could close the run between a committed
+	// Promote and its hand-off); the deadline to begin Promote is the claim
+	// plus publishflow.Timeout.
+	require.Zero(t, call.Settings.ExecutionTimeout)
+	var claimed time.Time
+	require.NoError(t, e.DB.Raw(`SELECT publish_started_at FROM course_versions WHERE workflow_id = ?`, call.ID).Scan(&claimed).Error)
+	require.WithinDuration(t, claimed.Add(publishflow.Timeout), call.In.(publishflow.Input).PromoteBy, time.Millisecond)
 
 	// A second click joins the run; edits answer 409 meanwhile.
 	again, err := e.svc.Publish(ctx, owner, c.ID, false)
@@ -219,7 +226,8 @@ func TestPublish_RepublishRemovingLessonsNeedsConfirmation(t *testing.T) {
 }
 
 // Validation and asset failures; a failure is released with its step and
-// reason, the draft unlocked and the live version untouched.
+// reason and the draft unlocked (the live version is covered by
+// TestPublish_ReleaseLeavesTheLiveVersion).
 func TestPublish_FailuresAreReleased(t *testing.T) {
 	e := setupPublish(t)
 	ctx := context.Background()
@@ -276,8 +284,9 @@ func TestPublish_FailuresAreReleased(t *testing.T) {
 	require.Equal(t, 422, ae.HTTPStatus)
 }
 
-// Promote re-checks the instructor: a suspended (or signed-out) instructor's
-// course does not go live.
+// Promote re-checks the instructor: a suspended instructor's course does not
+// go live, nor does one whose instructor has no authorization entry (signed
+// out everywhere).
 func TestPublish_PromoteRefusesAnInstructorNoLongerAuthorized(t *testing.T) {
 	e := setupPublish(t)
 	ctx := context.Background()
@@ -293,6 +302,108 @@ func TestPublish_PromoteRefusesAnInstructorNoLongerAuthorized(t *testing.T) {
 	view, err := e.svc.View(ctx, owner, c.ID)
 	require.NoError(t, err)
 	require.Nil(t, view.Live)
+
+	gone := coursesvc.Caller{UserID: uuid.New()} // no entry at all
+	c2, _ := coursetest.Course(t, e.DB, gone.UserID, "No entry")
+	_, err = e.svc.Publish(ctx, gone, c2.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	ae, ok = apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "instructor_not_authorized", ae.Code)
+	view, err = e.svc.View(ctx, gone, c2.ID)
+	require.NoError(t, err)
+	require.Nil(t, view.Live)
+}
+
+// A failed republish is released with its reason and leaves the live version
+// as it was.
+func TestPublish_ReleaseLeavesTheLiveVersion(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Live stays")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	_, _, err = e.run(t, e.last())
+	require.NoError(t, err)
+	before, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.Live)
+
+	_, err = e.svc.CreateDraft(ctx, owner, c.ID)
+	require.NoError(t, err)
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	in := call.In.(publishflow.Input)
+	res, ev, err := e.svc.StepRelease(ctx, flowOf(call.ID, publishflow.ActivityRelease), publishflow.ReleaseInput{
+		CourseID: c.ID, VersionID: in.VersionID, WorkflowID: call.ID, Step: publishflow.ActivityValidate, Reason: "the course has no lessons",
+	})
+	require.NoError(t, err)
+	require.True(t, res.Released)
+	require.Equal(t, coursesvc.EventPublishFailed, ev.EventType)
+	after, err := e.svc.View(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.NotNil(t, after.Live)
+	require.Equal(t, before.Live.Version.ID, after.Live.Version.ID, "the live version is untouched")
+	require.NotNil(t, after.Draft, "the draft stays, unlocked")
+	st, err := e.svc.Status(ctx, owner, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, coursesvc.StatusFailed, st.Status)
+}
+
+// Promote of a course deleted meanwhile is refused as superseded (a 409 the
+// workflow does not retry), not answered 503 and retried for ever.
+func TestPublish_PromoteOfADeletedCourseIsSuperseded(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Deleted")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	require.NoError(t, e.DB.Exec(`DELETE FROM courses WHERE id = ?`, c.ID).Error)
+	_, _, err = e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), call.In.(publishflow.Input))
+	ae, ok := apperrors.As(err)
+	require.True(t, ok, "%v", err)
+	require.Equal(t, "publish_superseded", ae.Code)
+	require.Equal(t, 409, ae.HTTPStatus)
+}
+
+// A second click on a run whose claim is older than publishflow.Timeout (the
+// first start never reached Temporal) starts it with the claim's deadline, so
+// the run is released at once instead of outliving the release job's cutoff.
+// The release job starts the release with RetryFailedRuns, so a release run
+// that closed without completing is started again.
+func TestPublish_LateRestartKeepsTheClaimDeadlineAndReleaseRetries(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Late")
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	call := e.last()
+	old := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond)
+	require.NoError(t, e.DB.Exec(`UPDATE course_versions SET publish_started_at = ? WHERE workflow_id = ?`, old, call.ID).Error)
+	again, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	require.True(t, again.AlreadyRunning)
+	restart := e.last()
+	require.Equal(t, call.ID, restart.ID)
+	require.WithinDuration(t, old.Add(publishflow.Timeout), restart.In.(publishflow.Input).PromoteBy, time.Millisecond)
+	require.True(t, restart.In.(publishflow.Input).PromoteBy.Before(time.Now()), "the restarted run is past its deadline")
+
+	n := len(e.starter.started)
+	require.NoError(t, coursejobs.ReleaseStalePublishes(e.svc, e.starter, "@every 1m").Run(ctx))
+	require.Len(t, e.starter.started, n+1)
+	rel := e.last()
+	require.Equal(t, publishflow.ReleaseWorkflowName, rel.Name)
+	require.Equal(t, publishflow.ReleaseWorkflowID(call.ID), rel.ID)
+	require.True(t, rel.Settings.RetryFailed, "a release run that closed without completing is started again")
 }
 
 // A failed start drops the claim and answers 503; a stale lock is listed for
@@ -358,10 +469,12 @@ func TestPublish_CacheAndRestartFixes(t *testing.T) {
 	_, err = e.svc.Publish(ctx, owner, c.ID, false)
 	require.NoError(t, err)
 	call := e.last()
+	before := len(e.starter.started)
 	again, err := e.svc.Publish(ctx, owner, c.ID, false)
 	require.NoError(t, err)
 	require.True(t, again.AlreadyRunning)
-	require.Equal(t, call.ID, e.last().ID, "the second click started the stored run again")
+	require.Len(t, e.starter.started, before+1, "the second click started the stored run again")
+	require.Equal(t, call, e.last(), "same run, same input (deadline from the claim), same options")
 	// Promote without BuildOutline's warm: the stale value must still go.
 	for _, name := range []string{publishflow.ActivityStart, publishflow.ActivityValidate} {
 		fn := map[string]func(context.Context, step.Flow, publishflow.Input) error{publishflow.ActivityStart: e.svc.StepStart, publishflow.ActivityValidate: e.svc.StepValidate}[name]

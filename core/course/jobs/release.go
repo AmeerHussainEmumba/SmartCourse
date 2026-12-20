@@ -20,11 +20,14 @@ const TypeReleaseStalePublishes = "course:release_stale_publishes"
 const releaseBatch = 100
 
 // ReleaseStalePublishes starts ReleasePublishWorkflow for every draft still
-// locked publishflow.ReleaseAfter after its publish started. The run's
-// execution timeout is publishflow.Timeout, so by then it is closed; the
-// release's workflow id is derived from the publish run's, so finding the same
-// draft twice starts one release, and the Release step changes nothing if the
-// run no longer holds the lock.
+// locked publishflow.ReleaseAfter after its publish started. By then the run
+// is past its deadline to begin Promote (publishflow.Timeout after the claim):
+// it has ended, or it is in a Promote that the Release races under the draft
+// lock (one wins, the other changes nothing). The release's workflow id is
+// derived from the publish run's, so finding the same draft twice starts one
+// release; a release run that closed without completing (failed, terminated)
+// is started again (RetryFailedRuns), so the draft is never left locked. The
+// Release step changes nothing if the run no longer holds the lock.
 func ReleaseStalePublishes(svc *coursesvc.Service, starter eventflow.Starter, spec string) libjobs.Job {
 	return libjobs.Job{Name: TypeReleaseStalePublishes, Spec: spec, Timeout: time.Minute, Run: func(ctx context.Context) error {
 		stale, err := svc.StalePublishes(ctx, releaseBatch)
@@ -37,11 +40,11 @@ func ReleaseStalePublishes(svc *coursesvc.Service, starter eventflow.Starter, sp
 				CourseID: d.CourseID, VersionID: d.VersionID, WorkflowID: d.WorkflowID,
 				Step: "reconciler", Reason: "the publish did not finish in time",
 			}
-			if err := starter.Start(ctx, publishflow.ReleaseWorkflowName, publishflow.ReleaseWorkflowID(d.WorkflowID), in); err != nil {
+			if err := starter.Start(ctx, publishflow.ReleaseWorkflowName, publishflow.ReleaseWorkflowID(d.WorkflowID), in, eventflow.RetryFailedRuns()); err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			slog.InfoContext(ctx, "stale publish released", slog.String("workflow_id", d.WorkflowID))
+			slog.InfoContext(ctx, "stale publish release started", slog.String("workflow_id", d.WorkflowID))
 		}
 		return errors.Join(errs...)
 	}}

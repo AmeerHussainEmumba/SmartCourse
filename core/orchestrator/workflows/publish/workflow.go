@@ -36,7 +36,7 @@ func optsFrom(attempts int32, first time.Duration) workflow.ActivityOptions {
 // retried. VerifyAssets retries a missing asset a few times (an upload may
 // still be finishing: 2, 4, 8 and 16 s apart); Promote and Release retry
 // without limit, since they end the run. Worst case before Promote is about
-// 4 minutes, well inside the 15 minute execution timeout.
+// 4 minutes, well inside publishflow.Timeout (the deadline to begin Promote).
 const (
 	attemptsStep    = 5
 	attemptsAssets  = 5
@@ -49,6 +49,23 @@ const (
 // course_published to a detached publish. Any failure runs Release (the draft
 // is unlocked with the failed step and reason; the live version is untouched)
 // and hands publish_failed off.
+//
+// The run has no execution timeout (course-api starts it without one). A
+// timeout could close the run after Promote committed and before
+// course_published was handed off: the course would be live with no event,
+// and nothing would recover it (the release job only sees drafts). Refusing
+// Promote near the timeout would not close that gap: a commit whose answer is
+// lost is retried past any margin, and the hand-off itself needs a workflow
+// task after the commit. So the bound is a deadline checked here, before
+// Promote begins (in.PromoteBy, the claim plus publishflow.Timeout): a run
+// that reaches it is released instead. Once Promote has begun nothing stops
+// the run, so a committed Promote is always handed off. A Promote that
+// retries past ReleaseAfter (course-api down) races the release job under the
+// draft lock: either Promote commits and the release changes nothing, or the
+// release wins and Promote is refused as superseded.
+//
+// Drain before deploy: this changes the workflow's commands (no GetVersion
+// gate; nothing is deployed yet).
 func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishflow.Promoted, error) {
 	run := func(name string, attempts int32) error {
 		_, err := exec(ctx, name, attempts, in)
@@ -62,6 +79,15 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 	}
 	if step, err := pair(ctx, in); err != nil {
 		return publishflow.Promoted{}, fail(ctx, in, step, err)
+	}
+	// A cancel that came while the pair ran is not always an error of the
+	// pair: an activity that completes after the cancel request is recorded
+	// as completed. Check before the point of no return.
+	if err := ctx.Err(); err != nil {
+		return publishflow.Promoted{}, fail(ctx, in, publishflow.ActivityPromote, err)
+	}
+	if !workflow.Now(ctx).Before(deadline(ctx, in)) {
+		return publishflow.Promoted{}, fail(ctx, in, publishflow.ActivityPromote, errTooLate)
 	}
 	// The point of no return: Promote may commit, so it and the hand-off of its
 	// event run on a disconnected context (a cancel cannot cut them off), and
@@ -83,6 +109,19 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 		}
 	}
 	return res, nil
+}
+
+// errTooLate is the failure of a run that reached its deadline before
+// Promote; its message is shown to the instructor.
+var errTooLate = temporal.NewNonRetryableApplicationError("the publish did not finish in time", publishflow.FailureType, nil)
+
+// deadline is when the run may no longer begin Promote: in.PromoteBy, or the
+// run's start plus publishflow.Timeout when the input has none.
+func deadline(ctx workflow.Context, in publishflow.Input) time.Time {
+	if !in.PromoteBy.IsZero() {
+		return in.PromoteBy
+	}
+	return workflow.GetInfo(ctx).WorkflowStartTime.Add(publishflow.Timeout)
 }
 
 func exec(ctx workflow.Context, name string, attempts int32, in any) (eventflow.Outcome, error) {

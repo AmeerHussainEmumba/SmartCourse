@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,7 @@ func runPublish(t *testing.T, answers map[string]answer, wf any, in any) (*fakeC
 	return runPublishWith(t, f, c, wf, in)
 }
 
-func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, in any) (*fakeCourse, *testsuite.TestWorkflowEnvironment, *[]eventflow.EventInput) {
+func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, in any, setup ...func(*testsuite.TestWorkflowEnvironment)) (*fakeCourse, *testsuite.TestWorkflowEnvironment, *[]eventflow.EventInput) {
 	t.Helper()
 	a := activities.NewPublish(c)
 	var suite testsuite.WorkflowTestSuite
@@ -41,6 +42,9 @@ func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, 
 	var published []eventflow.EventInput
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error { published = append(published, e); return nil }, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
+	for _, fn := range setup {
+		fn(env)
+	}
 	env.ExecuteWorkflow(wf, in)
 	return f, env, &published
 }
@@ -196,4 +200,106 @@ func TestPublishWorkflow_UnlistedRejectionTextIsNotShown(t *testing.T) {
 	var rel publishflow.ReleaseInput
 	require.NoError(t, json.Unmarshal(f.calls[len(f.calls)-1].Body, &rel))
 	require.Equal(t, "the publish was refused", rel.Reason)
+}
+
+// start is the test runs' start time; deadlines are set from it.
+var start = time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+func at(t time.Time) func(*testsuite.TestWorkflowEnvironment) {
+	return func(env *testsuite.TestWorkflowEnvironment) { env.SetStartTime(t) }
+}
+
+func countPath(f *fakeCourse, path string) int {
+	n := 0
+	for _, p := range f.paths() {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+// The review finding (PR 4): a Promote that commits close to the deadline must
+// still have its course_published handed off. Promote begins before the
+// deadline, keeps failing (course-api down) and commits well after it: the
+// deadline only gates the start of Promote, so nothing cuts the run, the event
+// is handed off and nothing is released. (The test environment caps
+// "unlimited" retries at 10 attempts, about 2.5 minutes of backoff, so the
+// deadline is set 30 s after the start.)
+func TestPublishWorkflow_PromoteCommittedPastTheDeadlineIsHandedOff(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathPromote: 9}
+	in := publishInput()
+	in.PromoteBy = start.Add(30 * time.Second)
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, in, at(start))
+	require.NoError(t, env.GetWorkflowError())
+	require.True(t, env.Now().After(in.PromoteBy.Add(time.Minute)), "Promote committed after the deadline")
+	require.Equal(t, 10, countPath(f, publishflow.PathPromote))
+	require.Zero(t, countPath(f, publishflow.PathRelease))
+	require.Len(t, *published, 1)
+	require.Equal(t, "course.course_published", (*published)[0].EventType)
+}
+
+// A run that reaches its deadline before Promote (a late start, slow steps)
+// never begins Promote: it is released with a reason the instructor can read.
+func TestPublishWorkflow_DeadlineBeforePromoteReleases(t *testing.T) {
+	in := publishInput()
+	in.PromoteBy = start.Add(-time.Minute) // the claim is older than publishflow.Timeout
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathRelease: {200, outcome(t, publishflow.Released{Released: true}, "course.publish_failed")},
+	})
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, in, at(start))
+	require.Error(t, env.GetWorkflowError())
+	require.Zero(t, countPath(f, publishflow.PathPromote))
+	last := f.calls[len(f.calls)-1]
+	require.Equal(t, publishflow.PathRelease, last.Path)
+	var rel publishflow.ReleaseInput
+	require.NoError(t, json.Unmarshal(last.Body, &rel))
+	require.Equal(t, publishflow.ActivityPromote, rel.Step)
+	require.Equal(t, "the publish did not finish in time", rel.Reason)
+	require.Len(t, *published, 1)
+	require.Equal(t, "course.publish_failed", (*published)[0].EventType)
+}
+
+// A cancel during VerifyAssets and BuildOutline releases the draft with
+// "the publish was cancelled" and Promote never runs. (On a real server an
+// activity can also complete after the cancel request, so the pair returns no
+// error; the ctx.Err() check before Promote covers that order, which the test
+// environment, cancelling activities at once, cannot produce.)
+func TestPublishWorkflow_CancelDuringThePairReleases(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathRelease: {200, outcome(t, publishflow.Released{Released: true}, "course.publish_failed")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathBuildOutline: 3} // retries 1 s, 2 s, 4 s apart
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput(), func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Second)
+	})
+	require.Error(t, env.GetWorkflowError())
+	require.Zero(t, countPath(f, publishflow.PathPromote))
+	last := f.calls[len(f.calls)-1]
+	require.Equal(t, publishflow.PathRelease, last.Path)
+	var rel publishflow.ReleaseInput
+	require.NoError(t, json.Unmarshal(last.Body, &rel))
+	require.Equal(t, "the publish was cancelled", rel.Reason)
+	require.Len(t, *published, 1)
+	require.Equal(t, "course.publish_failed", (*published)[0].EventType)
+}
+
+// A cancel while Promote retries does not cut it off (disconnected context):
+// Promote commits, course_published is handed off, nothing is released.
+func TestPublishWorkflow_CancelDuringPromoteStillHandsOff(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathPromote: 3} // retries at 1 s, 3 s, 7 s
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput(), func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Second)
+	})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 4, countPath(f, publishflow.PathPromote))
+	require.Zero(t, countPath(f, publishflow.PathRelease))
+	require.Len(t, *published, 1)
+	require.Equal(t, "course.course_published", (*published)[0].EventType)
 }
