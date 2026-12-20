@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -445,6 +446,14 @@ func IsUnique(err error) bool {
 func IsForeignKey(err error) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.Code == "23503"
+}
+
+// IsBadInput reports whether err is a CHECK violation (23514) or a data
+// exception (class 22: a NUL, bytes that are not UTF-8, a bad JSON escape):
+// the statement was refused because of the values it was given.
+func IsBadInput(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && (pg.Code == "23514" || strings.HasPrefix(pg.Code, "22"))
 }
 
 // Now is the database's clock, for code that must agree with now() in SQL.

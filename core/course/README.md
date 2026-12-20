@@ -18,16 +18,18 @@ Both boot through `libs/runtime` and serve `/metrics`, `/health/live` and `/heal
 | `GET /categories` | anyone | the categories, by name |
 | `POST /admin/categories`, `DELETE /admin/categories/{id}` | admin | create (names unique ignoring case); delete moves the courses to `Misc`, which cannot be deleted |
 | `GET /courses`, `GET /courses/search?q=` | anyone | live, unarchived courses as cards with seat counts; keyset cursors; filters `category_id`, `level` |
-| `GET /courses/{id-or-slug}` | anyone / owner / admin | a UUID from a signed-in instructor or admin is the owner's view (live and draft, with ids); anything else is the public outline, with lesson content only for the owner, admins and enrolled students. Slugs never parse as UUIDs. |
-| `POST /courses` (Idempotency-Key) | instructor | a course and its first draft; the slug comes from the title |
-| `PATCH /courses/{id}` | owner | category and enrollment limit |
+| `GET /courses/{id-or-slug}` | anyone / owner / admin | a UUID from a signed-in instructor or admin is the owner's view (live and draft, with ids); anything else is the public outline, with lesson content and asset keys only for the owner, admins and enrolled (not withdrawn) students. Slugs never parse as UUIDs and are never `search` (made `search-course`). |
+| `POST /courses` (Idempotency-Key) | instructor | a course and its first draft; the slug comes from the title. The answer is read inside the creating transaction, so a course that committed always answers 201 (and its Idempotency-Key is kept) |
+| `PATCH /courses/{id}` | owner | category and enrollment limit, replaced together: `category_id` is required and an omitted or null `enrollment_limit` means no limit |
 | `POST`, `PATCH /courses/{id}/draft` | owner | a draft copied from live (keys kept); the draft's title, description, level |
-| `POST /courses/{id}/modules`, `PATCH`, `DELETE /modules/{id}`, `POST /modules/{id}/lessons`, `PATCH`, `DELETE /lessons/{id}` | owner | draft content; positions stay 0..n-1, a moved lesson keeps its `lesson_key`; every edit answers 409 while a publish runs on the draft |
+| `POST /courses/{id}/modules`, `PATCH`, `DELETE /modules/{id}`, `POST /modules/{id}/lessons`, `PATCH`, `DELETE /lessons/{id}` | owner | draft content; positions stay 0..n-1, a moved lesson keeps its `lesson_key`; every edit answers 409 while a publish runs on the draft. An omitted `position` on POST adds at the front (0); a position past the end appends. On `PATCH /lessons/{id}`, `module_id` of another module without a `position` moves the lesson to that module's end; its own module without a `position` leaves it in place |
 | `POST /courses/{id}/prerequisites`, `DELETE .../{prerequisiteId}` | owner | prerequisites must be published, not archived, and make no cycle |
 | `GET /courses/{id}/students` | owner | active students, newest first, names from `user_directory` |
 | `POST /assets/upload-url` | owner | a presigned PUT for `courses/{id}/assets/{uuid}.{ext}` |
 
 Not the owner answers 404; admins may read the owner's view but never change it.
+
+User text that Postgres cannot store (a NUL character, bytes that are not UTF-8, a `\u0000` escape or a lone surrogate in lesson content), lesson content nested deeper than 32 levels, and content whose stored jsonb text reaches 64 KB are a 400 `validation_failed`, never a 503; in a public slug they are a 404. A request body is checked before any lookup, so a bad body answers the same for every id.
 
 ## Data and independence
 

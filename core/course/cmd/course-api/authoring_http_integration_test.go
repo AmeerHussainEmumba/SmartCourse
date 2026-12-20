@@ -132,3 +132,45 @@ func TestAuthoringOverHTTP(t *testing.T) {
 	require.Equal(t, http.StatusConflict, call(r, "POST", "/api/v1/admin/categories", admin, `{"name":"medical"}`).Code)
 	require.Equal(t, http.StatusConflict, call(r, "DELETE", "/api/v1/admin/categories/"+coursetest.Misc.String(), admin, "").Code)
 }
+
+// Review fixes (PR #62, B1 and A2), the regression the deleted securitytest
+// covered: a NUL or bytes that are not UTF-8 in a body, a query or a path are a
+// 400 (or a 404 for a slug), never a 5xx; a course titled "Search" can be
+// opened by its slug.
+func TestBadTextOverHTTP_IsNeverA5xx(t *testing.T) {
+	r, env := bootEngine(t)
+	owner := uuid.New()
+	tok := authtest.Token(t, env.RDB, owner, "instructor")
+	cat := coursetest.Engineering.String()
+
+	for name, body := range map[string]string{
+		"nul in the title":       `{"title":"a\u0000b","level":"beginner","category_id":"` + cat + `"}`,
+		"nul in the description": `{"title":"ok","description":"a\u0000b","level":"beginner","category_id":"` + cat + `"}`,
+	} {
+		w := call(r, "POST", "/api/v1/courses", tok, body)
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", name, w.Body.String())
+	}
+	for _, path := range []string{"/api/v1/courses/search?q=go%00lang", "/api/v1/courses/search?q=go%FFlang"} {
+		w := call(r, "GET", path, "", "")
+		require.Equal(t, http.StatusBadRequest, w.Code, "%s: %s", path, w.Body.String())
+	}
+	for _, path := range []string{"/api/v1/courses/a%00b", "/api/v1/courses/a%FFb"} {
+		w := call(r, "GET", path, "", "")
+		require.Equal(t, http.StatusNotFound, w.Code, "%s: %s", path, w.Body.String())
+	}
+
+	w := call(r, "POST", "/api/v1/courses", tok, `{"title":"Search","level":"beginner","category_id":"`+cat+`"}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	course := decode(t, w)["course"].(map[string]any)
+	id, slug := course["id"].(string), course["slug"].(string)
+	require.Equal(t, "search-course", slug)
+	w = call(r, "POST", "/api/v1/courses/"+id+"/modules", tok, `{"title":"M"}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	moduleID := decode(t, w)["id"].(string)
+	w = call(r, "POST", "/api/v1/modules/"+moduleID+"/lessons", tok, `{"title":"L","content_type":"text","content":{"body":"a\u0000b"}}`)
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	require.Equal(t, http.StatusBadRequest, call(r, "PATCH", "/api/v1/modules/"+uuid.NewString(), tok, `{"title":"a\u0000b"}`).Code,
+		"the body is checked before the lookup")
+	coursetest.GoLive(t, env.DB, uuid.MustParse(id))
+	require.Equal(t, http.StatusOK, call(r, "GET", "/api/v1/courses/"+slug, "", "").Code)
+}

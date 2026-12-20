@@ -76,30 +76,43 @@ func (s *Service) Create(ctx context.Context, instructor uuid.UUID, in NewCourse
 		if attempt > 0 {
 			c.Slug = fmt.Sprintf("%s-%s", base, uuid.NewString()[:6])
 		}
+		// The answer is read inside the transaction: once the course commits,
+		// nothing can fail any more. A read after the commit that failed would
+		// answer 503 for a course that exists, the Idempotency-Key would be
+		// released, and the client's retry would create a second course.
+		var created domain.Course
+		var draft domain.Version
 		err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			repo := s.repo.WithTx(tx)
 			if err := repo.InsertCourse(ctx, c); err != nil {
 				return err
 			}
-			return repo.InsertVersion(ctx, v)
+			if err := repo.InsertVersion(ctx, v); err != nil {
+				return err
+			}
+			var err error
+			if created, err = repo.Course(ctx, c.ID); err != nil {
+				return err
+			}
+			draft, err = repo.Version(ctx, c.ID, domain.SlotDraft)
+			return err
 		})
 		if errors.Is(err, courserepo.ErrConflict) {
 			continue // the slug is taken: try a suffix
 		}
 		if err != nil {
-			return domain.Course{}, domain.Version{}, unavailable(err)
+			return domain.Course{}, domain.Version{}, mapErr(err)
 		}
-		created, err := s.repo.Course(ctx, c.ID)
-		if err != nil {
-			return domain.Course{}, domain.Version{}, unavailable(err)
-		}
-		draft, err := s.repo.Version(ctx, c.ID, domain.SlotDraft)
-		return created, draft, unavailableIf(err)
+		return created, draft, nil
 	}
 	return domain.Course{}, domain.Version{}, domain.ErrSlugTaken
 }
 
 var slugJunk = regexp.MustCompile(`[^a-z0-9]+`)
+
+// reservedSlugs are the static paths under /courses that a slug would be
+// shadowed by.
+var reservedSlugs = map[string]bool{"search": true}
 
 // Slugify makes a URL address from a title: lower-case ASCII letters and
 // digits joined by hyphens, at most 60 characters ("course" when nothing is
@@ -118,6 +131,11 @@ func Slugify(title string) string {
 	}
 	if s == "" {
 		return "course"
+	}
+	// GET /courses/search is its own route, so a course called "search" could
+	// never be opened by its slug.
+	if reservedSlugs[s] {
+		return s + "-course"
 	}
 	// GET /courses/{x} reads x as a course id when it parses as one, so a slug
 	// must never look like a UUID.
@@ -309,6 +327,8 @@ func (s *Service) viewable(ctx context.Context, caller Caller, id uuid.UUID) (do
 func validateMeta(title, description string, level domain.Level) error {
 	title = strings.TrimSpace(title)
 	switch {
+	case !domain.ValidText(title, description):
+		return domain.ErrInvalidText
 	case title == "" || len(title) > 200:
 		return apperrors.ErrValidation.Wrap(errors.New("title must be 1 to 200 characters"))
 	case len(description) > 10000:
@@ -327,6 +347,9 @@ func validateLimit(limit *int) error {
 }
 
 func validateContent(content json.RawMessage) error {
+	if err := domain.CheckContent(content); err != nil {
+		return err
+	}
 	if len(content) > 0 {
 		var obj map[string]json.RawMessage
 		if json.Unmarshal(content, &obj) != nil || obj == nil {
@@ -341,10 +364,15 @@ func validateContent(content json.RawMessage) error {
 
 // mapErr passes an AppError through and turns anything else into a 503. A
 // foreign-key violation here can only be the category (deleted between the
-// check and the write).
+// check and the write). A CHECK violation or a data exception is input the
+// checks above let through (content whose stored jsonb text is 64 KB or more
+// although the request body was smaller, say): a 400, never a 503.
 func mapErr(err error) error {
 	if courserepo.IsForeignKey(err) {
 		return domain.ErrCategoryNotFound
+	}
+	if courserepo.IsBadInput(err) {
+		return apperrors.ErrValidation.Wrap(err)
 	}
 	var ae *apperrors.AppError
 	if err == nil || errors.As(err, &ae) {
