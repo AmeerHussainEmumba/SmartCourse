@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -43,10 +44,14 @@ func router(t *testing.T, fn func(context.Context, step.Flow, in) (out, error)) 
 	return r, s
 }
 
-// tok makes a token for the POST of body to the test route.
-func tok(s *internalapi.Signer, aud string, body any) string {
+// tok makes a token for the POST of body with headers to the test route.
+func tok(s *internalapi.Signer, aud string, headers map[string]string, body any) string {
 	b, _ := json.Marshal(body)
-	return s.Token(aud, internalapi.Binding{Method: http.MethodPost, Path: "/internal/v1/step", Body: b})
+	req := httptest.NewRequest(http.MethodPost, "/internal/v1/step", nil)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return s.Token(aud, internalapi.BindingOf(req, b))
 }
 
 func do(r *gin.Engine, token string, headers map[string]string, body any) *httptest.ResponseRecorder {
@@ -75,7 +80,7 @@ func TestRequireToken_NoTokenAndBadTokenAre401_AndTheStepDoesNotRun(t *testing.T
 	r, s := router(t, func(context.Context, step.Flow, in) (out, error) { ran = true; return out{}, nil })
 	require.Equal(t, 401, do(r, "", ids, in{Name: "x"}).Code)
 	require.Equal(t, 401, do(r, "not-a-token", ids, in{Name: "x"}).Code)
-	require.Equal(t, 401, do(r, tok(s, "identity", in{Name: "x"}), ids, in{Name: "x"}).Code, "a token for another service")
+	require.Equal(t, 401, do(r, tok(s, "identity", ids, in{Name: "x"}), ids, in{Name: "x"}).Code, "a token for another service")
 	require.False(t, ran)
 }
 
@@ -91,7 +96,7 @@ func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 		h[k] = v
 	}
 
-	w := do(r, tok(s, "course", in{Name: "x"}), h, in{Name: "x"})
+	w := do(r, tok(s, "course", h, in{Name: "x"}), h, in{Name: "x"})
 
 	require.Equal(t, 200, w.Code, w.Body.String())
 	var o out
@@ -103,8 +108,8 @@ func TestHandle_ValidTokenRunsTheStepUnderTheCallersIdentity(t *testing.T) {
 
 func TestHandle_MissingIdentityHeadersAndBadBodyAre400(t *testing.T) {
 	r, s := router(t, ok)
-	require.Equal(t, 400, do(r, tok(s, "course", in{Name: "x"}), nil, in{Name: "x"}).Code)
-	require.Equal(t, 400, do(r, tok(s, "course", map[string]string{}), ids, map[string]string{}).Code)
+	require.Equal(t, 400, do(r, tok(s, "course", nil, in{Name: "x"}), nil, in{Name: "x"}).Code)
+	require.Equal(t, 400, do(r, tok(s, "course", ids, map[string]string{}), ids, map[string]string{}).Code)
 }
 
 func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
@@ -119,7 +124,7 @@ func TestHandle_ErrorsMapToTheirAnswers(t *testing.T) {
 	}
 	for name, c := range cases {
 		r, s := router(t, func(context.Context, step.Flow, in) (out, error) { return out{}, c.err })
-		w := do(r, tok(s, "course", in{Name: "x"}), ids, in{Name: "x"})
+		w := do(r, tok(s, "course", ids, in{Name: "x"}), ids, in{Name: "x"})
 		require.Equal(t, c.status, w.Code, name)
 		require.Contains(t, w.Body.String(), c.code, name)
 		require.NotContains(t, w.Body.String(), "password", name+": the text of an unexpected error must not leak")
@@ -133,9 +138,10 @@ func TestHandle_ReservedStatusesBecomeAFinal409(t *testing.T) {
 		r, s := router(t, func(context.Context, step.Flow, in) (out, error) {
 			return out{}, apperrors.New(st, "busy_thing", "no")
 		})
-		w := do(r, tok(s, "course", in{Name: "x"}), ids, in{Name: "x"})
+		w := do(r, tok(s, "course", ids, in{Name: "x"}), ids, in{Name: "x"})
 		require.Equal(t, http.StatusConflict, w.Code, st)
 		require.Contains(t, w.Body.String(), `"busy_thing"`, st)
+		require.Contains(t, w.Body.String(), fmt.Sprintf(`"original_status":%d`, st), st)
 	}
 }
 
@@ -143,5 +149,33 @@ func TestHandle_ReservedStatusesBecomeAFinal409(t *testing.T) {
 // step runs.
 func TestRequireToken_ATokenForAnotherRequestIs401(t *testing.T) {
 	r, s := router(t, ok)
-	require.Equal(t, 401, do(r, tok(s, "course", in{Name: "other"}), ids, in{Name: "x"}).Code)
+	require.Equal(t, 401, do(r, tok(s, "course", ids, in{Name: "other"}), ids, in{Name: "x"}).Code)
+}
+
+// The flow identity and actor headers are bound in the token: a captured token
+// replayed with another activity id (which would run the step a second time) or
+// on behalf of another actor is refused before the step runs.
+func TestRequireToken_FlowHeadersAndActorAreBound(t *testing.T) {
+	ran := false
+	r, s := router(t, func(context.Context, step.Flow, in) (out, error) { ran = true; return out{}, nil })
+	h := map[string]string{internalapi.HeaderActor: uuid.New().String()}
+	for k, v := range ids {
+		h[k] = v
+	}
+	token := tok(s, "course", h, in{Name: "x"})
+	for _, name := range []string{internalapi.HeaderWorkflowID, internalapi.HeaderRunID, internalapi.HeaderActivityID, internalapi.HeaderStep, internalapi.HeaderActor} {
+		swapped := map[string]string{}
+		for k, v := range h {
+			swapped[k] = v
+		}
+		swapped[name] = "changed"
+		require.Equal(t, 401, do(r, token, swapped, in{Name: "x"}).Code, name)
+	}
+	noActor := map[string]string{}
+	for k, v := range ids {
+		noActor[k] = v
+	}
+	require.Equal(t, 401, do(r, token, noActor, in{Name: "x"}).Code, "the actor header dropped")
+	require.False(t, ran)
+	require.Equal(t, 200, do(r, token, h, in{Name: "x"}).Code)
 }

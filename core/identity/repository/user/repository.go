@@ -349,11 +349,17 @@ func (r *Repository) CountByRoleStatus(ctx context.Context) (map[string]int64, e
 }
 
 // LockPage share-locks up to limit users who are not pending after after (by
-// id) in one statement, then reads them.
-func (r *Repository) LockPage(ctx context.Context, after *uuid.UUID, limit int) ([]domain.User, error) {
+// id) in one statement, then reads them. With only set it locks those users
+// instead (after and limit are then ignored).
+func (r *Repository) LockPage(ctx context.Context, after *uuid.UUID, limit int, only ...uuid.UUID) ([]domain.User, error) {
 	q := `SELECT id FROM users WHERE status <> 'pending'`
 	args := []any{}
-	if after != nil {
+	switch {
+	case len(only) > 0:
+		q += ` AND id IN ?`
+		args = append(args, only)
+		limit = len(only)
+	case after != nil:
 		q += ` AND id > ?`
 		args = append(args, *after)
 	}
@@ -390,4 +396,36 @@ func (r *Repository) LockPage(ctx context.Context, after *uuid.UUID, limit int) 
 		out = append(out, u)
 	}
 	return out, urows.Err()
+}
+
+// Page reads, without locks, up to limit users who are not pending by id:
+// those in ids when set, otherwise those after after.
+func (r *Repository) Page(ctx context.Context, after *uuid.UUID, limit int, ids ...uuid.UUID) ([]domain.User, error) {
+	q := `SELECT ` + userColumns + fromUsers + ` WHERE u.status <> 'pending'`
+	args := []any{}
+	switch {
+	case len(ids) > 0:
+		q += ` AND u.id IN ?`
+		args = append(args, ids)
+		limit = len(ids)
+	case after != nil:
+		q += ` AND u.id > ?`
+		args = append(args, *after)
+	}
+	q += ` ORDER BY u.id LIMIT ?`
+	args = append(args, limit)
+	rows, err := r.db.WithContext(ctx).Raw(q, args...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []domain.User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
 }

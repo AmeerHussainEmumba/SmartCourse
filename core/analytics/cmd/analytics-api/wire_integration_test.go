@@ -157,8 +157,16 @@ func TestAnalyticsAPI_Issues_ServedFromRealFailedEvents(t *testing.T) {
 func TestAnalyticsAPI_Issues_MongoNotConfiguredShowsWorkflowFailuresOnly(t *testing.T) {
 	pg := setup(t)
 	h := newHarness(t, pg, "")
-	if rec := h.get(issuesPath, "admin"); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"failed_events":null`) {
-		t.Errorf("issues without MONGO_URI: want 200 with failed_events null, got %d %s", rec.Code, rec.Body.String())
+	if err := pg.DB.Exec(`INSERT INTO workflow_failures (event_id, workflow, failed_step, reason, failed_at) VALUES (?, 'publish', 'PublishValidate', 'no lessons', now())`, uuid.New()).Error; err != nil {
+		t.Fatal(err)
+	}
+	rec := h.get(issuesPath, "admin")
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, `"failed_events":null`) {
+		t.Errorf("issues without MONGO_URI: want 200 with failed_events null, got %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, `"failed_step":"PublishValidate"`) || !strings.Contains(body, `"workflow_failures_by_workflow":{"publish":1}`) {
+		t.Errorf("issues without MONGO_URI does not list the failed workflow: %s", body)
 	}
 	if rec := h.get("/api/v1/analytics/platform", "student"); rec.Code != 200 {
 		t.Errorf("platform: want 200, got %d", rec.Code)

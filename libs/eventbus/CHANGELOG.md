@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Test (2026-12-20): the codec round trip of resync payloads with empty or null fields (a deleted course without instructor, a deleted user without email or name, an enrollment without `completed_at`).
+
 - Schema redesign PR 5: `TopicFor` routes `progress.*` event types to `enrollment.events` (there is no `progress.events`), so a consumer of `progress.course_completed` or `progress.certificate_issued` subscribes to `enrollment.events`.
 
 - Removed `consume.PruneProcessed` (`prune.go`) with the `processed_events` table: consumers are idempotent by their own keys, so a replay through `retry.<consumer>` is absorbed by the handler, and the `duplicate` outcome never occurs.

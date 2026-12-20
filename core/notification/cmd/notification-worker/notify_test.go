@@ -118,3 +118,22 @@ func TestDeliveryTaskID_ZeroBucketUsesTheDefault(t *testing.T) {
 		t.Errorf("zero bucket ID %q, want the default bucket's %q", got, want)
 	}
 }
+
+// NOTIFICATION_REQUEUE_AFTER is the delivery lease too, never below one
+// delivery attempt plus its margin.
+func TestNewDeliveryService_LeaseFollowsRequeueAfterAboveTheFloor(t *testing.T) {
+	for _, c := range []struct{ requeue, want time.Duration }{
+		{0, defaultRequeueAfter},
+		{20 * time.Second, minDeliveryLease},
+		{10 * time.Minute, 10 * time.Minute},
+	} {
+		cfg := &config.Config{}
+		cfg.Jobs.NotificationRequeueAfter = c.requeue
+		if got := newDeliveryService(nil, nil, cfg).Lease(); got != c.want {
+			t.Errorf("requeue %v: lease %v, want %v", c.requeue, got, c.want)
+		}
+	}
+	if minDeliveryLease <= deliveryTimeout {
+		t.Fatalf("the lease floor %v must exceed the task timeout %v", minDeliveryLease, deliveryTimeout)
+	}
+}

@@ -57,6 +57,8 @@ type FailedEvent struct {
 	LastFailedAt  time.Time    `bson:"last_failed_at"`
 	Status        Status       `bson:"status"`
 	ReplayedAt    *time.Time   `bson:"replayed_at,omitempty"`
+	// ParkID names the last parking that set it (ParkInput.ParkID).
+	ParkID string `bson:"park_id,omitempty"`
 }
 
 // failedDoc adds the Mongo id to the decoded shape.
@@ -98,12 +100,20 @@ type ParkInput struct {
 	// within this parking). When empty, Err is recorded as a single entry.
 	History  []string
 	FailedAt time.Time
+	// ParkID, when set, names this parking: a repeat of the call with the same
+	// ParkID (a retried activity whose first call parked) changes nothing, so
+	// attempts and the error history count the parking once.
+	ParkID string
 }
 
 // ParkFailedEvent records that consumer gave up on an event. It is idempotent
 // per (EventID, Consumer): the first call creates the document; later calls
 // append to its error history and add to attempts instead of duplicating.
-// Safe under concurrency. The payload and replay metadata are stored from the first call only.
+// Safe under concurrency. The payload and replay metadata are stored from the
+// first call only, except for a workflow record (IsWorkflowConsumer): a
+// workflow that parks again (after a replay) stores its current input, task
+// queue and seq, which is what the next replay must start. A call with the
+// ParkID of the record's last parking is a repeat and changes nothing.
 func (s *Store) ParkFailedEvent(ctx context.Context, in ParkInput) (*FailedEvent, error) {
 	if err := s.ready(); err != nil {
 		return nil, err
@@ -119,22 +129,35 @@ func (s *Store) ParkFailedEvent(ctx context.Context, in ParkInput) (*FailedEvent
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
+	// Fields kept from the first parking, and fields every parking sets.
+	onInsert := bson.D{
+		{Key: "event_type", Value: in.EventType},
+		{Key: "aggregate_type", Value: in.AggregateType},
+		{Key: "aggregate_id", Value: in.AggregateID},
+		{Key: "schema_id", Value: in.SchemaID},
+		{Key: "schema_version", Value: in.SchemaVersion},
+		{Key: "occurred_at", Value: in.OccurredAt},
+		{Key: "trace_id", Value: in.TraceID},
+		{Key: "span_id", Value: in.SpanID},
+		{Key: "actor_id", Value: in.ActorID},
+	}
+	set := bson.D{{Key: "status", Value: StatusParked}}
+	current := bson.D{
+		{Key: "topic", Value: in.Topic},
+		{Key: "payload", Value: in.Payload},
+		{Key: "event_seq", Value: in.Seq},
+	}
+	if IsWorkflowConsumer(in.Consumer) {
+		set = append(set, current...)
+	} else {
+		onInsert = append(onInsert, current...)
+	}
+	if in.ParkID != "" {
+		set = append(set, bson.E{Key: "park_id", Value: in.ParkID})
+	}
 	update := bson.D{
-		{Key: "$setOnInsert", Value: bson.D{
-			{Key: "event_type", Value: in.EventType},
-			{Key: "topic", Value: in.Topic},
-			{Key: "aggregate_type", Value: in.AggregateType},
-			{Key: "aggregate_id", Value: in.AggregateID},
-			{Key: "payload", Value: in.Payload},
-			{Key: "event_seq", Value: in.Seq},
-			{Key: "schema_id", Value: in.SchemaID},
-			{Key: "schema_version", Value: in.SchemaVersion},
-			{Key: "occurred_at", Value: in.OccurredAt},
-			{Key: "trace_id", Value: in.TraceID},
-			{Key: "span_id", Value: in.SpanID},
-			{Key: "actor_id", Value: in.ActorID},
-		}},
-		{Key: "$set", Value: bson.D{{Key: "status", Value: StatusParked}}},
+		{Key: "$setOnInsert", Value: onInsert},
+		{Key: "$set", Value: set},
 		{Key: "$unset", Value: bson.D{{Key: "replayed_at", Value: ""}}},
 		{Key: "$inc", Value: bson.D{{Key: "attempts", Value: attempts}}},
 		{Key: "$min", Value: bson.D{{Key: "first_failed_at", Value: at}}},
@@ -145,9 +168,15 @@ func (s *Store) ParkFailedEvent(ctx context.Context, in ParkInput) (*FailedEvent
 		}}}},
 	}
 	filter := bson.D{{Key: "event_id", Value: in.EventID}, {Key: "consumer", Value: in.Consumer}}
+	if in.ParkID != "" {
+		// A record whose last parking is this one does not match: the upsert
+		// then fails on the unique index, and the repeat is answered below.
+		filter = append(filter, bson.E{Key: "park_id", Value: bson.D{{Key: "$ne", Value: in.ParkID}}})
+	}
+	noPayload := bson.D{{Key: "payload", Value: 0}}
 	opts := options.FindOneAndUpdate().SetUpsert(true).
 		SetReturnDocument(options.After).
-		SetProjection(bson.D{{Key: "payload", Value: 0}})
+		SetProjection(noPayload)
 
 	ctx, cancel := s.withTimeout(ctx)
 	defer cancel()
@@ -158,6 +187,20 @@ func (s *Store) ParkFailedEvent(ctx context.Context, in ParkInput) (*FailedEvent
 	for range 3 { // lost an upsert race: the document exists now, retry as an update
 		err = s.failed.FindOneAndUpdate(ctx, filter, update, opts).Decode(&doc)
 		if err == nil || !mongo.IsDuplicateKeyError(err) {
+			break
+		}
+		if in.ParkID == "" {
+			continue
+		}
+		// This parking is already recorded: a repeat changes nothing.
+		ferr := s.failed.FindOne(ctx, bson.D{{Key: "event_id", Value: in.EventID}, {Key: "consumer", Value: in.Consumer}, {Key: "park_id", Value: in.ParkID}},
+			options.FindOne().SetProjection(noPayload)).Decode(&doc)
+		if ferr == nil {
+			err = nil
+			break
+		}
+		if !errors.Is(ferr, mongo.ErrNoDocuments) {
+			err = ferr
 			break
 		}
 	}

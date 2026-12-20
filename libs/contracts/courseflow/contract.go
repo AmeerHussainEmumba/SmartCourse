@@ -100,11 +100,31 @@ type Completed struct {
 	VerificationCode string     `json:"verification_code,omitempty"`
 }
 
-// CompleteWorkflowID names the completion by its lesson (a double click joins
-// the run).
-func CompleteWorkflowID(enrollmentID, lessonKey uuid.UUID) string {
-	return "complete-" + enrollmentID.String() + "-" + lessonKey.String()
+// CompleteWorkflowID names one completion request: the enrollment, the lesson
+// and the request. A finished id replays its answer (eventflow.TemporalRunner),
+// so a lesson-only id would answer every later click with the first run's
+// refusal ("not authorized" while suspended, the name not known yet) or its
+// completed:false. A double click starts two runs; the step serialises them on
+// the enrollment row and answers the second with the first one's certificate,
+// so nothing is done twice.
+func CompleteWorkflowID(enrollmentID, lessonKey, requestID uuid.UUID) string {
+	return "complete-" + enrollmentID.String() + "-" + lessonKey.String() + "-" + requestID.String()
 }
+
+// CodeNamePending is the code of the completion step's refusal when the
+// student's name has not reached course's user_directory yet: nothing is
+// written, and the certificate (a permanent copy carrying the name) waits.
+// CompleteCourseWorkflow retries such a refusal CompleteNameAttempts times in
+// all, CompleteNameRetryFirst apart and doubling, then ends with it, so the run
+// always closes; the student's next click is a new request.
+const CodeNamePending = "name_pending"
+
+// Bounded retries of a completion whose name is pending: 5 attempts, waits of
+// 1, 2, 4 and 8 s (15 s together, inside the request's 20 s wait).
+const (
+	CompleteNameAttempts   = 5
+	CompleteNameRetryFirst = time.Second
+)
 
 // RecheckInput is one batch of the recheck: the active enrollments of the
 // course after After (by id). Pass and Waiting are the workflow's own state,

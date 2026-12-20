@@ -5,7 +5,6 @@ package directory
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -26,11 +25,15 @@ func (r *Repository) WithTx(tx *gorm.DB) *Repository { return &Repository{db: tx
 //
 // The row stays when the user is suspended or deleted: deleting it would also
 // delete last_event_seq, and a late older event could then bring the old name
-// back. A name is all the row holds, and certificates still need it.
+// back. A name is all the row holds, and certificates still need it: an event
+// with an empty name (identity's resend of a deleted user carries none) moves
+// last_event_seq on but keeps the stored name.
 func (r *Repository) Apply(ctx context.Context, userID uuid.UUID, fullName string, seq int64) error {
 	return r.db.WithContext(ctx).Exec(`INSERT INTO user_directory (user_id, full_name, last_event_seq, updated_at)
 		VALUES (?, ?, ?, now())
-		ON CONFLICT (user_id) DO UPDATE SET full_name = EXCLUDED.full_name, last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
+		ON CONFLICT (user_id) DO UPDATE SET
+		    full_name = CASE WHEN EXCLUDED.full_name = '' THEN user_directory.full_name ELSE EXCLUDED.full_name END,
+		    last_event_seq = EXCLUDED.last_event_seq, updated_at = now()
 		WHERE user_directory.last_event_seq < EXCLUDED.last_event_seq`, userID, fullName, seq).Error
 }
 
@@ -42,12 +45,4 @@ func (r *Repository) Name(ctx context.Context, userID uuid.UUID) (string, error)
 		return "", err
 	}
 	return names[0], nil
-}
-
-// Entry is one directory row (the stats check compares it with identity).
-type Entry struct {
-	UserID       uuid.UUID
-	FullName     string
-	LastEventSeq int64
-	UpdatedAt    time.Time
 }

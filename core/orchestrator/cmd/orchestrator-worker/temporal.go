@@ -264,6 +264,7 @@ func registerStats(r interface {
 		{statsflow.ActivityCourseRepair, a.CourseRepair},
 		{statsflow.ActivityCourseDirectory, a.CourseDirectory},
 		{statsflow.ActivityIdentityUsers, a.IdentityUsers},
+		{statsflow.ActivityIdentityDigests, a.IdentityDigests},
 		{statsflow.ActivityIdentityResend, a.IdentityResend},
 		{statsflow.ActivityRecipients, a.Recipients},
 	} {

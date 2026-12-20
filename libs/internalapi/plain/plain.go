@@ -42,7 +42,7 @@ func RequireToken(v *token.Verifier) gin.HandlerFunc {
 			body = b
 			c.Request.Body = io.NopCloser(bytes.NewReader(b))
 		}
-		if _, err := v.Verify(h[len(p):], token.Binding{Method: c.Request.Method, Path: c.Request.URL.Path, Body: body}); err != nil {
+		if _, err := v.Verify(h[len(p):], token.BindingOf(c.Request, body)); err != nil {
 			httpx.Fail(c, apperrors.ErrUnauthorized)
 			return
 		}

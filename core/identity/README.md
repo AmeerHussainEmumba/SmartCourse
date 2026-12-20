@@ -50,7 +50,7 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
   - A second click joins the running activation. The restart job starts activation again for a verified user who is still pending and whose link is more than 2 minutes old (`domain.ActivationRestartGrace`). It only picks users who still hold a verification link, so it never activates a first admin the `identity-admin` CLI saved.
   - Every flow that touches a link (signup, resend, click, reset request, reset confirmation, activation) locks the user row first and the link row after it, one order.
 - **Login, refresh, logout** (direct):
-  - Login checks the password on its own argon2 pool. It opens a session (at most `SESSION_MAX_PER_USER`; the oldest ends) and writes the authorization entries while the user row is share-locked. It returns an EdDSA access token (user and session, 15 min) and a signed refresh token.
+  - Login checks the password on its own argon2 pool. It opens a session (at most `SESSION_MAX_PER_USER`; the oldest ends) and writes the authorization entries while the user row is locked `FOR UPDATE` (a user's logins take turns, so concurrent logins never go past the cap). It returns an EdDSA access token (user and session, 15 min) and a signed refresh token.
   - Refresh locks the session and the user:
     - the current secret rotates the token and writes the entries again;
     - a genuine old secret was reused, so the session is deleted (entry first, confirmed by the standby);
@@ -58,13 +58,13 @@ The binaries connect as `svc_identity` with `POSTGRES_SEARCH_PATH=identity,publi
   - A session ends 7 days after its last refresh and never later than 30 days after login.
   - Logout deletes the entry, then the row.
 - **The check on every request**: `libs/auth`. identity-api reads its own Postgres for a missing entry (`Sessions.Fallback`); the other APIs answer 401 `auth_entry_missing`.
-- **Role change** (workflow `role-change-REQUESTID`): `PATCH /admin/users/{id}/role` (admin, rate-limited per admin). A change that changes nothing answers at once. The API puts the calling admin's id in the workflow input; the `ChangeRole` step, the deciding step, first re-reads that admin's authorization entry (before any lock) and refuses with 409 `not_authorized` unless it says an active admin (an admin changing themselves is checked on their locked user row instead, since the step deletes that very entry and a retried attempt would find none). It then locks the set of admins, then the user, deletes the user's entry with the standby's confirmation, refuses to leave no active admin, commits, and describes `identity.user_role_changed`. No entry is written; the next request rebuilds it under the lock. `GET /admin/users` (paged, name or email filter) gives the frontend the ids.
+- **Role change** (workflow `role-change-REQUESTID`): `PATCH /admin/users/{id}/role` (admin, rate-limited per admin). A change that changes nothing answers at once. The API puts the calling admin's id in the workflow input; the `ChangeRole` step, the deciding step, first re-reads that admin's authorization entry (before any lock) and refuses with 409 `not_authorized` unless it says an active admin (an admin changing themselves is checked on their locked user row instead, since the step deletes that very entry and a retried attempt would find none). It then locks the set of admins and re-reads the acting admin's row under that lock (two admins suspending or demoting each other at once: the second is refused), then locks the user, deletes the user's entry with the standby's confirmation, refuses to leave no active admin, commits, and describes `identity.user_role_changed`. No entry is written; the next request rebuilds it under the lock. `GET /admin/users` (paged, name or email filter) gives the frontend the ids.
 - **Password reset** (direct): the link lives 1 hour. Confirming it deletes every session entry (confirmed by the standby, 503 if not), then sets the hash and deletes the sessions.
 - **Bootstrap**: `identity-admin` saves the first admin as pending with the password it was given, then runs `BootstrapAdminWorkflow`: activate, then make admin, both events in order. Run again, it confirms and changes nothing; if it stopped before activating, a rerun with the same email resumes it (a pending user with a password and no verification link is the CLI's own), unless another admin is active by then. If the make-admin step is refused after the activation committed, the workflow still publishes user_activated. The make-admin step runs with no actor, which the `ChangeRole` step allows only to make the first active admin.
 
 ## Stats check
 
-`services/stats` serves the orchestrator's 07:00 check on the internal API: users who are not pending counted by role and status, and, when a copy differs at both checks, the full-state resend of every user a page at a time (`resync.user_state`, an `event_seq` taken while the page is share-locked; a deleted user is sent without email or name).
+`services/stats` serves the orchestrator's twice-daily check on the internal API: users who are not pending counted by role and status; for the 07:00 row-by-row compare of course's user_directory and notification's recipients, a page of those users (or given ids) as salted digests of what each copy should hold (directory: the name, nothing for a deleted user, whose row is compared by presence; recipients: email, name and status, a deleted user's without email or name); and the full-state resend (`resync.user_state`, an `event_seq` taken while the page is share-locked) of every user a page at a time or of given users. A deleted user is sent without email or name.
 
 ## Events
 
@@ -78,7 +78,7 @@ identity-api needs:
 - `AUTH_REDIS_WAIT_REPLICAS` (default 1; 0 for a single dev Redis);
 - the Temporal settings and its internal-API key.
 
-identity-worker needs `SMTP_*` and `APP_PUBLIC_URL` (where the links point). Without `SMTP_HOST` the link jobs wait in the queue. See `env.example`.
+identity-worker needs `SMTP_*` and `APP_PUBLIC_URL` (where the links point). Without `SMTP_HOST` the link jobs wait in the queue: no server consumes identity's critical queue. A link job that fails for good is deleted, not archived; its failed-events record keeps only the kind of link (no token, no address). See `env.example`.
 
 ## Tests
 

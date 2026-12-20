@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Pre-merge review fixes (2026-12-20): `INTERNAL_API_<NAME>_URL` must be `scheme://host:port` with no path, query, fragment or credentials (the token binds the request path, so a prefix meant 401 on every call). Key ids (`TEMPORAL_PAYLOAD_KEY_ID`, `INTERNAL_API_*_KEY_ID`, ids in `_PREVIOUS_KEYS`) no longer accept `.`, matching `libs/internalapi`, which refused such an id at start-up.
+
 - Schema redesign PR 11 review fix (2026-12-20): the production checks now also apply to `APP_ENV=test` (only `development` is exempt), and `MONGO_URI` must authenticate: a user with a non-default password, or `authMechanism=MONGODB-X509`. A URI with no credential at all used to pass. The doc comment no longer claims Kafka and Temporal passwords are checked (this config has none).
 
 - Schema redesign PR 2 review fix (2026-12-18): `AUTH_REDIS_WAIT_REPLICAS=0` is refused at startup when `APP_ENV` is `staging` or `production` (a revoked authorization entry must reach a standby before its delete is reported done); development and test still accept 0 for a single local Redis.

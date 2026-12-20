@@ -20,7 +20,11 @@ func New(db *gorm.DB) *Repository { return &Repository{db: db} }
 
 func (r *Repository) q(ctx context.Context) *gorm.DB { return r.db.WithContext(ctx) }
 
-const countsSelect = `SELECT c.course_id, c.status,
+// countsSelect reads a course row's status as the owner reports it: a row
+// for a course never published (a placeholder kept for an archive or unarchive
+// that came first) is "deleted", as the owner reports a never-published course.
+const countsSelect = `SELECT c.course_id,
+	  CASE WHEN c.status <> 'deleted' AND NOT c.published THEN 'deleted' ELSE c.status END,
 	  count(e.enrollment_id) FILTER (WHERE e.status = 'active'),
 	  count(e.enrollment_id) FILTER (WHERE e.status = 'completed'),
 	  count(e.enrollment_id) FILTER (WHERE e.status = 'withdrawn')
@@ -51,7 +55,7 @@ func (r *Repository) CoursePage(ctx context.Context, after *uuid.UUID, limit int
 		q += ` WHERE c.course_id > ?`
 		args = append(args, *after)
 	}
-	q += ` GROUP BY c.course_id, c.status ORDER BY c.course_id LIMIT ?`
+	q += ` GROUP BY c.course_id, c.status, c.published ORDER BY c.course_id LIMIT ?`
 	args = append(args, limit)
 	return scanCounts(r.q(ctx).Raw(q, args...))
 }
@@ -62,7 +66,7 @@ func (r *Repository) CourseCounts(ctx context.Context, ids []uuid.UUID) ([]stats
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	found, err := scanCounts(r.q(ctx).Raw(countsSelect+` WHERE c.course_id IN ? GROUP BY c.course_id, c.status`, ids))
+	found, err := scanCounts(r.q(ctx).Raw(countsSelect+` WHERE c.course_id IN ? GROUP BY c.course_id, c.status, c.published`, ids))
 	if err != nil {
 		return nil, err
 	}

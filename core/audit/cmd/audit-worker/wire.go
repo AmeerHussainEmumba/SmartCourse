@@ -29,6 +29,8 @@ const topicsTimeout = 30 * time.Second
 //     process (the archiver errors, retries and parks while it is down).
 //   - "archiver" (critical): the consumer group audit-archiver. It returns only
 //     at shutdown, or at once on a configuration error, which then exits 1.
+//   - "failed-events-expiry": deletes expired parked failed_events records
+//     (with an audit_log entry each) at start and hourly; not critical.
 //   - readiness: Kafka is FATAL (without the broker the service does nothing),
 //     MongoDB is NON-FATAL ("degraded": the events stay in Kafka and the
 //     archiver catches up when it is back).
@@ -64,7 +66,60 @@ func wire(p *rt.Process) error {
 		}
 		return nil
 	}, rt.Critical())
+	p.Go("failed-events-expiry", func(ctx context.Context) error {
+		runExpiry(ctx, mongo, expiryInterval, p.Logger)
+		return nil
+	})
 	return nil
+}
+
+// expiryInterval is how often expired parked failed_events records are
+// deleted. A record past its limit is kept at most this much longer.
+const expiryInterval = time.Hour
+
+// expiryBatch bounds one ExpireFailedEvents call.
+const expiryBatch = 500
+
+// expirer is the part of the store the expiry loop uses.
+type expirer interface {
+	ExpireFailedEvents(ctx context.Context, now time.Time, limit int) (int, error)
+}
+
+// runExpiry deletes the parked failed_events records that can no longer be
+// replayed (mongostore.FailedEvent.ExpiresAt), each with an audit_log entry,
+// at start and then every interval until ctx ends. Replayed records expire by
+// their TTL index. MongoDB down is logged; the next tick tries again.
+func runExpiry(ctx context.Context, s expirer, interval time.Duration, logger *slog.Logger) {
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		expireAll(ctx, s, logger)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func expireAll(ctx context.Context, s expirer, logger *slog.Logger) {
+	total := 0
+	for ctx.Err() == nil {
+		n, err := s.ExpireFailedEvents(ctx, time.Now().UTC(), expiryBatch)
+		total += n
+		if err != nil {
+			if !errors.Is(err, store.ErrNotReady) {
+				logger.Warn("could not expire parked failed events; retrying on the next tick", slog.Any("error", err))
+			}
+			break
+		}
+		if n < expiryBatch {
+			break
+		}
+	}
+	if total > 0 {
+		logger.Info("expired parked failed events past their replay limit", slog.Int("deleted", total))
+	}
 }
 
 // countParkStore counts every event the sink parks in dead_letter_total{consumer}.

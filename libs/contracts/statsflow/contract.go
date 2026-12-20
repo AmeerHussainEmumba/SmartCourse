@@ -10,6 +10,9 @@
 package statsflow
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +33,10 @@ const (
 	// are logged as an incident (a mass difference is a bug to look at, not
 	// something to re-send blindly).
 	MaxRepairs = 200
+	// MaxUserRepairs bounds the users of the 07:00 copy compare that a run
+	// keeps and re-sends one by one; when more differ, the run re-sends every
+	// user instead (a mass difference: a copy's consumer was down).
+	MaxUserRepairs = 5000
 )
 
 // Activity names and internal paths, by service.
@@ -42,10 +49,11 @@ const (
 	ActivityCourseIDs             = "StatsCourseIDs"
 	ActivityCourseCounts          = "StatsCourseCounts"
 	ActivityCourseRepair          = "StatsCourseRepair"
-	ActivityCourseDirectory       = "StatsCourseDirectoryCount"
+	ActivityCourseDirectory       = "StatsCourseDirectoryDigests"
 	ActivityIdentityUsers         = "StatsIdentityUserCounts"
+	ActivityIdentityDigests       = "StatsIdentityUserDigests"
 	ActivityIdentityResend        = "StatsIdentityResendUsers"
-	ActivityRecipients            = "StatsNotificationRecipientCount"
+	ActivityRecipients            = "StatsNotificationRecipientDigests"
 
 	PathAnalyticsCoursePage   = "/internal/v1/stats/course-page"
 	PathAnalyticsCourseCounts = "/internal/v1/stats/course-counts"
@@ -55,10 +63,11 @@ const (
 	PathCourseIDs             = "/internal/v1/stats/course-ids"
 	PathCourseCounts          = "/internal/v1/stats/course-counts"
 	PathCourseRepair          = "/internal/v1/stats/repair-course"
-	PathCourseDirectory       = "/internal/v1/stats/directory-count"
+	PathCourseDirectory       = "/internal/v1/stats/directory-digests"
 	PathIdentityUsers         = "/internal/v1/stats/user-counts"
+	PathIdentityDigests       = "/internal/v1/stats/user-digests"
 	PathIdentityResend        = "/internal/v1/stats/resend-users"
-	PathRecipients            = "/internal/v1/stats/recipient-count"
+	PathRecipients            = "/internal/v1/stats/recipient-digests"
 )
 
 // PageInput reads a page after After (by id).
@@ -154,10 +163,12 @@ type Total struct {
 	Total int64 `json:"total"`
 }
 
-// ResendInput re-sends a page of users after After.
+// ResendInput re-sends a page of users after After, or, when IDs is set, only
+// those users (at most Page).
 type ResendInput struct {
-	After *uuid.UUID `json:"after,omitempty"`
-	Limit int        `json:"limit"`
+	After *uuid.UUID  `json:"after,omitempty"`
+	Limit int         `json:"limit"`
+	IDs   []uuid.UUID `json:"ids,omitempty"`
 }
 
 // Resent is a page of re-sent users.
@@ -169,4 +180,65 @@ type Resent struct {
 // Differs reports whether two sides of a course disagree.
 func Differs(a, b CourseCount) bool {
 	return a.Status != b.Status || a.Active != b.Active || a.Completed != b.Completed || a.Withdrawn != b.Withdrawn
+}
+
+// DigestInput reads the rows of a user copy (or identity's users) to compare,
+// by id: the IDs when set (at most Page), otherwise the rows after After up to
+// and including Upto (to the end when nil), at most Limit of them. Salt is the
+// run's; it goes into every digest.
+type DigestInput struct {
+	Salt  string      `json:"salt"`
+	After *uuid.UUID  `json:"after,omitempty"`
+	Upto  *uuid.UUID  `json:"upto,omitempty"`
+	IDs   []uuid.UUID `json:"ids,omitempty"`
+	Limit int         `json:"limit"`
+}
+
+// Digest is one copy row's digest.
+type Digest struct {
+	UserID uuid.UUID `json:"user_id"`
+	Hash   string    `json:"hash"`
+}
+
+// Digests is a page of a copy's digests and, when the page stopped at Limit,
+// the next cursor.
+type Digests struct {
+	Rows []Digest   `json:"rows"`
+	Next *uuid.UUID `json:"next,omitempty"`
+}
+
+// UserDigest is what identity says each copy should hold of a user. Directory
+// is empty for a deleted user: course's user_directory keeps the name it had,
+// so only the row's presence is compared.
+type UserDigest struct {
+	UserID    uuid.UUID `json:"user_id"`
+	Directory string    `json:"directory,omitempty"`
+	Recipient string    `json:"recipient"`
+}
+
+// UserDigests is a page of identity's users who are not pending, and the
+// next cursor when the page is full.
+type UserDigests struct {
+	Users []UserDigest `json:"users"`
+	Next  *uuid.UUID   `json:"next,omitempty"`
+}
+
+// DirectoryDigest is a user_directory row's digest: the user's name.
+func DirectoryDigest(salt string, id uuid.UUID, fullName string) string {
+	return digest(salt, id.String(), fullName)
+}
+
+// RecipientDigest is a recipients row's digest: email, name and status (a
+// deleted user's email and name are empty in the copy, and in identity's
+// digest too).
+func RecipientDigest(salt string, id uuid.UUID, email, fullName, status string) string {
+	return digest(salt, id.String(), email, fullName, status)
+}
+
+// digest is the first 8 bytes of SHA-256 over the salted fields: enough to
+// tell a row from another (a collision is 1 in 2^64 per row), and no email or
+// name goes into the workflow's history.
+func digest(salt string, fields ...string) string {
+	h := sha256.Sum256([]byte(salt + "\x00" + strings.Join(fields, "\x00")))
+	return hex.EncodeToString(h[:8])
 }

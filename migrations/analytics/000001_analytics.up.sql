@@ -17,14 +17,19 @@ CREATE INDEX idx_user_mirror_role_active ON user_mirror (role) WHERE status = 'a
 
 -- course_mirror: each course's instructor and status. deleted is a tombstone
 -- (pruned after 90 days) so a late event cannot bring the course back.
+-- published is set only by course_published: an archive or unarchive event
+-- that arrives first (late publish, or a course never published) still
+-- records its status and seq, so the older publish cannot win, and a course
+-- never published is not counted even when its status says live.
 CREATE TABLE course_mirror (
     course_id      UUID        PRIMARY KEY,
     instructor_id  UUID,
     status         TEXT        NOT NULL CHECK (status IN ('live', 'archived', 'deleted')),
+    published      BOOLEAN     NOT NULL DEFAULT false,
     last_event_seq BIGINT      NOT NULL,
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
-CREATE INDEX idx_course_mirror_live ON course_mirror (course_id) WHERE status = 'live';
+CREATE INDEX idx_course_mirror_live ON course_mirror (course_id) WHERE status = 'live' AND published;
 CREATE INDEX idx_course_mirror_instructor ON course_mirror (instructor_id);
 
 -- enrollment_mirror: each enrollment's course, student, status and dates.

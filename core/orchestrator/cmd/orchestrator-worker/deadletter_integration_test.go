@@ -16,7 +16,9 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventbus"
@@ -140,8 +142,8 @@ func TestIdentityWorker_PoisonEventIsParkedInFailedEvents(t *testing.T) {
 // A course side that waited an hour for held courses parks itself through the
 // worker's real Mongo connection: one audit_log entry per parked run, and a
 // "workflow:" failed_events record whose payload is the course side's input.
-// A second park of the same change (a replay that parks again) updates the
-// same record, back to parked.
+// A retried park (same run) counts once; a park of the same change by another
+// run (a replay that parks again) updates the same record, back to parked.
 func TestParkCourseSteps_WritesTheAuditEntryAndTheWorkflowRecord(t *testing.T) {
 	mongoEnv := testenv.SetupMongo(t)
 	ctx := context.Background()
@@ -179,17 +181,26 @@ func TestParkCourseSteps_WritesTheAuditEntryAndTheWorkflowRecord(t *testing.T) {
 		t.Fatalf("not parked: %v", err)
 	}
 	if fe.Status != mongostore.StatusParked || fe.Topic != "identity-flows" || fe.AggregateID != user.String() ||
-		fe.Attempts != 120 || !strings.Contains(string(fe.Payload), "rc-9") {
+		fe.Attempts != 60 || len(fe.Errors) != 1 || !strings.Contains(string(fe.Payload), "rc-9") {
 		t.Errorf("parked record = %+v (payload %s)", fe, fe.Payload)
 	}
 	if ok, err := store.MarkReplayed(ctx, id, consumer, time.Now()); err != nil || !ok {
 		t.Fatalf("mark replayed: %v %v", ok, err)
 	}
-	if _, err := aenv.ExecuteActivity(identitywf.ActivityParkCourseSteps, in); err != nil {
+	// The replay's run: another execution, so another park id.
+	wenv := suite.NewTestWorkflowEnvironment()
+	wenv.RegisterActivityWithOptions(parker.Park, activity.RegisterOptions{Name: identitywf.ActivityParkCourseSteps})
+	wenv.RegisterWorkflowWithOptions(func(ctx workflow.Context) error {
+		actx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{StartToCloseTimeout: time.Minute})
+		return workflow.ExecuteActivity(actx, identitywf.ActivityParkCourseSteps, in).Get(ctx, nil)
+	}, workflow.RegisterOptions{Name: "replayed-course-side"})
+	wenv.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: "replayed-course-side"})
+	wenv.ExecuteWorkflow("replayed-course-side")
+	if err := wenv.GetWorkflowError(); err != nil {
 		t.Fatal(err)
 	}
-	if fe, _ = store.GetFailedEvent(ctx, id, consumer); fe.Status != mongostore.StatusParked {
-		t.Errorf("a replay that parks again leaves status %q, want parked", fe.Status)
+	if fe, _ = store.GetFailedEvent(ctx, id, consumer); fe.Status != mongostore.StatusParked || fe.Attempts != 120 {
+		t.Errorf("a replay that parks again: status %q, attempts %d, want parked, 120", fe.Status, fe.Attempts)
 	}
 	cl, err := mongo.Connect(options.Client().ApplyURI(cfg.URI))
 	if err != nil {
@@ -203,9 +214,8 @@ func TestParkCourseSteps_WritesTheAuditEntryAndTheWorkflowRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The activity environment runs every call in one workflow run, so the
-	// three parks share one audit entry (one per parked run).
-	if n != 1 {
-		t.Errorf("course_steps_parked audit entries = %d, want 1", n)
+	// One audit entry per parked run: the retried park's run and the replay's.
+	if n != 2 {
+		t.Errorf("course_steps_parked audit entries = %d, want 2", n)
 	}
 }

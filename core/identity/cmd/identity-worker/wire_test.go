@@ -115,6 +115,28 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 	}
 }
 
+// Without SMTP_HOST the link mails are not consumed: no server pulls the
+// critical queue (only link mails use it), so they wait there instead of
+// failing with no handler and being parked with the raw token.
+func TestBuildAsynq_WithoutASenderTheLinkMailsWait(t *testing.T) {
+	cfg := testConfig("127.0.0.1:1")
+	js, err := buildJobs(nil, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers, scheduler, err := buildAsynq(cfg, nil, js, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Shutdown()
+	if got := servers.Queues(); !reflect.DeepEqual(got, []string{"identity:default", "identity:low"}) {
+		t.Fatalf("queues = %v, want no critical queue", got)
+	}
+	if q := field(reflect.ValueOf(servers), "types").MapIndex(reflect.ValueOf(linkmail.TaskSendLink)); q.IsValid() {
+		t.Error("the link mail has a handler with no sender")
+	}
+}
+
 func TestBuildAsynq_RejectsABrokenPoolConfig(t *testing.T) {
 	cfg := testConfig("127.0.0.1:1")
 	cfg.Asynq.LowConcurrency = 0
