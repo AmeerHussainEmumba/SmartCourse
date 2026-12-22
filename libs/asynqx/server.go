@@ -185,16 +185,25 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 // header (Client.Enqueue sets it from the enqueuer's context), and starts a
 // fresh trace otherwise (scheduler-driven jobs, tasks enqueued before the
 // header existed).
-func (s *Server) Handle(typ string, h HandlerFunc) {
+func (s *Server) Handle(typ string, h HandlerFunc) { s.handle(typ, h, false) }
+
+// HandleSensitive is Handle for a task whose payload must not outlive it,
+// such as a secret link. The last attempt never ends in Asynq's archive
+// (kept 90 days): whatever way it fails (an error, SkipRetry, a panic or the
+// task's timeout), the error wraps ErrDiscard, so OnExhausted still runs and
+// the task is then deleted. Earlier attempts retry as usual.
+//
+// For the timeout case the handler gets a deadline a little before the
+// task's own (sensitiveMargin): Asynq fails a task that reaches its deadline
+// with the bare context error and archives it on the last attempt, whatever
+// the handler then returns. Returning first lets ErrDiscard reach Asynq.
+func (s *Server) HandleSensitive(typ string, h HandlerFunc) { s.handle(typ, h, true) }
+
+func (s *Server) handle(typ string, h HandlerFunc, sensitive bool) {
 	s.mux.HandleFunc(typ, func(ctx context.Context, t *asynq.Task) (err error) {
 		ctx, span := s.startJob(ctx, typ, t.Headers()[telemetry.TraceparentHeader])
 		start := time.Now()
 		defer func() {
-			if r := recover(); r != nil {
-				s.panics.Add(1)
-				logging.Correlated(ctx).Error("asynqx: handler panic", "type", typ, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
-				err = panicError(r)
-			}
 			telemetry.EndSpan(span, err)
 			if err == nil {
 				// One line per completed job, no payload, after the span has ended
@@ -205,8 +214,56 @@ func (s *Server) Handle(typ string, h HandlerFunc) {
 				logging.Correlated(ctx).Info("job completed", "type", typ, "duration_ms", time.Since(start).Milliseconds())
 			}
 		}()
-		return h(ctx, t)
+		call := func(ctx context.Context) (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					s.panics.Add(1)
+					logging.Correlated(ctx).Error("asynqx: handler panic", "type", typ, "panic", fmt.Sprint(r), "stack", string(debug.Stack()))
+					err = panicError(r)
+				}
+			}()
+			return h(ctx, t)
+		}
+		if !sensitive {
+			return call(ctx)
+		}
+		return runSensitive(ctx, call)
 	})
+}
+
+// sensitiveMargin is how long before the task's deadline a sensitive handler
+// is stopped: a tenth of the time left, at most a second.
+func sensitiveMargin(left time.Duration) time.Duration {
+	return min(time.Second, left/10)
+}
+
+// runSensitive runs call under a deadline sensitiveMargin before ctx's, and
+// turns a failed last attempt into ErrDiscard (see HandleSensitive).
+func runSensitive(ctx context.Context, call func(context.Context) error) error {
+	inner, cancel := context.WithCancel(ctx)
+	if dl, ok := ctx.Deadline(); ok {
+		cancel()
+		inner, cancel = context.WithDeadline(ctx, dl.Add(-sensitiveMargin(time.Until(dl))))
+	}
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- call(inner) }()
+	var err error
+	select {
+	case err = <-done:
+	case <-inner.Done():
+		// The handler did not return in time. Its context is cancelled when
+		// this returns; Asynq would leave it running the same way.
+		err = fmt.Errorf("asynqx: handler did not return before the task deadline: %w", inner.Err())
+	}
+	if err == nil || errors.Is(err, ErrDiscard) {
+		return err
+	}
+	meta, ok := MetaFrom(ctx)
+	if errors.Is(err, asynq.SkipRetry) || (ok && meta.Retried >= meta.MaxRetry) {
+		return fmt.Errorf("%w: %w", ErrDiscard, err)
+	}
+	return err
 }
 
 // startJob opens the attempt's span and attaches the job_id logger.

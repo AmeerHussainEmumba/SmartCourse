@@ -162,7 +162,7 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 		return nil, nil, err
 	}
 	if sender != nil {
-		if err := servers.Register(linkmail.TaskSendLink, asynqx.QueueCritical, linkmail.SendLink(sender)); err != nil {
+		if err := servers.RegisterSensitive(linkmail.TaskSendLink, asynqx.QueueCritical, linkmail.SendLink(sender)); err != nil {
 			scheduler.Shutdown()
 			return nil, nil, err
 		}
