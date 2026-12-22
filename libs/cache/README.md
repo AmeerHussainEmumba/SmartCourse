@@ -6,6 +6,8 @@ The Redis connection. `Open` connects to one of the three instances (auth: login
 
 `Open` connects and pings with a bounded timeout, the same fail-fast-at-boot shape as `libs/db.Open` — a misconfigured `REDIS_<ROLE>_ADDR` fails loudly at startup rather than surfacing as a mysterious failure on first use.
 
+`Open` sets `ContextTimeoutEnabled`. A call then ends at the caller's context deadline. Without it, go-redis ignores the deadline on the socket, and a stalled Redis holds a request for its own timeouts (seconds).
+
 ## Who uses it, and for what
 
 - `libs/auth`: the authorization entries (user and session) in the auth Redis.
@@ -14,7 +16,7 @@ The Redis connection. `Open` connects to one of the three instances (auth: login
 
 ## Testing
 
-No dedicated test file — `Open` is exercised indirectly by every test that calls `libs/testenv.Setup`, which connects through it to a real, disposable Redis container.
+`cache_test.go` (unit, no Docker) runs `Open` against a fake Redis that answers the handshake and then never replies. A GET with a 200 ms deadline must return within a second. `Open` is also exercised by every test that calls `libs/testenv.Setup`, which connects through it to a real, disposable Redis container.
 
 ## Tracing
 
