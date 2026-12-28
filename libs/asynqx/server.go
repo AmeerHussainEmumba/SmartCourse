@@ -252,9 +252,15 @@ func runSensitive(ctx context.Context, call func(context.Context) error) error {
 	select {
 	case err = <-done:
 	case <-inner.Done():
-		// The handler did not return in time. Its context is cancelled when
-		// this returns; Asynq would leave it running the same way.
-		err = fmt.Errorf("asynqx: handler did not return before the task deadline: %w", inner.Err())
+		// select picks at random when both are ready: a handler that has
+		// already returned (a sent mail) must not be recorded as a timeout.
+		select {
+		case err = <-done:
+		default:
+			// The handler did not return in time. Its context is cancelled
+			// when this returns; Asynq would leave it running the same way.
+			err = fmt.Errorf("asynqx: handler did not return before the task deadline: %w", inner.Err())
+		}
 	}
 	if err == nil || errors.Is(err, ErrDiscard) {
 		return err

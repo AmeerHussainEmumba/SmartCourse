@@ -82,6 +82,25 @@ func testSensitiveTimeoutOnLastAttempt(t *testing.T, redis asynqx.RedisOpt) {
 	}
 }
 
+// A handler that ignores its context and blocks past the task's deadline on
+// every attempt: runSensitive stops waiting at its own deadline, so the first
+// attempt is retried and the last is deleted, not archived. The handlers are
+// released when the test ends, so no goroutine outlives it.
+func testSensitiveHandlerIgnoresContext(t *testing.T, redis asynqx.RedisOpt) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) }) // runs before the leak check
+	attempts, err := sensitiveRun(t, redis, "sensitive-ignores-ctx", time.Second, func(context.Context, *asynqx.Task) error {
+		<-release
+		return nil
+	})
+	if attempts != 2 {
+		t.Errorf("attempts = %d, want 2 (the first retried)", attempts)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("hook error = %v, want the deadline error", err)
+	}
+}
+
 // A sensitive task that fails once and then succeeds completes: only the
 // last attempt is discarded.
 func testSensitiveRetriesThenSucceeds(t *testing.T, redis asynqx.RedisOpt) {
