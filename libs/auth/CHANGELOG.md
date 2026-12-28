@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Fix: `Entries.DeleteUser` / `DeleteSessions` write `auth:wait-barrier` between the DEL and the `WAIT`. A delete retried after an unconfirmed one finds no key, so its DEL replicated nothing and the `WAIT` covered only an older write of its connection: on a connection the standby had acknowledged it answered at once, and a role change committed while the standby still held the entry (E2E R06). No API change.
+
 - `Entries.ReadUser`: the user entry alone, for a workflow's deciding step re-checking the user who started it (course Promote).
 
 - `Authenticator.Optional()`: public routes with a caller-dependent answer (the course outline). A missing token passes as a visitor; a present one must pass `Require`.

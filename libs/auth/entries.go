@@ -135,8 +135,21 @@ func (e *Entries) DeleteSessions(ctx context.Context, sessionIDs ...uuid.UUID) e
 	return e.del(ctx, keys...)
 }
 
+// waitBarrierKey is written right before every WAIT (see del). It holds no
+// authorization and expires on its own.
+const waitBarrierKey = "auth:wait-barrier"
+
 // del deletes keys and, with standbys configured, runs WAIT on the same
 // connection (a pipeline), so the wait covers this delete.
+//
+// WAIT waits only for this connection's last replicated write. A DEL that finds
+// no key writes nothing and is not replicated, which is exactly the case of a
+// retry after an unconfirmed delete (the first attempt already removed the key
+// on the primary): its WAIT would then cover an older write of whichever
+// pooled connection it ran on, often one the standby acknowledged long ago, and
+// answer at once while the standby still holds the entry. So a barrier write,
+// always replicated, goes between the DEL and the WAIT: the wait then covers
+// everything the primary has replicated so far, the earlier delete included.
 func (e *Entries) del(ctx context.Context, keys ...string) error {
 	if e.wait.WaitReplicas == 0 {
 		if err := e.rdb.Del(ctx, keys...).Err(); err != nil {
@@ -149,6 +162,7 @@ func (e *Entries) del(ctx context.Context, keys ...string) error {
 	acked := redis.NewIntCmd(ctx, "wait", e.wait.WaitReplicas, e.wait.WaitTimeout.Milliseconds())
 	_, err := e.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		p.Del(ctx, keys...)
+		p.Set(ctx, waitBarrierKey, "1", time.Minute)
 		return p.Process(ctx, acked)
 	})
 	if err != nil {

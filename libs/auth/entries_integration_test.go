@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -73,6 +74,37 @@ func TestEntries_DeleteWaitsForTheStandby(t *testing.T) {
 	if err := e.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("delete with no standby = %v, want ErrNotConfirmed", err)
 	}
+}
+
+// A delete retried after an unconfirmed one must not be confirmed while the
+// standby still lacks the first delete. The retry's DEL finds no key, so it
+// writes nothing and is not replicated; a WAIT covering only this
+// connection's own writes would then be satisfied at once on a connection
+// whose last write the standby acknowledged long ago (another pooled
+// connection, or another identity instance retrying the step), and the role
+// change would commit with the entry still on the standby: a failover would
+// bring it back (E2E R06).
+func TestEntries_RetriedDeleteWaitsForTheEarlierDelete(t *testing.T) {
+	rdb, pauseStandby := testenv.SetupRedisWithPausableStandby(t)
+	cfg := config.AuthRedisConfig{WaitReplicas: 1, WaitTimeout: 300 * time.Millisecond}
+	e := NewEntries(rdb, cfg)
+	ctx := context.Background()
+	uid, sid := uuid.New(), uuid.New()
+	require.NoError(t, e.Write(ctx, uid, UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
+	unpause := pauseStandby()
+	if err := e.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("delete with the standby paused = %v, want ErrNotConfirmed", err)
+	}
+	// The retry on a fresh connection (its own last write offset is 0).
+	other := redis.NewClient(rdb.Options())
+	t.Cleanup(func() { _ = other.Close() })
+	retry := NewEntries(other, cfg)
+	if err := retry.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("retried delete with the standby still paused = %v, want ErrNotConfirmed", err)
+	}
+	unpause()
+	require.Eventually(t, func() bool { return retry.DeleteUser(ctx, uid) == nil }, 30*time.Second, 200*time.Millisecond,
+		"the retried delete is confirmed once the standby is back")
 }
 
 func authRouter(t *testing.T, a *Authenticator, roles ...string) *gin.Engine {

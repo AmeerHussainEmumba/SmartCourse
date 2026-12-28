@@ -12,7 +12,7 @@ Access tokens, refresh tokens, the authorization entries in the auth Redis, the 
   - `auth:user:<id>` holds `role|status`;
   - `auth:session:<id>` holds the user id.
 
-  Both expire with the session. Identity writes them only while it holds the user row lock (login and refresh share-lock it, a role change locks it exclusively), so an old role is never written back. It deletes an entry before the database change it reflects and then runs `WAIT` (`AUTH_REDIS_WAIT_REPLICAS`, default 1) on the same connection. A delete the standby does not confirm returns `ErrNotConfirmed`: the caller refuses its change (503) and alerts, because a failover could otherwise bring the entry back.
+  Both expire with the session. Identity writes them only while it holds the user row lock (login and refresh share-lock it, a role change locks it exclusively), so an old role is never written back. It deletes an entry before the database change it reflects and then runs `WAIT` (`AUTH_REDIS_WAIT_REPLICAS`, default 1) on the same connection, after a write to `auth:wait-barrier` (always replicated, so the wait covers every earlier delete, including one a previous attempt made and the standby never confirmed: a retried DEL that finds no key replicates nothing on its own). A delete the standby does not confirm returns `ErrNotConfirmed`: the caller refuses its change (503) and alerts, because a failover could otherwise bring the entry back.
 - **Middleware** (`middleware.go`): `Authenticator.Require()` runs on every protected route. `Authenticator.Optional()` is for public routes that show more to a signed-in caller: no `Authorization` header passes through as a visitor; a header that is present is checked exactly as `Require` checks it (a bad or revoked token is refused, never downgraded to a visitor).
   1. It verifies the token.
   2. It reads both entries in one `MGET`.
@@ -35,5 +35,6 @@ Access tokens, refresh tokens, the authorization entries in the auth Redis, the 
 - `entries_integration_test.go`, against real Redis:
   - write, read and delete;
   - `WAIT` confirmed by a real standby, and `ErrNotConfirmed` once the standby is stopped;
+  - a delete retried on another connection after an unconfirmed one stays `ErrNotConfirmed` while the standby is frozen (its DEL finds no key and replicates nothing, so only the barrier write makes the `WAIT` cover the earlier delete), and is confirmed once the standby is back;
   - every middleware outcome: no token, bad token, missing entry with `Retry-After`, valid, role changed (403), suspended, Redis down (503);
   - the fallback.
