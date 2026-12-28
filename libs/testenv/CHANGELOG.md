@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Added `SetupRedisWithPausableStandby(t) (primary, pauseStandby func() (unpause func()))`: a primary and standby whose standby is frozen with `docker pause`, so the primary still counts it with its last acknowledged offset (libs/auth's retried-delete test). `SetupRedisWithStandby` is unchanged.
+
 - Added `KafkaEnv.Pause(t) (unpause func())`: freezes the broker with `docker pause`, so a client's requests hang until their own timeouts instead of failing at once (E06 case 2 uses it to keep the handler's commit ahead of the consumer noticing the outage). No change to existing identifiers.
 
 - **Breaking:** the `cutover` migration set and `cutover_integration_test.go` are gone; `Setup` applies the fresh per-service migrations.
