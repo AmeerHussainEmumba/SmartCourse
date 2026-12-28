@@ -10,9 +10,10 @@
 // lesson progress. The one account the API cannot create, the first admin, is
 // created beforehand by the identity-admin CLI (the Makefile target does).
 //
-// Idempotent: every account is found by logging in, every course by its slug,
-// every enrollment by listing the student's own, so a second run creates
-// nothing new and a partial run is topped up.
+// Idempotent: every account is found by logging in, a published course by its
+// slug in the catalogue, any other course by replaying its creation with a fixed
+// Idempotency-Key, every enrollment by its fixed key or the student's own list,
+// so a second run creates nothing new and a partial run is topped up.
 package main
 
 import (
@@ -29,7 +30,11 @@ import (
 
 type config struct {
 	IdentityURL, CourseURL, AnalyticsURL string
-	AdminEmail, AdminPassword            string
+	// MailpitURL is where the tool reads the verification links (MAILPIT_URL):
+	// signup takes only the email, and the account is activated through the
+	// emailed link, which the local stack delivers to Mailpit.
+	MailpitURL                string
+	AdminEmail, AdminPassword string
 	// Allow lets the tool run against a non-loopback target (SEED_ALLOW=1).
 	Allow bool
 	// SkipPublish skips everything that needs the publish workflow
@@ -53,6 +58,7 @@ func loadConfig(get func(string) string) config {
 	}
 	return config{
 		IdentityURL:       trimSlash(or("IDENTITY_URL", "http://localhost:8090")),
+		MailpitURL:        trimSlash(or("MAILPIT_URL", "http://localhost:8025")),
 		CourseURL:         trimSlash(or("COURSE_URL", "http://localhost:8091")),
 		AnalyticsURL:      trimSlash(or("ANALYTICS_URL", "http://localhost:8092")),
 		AdminEmail:        or("SEED_ADMIN_EMAIL", "admin@smartcourse.local"),

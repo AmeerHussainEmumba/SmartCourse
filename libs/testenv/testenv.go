@@ -37,7 +37,7 @@ import (
 //
 // DB is the OWNER connection (the database owner that runs migrations, a
 // superuser in the test container). Its search_path is OwnerSearchPath
-// ("public"), so an unqualified outbox, processed_events or idempotency_keys
+// ("public"), so an unqualified flow_results or idempotency_keys
 // fails with "relation does not exist" instead of silently resolving to the
 // wrong service's table. Use ServiceDB to act as a service, and Qualify (or
 // write schema.table) for owner-side fixtures and assertions.
@@ -53,9 +53,8 @@ type Env struct {
 }
 
 // OwnerSearchPath is the search_path of Env.DB. It deliberately contains no
-// service schema: outbox exists in identity and course, processed_events in
-// course, analytics and notification, and idempotency_keys in course (more
-// can follow), and a combined search_path silently resolves such a name to
+// service schema: flow_results exists in identity and course and idempotency_keys in
+// course (more can follow), and a combined search_path silently resolves such a name to
 // the FIRST schema listed. With only `public` on the path, every unqualified
 // use of a service table fails loudly.
 const OwnerSearchPath = "public"
@@ -115,11 +114,10 @@ func Setup(t *testing.T) *Env {
 }
 
 // migrationServices is the fixed apply order (schema-per-service, ADR-0024):
-// platform first (citext/pg_trgm live in `public`, needed before
-// identity/course's tables that use them), cutover last (it moves and drops
-// the platform tables, so every service's own tables must exist). Matches
-// Makefile's MIGRATION_SERVICES.
-var migrationServices = []string{"platform", "identity", "course", "analytics", "notification", "cutover"}
+// platform first (citext/pg_trgm live in `public`, needed before the service
+// tables that use them). Matches Makefile's MIGRATION_SERVICES. The redesign
+// starts every schema from a fresh 000001, so the old cutover set is gone.
+var migrationServices = []string{"platform", "identity", "course", "analytics", "notification"}
 
 // applyMigrations runs the given migration sets against one database, each
 // tracked by its own x-migrations-table so they don't collide on a single

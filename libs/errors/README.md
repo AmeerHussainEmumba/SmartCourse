@@ -10,7 +10,7 @@ SmartCourse's error-response contract (RFC §11.6): every handler returns an `*A
 
 `As(err)` mirrors the standard library's `errors.As` so callers checking "is this an `*AppError`, and if so which kind" don't need to import both `errors` and this package under two different names — see any module's test file for the pattern (`appErr, ok := apperrors.As(err); appErr.Code == "..."`).
 
-`ErrTokenStale` and `ErrUnavailable` are worth knowing by name if you're new to this codebase: the former is ADR-0015's addendum (`RequireFreshPrivilege` rejecting a token whose embedded privilege claim is no longer current); the latter is what a publish returns when Temporal itself can't be reached (ADR-0025) — a 503, not a 500, because the failure is the dependency's, not this service's own logic.
+`ErrUnavailable` is worth knowing by name: it is the 503 a request gets when a dependency it cannot run without (the auth Redis, Temporal at a start) is down, so nothing runs unchecked. (`ErrTokenStale` remains for compatibility; nothing answers it since the redesign: a missing authorization entry is `auth_entry_missing` from `libs/auth`.)
 
 ## Testing
 

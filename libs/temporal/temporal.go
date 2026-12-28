@@ -1,7 +1,8 @@
 // Package temporal builds the Temporal client. It is its own package, apart
-// from libs/infra, so that analytics, notification and audit binaries, which
+// from libs/infra, so that analytics, notification and audit-worker, which
 // never touch Temporal, don't link the Temporal SDK. The course and identity
-// binaries import it (ADR-0037).
+// binaries import it (ADR-0037), and audit-api, which starts a parked
+// workflow again when an admin replays it.
 package temporal
 
 import (

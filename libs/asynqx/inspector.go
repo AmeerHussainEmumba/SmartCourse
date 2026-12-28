@@ -104,6 +104,63 @@ func (i *Inspector) TaskState(queue, id string) (state string, found bool, err e
 	return info.State.String(), true, nil
 }
 
+// archivedPage is how many archived tasks DeleteArchivedOfType reads per call
+// to Redis.
+const archivedPage = 100
+
+// DeleteArchivedOfType deletes the archived tasks of type taskType in queue,
+// looking at no more than limit archived tasks (oldest first), and returns how
+// many it deleted. Archived tasks of other types are left alone. A task that
+// is already gone (deleted by another replica) is skipped. A queue that has
+// never held a task deletes nothing.
+func (i *Inspector) DeleteArchivedOfType(queue, taskType string, limit int) (int, error) {
+	if i.nsErr != nil {
+		return 0, i.nsErr
+	}
+	if !validQueue(queue) {
+		return 0, fmt.Errorf("asynqx: unknown queue %q", queue)
+	}
+	if taskType == "" || limit <= 0 {
+		return 0, errors.New("asynqx: DeleteArchivedOfType needs a task type and a positive limit")
+	}
+	q := QueueName(i.ns, queue)
+	// Collect first, then delete: deleting while paging would shift the pages.
+	// One page size throughout: a page's offset is (page-1)*size.
+	size := min(archivedPage, limit)
+	var ids []string
+	for page, seen := 1, 0; seen < limit; page++ {
+		tasks, err := i.i.ListArchivedTasks(q, asynq.PageSize(size), asynq.Page(page))
+		if err != nil {
+			if errors.Is(err, asynq.ErrQueueNotFound) || queueNotFound(err) {
+				return 0, nil
+			}
+			return 0, fmt.Errorf("asynqx: list archived %s: %w", q, err)
+		}
+		full := len(tasks) == size
+		tasks = tasks[:min(len(tasks), limit-seen)]
+		for _, t := range tasks {
+			if t.Type == taskType {
+				ids = append(ids, t.ID)
+			}
+		}
+		seen += len(tasks)
+		if !full {
+			break
+		}
+	}
+	deleted := 0
+	for _, id := range ids {
+		switch err := i.i.DeleteTask(q, id); {
+		case err == nil:
+			deleted++
+		case errors.Is(err, asynq.ErrTaskNotFound), errors.Is(err, asynq.ErrQueueNotFound):
+		default:
+			return deleted, fmt.Errorf("asynqx: delete archived %s/%s: %w", q, id, err)
+		}
+	}
+	return deleted, nil
+}
+
 // queueNotFound reports whether err says the queue has never held a task.
 // GetQueueInfo does not wrap asynq.ErrQueueNotFound as the other Inspector
 // calls do: it returns Asynq's internal NOT_FOUND error, whose type cannot be

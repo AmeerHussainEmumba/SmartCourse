@@ -1,13 +1,10 @@
 package harness
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sync"
 	"testing"
-
-	"github.com/google/uuid"
 )
 
 // NewStudents registers and logs in n fresh students with up to `workers`
@@ -43,30 +40,12 @@ func (s *Stack) NewStudents(t testing.TB, n, workers int) []*User {
 
 func (s *Stack) newStudent(name string) (*User, error) {
 	email := uniqueEmail("student")
-	code, raw, err := Do("POST", s.IdentityURL+"/api/v1/auth/register", "", map[string]string{
-		"email": email, "password": Password, "full_name": name + " E2E",
-	})
-	if err != nil || code != http.StatusAccepted {
-		return nil, fmt.Errorf("register %s: HTTP %d %s (err %v)", email, code, raw, err)
+	if err := s.signup(email, name+" E2E"); err != nil {
+		return nil, err
 	}
-	code, raw, err = s.waitActive(email) // the account is pending until its workflow ran
+	code, raw, err := Do("POST", s.IdentityURL+"/api/v1/auth/login", "", map[string]string{"email": email, "password": Password})
 	if err != nil || code != http.StatusOK {
 		return nil, fmt.Errorf("login %s: HTTP %d %s (err %v)", email, code, raw, err)
 	}
-	var r struct {
-		AccessToken string `json:"access_token"`
-		User        struct {
-			ID       string `json:"id"`
-			FullName string `json:"full_name"`
-			Role     string `json:"role"`
-		} `json:"user"`
-	}
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return nil, fmt.Errorf("decode login %s: %w", raw, err)
-	}
-	id, err := uuid.Parse(r.User.ID)
-	if err != nil || r.AccessToken == "" {
-		return nil, fmt.Errorf("login %s: no user id or token in %s", email, raw)
-	}
-	return &User{Email: email, ID: id, Name: r.User.FullName, Role: r.User.Role, Token: r.AccessToken}, nil
+	return s.userFromLogin(email, raw)
 }

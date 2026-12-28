@@ -24,7 +24,7 @@ func publishedOnQueue(t *testing.T) string {
 		queue = activity.GetInfo(ctx).TaskQueue
 		return nil
 	}, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
-	env.ExecuteWorkflow(eventflow.PublishEventWorkflow, eventflow.EventInput{EventType: "x.y"})
+	env.ExecuteWorkflow(eventflow.PublishEventWorkflow, eventflow.Events{{EventType: "x.y"}})
 	require.NoError(t, env.GetWorkflowError())
 	return queue
 }

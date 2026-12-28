@@ -58,7 +58,7 @@ Each use case names the actor, the trigger, the expected outcome, and the requir
 
 ### UC-1 — Instructor authors and publishes a course
 
-An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, builds a search index entry, warms the outline cache, and initializes analytics (see the status note below) — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
+An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, makes the course searchable in the same commit that makes it live, refreshes the outline cache right after, and initializes analytics (see the status note below) — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
 
 *Status (2026-11-30): analytics is initialised by the analytics service when it consumes `course.course_published`, not by a workflow step; the outcome is the same (DR-027).*
 
@@ -94,7 +94,7 @@ Numbered to match the brief's own FR groupings (`docs/baseline/SmartCourse.md` �
 
 ### FR-1 — Course & user management
 
-- Users register with a role (student/instructor/admin).
+- Users cannot choose their role at registration. Everyone registers as a student through the email-first flow (`POST /auth/register` takes the email only). Only an admin makes someone an instructor or an admin (`PATCH /admin/users/{id}/role`). Owner's decision (2026-12-28): people must not register as whoever they please. See DR-043.
 - Instructors create and update courses, modules, and learning assets (uploaded, not just referenced).
 - Students enroll in courses, subject to: no duplicate active enrollment, an optional seat limit, and optional prerequisites.
 - Enrollment history is retained, including past withdrawals.
@@ -209,12 +209,12 @@ Added 2026-11-29. Each row names where the deliverable is described, the decisio
 |---|---|---|---|---|
 | Kafka event flows: every event published by a Temporal workflow with unlimited retries (ADR-0037, as built a detached publish workflow in the orchestrator, ADR-0039; it was a transactional outbox with one publish-only relay per service), four aggregate topics, consumers per service | FR-4, UC-5 | §6, §4.4 | ADR-0037 (supersedes 0006 and 0027), 0007, 0014, 0033 (ADR-0029's in-process transport is removed) | Integration (`libs/eventflow`, `libs/kafka`, `libs/eventbus`); E2E E01, E03, E05, E06 |
 | Event contracts: Protobuf, Schema Registry at BACKWARD compatibility, golden files | FR-4 | §6.4, §6.8 | ADR-0008, 0030 | Contract (`libs/events` golden and codec tests, `libs/events/cmd/register-schemas`); E2E E11 |
-| Analytics metrics: all nine, event-driven with scheduled reconciliation | FR-5, UC-7 | §9 | ADR-0017 | Integration (`services/analytics/analytics`); E2E E01, E08 |
+| Analytics metrics: all nine, event-driven with scheduled reconciliation | FR-5, UC-7 | §9 | ADR-0017 | Integration (`core/analytics/analytics`); E2E E01, E08 |
 | Observability: trace context through the event envelope, Prometheus metrics, Grafana dashboard, alert rules, rate limiting | FR-6, UC-6 | §12, §11.3 | ADR-0032, 0020 | Unit and integration (`libs/telemetry`, `libs/ratelimit`); E2E E02; live checks in `scripts/verify-deliverables.sh` (TS-PROM, TS-GRAF, TS-JAEGER) |
-| Audit archive, dead-letter parking and replay (failed-events list, detail and replay by republish; admin only) | FR-6, UC-6 | §5.4, §6.8, §6.9 | ADR-0004, 0031, 0034 | Unit and integration (`services/audit`, `libs/mongostore`, `libs/eventbus`); E2E E04, E13, E10 |
+| Audit archive, dead-letter parking and replay (failed-events list, detail and replay by republish; admin only) | FR-6, UC-6 | §5.4, §6.8, §6.9 | ADR-0004, 0031, 0034 | Unit and integration (`core/audit`, `libs/mongostore`, `libs/eventbus`); E2E E04, E13, E10 |
 | Idempotency: `Idempotency-Key` on course-api writes; per-consumer `processed_events` markers so a redelivered event changes nothing | FR-3, FR-4, UC-5 | §6.6, §8.1, §15.1 | ADR-0037, 0033; DR-023 in `docs/rfc/differences-from-requirements.md` | Integration (`libs/idempotency`, `libs/eventflow`); E2E E03, E09 |
 | Background jobs (Asynq): notification delivery and scheduled reconciliation | FR-4, FR-7 | §6.7, §9 | ADR-0013, 0014 | Integration (`libs/asynqx`, `libs/jobs`); E2E E05, E07 |
-| Scheduled search-index and cache repair job | FR-2, UC-1 | §7 | ADR-0025 (amendment 2026-11-29) | Integration (`services/course/course/repair_integration_test.go`, run against real Postgres and Redis only) |
+| Scheduled search-index and cache repair job | FR-2, UC-1 | §7 | ADR-0025 (amendment 2026-11-29) | Integration (`core/course/services/course/repair_integration_test.go`, run against real Postgres and Redis only) |
 
 Not covered by any row, by decision or because it is not built: `GET /admin/audit` and `GET /admin/events` (listing endpoints for the audit log and the event archive), tail sampling, Alertmanager, delivery of password-reset and email-verification mail. They are listed in RFC §21.0.
 
@@ -230,7 +230,7 @@ Status at 2026-11-29. The RFC owns the delivery plan and the mapping to the Exec
 | M3 Events | Protobuf schemas and registry, event publication (outbox relay, then Temporal workflows, ADR-0037), Kafka topics and consumers, Asynq pools, scheduled reconciliation, dead-letter handling, certificates | 3 | Built in Week 3 and split into independent services (ADR-0033 to ADR-0035; five services after ADR-0036). The search indexer and cache invalidator stay inside the publish workflow (DR-018). The search-index and cache repair job was added on 2026-11-29 and is tested against Postgres and Redis containers only |
 | M4 Observability and hardening | OpenTelemetry with trace context through the envelope, Prometheus metrics, Grafana dashboard as code, Jaeger, rate limiting, admin and audit endpoints, onboarding guide, final documentation | 3 | Built, with the exceptions listed here (status at 2026-11-29; was "In progress" earlier the same week). Built: tracing, metrics, dashboard, alert rules, rate limiting, the failed-event admin endpoints (list, detail, replay), the onboarding guide and the final documentation (matrix rows EG-G-2 and DOC-2 are `proven`). Not built: `GET /admin/audit` and `GET /admin/events`, tail sampling, Alertmanager |
 
-One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The one production fan-out is the bounded `errgroup` in `VerifyAssets`. Owner decision of 2026-11-29, matrix row B-7.4.
+One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The production fan-outs are the Temporal activity pairs of the publish workflow and the channel-fed pool of 8 goroutines in `VerifyAssets` (DR-045). Owner decision of 2026-11-29, matrix row B-7.4.
 
 ## 12. Open questions
 

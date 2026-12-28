@@ -1,12 +1,8 @@
-// What this checks: a token issued by IssueAccessToken parses back to the
-// same claims; expired tokens are rejected; tokens signed with a different
-// key are rejected; and — the specific vulnerability class this guards
-// against — a token whose header claims "alg: none" or an unexpected
-// algorithm is rejected rather than trusted. No database — see
-// docs/guides/testing.md, "unit" tier.
 package auth
 
 import (
+	"crypto/ed25519"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,115 +12,84 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
-func testJWTCfg() config.JWTConfig {
+func testJWT(t *testing.T) config.JWTConfig {
+	t.Helper()
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return config.JWTConfig{
-		SigningKey:      "test-signing-key-at-least-32-bytes-long!!",
-		AccessTokenTTL:  15 * time.Minute,
-		RefreshTokenTTL: 7 * 24 * time.Hour,
-		Issuer:          "smartcourse-test",
+		KeyID: "k1", PrivateKey: priv, PublicKeys: map[string]ed25519.PublicKey{"k1": priv.Public().(ed25519.PublicKey)},
+		Issuer: "smartcourse", Audience: "smartcourse-api", AccessTokenTTL: 15 * time.Minute,
 	}
 }
 
-func TestIssueAndParseAccessToken_RoundTrip(t *testing.T) {
-	cfg := testJWTCfg()
-	userID := uuid.New()
-
-	signed, err := IssueAccessToken(cfg, userID, "instructor", 3)
+func TestAccessToken_RoundTripCarriesOnlyUserAndSession(t *testing.T) {
+	cfg := testJWT(t)
+	uid, sid := uuid.New(), uuid.New()
+	tok, exp, err := IssueAccessToken(cfg, uid, sid, time.Now())
 	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
+		t.Fatal(err)
 	}
-
-	claims, err := ParseAccessToken(cfg, signed)
-	if err != nil {
-		t.Fatalf("ParseAccessToken: %v", err)
+	if time.Until(exp) > 15*time.Minute || time.Until(exp) < 14*time.Minute {
+		t.Errorf("expiry %v", exp)
 	}
-	gotUserID, err := claims.UserID()
-	if err != nil {
-		t.Fatalf("claims.UserID: %v", err)
+	gu, gs, err := ParseAccessToken(cfg, tok)
+	if err != nil || gu != uid || gs != sid {
+		t.Fatalf("parse = %v %v %v", gu, gs, err)
 	}
-	if gotUserID != userID {
-		t.Errorf("UserID: got %s, want %s", gotUserID, userID)
-	}
-	if claims.Role != "instructor" {
-		t.Errorf("Role: got %s, want instructor", claims.Role)
-	}
-	if claims.TokenVersion != 3 {
-		t.Errorf("TokenVersion: got %d, want 3", claims.TokenVersion)
+	// The verifier needs only the public key.
+	verify := cfg
+	verify.PrivateKey = nil
+	if _, _, err := ParseAccessToken(verify, tok); err != nil {
+		t.Fatalf("a verifier with the public key only: %v", err)
 	}
 }
 
-func TestParseAccessToken_Expired(t *testing.T) {
-	cfg := testJWTCfg()
-	claims := Claims{
-		Role:         "student",
-		TokenVersion: 1,
-		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   uuid.NewString(),
-			Issuer:    cfg.Issuer,
-			IssuedAt:  jwt.NewNumericDate(time.Now().Add(-time.Hour)),
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(-time.Minute)), // already expired
-		},
+func TestAccessToken_Refusals(t *testing.T) {
+	cfg := testJWT(t)
+	uid, sid := uuid.New(), uuid.New()
+	good, _, _ := IssueAccessToken(cfg, uid, sid, time.Now())
+	expired, _, _ := IssueAccessToken(cfg, uid, sid, time.Now().Add(-time.Hour))
+	other := testJWT(t)
+	foreign, _, _ := IssueAccessToken(other, uid, sid, time.Now()) // same kid, other key
+	wrongAud := cfg
+	wrongAud.Audience = "elsewhere"
+	aud, _, _ := IssueAccessToken(wrongAud, uid, sid, time.Now())
+	unknownKid := cfg
+	unknownKid.KeyID = "k9"
+	kid, _, _ := IssueAccessToken(unknownKid, uid, sid, time.Now())
+	hs, _ := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": uid.String(), "sid": sid.String(), "iss": "smartcourse", "aud": "smartcourse-api", "exp": time.Now().Add(time.Hour).Unix()}).SignedString([]byte("k"))
+	none, _ := jwt.NewWithClaims(jwt.SigningMethodNone, jwt.MapClaims{"sub": uid.String(), "sid": sid.String(), "exp": time.Now().Add(time.Hour).Unix()}).SignedString(jwt.UnsafeAllowNoneSignatureType)
+	for name, tok := range map[string]string{
+		"expired": expired, "signed by another key": foreign, "wrong audience": aud, "unknown kid": kid,
+		"HS256": hs, "alg none": none, "garbage": "a.b.c", "tampered": tamper(good),
+	} {
+		if _, _, err := ParseAccessToken(cfg, tok); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString([]byte(cfg.SigningKey))
-	if err != nil {
-		t.Fatalf("sign: %v", err)
-	}
-
-	if _, err := ParseAccessToken(cfg, signed); err == nil {
-		t.Fatal("expected expired token to be rejected")
-	}
-}
-
-func TestParseAccessToken_WrongSigningKey(t *testing.T) {
-	cfg := testJWTCfg()
-	signed, err := IssueAccessToken(cfg, uuid.New(), "student", 1)
-	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
-	}
-
-	wrongCfg := cfg
-	wrongCfg.SigningKey = "a-completely-different-signing-key-32bytes"
-	if _, err := ParseAccessToken(wrongCfg, signed); err == nil {
-		t.Fatal("expected token signed with a different key to be rejected")
+	if !strings.Contains(good, ".") {
+		t.Fatal("not a JWT")
 	}
 }
 
-// TestParseAccessToken_RejectsAlgNone is the specific check for the
-// alg:none / alg-confusion vulnerability class (ADR-0015): a token whose
-// header claims an unsigned or unexpected algorithm must never be trusted,
-// even if a caller controls the token's contents entirely.
-func TestParseAccessToken_RejectsAlgNone(t *testing.T) {
-	cfg := testJWTCfg()
-	claims := Claims{
-		Role: "admin",
-		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   uuid.NewString(),
-			Issuer:    cfg.Issuer,
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-		},
-	}
-	token := jwt.NewWithClaims(jwt.SigningMethodNone, claims)
-	signed, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
-	if err != nil {
-		t.Fatalf("sign with alg:none: %v", err)
-	}
-
-	if _, err := ParseAccessToken(cfg, signed); err == nil {
-		t.Fatal("expected alg:none token to be rejected — this is the exact vulnerability the explicit method check exists to close")
+func TestIssueAccessToken_NeedsThePrivateKey(t *testing.T) {
+	cfg := testJWT(t)
+	cfg.PrivateKey = nil
+	if _, _, err := IssueAccessToken(cfg, uuid.New(), uuid.New(), time.Now()); err == nil {
+		t.Fatal("a service without the private key issued a token")
 	}
 }
 
-func TestParseAccessToken_WrongIssuer(t *testing.T) {
-	cfg := testJWTCfg()
-	signed, err := IssueAccessToken(cfg, uuid.New(), "student", 1)
-	if err != nil {
-		t.Fatalf("IssueAccessToken: %v", err)
+// tamper changes one character well inside the signature (the last characters
+// of a base64url signature can carry padding bits, so changing them may leave
+// the decoded signature as it was).
+func tamper(tok string) string {
+	i := len(tok) - 10
+	c := byte('A')
+	if tok[i] == 'A' {
+		c = 'B'
 	}
-
-	otherCfg := cfg
-	otherCfg.Issuer = "someone-else"
-	if _, err := ParseAccessToken(otherCfg, signed); err == nil {
-		t.Fatal("expected token with mismatched issuer to be rejected")
-	}
+	return tok[:i] + string(c) + tok[i+1:]
 }

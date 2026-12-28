@@ -130,9 +130,13 @@ func TestPayloadKey_KeyIDMustBeSafeMetadata(t *testing.T) {
 	if _, err := loadCodec(t); err == nil || !strings.Contains(err.Error(), "TEMPORAL_PAYLOAD_KEY_ID") {
 		t.Fatalf("want a key id error, got %v", err)
 	}
-	t.Setenv("TEMPORAL_PAYLOAD_KEY_ID", "key-2026.12_a")
+	t.Setenv("TEMPORAL_PAYLOAD_KEY_ID", "key.2")
+	if _, err := loadCodec(t); err == nil || !strings.Contains(err.Error(), "TEMPORAL_PAYLOAD_KEY_ID") {
+		t.Fatalf("a '.' must be refused (it separates the parts of an internal API token), got %v", err)
+	}
+	t.Setenv("TEMPORAL_PAYLOAD_KEY_ID", "key-2026-12_a")
 	cfg, err := loadCodec(t)
-	if err != nil || cfg.Temporal.PayloadKeyID != "key-2026.12_a" {
+	if err != nil || cfg.Temporal.PayloadKeyID != "key-2026-12_a" {
 		t.Fatalf("a safe id must be accepted: %v", err)
 	}
 }

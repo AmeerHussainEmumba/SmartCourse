@@ -1,77 +1,41 @@
--- Notification dispatcher (RFC §6.5 "notification-dispatcher", §6.7, ADR-0014).
--- Owns its own schema (ADR-0024): written only by services/notification (the
--- notification-worker), fed only by events consumed from Kafka — never a query into identity.users or
--- course.courses. Application SQL qualifies these tables as `notification.x`
--- because the worker's search_path also contains the analytics and course
--- schemas, and a bare name must never resolve by accident to another
--- service's table.
+-- notification: fed only by Kafka (schema redesign). It keeps the names and
+-- addresses its mails need and one row per mail. Course titles travel in each
+-- event that causes a mail, so there is no titles table; no processed_events
+-- either: recipients skip an event whose event_seq is not newer, and the
+-- primary key of deliveries stops a mail being queued twice.
 CREATE SCHEMA IF NOT EXISTS notification;
 SET search_path TO notification, public;
 
--- Recipient mirror, built from identity.user_registered and
--- identity.user_profile_updated. last_event_id is the platform.outbox id of
--- the newest event that wrote `name`: the relay's worker pool has no
--- per-aggregate ordering, so a profile update can commit before the
--- registration it follows (same guard as analytics.user_role_mirror).
--- email is NULL on a row created by a profile update that arrived before
--- the registration; such a recipient is "unknown" until the email arrives.
--- status is never fed by the events consumed today, so it stays 'active';
--- it exists so a future role/status consumer can suppress mail.
+-- recipients: each user's email, name and status, from identity's events. A
+-- user who is not active gets no mail; a deleted user's row keeps no email or
+-- name (it stays for last_event_seq).
 CREATE TABLE recipients (
-    user_id       UUID PRIMARY KEY,
-    email         TEXT,
-    name          TEXT NOT NULL DEFAULT '',
-    status        TEXT NOT NULL DEFAULT 'active',
-    last_event_id BIGINT NOT NULL DEFAULT 0,
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    user_id        UUID        PRIMARY KEY,
+    email          TEXT        NOT NULL,
+    full_name      TEXT        NOT NULL DEFAULT '',
+    status         TEXT        NOT NULL CHECK (status IN ('pending', 'active', 'suspended', 'deleted')),
+    last_event_seq BIGINT      NOT NULL,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Titles, from course.course_published; used only to word the mail.
-CREATE TABLE course_titles (
-    course_id     UUID PRIMARY KEY,
-    title         TEXT NOT NULL,
-    last_event_id BIGINT NOT NULL DEFAULT 0,
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- enrollment -> course, from enrollment.student_enrolled, because
--- progress.course_completed carries enrollment_id and student_id but no
--- course_id (same reason analytics keeps an enrollment mirror).
-CREATE TABLE enrollment_courses (
-    enrollment_id UUID PRIMARY KEY,
-    course_id     UUID NOT NULL,
-    updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
--- One row per notification to send; the source of truth for "was it sent".
---
---   pending    waiting to be (re-)enqueued and sent
---   sending    claimed by a delivery task; claimed_at is the lease start
---   sent       the provider accepted it
---   parked     the recipient is not in the mirror yet (or has no email);
---              promoted to pending when the recipient arrives, never dropped
---   suppressed recipient status is not 'active'
---   failed     permanent failure (provider 5xx, or attempts exhausted)
---
--- UNIQUE (event_id, kind, recipient_id) is what makes a duplicate event, a
--- replay or two concurrent relay replicas insert ONE delivery.
--- enqueued_at is when the sweep last handed the row to the queue.
+-- deliveries: one row per mail. pending until sent or failed (params and
+-- traceparent are cleared then); a row is held while claimed_at is younger
+-- than the lease: by a send in progress, or as the back-off after a send
+-- that failed for a reason that may pass (an SMTP outage). A pending row whose recipient is not
+-- in recipients yet waits for it. Every row is deleted 30 days after
+-- created_at.
 CREATE TABLE deliveries (
-    id           UUID PRIMARY KEY,
-    event_id     UUID NOT NULL,
-    kind         TEXT NOT NULL,
-    recipient_id UUID NOT NULL,
-    params       JSONB NOT NULL DEFAULT '{}'::jsonb,
-    status       TEXT NOT NULL DEFAULT 'pending'
-                 CHECK (status IN ('pending','sending','sent','parked','suppressed','failed')),
-    attempts     INT NOT NULL DEFAULT 0,
-    last_error   TEXT,
-    enqueued_at  TIMESTAMPTZ,
+    event_id     UUID        NOT NULL,
+    kind         TEXT        NOT NULL,
+    recipient_id UUID        NOT NULL,
+    params       JSONB,
+    status       TEXT        NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')),
+    attempts     INT         NOT NULL DEFAULT 0,
     claimed_at   TIMESTAMPTZ,
-    sent_at      TIMESTAMPTZ,
+    traceparent  TEXT,
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT deliveries_event_kind_recipient_key UNIQUE (event_id, kind, recipient_id)
+    PRIMARY KEY (event_id, kind, recipient_id),
+    CHECK (status = 'pending' OR (params IS NULL AND traceparent IS NULL))
 );
--- The sweep's lookup: only rows that still need work.
-CREATE INDEX idx_deliveries_open ON deliveries (created_at) WHERE status IN ('pending','sending');
-CREATE INDEX idx_deliveries_parked ON deliveries (recipient_id) WHERE status = 'parked';
+CREATE INDEX idx_deliveries_pending ON deliveries (created_at) WHERE status = 'pending';
+CREATE INDEX idx_deliveries_created ON deliveries (created_at);

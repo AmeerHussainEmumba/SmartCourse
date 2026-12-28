@@ -173,10 +173,35 @@ func (s *Store) ready() error {
 	return nil
 }
 
+// EventRetention is how long the event archive keeps an event (by its
+// occurred_at), and the age past which a parked event is not replayed: a replay
+// must not outlive the consumers' tombstones. AuditRetention is audit_log's.
+// ReplayLimit is a day under EventRetention: a replayed event must reach its
+// consumer while the tombstones it is judged against (kept 90 days from the
+// deletion, which came after the event) still exist.
+//
+// failed_events keeps no record forever (its payloads carry personal data): a
+// replayed record expires ReplayedRetention after its replay (TTL index on
+// replayed_at), and a parked record expires once it can no longer be replayed
+// (FailedEvent.ExpiresAt: ReplayLimit after the event for a consumer or job
+// record, WorkflowParkRetention after its last parking for a workflow record).
+// ExpireFailedEvents deletes expired parked records, each with an audit_log
+// entry.
+const (
+	EventRetention        = 90 * 24 * time.Hour
+	AuditRetention        = 120 * 24 * time.Hour
+	ReplayLimit           = EventRetention - 24*time.Hour
+	ReplayedRetention     = 7 * 24 * time.Hour
+	WorkflowParkRetention = ReplayLimit
+)
+
 func (s *Store) ensureIndexes(ctx context.Context) error {
 	// Safe to run on every start: creating an index that already exists with
-	// the same spec is a no-op. No TTL index anywhere: the archive is
-	// permanent (RFC §6.8, ADR-0004).
+	// the same spec is a no-op. The event archive keeps 90 days and audit_log
+	// 120 days, both by TTL index (schema redesign). In failed_events a
+	// replayed record expires ReplayedRetention after its replay (TTL index on
+	// replayed_at); a parked record is deleted by ExpireFailedEvents once it
+	// can no longer be replayed (a TTL index could not write its audit entry).
 	specs := []struct {
 		coll   *mongo.Collection
 		models []mongo.IndexModel
@@ -186,10 +211,13 @@ func (s *Store) ensureIndexes(ctx context.Context) error {
 			{Keys: bson.D{{Key: "aggregate_id", Value: 1}, {Key: "occurred_at", Value: 1}}},
 			{Keys: bson.D{{Key: "event_type", Value: 1}, {Key: "occurred_at", Value: 1}}},
 			{Keys: bson.D{{Key: "trace_id", Value: 1}}},
+			{Keys: bson.D{{Key: "occurred_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(EventRetention.Seconds()))},
 		}},
 		{s.audit, []mongo.IndexModel{
 			{Keys: bson.D{{Key: "resource_type", Value: 1}, {Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}},
 			{Keys: bson.D{{Key: "actor_id", Value: 1}, {Key: "at", Value: 1}}},
+			{Keys: bson.D{{Key: "at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(int32(AuditRetention.Seconds()))},
+			{Keys: bson.D{{Key: "resource_id", Value: 1}, {Key: "at", Value: 1}}}, // GET /admin/audit-log by resource
 			// One audit record per source event (AppendAuditOnce); records
 			// written by AppendAudit carry no event_id and are not indexed.
 			{Keys: bson.D{{Key: "event_id", Value: 1}}, Options: options.Index().SetUnique(true).
@@ -199,6 +227,14 @@ func (s *Store) ensureIndexes(ctx context.Context) error {
 			{Keys: bson.D{{Key: "event_id", Value: 1}, {Key: "consumer", Value: 1}}, Options: options.Index().SetUnique(true)},
 			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "_id", Value: -1}}},
 			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "last_failed_at", Value: 1}}},
+			// ExpireFailedEvents: parked consumer and job records by the event's age.
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "occurred_at", Value: 1}}},
+			// A replayed record expires ReplayedRetention after its replay. Parking
+			// it again unsets replayed_at, so a re-parked record is never removed
+			// by this index.
+			{Keys: bson.D{{Key: "replayed_at", Value: 1}}, Options: options.Index().
+				SetExpireAfterSeconds(int32(ReplayedRetention.Seconds())).
+				SetPartialFilterExpression(bson.D{{Key: "status", Value: StatusReplayed}})},
 		}},
 	}
 	for _, sp := range specs {

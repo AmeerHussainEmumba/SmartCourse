@@ -1,0 +1,22 @@
+# Load-test overlay for docker-compose.yml (tools/loadtest/README.md). Local only.
+#
+#   COMPOSE_PROJECT_NAME=scperf COMPOSE_FILE=docker-compose.yml:tools/loadtest/compose.perf.yml make stack-up ...
+#
+# It changes only what would otherwise measure the harness instead of the stack:
+# - TRUSTED_PROXIES on the two public APIs, so the X-Forwarded-For address the
+#   harness sends per request is believed and the per-IP limits (DR-022: 5
+#   registrations and 20 logins a minute per IP) do not cap a single-host load
+#   generator. Every other limit (per account, per address, argon2 slots) stays.
+# - Mailpit keeps every message (its default keeps 500), so a signup link is
+#   never pruned before the harness reads it.
+# Container CPU and memory limits are the ones docker-compose.yml ships.
+services:
+  identity-api:
+    environment:
+      TRUSTED_PROXIES: "0.0.0.0/0"
+  course-api:
+    environment:
+      TRUSTED_PROXIES: "0.0.0.0/0"
+  mailpit:
+    environment:
+      MP_MAX_MESSAGES: "0"

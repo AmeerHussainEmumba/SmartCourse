@@ -26,7 +26,7 @@ func writeTree(t *testing.T, files map[string]string) string {
 
 func compose(t *testing.T, yml string) *composeFile {
 	t.Helper()
-	cf, err := loadCompose(writeTree(t, map[string]string{"docker-compose.yml": yml, "svc.env": "JWT_SIGNING_KEY=" + publishedKey + "\n"}))
+	cf, err := loadCompose(writeTree(t, map[string]string{"docker-compose.yml": yml, "svc.env": "JWT_PRIVATE_KEY=" + publishedKey + "\n"}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func compose(t *testing.T, yml string) *composeFile {
 }
 
 func TestCheckA(t *testing.T) {
-	key := "JWT_SIGNING_KEY"
+	key := "JWT_PRIVATE_KEY"
 	for _, tc := range []struct {
 		name string
 		yml  string
@@ -102,6 +102,11 @@ func TestCheckH(t *testing.T) {
 		{"container port only", "services:\n  a:\n    ports: [8190]\n", "FAIL"},
 		{"long syntax", "services:\n  a:\n    ports:\n      - target: 8191\n        published: 9000\n        host_ip: 127.0.0.1\n", "FAIL"},
 		{"port range covering it", "services:\n  a:\n    ports: [\"8189-8192:8189-8192\"]\n", "FAIL"},
+		{"analytics internal published", "services:\n  a:\n    ports: [\"127.0.0.1:8192:8192\"]\n", "FAIL"},
+		{"notification internal published", "services:\n  a:\n    ports: [\"8193:8193\"]\n", "FAIL"},
+		{"a moved listener (INTERNAL_API_ADDR) published", "services:\n  a:\n    environment:\n      INTERNAL_API_ADDR: \":8200\"\n    ports: [\"127.0.0.1:8200:8200\"]\n", "FAIL"},
+		{"another service publishes a moved listener's port", "services:\n  a:\n    environment: [\"INTERNAL_API_ADDR=0.0.0.0:8200\"]\n  b:\n    ports: [\"8200\"]\n", "FAIL"},
+		{"next to the listeners, not one of them", "services:\n  a:\n    ports: [\"8194:8194\"]\n", "ok"},
 	} {
 		if got := checkH(compose(t, tc.yml)); got.Level != tc.want {
 			t.Errorf("%s: %s, want %s: %s", tc.name, got.Level, tc.want, got.Msg)
@@ -135,7 +140,7 @@ func TestCheckC(t *testing.T) {
 		{"an unparsable file cannot be checked", map[string]string{"a/a.go": "package a\nvar x = \n"}, "FAIL"},
 		{"upper-case secret under a plain name is not an env var name", map[string]string{"a/a.go": "package a\nvar secretValue = \"SUPER_SECRET_VALUE\"\n"}, "FAIL"},
 		{"short value", map[string]string{"a/a.go": "package a\nvar password = \"abc\"\n"}, "ok"},
-		{"env var name is not a secret", map[string]string{"a/a.go": "package a\nconst signingKeyVar = \"JWT_SIGNING_KEY\"\n"}, "ok"},
+		{"env var name is not a secret", map[string]string{"a/a.go": "package a\nconst signingKeyVar = \"JWT_PRIVATE_KEY\"\n"}, "ok"},
 		{"struct tag is not an assignment", map[string]string{"a/a.go": "package a\ntype C struct {\n\tPassword string `json:\"password_value\"`\n}\n"}, "ok"},
 		{"test file is skipped", map[string]string{"a/a_test.go": "package a\nvar dbPassword = \"hunter2hunter2\"\n"}, "ok"},
 		{"test tree is skipped", map[string]string{"test/e2e/h.go": "package h\nconst Password = \"correct-horse-battery-1\"\n"}, "ok"},
@@ -151,7 +156,7 @@ func TestCheckC(t *testing.T) {
 }
 
 func TestCheckB(t *testing.T) {
-	published := "JWT_SIGNING_KEY=" + publishedKey + "\n"
+	published := "JWT_PRIVATE_KEY=" + publishedKey + "\n"
 	for _, tc := range []struct {
 		name string
 		cfg  string
@@ -174,9 +179,9 @@ func TestCheckB(t *testing.T) {
 	// env.example but not the compose key leaves it unrejected.
 	dir := writeTree(t, map[string]string{
 		"libs/config/config.go": "package config\nvar m = []string{\"replace-with\"}\nfunc weak(k string) bool { _ = m; return true }\ntype X struct{ Env string }\nfunc L(x X, k string) { if x.Env != \"development\" { weak(k) } }\n",
-		"env.example":           "JWT_SIGNING_KEY=replace-with-a-real-random-secret\n",
+		"env.example":           "JWT_PRIVATE_KEY=replace-with-a-real-random-secret\n",
 	})
-	cf := compose(t, "services:\n  a:\n    environment:\n      JWT_SIGNING_KEY: "+publishedKey+"\n")
+	cf := compose(t, "services:\n  a:\n    environment:\n      JWT_PRIVATE_KEY: "+publishedKey+"\n")
 	if got := checkB(dir, cf); got.Level != "FAIL" || !strings.Contains(got.Msg, publishedKey) {
 		t.Errorf("a compose key outside the markers must fail: %s: %s", got.Level, got.Msg)
 	}

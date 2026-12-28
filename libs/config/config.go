@@ -7,7 +7,6 @@ package config
 
 import (
 	"fmt"
-	"math"
 	"os"
 	"runtime"
 	"strconv"
@@ -26,15 +25,22 @@ type Config struct {
 	Temporal    TemporalConfig
 	InternalAPI InternalAPIConfig
 	SMTP        SMTPConfig
-	Asynq       AsynqConfig
-	Jobs        JobsConfig
-	Mongo       MongoConfig
-	Kafka       KafkaConfig
+	// AppPublicURL is APP_PUBLIC_URL (default http://localhost:3000): the
+	// frontend's address, which the emailed links point at.
+	AppPublicURL string
+	Asynq        AsynqConfig
+	Jobs         JobsConfig
+	Mongo        MongoConfig
+	Kafka        KafkaConfig
 
 	Telemetry TelemetryConfig
 
-	JWT   JWTConfig
-	Argon Argon2Config
+	JWT JWTConfig
+	// Session and AuthRedis are identity's session and auth-entry settings
+	// (auth.go).
+	Session   SessionConfig
+	AuthRedis AuthRedisConfig
+	Argon     Argon2Config
 
 	CORSAllowedOrigins []string
 
@@ -68,7 +74,22 @@ type PostgresConfig struct {
 	SearchPath string
 }
 
+// RedisConfig is the three Redis instances, each with its own job and settings
+// (system design, "Redis"): Auth holds the authorization entries (a standby,
+// AOF, noeviction; deletes are confirmed with WAIT 1), Queues holds the Asynq
+// job queues and the rate limits, login's included (AOF, noeviction; the APIs'
+// ratelimit.New(deps.Queues)), Cache holds what can be
+// rebuilt from Postgres (allkeys-LRU). They never share an instance, so a cache
+// that fills up cannot evict a login entry or a queued job.
 type RedisConfig struct {
+	Auth   RedisEndpoint
+	Queues RedisEndpoint
+	Cache  RedisEndpoint
+}
+
+// RedisEndpoint is one Redis instance: REDIS_<ROLE>_ADDR, REDIS_<ROLE>_PASSWORD
+// and REDIS_<ROLE>_DB.
+type RedisEndpoint struct {
 	Addr     string
 	Password string
 	DB       int
@@ -89,29 +110,28 @@ type MinIOConfig struct {
 }
 
 // TemporalConfig is deliberately all-optional, unlike Postgres/Redis above:
-// Temporal backs course publishing only (ADR-0009, ADR-0025) — identity-api
-// and analytics-api never touch it, and even course-api/worker only need a
-// reachable server at the moment a publish actually runs, not at boot
-// (temporal.Connect uses client.NewLazyClient for exactly this
-// reason). Requiring these at startup the way POSTGRES_DSN is required
-// would make every binary's boot depend on a service only one workflow
-// uses.
+// Temporal runs every multi-step flow (ADR-0037, ADR-0039), hosted by the
+// orchestrator; the APIs and workers that start flows only need a reachable
+// server at the moment they start one, not at boot (temporal.Connect uses
+// client.NewLazyClient for exactly this reason). Requiring these at startup
+// the way POSTGRES_DSN is required would make every binary's boot depend on
+// Temporal.
 type TemporalConfig struct {
 	HostPort  string
 	Namespace string
 	// CourseTaskQueue is TEMPORAL_COURSE_TASK_QUEUE (default "course-flows"): the
-	// one queue of the course service's workflows (publish, enrollment, progress,
-	// archive, certificates). course-api starts them on it and course-worker polls
-	// it for the workflows and their activities. The default equals
-	// services/course/publishflow.TaskQueue.
+	// queue of the course flows (enroll, withdraw, complete, recheck, archive,
+	// unarchive, delete). course-api and course-worker start them on it and the
+	// orchestrator polls it (ADR-0039).
 	CourseTaskQueue string
 	// IdentityTaskQueue is TEMPORAL_IDENTITY_TASK_QUEUE (default "identity-flows"):
-	// the same for the identity service's workflows (registration, role change,
-	// profile update), started by identity-api and run by identity-worker.
+	// the same for the identity service's workflows (activation, role change,
+	// first-admin bootstrap), started by identity-api, identity-worker and
+	// identity-admin and run by the orchestrator.
 	IdentityTaskQueue string
 	// PublishFlowTaskQueue is TEMPORAL_PUBLISH_FLOW_TASK_QUEUE (default
 	// "publish-flows"): the queue of the publish workflows (PublishCourseWorkflow,
-	// ReleaseStalePublishWorkflow) and their steps, hosted by the orchestrator
+	// ReleasePublishWorkflow) and their steps, hosted by the orchestrator
 	// (ADR-0039). course-api and course-worker start them on it. The default equals
 	// libs/contracts/publishflow.TaskQueue.
 	PublishFlowTaskQueue string
@@ -138,13 +158,6 @@ type TemporalConfig struct {
 	// keys that no longer encrypt but still decrypt, so a key can rotate while
 	// histories encrypted with the old one are still running.
 	PreviousPayloadKeys map[string][]byte
-}
-
-type JWTConfig struct {
-	SigningKey      string
-	AccessTokenTTL  time.Duration
-	RefreshTokenTTL time.Duration
-	Issuer          string
 }
 
 type Argon2Config struct {
@@ -207,12 +220,16 @@ type Requirements struct {
 	// Postgres requires POSTGRES_DSN and POSTGRES_SEARCH_PATH and checks the
 	// pool sizes.
 	Postgres bool
-	// Redis requires REDIS_ADDR.
+	// Redis requires REDIS_AUTH_ADDR, REDIS_QUEUES_ADDR and REDIS_CACHE_ADDR.
 	Redis bool
 	// MinIO requires MINIO_ENDPOINT, MINIO_ACCESS_KEY_ID and MINIO_SECRET_ACCESS_KEY.
 	MinIO bool
-	// JWT requires JWT_SIGNING_KEY (length and strength rules) and validates the TTLs.
+	// JWT requires JWT_PUBLIC_KEYS (the Ed25519 keys access tokens may be signed
+	// with) and validates JWT_*: every API that checks access tokens.
 	JWT bool
+	// JWTSigner requires JWT_PRIVATE_KEY and REFRESH_TOKEN_KEY and validates the
+	// session settings: identity-api, the only service that issues tokens.
+	JWTSigner bool
 	// Argon validates the ARGON2_* settings.
 	Argon bool
 	// Kafka requires KAFKA_BROKERS (host:port seeds) and SCHEMA_REGISTRY_URL
@@ -238,8 +255,9 @@ type Requirements struct {
 	// InternalAPIServer (":8191" when empty): each service has its own, so two
 	// services started on one machine do not collide.
 	InternalAPIAddr string
-	// InternalAPIClient requires INTERNAL_API_SIGNING_KEY, INTERNAL_API_COURSE_URL and INTERNAL_API_IDENTITY_URL
-	// and validates the other INTERNAL_API_* settings: the orchestrator.
+	// InternalAPIClient requires, for every service in InternalAPITargets,
+	// INTERNAL_API_<NAME>_URL and INTERNAL_API_<NAME>_SIGNING_KEY (that service's
+	// own key), and validates INTERNAL_API_TIMEOUT: the orchestrator.
 	InternalAPIClient bool
 }
 
@@ -346,9 +364,9 @@ func LoadWith(need Requirements) (*Config, error) {
 			SearchPath:   reqIf(need.Postgres, "POSTGRES_SEARCH_PATH"),
 		},
 		Redis: RedisConfig{
-			Addr:     reqIf(need.Redis, "REDIS_ADDR"),
-			Password: os.Getenv("REDIS_PASSWORD"),
-			DB:       optInt("REDIS_DB", 0),
+			Auth:   redisEndpoint(need.Redis, "AUTH", reqIf, optInt),
+			Queues: redisEndpoint(need.Redis, "QUEUES", reqIf, optInt),
+			Cache:  redisEndpoint(need.Redis, "CACHE", reqIf, optInt),
 		},
 		MinIO: MinIOConfig{
 			Endpoint:        reqIf(need.MinIO, "MINIO_ENDPOINT"),
@@ -367,12 +385,6 @@ func LoadWith(need Requirements) (*Config, error) {
 			PublishTaskQueue:               envOr("TEMPORAL_PUBLISH_TASK_QUEUE", "publish-events"),
 			PublishMaxConcurrentActivities: optInt("TEMPORAL_PUBLISH_MAX_CONCURRENT_ACTIVITIES", 16),
 			MaxConcurrentActivities:        optInt("TEMPORAL_MAX_CONCURRENT_ACTIVITIES", 16),
-		},
-		JWT: JWTConfig{
-			SigningKey:      reqIf(need.JWT, "JWT_SIGNING_KEY"),
-			AccessTokenTTL:  optDuration("JWT_ACCESS_TTL", 15*time.Minute),
-			RefreshTokenTTL: optDuration("JWT_REFRESH_TTL", 7*24*time.Hour),
-			Issuer:          envOr("JWT_ISSUER", "smartcourse"),
 		},
 		Argon: Argon2Config{
 			MemoryKiB:   uint32(argonMem),
@@ -395,6 +407,7 @@ func LoadWith(need Requirements) (*Config, error) {
 
 	var smtpErrs []string
 	cfg.SMTP, smtpErrs = loadSMTP()
+	cfg.AppPublicURL = strings.TrimRight(envOr("APP_PUBLIC_URL", "http://localhost:3000"), "/")
 	errs = append(errs, smtpErrs...)
 	cfg.Asynq, cfg.Jobs = loadAsynq(optInt, optDuration, &errs)
 	var mongoErrs []string
@@ -405,22 +418,13 @@ func LoadWith(need Requirements) (*Config, error) {
 	errs = append(errs, mongoErrs...)
 	cfg.Kafka = loadKafka(need.Kafka || need.KafkaBrokers, need.Kafka, os.Getenv, optInt, optDuration, &errs)
 
-	if need.JWT {
-		if len(cfg.JWT.SigningKey) < 32 {
-			// Only enforced once the key is present; the presence check above
-			// already reported a missing key.
-			if cfg.JWT.SigningKey != "" {
-				errs = append(errs, "JWT_SIGNING_KEY must be at least 32 bytes")
-			}
-		}
-
-		if cfg.JWT.AccessTokenTTL <= 0 {
-			errs = append(errs, "JWT_ACCESS_TTL must be greater than zero")
-		}
-		if cfg.JWT.RefreshTokenTTL <= 0 {
-			errs = append(errs, "JWT_REFRESH_TTL must be greater than zero")
-		}
-	}
+	var jwtErrs, sessErrs, authRedisErrs []string
+	cfg.JWT, jwtErrs = loadJWT(cfg.Env, need.JWT, need.JWTSigner)
+	cfg.Session, sessErrs = loadSession(cfg.Env, need.JWTSigner, optInt)
+	cfg.AuthRedis, authRedisErrs = loadAuthRedis(cfg.Env, optInt)
+	errs = append(errs, jwtErrs...)
+	errs = append(errs, sessErrs...)
+	errs = append(errs, authRedisErrs...)
 
 	if cfg.MaxBodyBytes <= 0 {
 		errs = append(errs, "MAX_BODY_BYTES must be greater than zero")
@@ -430,11 +434,6 @@ func LoadWith(need Requirements) (*Config, error) {
 	} {
 		if d <= 0 {
 			errs = append(errs, key+" must be greater than zero")
-		}
-	}
-	if need.JWT && cfg.Env != "development" && len(cfg.JWT.SigningKey) >= 32 {
-		if reason := weakSigningKey(cfg.JWT.SigningKey); reason != "" {
-			errs = append(errs, "JWT_SIGNING_KEY is not acceptable outside APP_ENV=development: "+reason)
 		}
 	}
 
@@ -451,6 +450,8 @@ func LoadWith(need Requirements) (*Config, error) {
 		errs = append(errs, loadInternalAPI(cfg, need.InternalAPIServer, need.InternalAPIClient, need.InternalAPIAddr)...)
 	}
 
+	errs = append(errs, productionErrs(cfg)...)
+
 	if len(errs) > 0 {
 		return nil, fmt.Errorf("invalid configuration:\n  - %s", strings.Join(errs, "\n  - "))
 	}
@@ -462,43 +463,6 @@ const (
 	maxArgonIterations  = 100
 	maxArgonParallelism = 64
 )
-
-// knownPlaceholderKeyMarkers are fragments of the signing keys published in
-// env.example and docker-compose.yml (and typical placeholders); a key
-// containing any of them is a public value.
-var knownPlaceholderKeyMarkers = []string{
-	"replace-with", "local-dev-only", "do-not-use", "changeme", "change-me",
-	"your-secret", "your_secret", "example", "placeholder",
-}
-
-// weakSigningKey returns a non-empty reason when key is a known placeholder
-// or obviously low-entropy. It never echoes the key.
-func weakSigningKey(key string) string {
-	lower := strings.ToLower(key)
-	for _, m := range knownPlaceholderKeyMarkers {
-		if strings.Contains(lower, m) {
-			return "it looks like a published placeholder/default key"
-		}
-	}
-	freq := map[rune]int{}
-	n := 0
-	for _, r := range key {
-		freq[r]++
-		n++
-	}
-	if len(freq) < 10 {
-		return "it has too few distinct characters"
-	}
-	var h float64
-	for _, c := range freq {
-		p := float64(c) / float64(n)
-		h -= p * math.Log2(p)
-	}
-	if h < 3.0 {
-		return "its entropy is too low"
-	}
-	return ""
-}
 
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
@@ -520,4 +484,10 @@ func splitAndTrim(v string) []string {
 		}
 	}
 	return out
+}
+
+// redisEndpoint reads REDIS_<role>_ADDR (required when need), _PASSWORD and _DB.
+func redisEndpoint(need bool, role string, req func(bool, string) string, optInt func(string, int) int) RedisEndpoint {
+	p := "REDIS_" + role + "_"
+	return RedisEndpoint{Addr: req(need, p+"ADDR"), Password: os.Getenv(p + "PASSWORD"), DB: optInt(p+"DB", 0)}
 }

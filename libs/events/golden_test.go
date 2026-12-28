@@ -20,6 +20,7 @@ import (
 	enrollmentv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/enrollment/v1"
 	identityv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/identity/v1"
 	progressv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/progress/v1"
+	resyncv1 "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/resync/v1"
 )
 
 // The golden files are the CI guard for BACKWARD compatibility (ADR-0008,
@@ -47,17 +48,21 @@ var (
 // a field is visible in the output.
 func samples() map[string]proto.Message {
 	return map[string]proto.Message{
-		"identity.user_registered":      &identityv1.UserRegistered{UserId: uid[0], Email: "a@example.com", Role: "student", FullName: "Ada Lovelace"},
-		"identity.user_profile_updated": &identityv1.UserProfileUpdated{UserId: uid[0], FullName: "Ada King"},
-		"identity.user_role_changed":    &identityv1.UserRoleChanged{UserId: uid[0], Role: "instructor", Status: "active"},
-		"course.course_published":       &coursev1.CoursePublished{CourseId: uid[1], VersionId: uid[2], Title: "Go in Depth", InstructorId: uid[3]},
-		"course.course_archived":        &coursev1.CourseArchived{CourseId: uid[1]},
-		"course.publish_failed":         &coursev1.CoursePublishFailed{CourseId: uid[1], VersionId: uid[2], VersionNumber: 3, Title: "Go in Depth", InstructorId: uid[3], FailedActivity: "VerifyAssets", Reason: "asset not found", FailedAt: when},
-		"enrollment.student_enrolled":   &enrollmentv1.StudentEnrolled{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], EnrolledAt: when},
-		"enrollment.student_withdrawn":  &enrollmentv1.StudentWithdrawn{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1]},
-		"progress.lesson_completed":     &progressv1.LessonCompleted{EnrollmentId: uid[2], StudentId: uid[0], LessonKey: uid[3], CompletedAt: when},
-		"progress.certificate_issued":   &progressv1.CertificateIssued{CertificateId: uid[3], EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], CourseTitle: "Go in Depth", IssuedAt: when},
-		"progress.course_completed":     &progressv1.CourseCompleted{EnrollmentId: uid[2], StudentId: uid[0], CompletedAt: when},
+		"identity.user_activated":      &identityv1.UserActivated{UserId: uid[0], Email: "a@example.com", FullName: "Ada Lovelace", Role: "student", Status: "active"},
+		"identity.user_role_changed":   &identityv1.UserRoleChanged{UserId: uid[0], Email: "a@example.com", FullName: "Ada Lovelace", Role: "instructor", Status: "active"},
+		"course.course_published":      &coursev1.CoursePublished{CourseId: uid[1], VersionId: uid[2], Title: "Go in Depth", InstructorId: uid[3]},
+		"course.course_archived":       &coursev1.CourseArchived{CourseId: uid[1]},
+		"course.course_unarchived":     &coursev1.CourseUnarchived{CourseId: uid[1]},
+		"course.course_deleted":        &coursev1.CourseDeleted{CourseId: uid[1]},
+		"course.category_deleted":      &coursev1.CategoryDeleted{CategoryId: uid[1]},
+		"course.publish_failed":        &coursev1.CoursePublishFailed{CourseId: uid[1], VersionId: uid[2], VersionNumber: 3, Title: "Go in Depth", InstructorId: uid[3], FailedActivity: "VerifyAssets", Reason: "asset not found", FailedAt: when},
+		"enrollment.student_enrolled":  &enrollmentv1.StudentEnrolled{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], EnrolledAt: when},
+		"enrollment.student_withdrawn": &enrollmentv1.StudentWithdrawn{EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1]},
+		"progress.certificate_issued":  &progressv1.CertificateIssued{CertificateId: uid[3], EnrollmentId: uid[2], StudentId: uid[0], CourseId: uid[1], CourseTitle: "Go in Depth", IssuedAt: when},
+		"resync.user_state":            &resyncv1.UserState{UserId: uid[0], Email: "ada@example.com", FullName: "Ada", Role: "student", Status: "active"},
+		"resync.course_state":          &resyncv1.CourseState{CourseId: uid[1], InstructorId: uid[0], Status: "live"},
+		"resync.enrollment_state":      &resyncv1.EnrollmentState{EnrollmentId: uid[2], CourseId: uid[1], StudentId: uid[0], Status: "completed", EnrolledAt: when, CompletedAt: when},
+		"progress.course_completed":    &progressv1.CourseCompleted{EnrollmentId: uid[2], StudentId: uid[0], CompletedAt: when},
 	}
 }
 

@@ -35,29 +35,23 @@ type AsynqConfig struct {
 // expressions that every worker replica must agree on (CronSpec).
 type JobsConfig struct {
 	ReconcilePublishesInterval time.Duration // JOBS_RECONCILE_PUBLISHES_INTERVAL, default 1m
-	AnalyticsReconcileInterval time.Duration // JOBS_ANALYTICS_RECONCILE_INTERVAL, default 1m
-	RepairDerivedInterval      time.Duration // JOBS_REPAIR_DERIVED_INTERVAL, default 15m
-	EnrollmentCountInterval    time.Duration // JOBS_ENROLLMENT_COUNT_INTERVAL, default 1h
 	IdempotencyPruneInterval   time.Duration // JOBS_IDEMPOTENCY_PRUNE_INTERVAL, default 1h
 	PruneInterval              time.Duration // JOBS_PRUNE_INTERVAL, default 1h
 	PendingUsersInterval       time.Duration // JOBS_PENDING_USERS_INTERVAL, default 1m (identity-worker's sweeper)
-
-	// PendingUserGrace is how long a user may stay pending before the sweeper
-	// starts the activation workflow for it (PENDING_USER_GRACE, default 2m): long
-	// enough that the workflow the API just started has finished, short enough
-	// that a user whose start failed waits little.
-	PendingUserGrace time.Duration
 
 	// FlowResultsRetention is how long a workflow step's stored result is kept
 	// before the prune job may delete it (FLOW_RESULTS_RETENTION, default 168h =
 	// 7 days); it must exceed Temporal's workflow retention.
 	FlowResultsRetention time.Duration
 
-	// ProcessedEventsRetention is how long a consumer's processed_events row
-	// (the idempotency ledger) is kept before the prune job may delete it
-	// (PROCESSED_EVENTS_RETENTION, default 336h = 14 days). It must exceed the
-	// Kafka topic retention. A non-positive or unparsable value fails startup.
-	ProcessedEventsRetention time.Duration
+	// NotificationRequeueAfter is how long notification-worker treats a pending
+	// delivery as already queued before its sweep enqueues it again
+	// (NOTIFICATION_REQUEUE_AFTER, default 5m, 15s to 1h). It is also how long
+	// one delivery keeps the same Asynq task ID. A task lost from Redis (a
+	// flush, an archived entry) is retried after this long; it must exceed the
+	// queue's normal first-delivery latency, or every sweep queues a duplicate
+	// (a harmless one: the delivery's claim lets only one task send).
+	NotificationRequeueAfter time.Duration
 }
 
 const (
@@ -67,13 +61,12 @@ const (
 	maxAsynqConcurrency  = 256
 	maxAsynqRetry        = 25
 
-	// DefaultProcessedEventsRetention is PROCESSED_EVENTS_RETENTION's default.
-	DefaultProcessedEventsRetention = 14 * 24 * time.Hour
-
-	minPendingUserGrace     = 30 * time.Second
-	maxPendingUserGrace     = 24 * time.Hour
-	minFlowResultsRetention = time.Hour
-	maxFlowResultsRetention = 365 * 24 * time.Hour
+	// NOTIFICATION_REQUEUE_AFTER bounds: below 15s a normal queue delay would
+	// make every sweep queue a duplicate; above 1h a lost task waits too long.
+	minNotificationRequeueAfter = 15 * time.Second
+	maxNotificationRequeueAfter = time.Hour
+	minFlowResultsRetention     = time.Hour
+	maxFlowResultsRetention     = 365 * 24 * time.Hour
 )
 
 // CronSpec renders interval as the cron expression the asynqx scheduler
@@ -151,21 +144,14 @@ func loadAsynq(
 
 	j := JobsConfig{
 		ReconcilePublishesInterval: optDuration("JOBS_RECONCILE_PUBLISHES_INTERVAL", time.Minute),
-		AnalyticsReconcileInterval: optDuration("JOBS_ANALYTICS_RECONCILE_INTERVAL", time.Minute),
-		RepairDerivedInterval:      optDuration("JOBS_REPAIR_DERIVED_INTERVAL", 15*time.Minute),
-		EnrollmentCountInterval:    optDuration("JOBS_ENROLLMENT_COUNT_INTERVAL", time.Hour),
 		IdempotencyPruneInterval:   optDuration("JOBS_IDEMPOTENCY_PRUNE_INTERVAL", time.Hour),
 		PruneInterval:              optDuration("JOBS_PRUNE_INTERVAL", time.Hour),
 		PendingUsersInterval:       optDuration("JOBS_PENDING_USERS_INTERVAL", time.Minute),
-		PendingUserGrace:           optDuration("PENDING_USER_GRACE", 2*time.Minute),
 		FlowResultsRetention:       optDuration("FLOW_RESULTS_RETENTION", 7*24*time.Hour),
-		ProcessedEventsRetention:   optDuration("PROCESSED_EVENTS_RETENTION", DefaultProcessedEventsRetention),
+		NotificationRequeueAfter:   optDuration("NOTIFICATION_REQUEUE_AFTER", 5*time.Minute),
 	}
 	for key, d := range map[string]time.Duration{
 		"JOBS_RECONCILE_PUBLISHES_INTERVAL": j.ReconcilePublishesInterval,
-		"JOBS_ANALYTICS_RECONCILE_INTERVAL": j.AnalyticsReconcileInterval,
-		"JOBS_REPAIR_DERIVED_INTERVAL":      j.RepairDerivedInterval,
-		"JOBS_ENROLLMENT_COUNT_INTERVAL":    j.EnrollmentCountInterval,
 		"JOBS_IDEMPOTENCY_PRUNE_INTERVAL":   j.IdempotencyPruneInterval,
 		"JOBS_PRUNE_INTERVAL":               j.PruneInterval,
 		"JOBS_PENDING_USERS_INTERVAL":       j.PendingUsersInterval,
@@ -174,14 +160,11 @@ func loadAsynq(
 			bad("%s: %v", key, err)
 		}
 	}
-	if j.PendingUserGrace < minPendingUserGrace || j.PendingUserGrace > maxPendingUserGrace {
-		bad("PENDING_USER_GRACE must be between %v and %v", minPendingUserGrace, maxPendingUserGrace)
-	}
 	if j.FlowResultsRetention < minFlowResultsRetention || j.FlowResultsRetention > maxFlowResultsRetention {
 		bad("FLOW_RESULTS_RETENTION must be between %v and %v", minFlowResultsRetention, maxFlowResultsRetention)
 	}
-	if j.ProcessedEventsRetention <= 0 {
-		bad("PROCESSED_EVENTS_RETENTION must be a positive duration such as 336h")
+	if j.NotificationRequeueAfter < minNotificationRequeueAfter || j.NotificationRequeueAfter > maxNotificationRequeueAfter {
+		bad("NOTIFICATION_REQUEUE_AFTER must be between %v and %v", minNotificationRequeueAfter, maxNotificationRequeueAfter)
 	}
 	return a, j
 }

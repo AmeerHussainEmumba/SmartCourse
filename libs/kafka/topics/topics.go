@@ -1,7 +1,7 @@
 // Package topics holds the Kafka topic list of RFC §6.5 as code, and creates
 // the topics idempotently. It is the in-process twin of docker-compose's
 // kafka-init service, which creates the same topics with the kafka CLI: the
-// four event topics and one retry topic per consumer (design §4.1).
+// three event topics, resync.events and one retry topic per consumer.
 //
 // One topic per aggregate, not per event type (RFC §6.5): per-type topics
 // would multiply partitions and lose ordering between related facts. The
@@ -25,7 +25,8 @@ const (
 	Identity   = "identity.events"
 	Course     = "course.events"
 	Enrollment = "enrollment.events"
-	Progress   = "progress.events"
+	// Resync carries the stats check's full-state repair events.
+	Resync = "resync.events"
 )
 
 // RetryPrefix starts the name of every retry topic: a consumer named N reads
@@ -35,16 +36,14 @@ const (
 const RetryPrefix = "retry."
 
 // Consumer names, the Kafka consumer group ids of the handlers that exist
-// today (the ConsumerName of each relay.Handler). A service that adds a consumer
+// today (the ConsumerName of each delivery.Handler). A service that adds a consumer
 // adds its name here, which creates its retry topic; a test fails when the
 // compose file's list differs.
 const (
-	ConsumerCertificateIssuer        = "certificate-issuer"
-	ConsumerAnalyticsAggregator      = "analytics-aggregator"
-	ConsumerCourseInstructorMirror   = "course-instructor-mirror"
-	ConsumerEnrollmentCourseArchival = "enrollment-course-archival"
-	ConsumerNotificationDispatcher   = "notification-dispatcher"
-	ConsumerAuditArchiver            = "audit-archiver"
+	ConsumerAnalyticsAggregator    = "analytics-aggregator"
+	ConsumerCourseUserDirectory    = "course-user-directory"
+	ConsumerNotificationDispatcher = "notification-dispatcher"
+	ConsumerAuditArchiver          = "audit-archiver"
 )
 
 // Retry returns the retry topic of a consumer.
@@ -56,14 +55,13 @@ func IsRetry(name string) bool { return strings.HasPrefix(name, RetryPrefix) }
 // Consumers returns every known consumer name.
 func Consumers() []string {
 	return []string{
-		ConsumerCertificateIssuer, ConsumerAnalyticsAggregator, ConsumerCourseInstructorMirror,
-		ConsumerEnrollmentCourseArchival, ConsumerNotificationDispatcher, ConsumerAuditArchiver,
+		ConsumerAnalyticsAggregator, ConsumerCourseUserDirectory,
+		ConsumerNotificationDispatcher, ConsumerAuditArchiver,
 	}
 }
 
-// Defaults match docker-compose's kafka-init (KAFKA_TOPIC_PARTITIONS and
-// KAFKA_TOPIC_REPLICATION_FACTOR): three partitions, one replica, which is a
-// single-broker development setting. RFC §20 (D5) defers the partition count
+// Defaults match the topics kafka-init creates from scripts/kafka-topics.conf:
+// three partitions, one replica, which is a single-broker development setting. RFC §20 (D5) defers the partition count
 // to consumer lag under representative load, so 3 is a placeholder, not a
 // tuned value.
 const (
@@ -89,8 +87,9 @@ func All() []Topic {
 	return []Topic{
 		{Name: Identity, Key: "user_id"},
 		{Name: Course, Key: "course_id"},
-		{Name: Enrollment, Key: "course_id"},
-		{Name: Progress, Key: "enrollment_id"},
+		// Every enrollment event, completion and certificate included.
+		{Name: Enrollment, Key: "enrollment_id"},
+		{Name: Resync, Key: "aggregate_id"},
 	}
 }
 

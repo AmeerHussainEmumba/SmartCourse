@@ -19,7 +19,7 @@ const prepareTimeout = 60 * time.Second
 // missing (idempotent, RFC §6.5) and read the schema ids and versions the
 // producer frames messages with. It fails with a message that names the
 // problem when the broker or the registry is unreachable or a subject has not
-// been registered, rather than letting the relay discover it row by row.
+// been registered, rather than letting the publish step discover it event by event.
 //
 // It does not register schemas: that is libs/events/cmd/register-schemas, run
 // by the deploy (docs/plans/week-3.md). Registering here would let a worker

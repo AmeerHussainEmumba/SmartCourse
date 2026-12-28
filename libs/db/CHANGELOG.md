@@ -4,6 +4,9 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Schema redesign PR 11 review fix (2026-12-20): unit tests for the search_path guard (`normPath`, and `searchPathErr`, the comparison `Open` makes, extracted so it is testable without PgBouncer). No behaviour change.
+
+- Doc (schema redesign PR 12): the package comment and README say what the redesigned services do: GORM runs the pool, the transactions and the logger, and every query in `core/` is `tx.Raw`/`tx.Exec` (DR-004 update of 2026-12-18). No code change.
 - Doc (ADR-0037): README example span names no longer mention the outbox. No code change.
 - README: states which service binaries use the module (microservices split). No code change.
 

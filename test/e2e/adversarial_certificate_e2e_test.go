@@ -3,6 +3,7 @@
 package e2e_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
@@ -14,23 +15,25 @@ import (
 // This one HELD in the run recorded in the register (a 90 s stall; not bisected
 // further): it is a regression guard, not a defect reproducer.
 //
-// The certificate-issuer needs the student's display name from
-// course.instructor_mirror, which a DIFFERENT consumer group
-// (course-instructor-mirror, same course-worker process) fills from identity.events. The two groups read
-// different topics with no ordering between them (ADR-0029 "Known gaps" (2)).
-// After any worker downtime every group replays its backlog at once, so the
-// issuer can reach course_completed before the mirror has the student.
+// The certificate is a permanent copy and carries the student's name, read
+// from course.user_directory, which course-worker's consumer
+// (course-user-directory) fills from identity.events. Nothing orders that
+// consumer before the student's last lesson: after any worker downtime the
+// directory can lag behind the student.
 //
-// The issuer treats the missing name as a retryable error, but the retry
-// budget is 8 attempts with 500 ms to 30 s backoff (the defaults), about a
-// minute. The test holds the mirror back for 90 s (an uncommitted conflicting row makes the
-// mirror's insert wait), which a lagging group, a slow query or a restart
-// reproduces without help. The issuer exhausts its budget, parks the event and
-// moves on; nobody is told and the student never receives the certificate
-// unless an admin replays the parked event by hand.
+// The completion step (CompleteCourseWorkflow, run by the orchestrator)
+// retries a missing name (name_pending) a few times, about 15 s, and then
+// ends refused with name_pending, writing nothing. The test holds the
+// directory back for 90 s (an uncommitted conflicting row makes the
+// consumer's insert wait), which a lagging group, a slow query or a restart
+// reproduces without help. The last lesson answers 202 completing at once;
+// while the name is missing the progress read (its Location) says completing
+// and then shows last_request rejected name_pending. The student's next click
+// on the last lesson starts the completion again (a refused run can be re-run).
 //
-// Expected: once the mirror has the student the certificate is issued without
-// operator action.
+// Expected: once the directory has the student, the next click completes the
+// course (202, then progress course_completed) and the certificate is issued,
+// carrying the student's real name.
 // Run: cd test/e2e && GOWORK=off go test -tags=e2e -count=1 -v -run TestAdversarial_CertificateNeedsNameMirror .
 func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -38,26 +41,46 @@ func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.
 	course := s.PublishedCourse(t, inst, 1)
 	s.WaitSettled(t, time.Minute)
 
-	// course-worker (the consumers) is down while the student registers (a
-	// registration is an identity flow), so the mirror consumer has the student's
-	// event waiting for it when course-worker returns. The course flows (enroll,
-	// complete) run in the orchestrator and do not need course-worker, but the
-	// certificate issuer is one of its consumers, so it starts again before the
-	// student acts; the mirror's insert is held back instead.
+	// course-worker (the directory consumer) is down while the student
+	// registers (an identity flow), so the consumer has the student's event
+	// waiting for it when course-worker returns; its insert is then held back.
+	// The course flows (enroll, complete) run in the orchestrator and do not
+	// need course-worker.
 	s.Kill(harness.CourseWorker)
 	student := s.NewStudent(t)
-	// The mirror's insert for this student will wait on this uncommitted row.
-	lock := s.HoldRowLock(t, `INSERT INTO course.instructor_mirror (user_id, full_name, last_event_id) VALUES (?, 'held', 0) RETURNING 1`, student.ID)
+	// The directory's insert for this student will wait on this uncommitted row.
+	lock := s.HoldRowLock(t, `INSERT INTO course.user_directory (user_id, full_name, last_event_seq) VALUES (?, 'held', 0) RETURNING 1`, student.ID)
 	s.Start(t, harness.CourseWorker)
 	enrollment := s.Enroll(t, student, course)
-	s.CompleteAll(t, student, enrollment)
+	keys := s.LessonKeys(t, student, enrollment)
+	if r, err := s.TryCompleteLesson(student, enrollment, keys[0]); err != nil || r.HTTP != http.StatusAccepted || r.Status != "completing" {
+		t.Errorf("the last lesson with the directory held back: %+v (err %v), want 202 completing", r, err)
+	}
+	// The completion cannot finish without the name: progress never reads
+	// course_completed while the directory is held, and the run ends refused
+	// with name_pending (logged, not asserted: the retry window may change).
 	time.Sleep(90 * time.Second)
-	lock.Release() // the mirror catches up now
+	if p, err := s.ReadProgress(student, enrollment); err != nil || p.CourseCompleted {
+		t.Errorf("progress with the directory held back: %+v (err %v), want not completed", p, err)
+	} else {
+		t.Logf("progress with the directory held back: status %q last_request %s", p.Status, p.LastRequest)
+	}
+	lock.Release() // the directory catches up now
+	harness.Eventually(t, time.Minute, "the student's name in the directory", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.user_directory WHERE user_id = ? AND full_name <> 'held'`, student.ID); n != 1 {
+			return harness.Errf("no directory row yet")
+		}
+		return nil
+	})
 
+	s.CompleteLesson(t, student, enrollment, keys[0]) // the next click: 202, then course_completed
 	harness.Eventually(t, 2*time.Minute, "the student's certificate without operator action", func() error {
-		if n := len(s.Certificates(t, student)); n != 1 {
-			failed, _ := s.Mongo.Count("failed_events", nil)
-			return harness.Errf("%d certificates; %d events parked in failed_events (the issuer gave up before the mirror caught up)", n, failed)
+		certs := s.Certificates(t, student)
+		if len(certs) != 1 {
+			return harness.Errf("%d certificates", len(certs))
+		}
+		if certs[0]["student_name"] != student.Name {
+			return harness.Errf("certificate name %v, want %q", certs[0]["student_name"], student.Name)
 		}
 		return nil
 	})

@@ -1,4 +1,7 @@
 smartcourse.enrollment.v1.StudentWithdrawn
 course_id 3 string optional
+course_title 4 string optional
 enrollment_id 1 string optional
+reason 5 string optional
 student_id 2 string optional
+withdrawn_at 6 message optional

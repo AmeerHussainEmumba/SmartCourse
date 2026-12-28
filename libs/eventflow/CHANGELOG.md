@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+- PR #77 review fixes: `TemporalRunner.Lookup` is bounded to `LookupTimeout` (new field; default `DefaultLookupTimeout`, 2 s) covering the describe and the result read, so a status read no longer hangs while the SDK retries an unreachable frontend; callers answer from the row. A failed run's error is read from the described run id, not the latest run (a later run started with `RetryFailedRuns` is no longer waited on).
+
+- ADR-0048 (owner decision 2026-12-28): no public API waits for a workflow. New interfaces `Looker` (`Lookup`) and `Async` (`Starter` plus `Looker`), which `TemporalRunner` implements; the APIs hold `Async`, answer 202 and look the run up for the status read. `Runner`/`Run`, `DefaultResultTimeout` and `ErrStillRunning` are kept only for the `identity-admin` bootstrap. **Breaking (tests):** `eventflowtest.Inline.Start` now runs the flow to its end and records the outcome; a rejection is not returned (nil, like Temporal) and `Lookup` reports it as `FlowRejected`; other errors are returned. A rejected or failed id runs again only with `RetryFailedRuns`; a completed id is joined. New `Hold(workflowName)`, `Release(workflowID)` and `Fail(workflowID)` for pending and failed states. Memo values are stored as strings.
+
+- `step.Flow.PerWorkflow(part)`: keys a step's stored result on the workflow id, the step and part instead of the run, so a run of the same id started again gets what an earlier run committed (the course lifecycle steps, schema redesign PR 6 review fix).
+
+- `actor` subpackage: the actor context helpers without the Temporal SDK (`WithActor`/`ActorFrom` delegate to it), so the internal API client no longer needs eventflow's workflow side for them.
+
+- `WithExecutionTimeout` (start option; `StartSettings.ExecutionTimeout`) and `Outcome.All()` (every event of an outcome, for workflows outside the package).
+
+- Redesign review fixes (2026-12-18): `EventInput.Subject` and `step.Flow.EventAbout` for batch steps; `EventID` length-prefixes its parts. One detached publish per outcome, in order: `PublishEventWorkflow` now takes `Events` (the events of one outcome; a lone `EventInput`, the input of a run started earlier, still decodes) and publishes them one after another, each retried without limit before the next starts; `Change` hands all of an outcome's events to one such child (id `event-` + the first event's id) instead of one child per event, so course_completed and certificate_issued, or user_activated and user_role_changed, can no longer reach Kafka reversed. New: `HandOffAll`, `HandOffOutcomes`, `RunStep` (the database step without the publish); `HandOff(ev)` is `HandOffAll` of one event. `HandOffAll` treats "already started" as success: a new run of the same parent id (a restart with `RetryFailedRuns`, a sweeper) that finds the first run's publish still retrying no longer fails the change while the publish is in hand; a new run whose publish already finished starts another publish of the same event ids, which keyed consumers absorb. Deploying: the one-publish-per-outcome change is not versioned (no `workflow.GetVersion`), so a workflow started by the earlier code and still open would hit a nondeterminism error on replay; drain the orchestrator's open workflows (let them finish, no new starts) before rolling it out.
+
+- Redesign (2026-12-17): `EventID` is UUIDv5(workflow id, step, event type, subject); `step.Flow` carries `Step`; `EventInput.WithID(workflowID, step)` uses the aggregate as the subject.
+
 - ADR-0039 (O4): the database side of a step (`Flow`, `NewFlow`, `Run`, `NextSeq`, `NewEvent`) moved to the package `libs/eventflow/step` so the rest of the module links no gorm; `FlowOf` (built a flow from a Temporal activity context, no remaining user) is removed.
 
 - `SetPublishActivityQueue`: the publish activity can run on a queue of its own (ADR-0039). One start-without-waiting API: `Starter.Start(..., opts...)` with `WithMemo` and `RetryFailedRuns`, `Flows` (Runner + Starter) and `ResolveStartOptions`; `Dispatcher`, `RetryStarter` and `StartRetrying` are gone.

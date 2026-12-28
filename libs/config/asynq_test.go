@@ -22,13 +22,11 @@ func TestLoad_AsynqAndJobs_Defaults(t *testing.T) {
 	if j.FlowResultsRetention != 7*24*time.Hour {
 		t.Errorf("FlowResultsRetention = %v, want 7 days", j.FlowResultsRetention)
 	}
-	if j.ReconcilePublishesInterval != time.Minute || j.AnalyticsReconcileInterval != time.Minute ||
-		j.EnrollmentCountInterval != time.Hour || j.IdempotencyPruneInterval != time.Hour || j.PruneInterval != time.Hour ||
-		j.RepairDerivedInterval != 15*time.Minute {
+	if j.ReconcilePublishesInterval != time.Minute || j.IdempotencyPruneInterval != time.Hour || j.PruneInterval != time.Hour {
 		t.Errorf("interval defaults = %+v", j)
 	}
-	if j.PendingUsersInterval != time.Minute || j.PendingUserGrace != 2*time.Minute {
-		t.Errorf("pending-user sweeper defaults = %v / %v, want 1m / 2m", j.PendingUsersInterval, j.PendingUserGrace)
+	if j.PendingUsersInterval != time.Minute {
+		t.Errorf("identity pending-user jobs interval = %v, want 1m", j.PendingUsersInterval)
 	}
 }
 
@@ -50,6 +48,19 @@ func TestLoad_AsynqAndJobs_Overrides(t *testing.T) {
 	}
 }
 
+// The analytics reconciler, the enrollment-count job and the derived-data
+// repair are gone since the schema redesign: their old variables are not read,
+// so a leftover value, even one that was invalid, does not stop a service.
+func TestLoad_RemovedJobIntervalsAreIgnored(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv("JOBS_ANALYTICS_RECONCILE_INTERVAL", "7m")
+	t.Setenv("JOBS_ENROLLMENT_COUNT_INTERVAL", "90m")
+	t.Setenv("JOBS_REPAIR_DERIVED_INTERVAL", "30s")
+	if _, err := Load(); err != nil {
+		t.Fatalf("a removed job interval was validated: %v", err)
+	}
+}
+
 func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 	cases := []struct{ key, val string }{
 		{"ASYNQ_CRITICAL_CONCURRENCY", "0"},
@@ -66,15 +77,12 @@ func TestLoad_AsynqAndJobs_Rejects(t *testing.T) {
 		{"FLOW_RESULTS_RETENTION", "30m"},
 		{"FLOW_RESULTS_RETENTION", "9000h"},
 		{"JOBS_RECONCILE_PUBLISHES_INTERVAL", "30s"},
-		{"JOBS_ANALYTICS_RECONCILE_INTERVAL", "7m"},
-		{"JOBS_ENROLLMENT_COUNT_INTERVAL", "90m"},
 		{"JOBS_IDEMPOTENCY_PRUNE_INTERVAL", "5h"},
 		{"JOBS_PRUNE_INTERVAL", "48h"},
-		{"JOBS_REPAIR_DERIVED_INTERVAL", "45m"},
-		{"JOBS_REPAIR_DERIVED_INTERVAL", "30s"},
 		{"JOBS_PENDING_USERS_INTERVAL", "7m"},
-		{"PENDING_USER_GRACE", "5s"},
-		{"PENDING_USER_GRACE", "48h"},
+		{"NOTIFICATION_REQUEUE_AFTER", "5s"},
+		{"NOTIFICATION_REQUEUE_AFTER", "2h"},
+		{"NOTIFICATION_REQUEUE_AFTER", "soon"},
 	}
 	for _, c := range cases {
 		t.Run(c.key+"="+c.val, func(t *testing.T) {
@@ -110,23 +118,16 @@ func TestCronSpec(t *testing.T) {
 	}
 }
 
-func TestLoad_ProcessedEventsRetention(t *testing.T) {
+func TestLoad_NotificationRequeueAfter(t *testing.T) {
 	setValidEnv(t)
-	t.Setenv("PROCESSED_EVENTS_RETENTION", "")
+	t.Setenv("NOTIFICATION_REQUEUE_AFTER", "")
 	cfg, err := Load()
-	if err != nil || cfg.Jobs.ProcessedEventsRetention != 336*time.Hour {
-		t.Fatalf("default = %v, %v; want 336h", cfg.Jobs.ProcessedEventsRetention, err)
+	if err != nil || cfg.Jobs.NotificationRequeueAfter != 5*time.Minute {
+		t.Fatalf("default = %v, %v; want 5m", cfg.Jobs.NotificationRequeueAfter, err)
 	}
-	t.Setenv("PROCESSED_EVENTS_RETENTION", "48h")
+	t.Setenv("NOTIFICATION_REQUEUE_AFTER", "20s")
 	cfg, err = Load()
-	if err != nil || cfg.Jobs.ProcessedEventsRetention != 48*time.Hour {
-		t.Fatalf("48h = %v, %v", cfg.Jobs.ProcessedEventsRetention, err)
-	}
-	for _, bad := range []string{"0", "0s", "-1h", "soon", "14d"} {
-		t.Setenv("PROCESSED_EVENTS_RETENTION", bad)
-		_, err := Load()
-		if err == nil || !strings.Contains(err.Error(), "PROCESSED_EVENTS_RETENTION") {
-			t.Errorf("PROCESSED_EVENTS_RETENTION=%q: want a startup error, got %v", bad, err)
-		}
+	if err != nil || cfg.Jobs.NotificationRequeueAfter != 20*time.Second {
+		t.Fatalf("override = %v, %v; want 20s", cfg.Jobs.NotificationRequeueAfter, err)
 	}
 }

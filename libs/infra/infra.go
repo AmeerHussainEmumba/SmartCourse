@@ -24,8 +24,12 @@ import (
 // once instead of being duplicated across main.go files that would
 // inevitably drift.
 type Dependencies struct {
-	DB  *gorm.DB
-	RDB *redis.Client
+	DB *gorm.DB
+	// Auth, Queues and Cache are the three Redis instances (config.RedisConfig):
+	// authorization entries and login limits, Asynq queues, and the cache.
+	Auth   *redis.Client
+	Queues *redis.Client
+	Cache  *redis.Client
 }
 
 func Connect(cfg *config.Config) (*Dependencies, error) {
@@ -33,11 +37,20 @@ func Connect(cfg *config.Config) (*Dependencies, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	rdb, err := cache.Open(cfg.Redis)
-	if err != nil {
-		return nil, fmt.Errorf("connect to redis: %w", err)
+	d := &Dependencies{DB: gdb}
+	for _, r := range []struct {
+		name string
+		ep   config.RedisEndpoint
+		dst  **redis.Client
+	}{{"auth", cfg.Redis.Auth, &d.Auth}, {"queues", cfg.Redis.Queues, &d.Queues}, {"cache", cfg.Redis.Cache, &d.Cache}} {
+		c, err := cache.Open(r.ep)
+		if err != nil {
+			d.Close()
+			return nil, fmt.Errorf("connect to the %s redis: %w", r.name, err)
+		}
+		*r.dst = c
 	}
-	return &Dependencies{DB: gdb, RDB: rdb}, nil
+	return d, nil
 }
 
 // HealthCheckers returns the dependency checks for /health/ready
@@ -45,8 +58,10 @@ func Connect(cfg *config.Config) (*Dependencies, error) {
 // dependencies; libs/runtime serves them on each binary's internal listener.
 func (d *Dependencies) HealthCheckers() map[string]router.Checker {
 	return map[string]router.Checker{
-		"postgres": func(ctx context.Context) error { return db.Ping(ctx, d.DB) },
-		"redis":    func(ctx context.Context) error { return d.RDB.Ping(ctx).Err() },
+		"postgres":     func(ctx context.Context) error { return db.Ping(ctx, d.DB) },
+		"redis-auth":   func(ctx context.Context) error { return d.Auth.Ping(ctx).Err() },
+		"redis-queues": func(ctx context.Context) error { return d.Queues.Ping(ctx).Err() },
+		"redis-cache":  func(ctx context.Context) error { return d.Cache.Ping(ctx).Err() },
 	}
 }
 
@@ -70,8 +85,10 @@ func (d *Dependencies) Close() {
 			_ = sqlDB.Close()
 		}
 	}
-	if d.RDB != nil {
-		_ = d.RDB.Close()
+	for _, c := range []*redis.Client{d.Auth, d.Queues, d.Cache} {
+		if c != nil {
+			_ = c.Close()
+		}
 	}
 }
 

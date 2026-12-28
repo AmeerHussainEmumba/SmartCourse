@@ -5,9 +5,9 @@
 # consumers and jobs; a service reaches Temporal only as a client (start a workflow,
 # read its status) and exposes its steps on an internal API.
 #
-#   1. no non-test file of services/* (except services/orchestrator) imports
+#   1. no non-test file of core/* (except core/orchestrator) imports
 #      go.temporal.io/sdk/worker
-#   2. no non-test file of services/* (except services/orchestrator) builds a Kafka
+#   2. no non-test file of core/* (except core/orchestrator) builds a Kafka
 #      producer or the event publisher: eventbus.NewPublisher / NewPublisherFor /
 #      LazyPublisher / KafkaPublisherFactory, kafka.NewProducer
 #
@@ -22,13 +22,13 @@ cd "$(dirname "$0")/.."
 # files (relative to the repo root) allowed to build a producer, with the reason
 allowed_producer() {
   case "$1" in
-    services/audit/cmd/audit-api/*) return 0 ;; # replay to retry.<consumer> only
+    core/audit/cmd/audit-api/*) return 0 ;; # replay to retry.<consumer> only
     *) return 1 ;;
   esac
 }
 
 fail=0
-files=$(find services -name '*.go' ! -name '*_test.go' ! -path 'services/orchestrator/*' | sort)
+files=$(find core -name '*.go' ! -name '*_test.go' ! -path 'core/orchestrator/*' | sort)
 
 bad=$(grep -l '"go.temporal.io/sdk/worker"' $files 2>/dev/null || true)
 if [ -n "$bad" ]; then

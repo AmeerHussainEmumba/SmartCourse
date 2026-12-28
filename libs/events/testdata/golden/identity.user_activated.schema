@@ -1,0 +1,6 @@
+smartcourse.identity.v1.UserActivated
+email 2 string optional
+full_name 3 string optional
+role 4 string optional
+status 5 string optional
+user_id 1 string optional

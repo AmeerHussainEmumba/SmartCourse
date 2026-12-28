@@ -1,0 +1,3 @@
+# Accepted Trivy findings (CI jobs docker-images and security). One line per
+# vulnerability id, with a comment above it: why it is accepted, who accepted
+# it and the date to review it again. Empty: nothing is accepted.

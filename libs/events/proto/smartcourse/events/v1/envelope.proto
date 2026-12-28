@@ -10,7 +10,7 @@ import "google/protobuf/timestamp.proto";
 option go_package = "github.com/AmeerHussainEmumba/SmartCourse/libs/events/gen/smartcourse/events/v1;eventsv1";
 
 message Envelope {
-  // Deduplication key (processed_events, RFC §6.6).
+  // Deduplication key (RFC §6.6).
   string event_id = 1;
   // e.g. "enrollment.student_enrolled".
   string event_type = 2;

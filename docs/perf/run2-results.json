@@ -1,0 +1,778 @@
+{
+  "started": "2026-12-20T02:39:34.857949+05:00",
+  "host": {
+    "OS": "darwin",
+    "Arch": "arm64",
+    "CPUs": 10
+  },
+  "settings": {
+    "IdentityURL": "http://localhost:8090",
+    "CourseURL": "http://localhost:8091",
+    "MailpitURL": "http://localhost:8025",
+    "AdminEmail": "admin@smartcourse.local",
+    "AdminPassword": "",
+    "Flows": [
+      "publish",
+      "lesson",
+      "complete"
+    ],
+    "Stages": {
+      "complete": [
+        60,
+        120,
+        240,
+        480,
+        960,
+        1920
+      ],
+      "enroll": [
+        60,
+        120,
+        240,
+        480,
+        960,
+        1920,
+        3840
+      ],
+      "lesson": [
+        120,
+        240,
+        480,
+        960,
+        1920,
+        3840,
+        7680,
+        15360
+      ],
+      "login": [
+        60,
+        120,
+        240,
+        480,
+        960,
+        1920
+      ],
+      "publish": [
+        192,
+        384,
+        768,
+        1536
+      ],
+      "signup": [
+        30,
+        60,
+        120,
+        240,
+        480,
+        960
+      ]
+    },
+    "StageDur": 30000000000,
+    "Drain": 95000000000,
+    "OpTimeout": 90000000000,
+    "AsyncWait": 60000000000,
+    "Poll": 100000000,
+    "MaxInflight": 400,
+    "StopErrPct": 10,
+    "Students": 220,
+    "Courses": 20,
+    "Lessons": 6,
+    "Instructors": 4,
+    "LoginUsers": 1,
+    "SetupConcurrency": 8,
+    "MailSample": 0.2,
+    "Out": "/tmp/perf/docs/perf/run2-results.json",
+    "Allow": false
+  },
+  "setup_s": 107.188958917,
+  "flows": [
+    {
+      "flow": "publish",
+      "primary_metric": "publish.e2e",
+      "api_metric": "publish.api",
+      "e2e_metric": "publish.e2e",
+      "stages": [
+        {
+          "stage": 1,
+          "started_at": "2026-12-20T02:41:22.089271+05:00",
+          "target_ops_per_min": 192,
+          "duration_s": 30,
+          "started": 96,
+          "ok": 96,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30.313498875,
+          "achieved_ok_ops_per_min": 190.01435709390705,
+          "error_pct": 0,
+          "metrics": {
+            "publish.api": {
+              "n": 96,
+              "p50_ms": 6.650459,
+              "p95_ms": 29.746833,
+              "p99_ms": 104.262084,
+              "max_ms": 104.262084,
+              "mean_ms": 11.316527854166665
+            },
+            "publish.authoring": {
+              "n": 96,
+              "p50_ms": 21.960542,
+              "p95_ms": 116.699041,
+              "p99_ms": 325.616541,
+              "max_ms": 325.616541,
+              "mean_ms": 42.28324133333333
+            },
+            "publish.e2e": {
+              "n": 96,
+              "p50_ms": 111.880583,
+              "p95_ms": 352.134292,
+              "p99_ms": 566.619417,
+              "max_ms": 566.619417,
+              "mean_ms": 168.56919695833335
+            },
+            "publish.mail": {
+              "n": 15,
+              "p50_ms": 4445.96875,
+              "p95_ms": 7062.526458,
+              "p99_ms": 7062.526458,
+              "max_ms": 7062.526458,
+              "mean_ms": 4415.3358972
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 2,
+          "started_at": "2026-12-20T02:41:52.402937+05:00",
+          "target_ops_per_min": 384,
+          "duration_s": 30,
+          "started": 192,
+          "ok": 192,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30.280259834,
+          "achieved_ok_ops_per_min": 380.44587672477104,
+          "error_pct": 0,
+          "metrics": {
+            "publish.api": {
+              "n": 192,
+              "p50_ms": 6.958209,
+              "p95_ms": 53.241292,
+              "p99_ms": 242.207125,
+              "max_ms": 346.652917,
+              "mean_ms": 16.503965286458342
+            },
+            "publish.authoring": {
+              "n": 192,
+              "p50_ms": 27.268792,
+              "p95_ms": 239.06275,
+              "p99_ms": 535.150333,
+              "max_ms": 551.377,
+              "mean_ms": 57.32708245312503
+            },
+            "publish.e2e": {
+              "n": 192,
+              "p50_ms": 416.710959,
+              "p95_ms": 833.989875,
+              "p99_ms": 1161.600334,
+              "max_ms": 1254.1905,
+              "mean_ms": 402.0058490052083
+            },
+            "publish.mail": {
+              "n": 48,
+              "p50_ms": 5145.971083,
+              "p95_ms": 7460.154459,
+              "p99_ms": 7909.538542,
+              "max_ms": 7909.538542,
+              "mean_ms": 5237.929473999999
+            }
+          },
+          "pass": false,
+          "why": "p95 above the latency limit"
+        },
+        {
+          "stage": 3,
+          "started_at": "2026-12-20T02:42:22.683159+05:00",
+          "target_ops_per_min": 768,
+          "duration_s": 30,
+          "started": 384,
+          "ok": 384,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30.885084958,
+          "achieved_ok_ops_per_min": 745.9911485214184,
+          "error_pct": 0,
+          "metrics": {
+            "publish.api": {
+              "n": 384,
+              "p50_ms": 10.466333,
+              "p95_ms": 49.098791,
+              "p99_ms": 90.910167,
+              "max_ms": 115.556292,
+              "mean_ms": 16.507772557291663
+            },
+            "publish.authoring": {
+              "n": 384,
+              "p50_ms": 39.817041,
+              "p95_ms": 127.444583,
+              "p99_ms": 184.188167,
+              "max_ms": 256.811542,
+              "mean_ms": 51.25764126041661
+            },
+            "publish.e2e": {
+              "n": 384,
+              "p50_ms": 666.119333,
+              "p95_ms": 1209.729875,
+              "p99_ms": 1566.846083,
+              "max_ms": 2123.226208,
+              "mean_ms": 726.6925493645832
+            },
+            "publish.mail": {
+              "n": 77,
+              "p50_ms": 6029.23525,
+              "p95_ms": 8707.853542,
+              "p99_ms": 9346.300333,
+              "max_ms": 9346.300333,
+              "mean_ms": 6077.811024896105
+            }
+          },
+          "pass": false,
+          "why": "p95 above the latency limit"
+        },
+        {
+          "stage": 4,
+          "started_at": "2026-12-20T02:42:53.568245+05:00",
+          "target_ops_per_min": 1536,
+          "duration_s": 30,
+          "started": 719,
+          "ok": 719,
+          "failed": 0,
+          "dropped": 49,
+          "unfinished": 0,
+          "wall_s": 64.883153042,
+          "achieved_ok_ops_per_min": 664.8875397913342,
+          "error_pct": 0,
+          "metrics": {
+            "publish.api": {
+              "n": 719,
+              "p50_ms": 54.596333,
+              "p95_ms": 183.112583,
+              "p99_ms": 288.035417,
+              "max_ms": 420.765458,
+              "mean_ms": 69.55564238803899
+            },
+            "publish.authoring": {
+              "n": 719,
+              "p50_ms": 373.079417,
+              "p95_ms": 1520.8275,
+              "p99_ms": 1905.911791,
+              "max_ms": 2317.41275,
+              "mean_ms": 543.0506222267037
+            },
+            "publish.e2e": {
+              "n": 719,
+              "p50_ms": 19283.286,
+              "p95_ms": 32867.856208,
+              "p99_ms": 33809.214208,
+              "max_ms": 34882.578708,
+              "mean_ms": 18461.660321375515
+            },
+            "publish.mail": {
+              "n": 110,
+              "p50_ms": 48567.16225,
+              "p95_ms": 56915.7865,
+              "p99_ms": 58121.595666,
+              "max_ms": 58221.573292,
+              "mean_ms": 41455.65182720002
+            }
+          },
+          "pass": false,
+          "why": "in-flight cap reached (requests dropped)"
+        }
+      ],
+      "sustainable_target_ops_per_min": 192,
+      "sustainable_served_ops_per_min": 190.01435709390705,
+      "knee": "stage 2 (384/min): p95 above the latency limit"
+    },
+    {
+      "flow": "lesson",
+      "primary_metric": "lesson.api",
+      "api_metric": "lesson.api",
+      "e2e_metric": "lesson.api",
+      "stages": [
+        {
+          "stage": 1,
+          "started_at": "2026-12-20T02:47:34.449806+05:00",
+          "target_ops_per_min": 120,
+          "duration_s": 30,
+          "started": 60,
+          "ok": 60,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 120,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 60,
+              "p50_ms": 5.522625,
+              "p95_ms": 11.940458,
+              "p99_ms": 33.161208,
+              "max_ms": 33.161208,
+              "mean_ms": 7.048857700000001
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 2,
+          "started_at": "2026-12-20T02:48:04.47147+05:00",
+          "target_ops_per_min": 240,
+          "duration_s": 30,
+          "started": 120,
+          "ok": 120,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 240,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 120,
+              "p50_ms": 5.50475,
+              "p95_ms": 13.262,
+              "p99_ms": 24.61225,
+              "max_ms": 25.130542,
+              "mean_ms": 6.375563491666666
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 3,
+          "started_at": "2026-12-20T02:48:34.482923+05:00",
+          "target_ops_per_min": 480,
+          "duration_s": 30,
+          "started": 240,
+          "ok": 240,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 480,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 240,
+              "p50_ms": 4.85475,
+              "p95_ms": 24.556,
+              "p99_ms": 84.9145,
+              "max_ms": 141.495375,
+              "mean_ms": 8.455947329166667
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 4,
+          "started_at": "2026-12-20T02:49:04.489423+05:00",
+          "target_ops_per_min": 960,
+          "duration_s": 30,
+          "started": 480,
+          "ok": 480,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 960,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 480,
+              "p50_ms": 3.673458,
+              "p95_ms": 9.26075,
+              "p99_ms": 17.804584,
+              "max_ms": 50.946625,
+              "mean_ms": 4.671230641666669
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 5,
+          "started_at": "2026-12-20T02:49:34.491894+05:00",
+          "target_ops_per_min": 1920,
+          "duration_s": 30,
+          "started": 960,
+          "ok": 960,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 1920,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 960,
+              "p50_ms": 3.443792,
+              "p95_ms": 9.935666,
+              "p99_ms": 24.134125,
+              "max_ms": 86.289875,
+              "mean_ms": 4.781425729166672
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 6,
+          "started_at": "2026-12-20T02:50:04.492374+05:00",
+          "target_ops_per_min": 3840,
+          "duration_s": 30,
+          "started": 1920,
+          "ok": 1920,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 3840,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 1920,
+              "p50_ms": 2.938959,
+              "p95_ms": 9.999041,
+              "p99_ms": 116.825375,
+              "max_ms": 292.444375,
+              "mean_ms": 6.177018351041669
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 7,
+          "started_at": "2026-12-20T02:50:34.495648+05:00",
+          "target_ops_per_min": 7680,
+          "duration_s": 30,
+          "started": 3840,
+          "ok": 3840,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 7680,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 3840,
+              "p50_ms": 3.025916,
+              "p95_ms": 78.343833,
+              "p99_ms": 253.318708,
+              "max_ms": 477.316167,
+              "mean_ms": 15.37342048411458
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 8,
+          "started_at": "2026-12-20T02:51:04.497516+05:00",
+          "target_ops_per_min": 15360,
+          "duration_s": 30,
+          "started": 7680,
+          "ok": 7680,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 15360,
+          "error_pct": 0,
+          "metrics": {
+            "lesson.api": {
+              "n": 7680,
+              "p50_ms": 1.849875,
+              "p95_ms": 63.360959,
+              "p99_ms": 216.056375,
+              "max_ms": 394.227458,
+              "mean_ms": 11.522084469270787
+            }
+          },
+          "pass": true
+        }
+      ],
+      "sustainable_target_ops_per_min": 15360,
+      "sustainable_served_ops_per_min": 15360
+    },
+    {
+      "flow": "complete",
+      "primary_metric": "complete.e2e",
+      "api_metric": "complete.api",
+      "e2e_metric": "complete.e2e",
+      "stages": [
+        {
+          "stage": 1,
+          "started_at": "2026-12-20T02:51:34.501464+05:00",
+          "target_ops_per_min": 60,
+          "duration_s": 30,
+          "started": 30,
+          "ok": 30,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 60,
+          "error_pct": 0,
+          "metrics": {
+            "complete.api": {
+              "n": 30,
+              "p50_ms": 65.804917,
+              "p95_ms": 177.18275,
+              "p99_ms": 183.648833,
+              "max_ms": 183.648833,
+              "mean_ms": 78.16368893333332
+            },
+            "complete.e2e": {
+              "n": 30,
+              "p50_ms": 66.115209,
+              "p95_ms": 177.245083,
+              "p99_ms": 183.690375,
+              "max_ms": 183.690375,
+              "mean_ms": 78.28951949999997
+            },
+            "complete.mail": {
+              "n": 6,
+              "p50_ms": 3771.859667,
+              "p95_ms": 7239.737583,
+              "p99_ms": 7239.737583,
+              "max_ms": 7239.737583,
+              "mean_ms": 4563.874514166667
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 2,
+          "started_at": "2026-12-20T02:52:04.501779+05:00",
+          "target_ops_per_min": 120,
+          "duration_s": 30,
+          "started": 60,
+          "ok": 60,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 120,
+          "error_pct": 0,
+          "metrics": {
+            "complete.api": {
+              "n": 60,
+              "p50_ms": 50.149833,
+              "p95_ms": 114.605,
+              "p99_ms": 161.503083,
+              "max_ms": 161.503083,
+              "mean_ms": 63.23305831666666
+            },
+            "complete.e2e": {
+              "n": 60,
+              "p50_ms": 50.213459,
+              "p95_ms": 114.672208,
+              "p99_ms": 161.96,
+              "max_ms": 161.96,
+              "mean_ms": 63.320609749999996
+            },
+            "complete.mail": {
+              "n": 17,
+              "p50_ms": 3744.71425,
+              "p95_ms": 6277.049083,
+              "p99_ms": 6277.049083,
+              "max_ms": 6277.049083,
+              "mean_ms": 3900.8064044117646
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 3,
+          "started_at": "2026-12-20T02:52:34.502149+05:00",
+          "target_ops_per_min": 240,
+          "duration_s": 30,
+          "started": 120,
+          "ok": 120,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30,
+          "achieved_ok_ops_per_min": 240,
+          "error_pct": 0,
+          "metrics": {
+            "complete.api": {
+              "n": 120,
+              "p50_ms": 46.17075,
+              "p95_ms": 95.838708,
+              "p99_ms": 130.861458,
+              "max_ms": 143.442584,
+              "mean_ms": 51.046628883333334
+            },
+            "complete.e2e": {
+              "n": 120,
+              "p50_ms": 46.207083,
+              "p95_ms": 95.967,
+              "p99_ms": 130.937667,
+              "max_ms": 143.468958,
+              "mean_ms": 51.11065102500001
+            },
+            "complete.mail": {
+              "n": 22,
+              "p50_ms": 3981.696625,
+              "p95_ms": 5934.868417,
+              "p99_ms": 6200.103417,
+              "max_ms": 6200.103417,
+              "mean_ms": 4017.504780272728
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 4,
+          "started_at": "2026-12-20T02:53:04.502276+05:00",
+          "target_ops_per_min": 480,
+          "duration_s": 30,
+          "started": 240,
+          "ok": 240,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30.001075833,
+          "achieved_ok_ops_per_min": 479.98278728926675,
+          "error_pct": 0,
+          "metrics": {
+            "complete.api": {
+              "n": 240,
+              "p50_ms": 182.091875,
+              "p95_ms": 289.668708,
+              "p99_ms": 322.496917,
+              "max_ms": 324.644417,
+              "mean_ms": 159.52428870833333
+            },
+            "complete.e2e": {
+              "n": 240,
+              "p50_ms": 182.118417,
+              "p95_ms": 289.712167,
+              "p99_ms": 322.529083,
+              "max_ms": 324.677083,
+              "mean_ms": 159.57151563750003
+            },
+            "complete.mail": {
+              "n": 44,
+              "p50_ms": 4045.34875,
+              "p95_ms": 6977.691125,
+              "p99_ms": 8493.370125,
+              "max_ms": 8493.370125,
+              "mean_ms": 4289.429680886365
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 5,
+          "started_at": "2026-12-20T02:53:34.50337+05:00",
+          "target_ops_per_min": 960,
+          "duration_s": 30,
+          "started": 480,
+          "ok": 480,
+          "failed": 0,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 30.13880625,
+          "achieved_ok_ops_per_min": 955.5786570013867,
+          "error_pct": 0,
+          "retries": {
+            "certificate_mail_missing": 34
+          },
+          "metrics": {
+            "complete.api": {
+              "n": 480,
+              "p50_ms": 260.985833,
+              "p95_ms": 401.785,
+              "p99_ms": 713.156042,
+              "max_ms": 805.148959,
+              "mean_ms": 277.83381929166666
+            },
+            "complete.e2e": {
+              "n": 480,
+              "p50_ms": 261.016,
+              "p95_ms": 402.026958,
+              "p99_ms": 713.21375,
+              "max_ms": 805.174125,
+              "mean_ms": 277.8659133687499
+            },
+            "complete.mail": {
+              "n": 61,
+              "p50_ms": 20793.582333,
+              "p95_ms": 54660.173334,
+              "p99_ms": 60341.483584,
+              "max_ms": 60341.483584,
+              "mean_ms": 23380.24682445902
+            }
+          },
+          "pass": true
+        },
+        {
+          "stage": 6,
+          "started_at": "2026-12-20T02:54:04.642303+05:00",
+          "target_ops_per_min": 1920,
+          "duration_s": 30,
+          "started": 960,
+          "ok": 919,
+          "failed": 41,
+          "dropped": 0,
+          "unfinished": 0,
+          "wall_s": 47.495852167,
+          "achieved_ok_ops_per_min": 1160.9434820986567,
+          "error_pct": 4.270833333333333,
+          "errors": {
+            "409:enrollment_not_active": 41
+          },
+          "retries": {
+            "certificate_mail_missing": 26,
+            "complete_503": 843
+          },
+          "metrics": {
+            "complete.api": {
+              "n": 960,
+              "p50_ms": 3247.885084,
+              "p95_ms": 5132.360666,
+              "p99_ms": 5217.664542,
+              "max_ms": 5338.328041,
+              "mean_ms": 3198.4844611833346
+            },
+            "complete.e2e": {
+              "n": 919,
+              "p50_ms": 3088.3655,
+              "p95_ms": 16622.987542,
+              "p99_ms": 17779.3505,
+              "max_ms": 18444.272083,
+              "mean_ms": 6226.516647144725
+            },
+            "complete.mail": {
+              "n": 2,
+              "p50_ms": 71142.944292,
+              "p95_ms": 72356.595875,
+              "p99_ms": 72356.595875,
+              "max_ms": 72356.595875,
+              "mean_ms": 71749.7700835
+            }
+          },
+          "pass": false,
+          "why": "errors \u003e= 1%"
+        }
+      ],
+      "sustainable_target_ops_per_min": 960,
+      "sustainable_served_ops_per_min": 955.5786570013867,
+      "knee": "stage 6 (1920/min): errors \u003e= 1%"
+    }
+  ]
+}

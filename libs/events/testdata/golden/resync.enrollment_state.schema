@@ -1,0 +1,7 @@
+smartcourse.resync.v1.EnrollmentState
+completed_at 6 message optional
+course_id 2 string optional
+enrolled_at 5 message optional
+enrollment_id 1 string optional
+status 4 string optional
+student_id 3 string optional

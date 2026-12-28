@@ -2,6 +2,7 @@ package infra
 
 import (
 	"context"
+	"github.com/redis/go-redis/v9"
 	"log/slog"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/cache"
@@ -25,10 +26,9 @@ type (
 //     hooks. Without it neither hook is registered, so disabled means zero
 //     overhead on the query path.
 //   - Metrics (METRICS_ENABLED, default true): the registry of observe.New plus
-//     db_connections_in_use/max and, with ObserveOptions.Outbox, the outbox
-//     gauges, both from d's Postgres.
+//     db_connections_in_use/max from d's Postgres.
 //
-// A nil or empty Dependencies is allowed: no hook and no db_* or outbox series.
+// A nil or empty Dependencies is allowed: no hook and no db_* series.
 func (d *Dependencies) Observe(ctx context.Context, cfg *config.Config, o ObserveOptions) *Observability {
 	if d != nil && d.DB != nil {
 		if sqlDB, err := d.DB.DB(); err != nil {
@@ -43,8 +43,12 @@ func (d *Dependencies) Observe(ctx context.Context, cfg *config.Config, o Observ
 				slog.Warn("database tracing not enabled", slog.String("error", err.Error()))
 			}
 		}
-		if d != nil && d.RDB != nil {
-			cache.EnableTracing(d.RDB)
+		if d != nil {
+			for _, c := range []*redis.Client{d.Auth, d.Queues, d.Cache} {
+				if c != nil {
+					cache.EnableTracing(c)
+				}
+			}
 		}
 	}
 	return observe.New(ctx, cfg, o)

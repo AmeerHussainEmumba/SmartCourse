@@ -27,7 +27,7 @@ import (
 func depsOf(t *testing.T, env *testenv.Env) *infra.Dependencies {
 	t.Helper()
 	env.DB = env.ServiceDB(t, "course")
-	return &infra.Dependencies{DB: env.DB, RDB: env.RDB}
+	return &infra.Dependencies{DB: env.DB, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}
 }
 
 func telemetryCfg(endpoint string, metrics bool) *config.Config {
@@ -55,7 +55,7 @@ func serve(t *testing.T, deps *infra.Dependencies, obs *infra.Observability) *gi
 			c.Status(http.StatusInternalServerError)
 			return
 		}
-		_ = deps.RDB.Get(ctx, "missing-key").Err() // redis.Nil is a miss, not a failure
+		_ = deps.Cache.Get(ctx, "missing-key").Err() // redis.Nil is a miss, not a failure
 		c.JSON(http.StatusOK, gin.H{"n": n})
 	})
 	return r

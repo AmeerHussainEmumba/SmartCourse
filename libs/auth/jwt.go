@@ -1,10 +1,15 @@
-// JWT access tokens (ADR-0015): stateless, 15-minute, signature-verified.
-// The signing method is explicitly asserted on parse — accepting the `alg`
-// header unchecked permits the `alg: none` attack, and the jwt/v5 library's
-// default must not be trusted to reject it on its own.
+// Access tokens (system design, "Signing keys"): EdDSA (Ed25519), 15 minutes,
+// carrying the kid of the key that signed them and the audience. Only identity
+// holds the private key; every other API verifies with the public keys. The
+// token says who (sub) and which session (sid), nothing more: the role and status
+// are read from the auth Redis on every request, so a change counts at once.
+//
+// The signing method is asserted on parse: accepting the alg header unchecked
+// permits alg:none and algorithm-confusion attacks.
 package auth
 
 import (
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"time"
@@ -15,56 +20,62 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 )
 
+// Claims are an access token's claims.
 type Claims struct {
-	Role         string `json:"role"`
-	TokenVersion int16  `json:"tv"` // ADR-0015 addendum — privilege-revocation check
+	SessionID string `json:"sid"`
 	jwt.RegisteredClaims
 }
 
+// ErrInvalidToken is every reason an access token is refused.
 var ErrInvalidToken = errors.New("invalid or expired token")
 
-// IssueAccessToken mints a signed access token for userID. tokenVersion is
-// embedded so RequireFreshPrivilege (middleware.go) can detect a token
-// issued before a subsequent role/status change.
-func IssueAccessToken(cfg config.JWTConfig, userID uuid.UUID, role string, tokenVersion int16) (string, error) {
-	now := time.Now()
+// IssueAccessToken signs a token for userID's session sessionID with the
+// configured private key. It returns the token and when it expires.
+func IssueAccessToken(cfg config.JWTConfig, userID, sessionID uuid.UUID, now time.Time) (string, time.Time, error) {
+	if cfg.PrivateKey == nil {
+		return "", time.Time{}, errors.New("auth: no private key: only identity issues tokens")
+	}
+	exp := now.Add(cfg.AccessTokenTTL)
 	claims := Claims{
-		Role:         role,
-		TokenVersion: tokenVersion,
+		SessionID: sessionID.String(),
 		RegisteredClaims: jwt.RegisteredClaims{
-			Subject:   userID.String(),
-			Issuer:    cfg.Issuer,
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(cfg.AccessTokenTTL)),
-			ID:        uuid.NewString(),
+			Subject: userID.String(), Issuer: cfg.Issuer, Audience: jwt.ClaimStrings{cfg.Audience},
+			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(exp),
 		},
 	}
-	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := token.SignedString([]byte(cfg.SigningKey))
+	t := jwt.NewWithClaims(jwt.SigningMethodEdDSA, claims)
+	t.Header["kid"] = cfg.KeyID
+	signed, err := t.SignedString(cfg.PrivateKey)
 	if err != nil {
-		return "", fmt.Errorf("sign access token: %w", err)
+		return "", time.Time{}, fmt.Errorf("sign access token: %w", err)
 	}
-	return signed, nil
+	return signed, exp, nil
 }
 
-// ParseAccessToken verifies signature, issuer, and expiry, and explicitly
-// rejects any signing method other than HMAC — the check that closes the
-// alg:none / alg-confusion class of vulnerability.
-func ParseAccessToken(cfg config.JWTConfig, raw string) (*Claims, error) {
+// ParseAccessToken verifies the signature (EdDSA only, with the key its kid
+// names), issuer, audience and expiry, and returns the user and session ids.
+func ParseAccessToken(cfg config.JWTConfig, raw string) (userID, sessionID uuid.UUID, err error) {
 	claims := &Claims{}
-	token, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
-			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
+	tok, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+		if t.Method != jwt.SigningMethodEdDSA {
+			return nil, fmt.Errorf("unexpected signing method %v", t.Header["alg"])
 		}
-		return []byte(cfg.SigningKey), nil
-	}, jwt.WithIssuer(cfg.Issuer), jwt.WithExpirationRequired())
-	if err != nil || !token.Valid {
-		return nil, ErrInvalidToken
+		kid, _ := t.Header["kid"].(string)
+		key, ok := cfg.PublicKeys[kid]
+		if !ok {
+			return nil, errors.New("unknown key id")
+		}
+		return ed25519.PublicKey(key), nil
+	}, jwt.WithIssuer(cfg.Issuer), jwt.WithAudience(cfg.Audience), jwt.WithExpirationRequired(),
+		jwt.WithValidMethods([]string{jwt.SigningMethodEdDSA.Alg()}))
+	if err != nil || !tok.Valid {
+		return uuid.Nil, uuid.Nil, ErrInvalidToken
 	}
-	return claims, nil
-}
-
-// UserID extracts and parses the subject claim as a UUID.
-func (c *Claims) UserID() (uuid.UUID, error) {
-	return uuid.Parse(c.Subject)
+	if userID, err = uuid.Parse(claims.Subject); err != nil {
+		return uuid.Nil, uuid.Nil, ErrInvalidToken
+	}
+	if sessionID, err = uuid.Parse(claims.SessionID); err != nil {
+		return uuid.Nil, uuid.Nil, ErrInvalidToken
+	}
+	return userID, sessionID, nil
 }

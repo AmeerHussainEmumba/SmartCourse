@@ -20,9 +20,9 @@ import (
 )
 
 func input() eventflow.EventInput {
-	id := uuid.New()
+	id := uuid.MustParse("6d0f3c1e-1111-4a2b-9c3d-000000000042")
 	return eventflow.EventInput{
-		EventID: eventflow.EventID("wf-1", "enrollment.student_enrolled"), EventType: "enrollment.student_enrolled",
+		EventID: eventflow.EventID("wf-1", "Enroll", "enrollment.student_enrolled", id.String()), EventType: "enrollment.student_enrolled",
 		AggregateType: "enrollment", AggregateID: id, SchemaVersion: 1, Payload: []byte(`{"a":1}`),
 		OccurredAt: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC), Seq: 42,
 	}
@@ -62,16 +62,6 @@ func (s *fakeSink) Park(_ context.Context, d eventing.DeadLetter) error {
 	return nil
 }
 
-// The event id is a function of the workflow and the type alone: a retry, a
-// replay and a redelivery all name the same event.
-func TestEventID_IsDeterministicAndDistinct(t *testing.T) {
-	a := eventflow.EventID("wf-1", "x.y")
-	require.Equal(t, a, eventflow.EventID("wf-1", "x.y"))
-	require.NotEqual(t, a, eventflow.EventID("wf-2", "x.y"))
-	require.NotEqual(t, a, eventflow.EventID("wf-1", "x.z"))
-	require.Equal(t, uuid.Version(5), a.Version())
-}
-
 func run(t *testing.T, pub *fakePub, sink eventing.DeadLetterSink, wf any, arg any) (*testsuite.TestWorkflowEnvironment, error) {
 	t.Helper()
 	var suite testsuite.WorkflowTestSuite
@@ -86,7 +76,7 @@ func run(t *testing.T, pub *fakePub, sink eventing.DeadLetterSink, wf any, arg a
 
 func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 	pub := &fakePub{}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	got := pub.calls[0]
@@ -100,7 +90,7 @@ func TestPublish_SendsTheEventWithItsOrderingNumber(t *testing.T) {
 func TestPublish_TransientErrorsAreRetriedUntilTheBrokerAnswers(t *testing.T) {
 	boom := eventing.Transient(errors.New("broker down"))
 	pub := &fakePub{errs: []error{boom, boom, boom, boom, boom}}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 6, pub.n())
 	for _, c := range pub.calls {
@@ -112,7 +102,7 @@ func TestPublish_TransientErrorsAreRetriedUntilTheBrokerAnswers(t *testing.T) {
 func TestPublish_PermanentErrorIsParkedNotRetried(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode"), errors.New("cannot encode")}}
 	sink := &fakeSink{}
-	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, 1, pub.n())
 	require.Len(t, sink.parked, 1)
@@ -125,7 +115,7 @@ func TestPublish_ParkFailureIsRetried(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode"), errors.New("cannot encode"), errors.New("cannot encode")}}
 	var calls atomic.Int32
 	sink := &flakySink{fail: 2, calls: &calls}
-	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, sink, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.NoError(t, err)
 	require.Equal(t, int32(3), calls.Load())
 }
@@ -146,7 +136,7 @@ func (s *flakySink) Park(context.Context, eventing.DeadLetter) error {
 // non-retryable failure, visible in the Temporal UI.
 func TestPublish_PermanentErrorWithNoSinkFailsWithoutRetry(t *testing.T) {
 	pub := &fakePub{errs: []error{errors.New("cannot encode")}}
-	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, input())
+	_, err := run(t, pub, nil, eventflow.PublishEventWorkflow, eventflow.Events{input()})
 	require.Error(t, err)
 	var appErr *temporal.ApplicationError
 	require.ErrorAs(t, err, &appErr)
@@ -180,4 +170,38 @@ func TestHandOff_StartsADetachedChildNamedAfterTheEvent(t *testing.T) {
 	require.NoError(t, env.GetWorkflowResult(&out))
 	require.Equal(t, "done", out)
 	require.Equal(t, 1, pub.n())
+}
+
+func TestEventID_DependsOnEveryPart(t *testing.T) {
+	base := eventflow.EventID("wf", "Step", "type", "subject")
+	if base != eventflow.EventID("wf", "Step", "type", "subject") {
+		t.Fatal("the event id is not deterministic")
+	}
+	for _, other := range []uuid.UUID{
+		eventflow.EventID("wf2", "Step", "type", "subject"),
+		eventflow.EventID("wf", "Step2", "type", "subject"),
+		eventflow.EventID("wf", "Step", "type2", "subject"),
+		eventflow.EventID("wf", "Step", "type", "subject2"),
+	} {
+		if other == base {
+			t.Fatal("two different events share an id")
+		}
+	}
+}
+
+// A batch step about many rows of one aggregate (500 withdrawals of one course)
+// names each event apart by its subject; the aggregate is the fallback.
+func TestWithID_UsesTheSubjectWhenSet(t *testing.T) {
+	course := uuid.New()
+	a := eventflow.EventInput{EventType: "enrollment.student_withdrawn", AggregateID: course, Subject: uuid.NewString()}
+	b := a
+	b.Subject = uuid.NewString()
+	require.NotEqual(t, a.WithID("wf", "Withdraw").EventID, b.WithID("wf", "Withdraw").EventID)
+	c := eventflow.EventInput{EventType: "x", AggregateID: course}
+	require.Equal(t, eventflow.EventID("wf", "S", "x", course.String()), c.WithID("wf", "S").EventID)
+}
+
+// Length prefixes keep ("a|b", "c") and ("a", "b|c") apart.
+func TestEventID_PartsCannotRunTogether(t *testing.T) {
+	require.NotEqual(t, eventflow.EventID("a|b", "c", "t", "s"), eventflow.EventID("a", "b|c", "t", "s"))
 }

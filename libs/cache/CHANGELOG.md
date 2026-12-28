@@ -4,6 +4,9 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Fix (2026-12-22): `Open` sets `ContextTimeoutEnabled`, so a request's context deadline bounds each Redis call. Before, a stalled Redis held the call for go-redis's own socket timeouts. Test: `cache_test.go`.
+- Redesign (2026-12-17): `Open` takes one `config.RedisEndpoint`.
+
 - Doc: README no longer mentions `publishing-worker` (folded into `course-worker`, ADR-0036). No code change.
 - README: states which service binaries use the module (microservices split). No code change.
 

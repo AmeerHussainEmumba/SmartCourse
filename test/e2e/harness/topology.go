@@ -39,9 +39,9 @@ type spec struct {
 	schema string
 	api    bool // serves the public API on HTTP_PORT
 	redis  bool
-	jwt    bool // JWT_SIGNING_KEY and JWT_ISSUER
+	jwt    bool // JWT_PUBLIC_KEYS and JWT_ISSUER (identity-api also signs)
 	argon  bool // cheap ARGON2_* so a scenario can register dozens of users
-	minio  bool // MINIO_* (course): required config, never reached by a scenario
+	minio  bool // MINIO_* (course-api and course-worker): required config; unreachable (F9 relies on it)
 	kafka  bool // KAFKA_BROKERS
 	// registry adds SCHEMA_REGISTRY_URL (the audit binaries never talk to it).
 	registry bool
@@ -52,8 +52,9 @@ type spec struct {
 	// workflow and its activities from it).
 	temporal bool
 	// internalServer exposes the steps the orchestrator calls on INTERNAL_API_ADDR
-	// (course-api and identity-api, each on its own address), internalClient calls
-	// them (the orchestrator); both carry the signing key.
+	// (course-api, identity-api, analytics-api and notification-worker, each on
+	// its own address with its own signing key); internalClient calls them (the
+	// orchestrator, which holds every service's key).
 	internalServer bool
 	internalClient bool
 	// groups is how many Kafka consumer groups the process starts: its
@@ -66,47 +67,39 @@ type spec struct {
 
 var specs = map[string]spec{
 	IdentityAPI:        {schema: "identity", api: true, redis: true, jwt: true, argon: true, temporal: true, internalServer: true, pgConns: 8},
-	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, pgConns: 20},
+	IdentityWorker:     {schema: "identity", redis: true, mongo: true, temporal: true, smtp: true, pgConns: 20},
 	CourseAPI:          {schema: "course", api: true, redis: true, jwt: true, minio: true, temporal: true, internalServer: true, pgConns: 8},
-	CourseWorker:       {schema: "course", redis: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 3, pgConns: 30},
+	CourseWorker:       {schema: "course", redis: true, minio: true, kafka: true, registry: true, mongo: true, temporal: true, groups: 1, pgConns: 30},
 	OrchestratorWorker: {kafka: true, registry: true, mongo: true, temporal: true, internalClient: true},
-	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, pgConns: 8},
+	AnalyticsAPI:       {schema: "analytics", api: true, redis: true, jwt: true, mongo: true, internalServer: true, pgConns: 8},
 	AnalyticsWorker:    {schema: "analytics", redis: true, kafka: true, registry: true, mongo: true, groups: 1, pgConns: 20},
-	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, groups: 1, pgConns: 20},
-	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true},
+	NotificationWorker: {schema: "notification", redis: true, kafka: true, registry: true, mongo: true, smtp: true, internalServer: true, groups: 1, pgConns: 20},
+	AuditAPI:           {api: true, redis: true, jwt: true, kafka: true, mongo: true, temporal: true}, // temporal: a replay of a parked course side starts it again
 	AuditWorker:        {kafka: true, mongo: true, groups: 1},
+}
+
+// internalTargets are the services the orchestrator calls: the NAME of its
+// INTERNAL_API_<NAME>_* variables and the binary serving that internal API.
+var internalTargets = []struct{ name, binary string }{
+	{"COURSE", CourseAPI}, {"IDENTITY", IdentityAPI}, {"ANALYTICS", AnalyticsAPI}, {"NOTIFICATION", NotificationWorker},
 }
 
 // ConsumerGroups are the Kafka consumer groups of the system, one per
 // consumer name (RFC 6.5), each owned by one binary's process.
 var ConsumerGroups = []string{
-	"analytics-aggregator", "audit-archiver", "certificate-issuer",
-	"course-instructor-mirror", "enrollment-course-archival", "notification-dispatcher",
+	"analytics-aggregator", "audit-archiver", "course-user-directory", "notification-dispatcher",
 }
 
 // ConsumerOwner is the binary whose process runs a consumer group.
 var ConsumerOwner = map[string]string{
-	"analytics-aggregator":       AnalyticsWorker,
-	"audit-archiver":             AuditWorker,
-	"certificate-issuer":         CourseWorker,
-	"course-instructor-mirror":   CourseWorker,
-	"enrollment-course-archival": CourseWorker,
-	"notification-dispatcher":    NotificationWorker,
+	"analytics-aggregator":    AnalyticsWorker,
+	"audit-archiver":          AuditWorker,
+	"course-user-directory":   CourseWorker,
+	"notification-dispatcher": NotificationWorker,
 }
 
 // RetryTopic is the topic a consumer reads replayed events from.
 func RetryTopic(consumer string) string { return "retry." + consumer }
-
-// processedSchema is the schema whose processed_events table guards a
-// consumer's effects. The audit archiver has none: it is idempotent by event
-// id in MongoDB (ProcessedCount asks the archive instead).
-var processedSchema = map[string]string{
-	"analytics-aggregator":       "analytics",
-	"certificate-issuer":         "course",
-	"course-instructor-mirror":   "course",
-	"enrollment-course-archival": "course",
-	"notification-dispatcher":    "notification",
-}
 
 // envFor builds the environment of one binary. httpPort is the API port (0 for
 // a binary with no API), metricsPort its internal listener.
@@ -129,17 +122,22 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		)
 	}
 	if sp.redis {
-		env = append(env, "REDIS_ADDR="+s.redisAddr)
+		// One test Redis stands in for the auth, queues and cache instances.
+		env = append(env, "REDIS_AUTH_ADDR="+s.authRedisAddr(), "REDIS_QUEUES_ADDR="+s.redisAddr, "REDIS_CACHE_ADDR="+s.redisAddr)
 	}
 	if sp.jwt {
-		env = append(env, "JWT_SIGNING_KEY="+s.jwtKey, "JWT_ISSUER=smartcourse-e2e")
+		env = append(env, "JWT_PUBLIC_KEYS="+s.jwtPublic, "JWT_ISSUER=smartcourse-e2e", "AUTH_REDIS_WAIT_REPLICAS="+s.authWaitReplicas())
+		if name == IdentityAPI {
+			env = append(env, "JWT_KEY_ID=e2e", "JWT_PRIVATE_KEY="+s.jwtSeed, "REFRESH_TOKEN_KEY="+s.refreshKey)
+		}
 	}
 	if sp.argon {
 		env = append(env, "ARGON2_MEMORY_KIB=8192", "ARGON2_ITERATIONS=1", "ARGON2_PARALLELISM=1")
 	}
 	if sp.minio {
-		// Object storage is never reached by these scenarios (no lesson has an
-		// asset); the clients are lazy, so any endpoint boots.
+		// No object store runs: the clients are lazy, so any endpoint boots.
+		// A lesson with an asset (F9) fails VerifyAssets; a course delete's
+		// file step finds nothing to reach.
 		env = append(env, "MINIO_ENDPOINT=http://127.0.0.1:1", "MINIO_ACCESS_KEY_ID=e2e", "MINIO_SECRET_ACCESS_KEY=e2e-secret-key")
 	}
 	if sp.kafka {
@@ -154,6 +152,11 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 	if sp.smtp {
 		host, port, _ := strings.Cut(s.Mailpit.SMTPAddr, ":")
 		env = append(env, "SMTP_HOST="+host, "SMTP_PORT="+port)
+		// A delivery whose Asynq task was lost (a scenario flushes Redis) is
+		// re-queued after NOTIFICATION_REQUEUE_AFTER: 5m by default, longer than
+		// a scenario waits for its mail. 20s keeps recovery inside the waits;
+		// an extra enqueue is harmless (the delivery's claim lets one task send).
+		env = append(env, "NOTIFICATION_REQUEUE_AFTER=20s")
 	}
 	if sp.temporal {
 		env = append(env, "TEMPORAL_PAYLOAD_KEY="+s.payloadKey, "TEMPORAL_PAYLOAD_KEY_ID=e2e",
@@ -161,14 +164,15 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 			"TEMPORAL_PUBLISH_FLOW_TASK_QUEUE="+s.publishFlowQueue, "TEMPORAL_PUBLISH_TASK_QUEUE="+s.publishQueue)
 	}
 	if sp.internalServer {
-		addr := s.internalAddr
-		if name == IdentityAPI {
-			addr = s.identityInternalAddr
-		}
-		env = append(env, "INTERNAL_API_ADDR="+addr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		env = append(env, "INTERNAL_API_ADDR="+s.internalAddrs[name], "INTERNAL_API_SIGNING_KEY="+s.internalKeys[name], "INTERNAL_API_KEY_ID=e2e")
 	}
 	if sp.internalClient {
-		env = append(env, "INTERNAL_API_COURSE_URL=http://"+s.internalAddr, "INTERNAL_API_IDENTITY_URL=http://"+s.identityInternalAddr, "INTERNAL_API_SIGNING_KEY="+s.internalKey, "INTERNAL_API_KEY_ID=e2e")
+		// INTERNAL_API_<NAME>_URL and that service's own key, per service called.
+		for _, tg := range internalTargets {
+			prefix := "INTERNAL_API_" + tg.name + "_"
+			env = append(env, prefix+"URL=http://"+s.internalAddrs[tg.binary],
+				prefix+"SIGNING_KEY="+s.internalKeys[tg.binary], prefix+"KEY_ID=e2e")
+		}
 	}
 	if sp.api {
 		env = append(env, fmt.Sprintf("HTTP_PORT=%d", httpPort),
@@ -185,6 +189,23 @@ func (s *Stack) envFor(name string, httpPort, metricsPort int) []string {
 		env = mergeEnv(env, s.opts.APIEnv)
 	}
 	return mergeEnv(env, s.opts.BinaryEnv[name])
+}
+
+// authRedisAddr is REDIS_AUTH_ADDR: Options.AuthRedisAddr when set, else the
+// one test Redis that also stands in for the queues and cache instances.
+func (s *Stack) authRedisAddr() string {
+	if s.opts.AuthRedisAddr != "" {
+		return s.opts.AuthRedisAddr
+	}
+	return s.redisAddr
+}
+
+// authWaitReplicas is AUTH_REDIS_WAIT_REPLICAS: 1 with a standby to wait for.
+func (s *Stack) authWaitReplicas() string {
+	if s.opts.AuthRedisAddr != "" {
+		return "1"
+	}
+	return "0"
 }
 
 // mergeEnv appends over, so a later KEY=value wins (the last duplicate is the

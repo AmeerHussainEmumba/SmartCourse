@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -24,17 +25,17 @@ type binary struct {
 // run once per stack, never a long-running process) and the schema tool the
 // harness runs against the shared registry.
 var binaries = []binary{
-	{"identity-api", "services/identity", "./cmd/identity-api"},
-	{"identity-worker", "services/identity", "./cmd/identity-worker"},
-	{"identity-admin", "services/identity", "./cmd/identity-admin"},
-	{"course-api", "services/course", "./cmd/course-api"},
-	{"course-worker", "services/course", "./cmd/course-worker"},
-	{"orchestrator-worker", "services/orchestrator", "./cmd/orchestrator-worker"},
-	{"analytics-api", "services/analytics", "./cmd/analytics-api"},
-	{"analytics-worker", "services/analytics", "./cmd/analytics-worker"},
-	{"notification-worker", "services/notification", "./cmd/notification-worker"},
-	{"audit-api", "services/audit", "./cmd/audit-api"},
-	{"audit-worker", "services/audit", "./cmd/audit-worker"},
+	{"identity-api", "core/identity", "./cmd/identity-api"},
+	{"identity-worker", "core/identity", "./cmd/identity-worker"},
+	{"identity-admin", "core/identity", "./cmd/identity-admin"},
+	{"course-api", "core/course", "./cmd/course-api"},
+	{"course-worker", "core/course", "./cmd/course-worker"},
+	{"orchestrator-worker", "core/orchestrator", "./cmd/orchestrator-worker"},
+	{"analytics-api", "core/analytics", "./cmd/analytics-api"},
+	{"analytics-worker", "core/analytics", "./cmd/analytics-worker"},
+	{"notification-worker", "core/notification", "./cmd/notification-worker"},
+	{"audit-api", "core/audit", "./cmd/audit-api"},
+	{"audit-worker", "core/audit", "./cmd/audit-worker"},
 	{"register-schemas", "libs/events", "./cmd/register-schemas"},
 }
 
@@ -73,6 +74,11 @@ func buildAll() (string, error) {
 	root := RepoRoot()
 	sum := sha256.Sum256([]byte(root))
 	dir := filepath.Join(os.TempDir(), "smartcourse-e2e-bin-"+hex.EncodeToString(sum[:4]))
+	if CoverEnabled() {
+		// Instrumented binaries live apart from the plain ones, so switching
+		// E2E_COVER on and off never runs a stale build of the other kind.
+		dir += "-cover"
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
@@ -88,7 +94,14 @@ func buildAll() (string, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			var out bytes.Buffer
-			cmd := exec.Command("go", "build", "-o", filepath.Join(dir, b.name), b.pkg)
+			args := []string{"build", "-o", filepath.Join(dir, b.name)}
+			if CoverEnabled() && strings.HasPrefix(b.dir, "core/") {
+				// Integration coverage (Go 1.20+): every package of the
+				// service's own module is instrumented, not only main.
+				// libs/ and the schema tool are not measured.
+				args = append(args, "-cover", "-covermode=atomic", "-coverpkg=./...")
+			}
+			cmd := exec.Command("go", append(args, b.pkg)...)
 			cmd.Dir = filepath.Join(root, b.dir)
 			cmd.Stdout, cmd.Stderr = &out, &out
 			if err := cmd.Run(); err != nil {

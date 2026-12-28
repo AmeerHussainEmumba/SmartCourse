@@ -3,7 +3,7 @@
 # variable, when unset, stops the process at start-up with an error that names
 # it, and no server is started.
 #
-# For each of the twelve binaries the script
+# For each of the eleven binaries the script
 #   1. builds it (GOWORK=off, in its own module, into a temp dir),
 #   2. reads the groups the binary asks libs/config for from its
 #      config.Requirements{...} literal (so the list cannot drift from the code)
@@ -38,28 +38,30 @@ fail() { echo "FAIL [$1] $2"; fails=$((fails+1)); }
 ok()   { echo "ok   [$1] $2"; }
 
 # binary name -> module directory (the cmd is <dir>/cmd/<name>)
-binaries="identity-api:services/identity identity-worker:services/identity identity-admin:services/identity
-course-api:services/course course-worker:services/course
-analytics-api:services/analytics analytics-worker:services/analytics
-notification-worker:services/notification
-audit-api:services/audit audit-worker:services/audit
-orchestrator-worker:services/orchestrator"
+binaries="identity-api:core/identity identity-worker:core/identity identity-admin:core/identity
+course-api:core/course course-worker:core/course
+analytics-api:core/analytics analytics-worker:core/analytics
+notification-worker:core/notification
+audit-api:core/audit audit-worker:core/audit
+orchestrator-worker:core/orchestrator"
 
 # Variables each libs/config group requires (libs/config/config.go, Requirements).
 # Kafka implies KafkaBrokers; Argon only validates optional ARGON2_* settings.
 group_vars() {
   case "$1" in
     Postgres)     echo POSTGRES_DSN POSTGRES_SEARCH_PATH ;;
-    Redis)        echo REDIS_ADDR ;;
+    Redis)        echo REDIS_AUTH_ADDR REDIS_QUEUES_ADDR REDIS_CACHE_ADDR ;;
     MinIO)        echo MINIO_ENDPOINT MINIO_ACCESS_KEY_ID MINIO_SECRET_ACCESS_KEY ;;
-    JWT)          echo JWT_SIGNING_KEY ;;
+    JWT)          echo JWT_PUBLIC_KEYS ;;
+    JWTSigner)    echo JWT_PRIVATE_KEY REFRESH_TOKEN_KEY ;;
     Kafka)        echo KAFKA_BROKERS SCHEMA_REGISTRY_URL ;;
     KafkaBrokers) echo KAFKA_BROKERS ;;
     Mongo)        echo MONGO_URI ;;
     TemporalCodec) echo TEMPORAL_PAYLOAD_KEY ;;
     InternalAPIServer) echo INTERNAL_API_SIGNING_KEY ;;
-    InternalAPIClient) echo INTERNAL_API_SIGNING_KEY INTERNAL_API_COURSE_URL INTERNAL_API_IDENTITY_URL ;;
-    Argon|Relay)  ;;
+    InternalAPIClient) echo INTERNAL_API_COURSE_URL INTERNAL_API_COURSE_SIGNING_KEY INTERNAL_API_IDENTITY_URL INTERNAL_API_IDENTITY_SIGNING_KEY \
+                         INTERNAL_API_ANALYTICS_URL INTERNAL_API_ANALYTICS_SIGNING_KEY INTERNAL_API_NOTIFICATION_URL INTERNAL_API_NOTIFICATION_SIGNING_KEY ;;
+    Argon)        ;;
     *) echo "UNKNOWN_GROUP_$1" ;;
   esac
 }

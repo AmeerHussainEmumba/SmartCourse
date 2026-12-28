@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -148,23 +149,21 @@ func Middleware(db *gorm.DB, opts Options) gin.HandlerFunc {
 	}
 }
 
-// PruneExpired deletes rows past expires_at (RFC §9.5 scheduled job; the
-// worker calls it, see docs/plans/week-3.md). It returns the rows removed.
-func PruneExpired(ctx context.Context, db *gorm.DB) (int64, error) {
-	res := db.WithContext(ctx).Exec(`DELETE FROM idempotency_keys WHERE expires_at < now()`)
+// PruneExpired deletes, up to limit, keys older than TTL (a key lives 24 hours
+// from created_at; the worker's scheduled job). Batched so one tick never holds
+// a long lock. It returns the rows removed.
+func PruneExpired(ctx context.Context, db *gorm.DB, limit int) (int64, error) {
+	res := db.WithContext(ctx).Exec(`DELETE FROM idempotency_keys WHERE ctid IN (
+		SELECT ctid FROM idempotency_keys WHERE created_at < now() - make_interval(secs => ?) LIMIT ?)`, TTL.Seconds(), limit)
 	return res.RowsAffected, res.Error
 }
 
 // replayedHeaders are the response headers stored and replayed with the body.
 var replayedHeaders = []string{"Content-Type", "Location"}
 
-// replay writes the stored response. Rows written before response_raw
-// existed have only the JSONB response_body and no headers.
+// replay writes the stored response.
 func replay(c *gin.Context, rec record) {
 	body := rec.ResponseRaw
-	if body == nil {
-		body = rec.ResponseBody
-	}
 	var hdr map[string]string
 	if len(rec.ResponseHeaders) > 0 {
 		_ = json.Unmarshal(rec.ResponseHeaders, &hdr)
@@ -225,14 +224,13 @@ type claim struct {
 func (s *store) claim(ctx context.Context, key string, userID uuid.UUID, endpoint string, hash []byte) (claim, error) {
 	var created []time.Time
 	err := s.db.WithContext(ctx).Raw(`
-		INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at, expires_at)
-		VALUES (?, ?, ?, ?, 'in_progress', now(), now() + make_interval(secs => ?))
+		INSERT INTO idempotency_keys (key, user_id, endpoint, request_hash, state, created_at)
+		VALUES (?, ?, ?, ?, 'in_progress', now())
 		ON CONFLICT (key, user_id, endpoint) DO UPDATE
 		   SET request_hash = EXCLUDED.request_hash, state = 'in_progress',
-		       response_status = NULL, response_body = NULL,
-		       response_raw = NULL, response_headers = NULL,
-		       created_at = now(), expires_at = EXCLUDED.expires_at
-		 WHERE idempotency_keys.expires_at < now()
+		       response_status = NULL, response_raw = NULL, response_headers = NULL,
+		       created_at = now()
+		 WHERE idempotency_keys.created_at < now() - make_interval(secs => ?)
 		    OR (idempotency_keys.state = 'in_progress'
 		        AND idempotency_keys.created_at < now() - make_interval(secs => ?))
 		RETURNING created_at`,
@@ -247,12 +245,9 @@ func (s *store) claim(ctx context.Context, key string, userID uuid.UUID, endpoin
 }
 
 type record struct {
-	RequestHash    []byte
-	State          string
-	ResponseStatus *int
-	ResponseBody   []byte
-	// ResponseRaw and ResponseHeaders are NULL on rows from before
-	// migration course/000009.
+	RequestHash     []byte
+	State           string
+	ResponseStatus  *int
 	ResponseRaw     []byte
 	ResponseHeaders []byte
 }
@@ -260,7 +255,7 @@ type record struct {
 func (s *store) load(ctx context.Context, key string, userID uuid.UUID, endpoint string) (record, bool, error) {
 	var recs []record
 	err := s.db.WithContext(ctx).Raw(`
-		SELECT request_hash, state, response_status, response_body, response_raw, response_headers
+		SELECT request_hash, state, response_status, response_raw, response_headers
 		  FROM idempotency_keys WHERE key = ? AND user_id = ? AND endpoint = ?`,
 		key, userID, endpoint).Scan(&recs).Error
 	if err != nil {
@@ -284,9 +279,25 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 		defer cancel()
 		if finished && s.storable(rec) {
-			if s.complete(ctx, key, userID, endpoint, createdAt, rec) == nil {
+			err := s.completeWithRetry(ctx, key, userID, endpoint, createdAt, rec)
+			if err == nil {
 				return
 			}
+			if errors.Is(err, errLostOwnership) {
+				// No row matched: the lease ran out and another request
+				// claimed the key (or it was pruned). That request owns it
+				// now, so there is nothing to retry or release.
+				slog.ErrorContext(ctx, "idempotency: lost ownership of the key; the response was not stored",
+					slog.String("endpoint", endpoint), slog.Duration("lease", s.lease))
+				return
+			}
+			// The handler succeeded, so its change is committed. Releasing
+			// the key would let a retry run it again (a second course). The
+			// key stays in_progress instead: a retry gets 409 until the
+			// lease ends, then may claim the key and run the handler.
+			slog.ErrorContext(ctx, "idempotency: could not store the response; the key stays in progress until its lease ends",
+				slog.String("endpoint", endpoint), slog.Duration("lease", s.lease), slog.Any("error", err))
+			return
 		}
 		_ = s.release(ctx, key, userID, endpoint, createdAt)
 	}()
@@ -296,6 +307,37 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 
 func (s *store) storable(r *recorder) bool {
 	return r.Status() >= 200 && r.Status() < 300 && !r.overflow
+}
+
+// completeAttempts and completeBackoff bound how complete is retried: three
+// tries, 100 ms then 200 ms apart, well inside the 5 s bookkeeping context.
+const (
+	completeAttempts = 3
+	completeBackoff  = 100 * time.Millisecond
+)
+
+// errLostOwnership is complete's error when no row matched: the key is no
+// longer this request's in_progress row (another request claimed it after
+// the lease, or it was pruned). It is not retried.
+var errLostOwnership = errors.New("idempotency: lost ownership of the key")
+
+// completeWithRetry calls complete up to completeAttempts times, doubling the
+// wait between tries, and stops early when ctx ends or the key was lost.
+func (s *store) completeWithRetry(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
+	wait := completeBackoff
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = s.complete(ctx, key, userID, endpoint, createdAt, r)
+		if err == nil || errors.Is(err, errLostOwnership) || attempt == completeAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
@@ -315,7 +357,13 @@ func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endp
 		   SET state = 'completed', response_status = ?, response_raw = ?, response_headers = ?::jsonb
 		 WHERE key = ? AND user_id = ? AND endpoint = ? AND state = 'in_progress' AND created_at = ?`,
 		r.Status(), append([]byte{}, r.buf.Bytes()...), string(hdrJSON), key, userID, endpoint, createdAt)
-	return res.Error
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errLostOwnership
+	}
+	return nil
 }
 
 // release deletes the key only if this request still owns it.

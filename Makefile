@@ -10,7 +10,7 @@ MIGRATE := go run -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migr
 # one), so without this, `go run` here would see none of it. `include`
 # parses KEY=value lines as Make variables; `export` re-exports every
 # variable Make knows (not just ones from this file) to child processes,
-# which is what makes `go run ./services/identity/cmd/identity-api` (or the other services/*/cmd/*)
+# which is what makes `go run ./core/identity/cmd/identity-api` (or the other core/*/cmd/*)
 # actually see them.
 ifneq (,$(wildcard .env))
     include .env
@@ -19,28 +19,26 @@ endif
 
 DSN ?= $(POSTGRES_DSN)
 
-# Schema-per-service (ADR-0024): four independent migration sets, one per
+# Schema-per-service (ADR-0024): five independent migration sets, one per
 # Postgres schema, each tracked by its own x-migrations-table so they don't
 # collide on a single shared schema_migrations row. Order matters only for
 # `up`/`migrate-down-all` — platform first (citext/pg_trgm live in `public`,
-# needed before identity/course's tables that use them), `cutover` last (it
-# moves the old platform tables' rows into the per-service tables and drops
-# `platform`, so every service set must exist first) — not for
+# needed before the service tables that use them) — not for
 # individual-service migrate-down, where cross-schema ordering doesn't apply
 # (ADR-0024: no cross-schema FKs).
-MIGRATION_SERVICES := platform identity course analytics notification cutover
-MIGRATION_SERVICES_REVERSED := cutover notification analytics course identity platform
+MIGRATION_SERVICES := platform identity course analytics notification
+MIGRATION_SERVICES_REVERSED := notification analytics course identity platform
 
-.PHONY: dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
+.PHONY: loadtest-up loadtest loadtest-down dev-core dev-workflow dev-events dev-observability dev-full dev-down stack-up register-schemas \
         migrate-up migrate-down migrate-down-all migrate-create db-roles \
         build run \
-        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-adversarial seed fmt
+        lint check-link-graph check-module-graph check-orchestrator-only check-dockerfile-modules check-module-hygiene check-dev-defaults check-http-hardening check-required-env check-pending-e2e check-e2e-map test-ci-select test-guards verify-deliverables test test-race test-integration test-e2e test-e2e-cover test-e2e-adversarial coverage seed fmt
 
 ## --- Local environment (ADR-0018, docs/guides/local-stack.md) -----------
 #
 # Profiles are cumulative:
 #   dev-core           Postgres, Redis, MinIO, Mailpit, Kafka, Schema Registry,
-#                      MongoDB, Temporal, Swagger UI and all nine binaries
+#                      MongoDB, Temporal, Swagger UI and all ten long-running binaries
 #                      (Temporal is in core: every write that publishes an event
 #                      is a workflow, ADR-0037).
 #   dev-workflow       core + Temporal UI.
@@ -86,7 +84,7 @@ register-schemas:
 
 # Optional first-run convenience on a FRESH stack: starts the infrastructure,
 # applies the migrations and the per-service roles, registers the schemas, starts
-# every service of STACK_PROFILE (default workflow: all nine long-running binaries), then
+# every service of STACK_PROFILE (default workflow: all ten long-running binaries), then
 # creates the first admin when IDENTITY_ADMIN_EMAIL and IDENTITY_ADMIN_PASSWORD
 # are set (env or .env). It runs against the compose project's published ports
 # with the dev DSN unless .env overrides POSTGRES_DSN. Safe to repeat: migrations,
@@ -252,6 +250,36 @@ E2E_RUN ?= TestE2E_
 test-e2e:
 	cd test/e2e && GOWORK=off go test -tags=e2e -count=1 -timeout 40m -v -run '$(E2E_RUN)' ./...
 
+# The same scenarios with the service binaries built for coverage
+# (go build -cover -coverpkg=<the module's packages>, test/e2e/harness/cover.go):
+# each binary writes its counters to E2E_COVERDIR when it exits on SIGTERM, and
+# scripts/e2e-coverage-report.sh merges them into a per-module and per-package
+# report (summary.txt, <module>.func.txt, <module>.html) under
+# $(E2E_COVERDIR)/report. Only its counters/ and report/ subdirectories are
+# removed first (never the directory itself or anything else in it), so the
+# report is of this run only. E2E_COVERDIR must be an absolute path.
+# docs/guides/testing.md "E2E coverage".
+E2E_COVERDIR ?= $(CURDIR)/test/e2e/.cover
+test-e2e-cover:
+	@case '$(E2E_COVERDIR)' in \
+	  /?*) ;; \
+	  *) echo "test-e2e-cover: E2E_COVERDIR must be an absolute path other than / (got '$(E2E_COVERDIR)')" >&2; exit 1 ;; \
+	esac
+	for d in counters report; do \
+	  if [ -e '$(E2E_COVERDIR)'/$$d ]; then rm -r '$(E2E_COVERDIR)'/$$d || exit 1; fi; \
+	done; mkdir -p '$(E2E_COVERDIR)/counters'
+	cd test/e2e && E2E_COVER=1 E2E_COVERDIR='$(E2E_COVERDIR)/counters' GOWORK=off go test -tags=e2e -count=1 -timeout 90m -v -run '$(E2E_RUN)' ./... ; \
+	  status=$$?; cd '$(CURDIR)' && scripts/e2e-coverage-report.sh '$(E2E_COVERDIR)/counters' '$(E2E_COVERDIR)/report'; exit $$status
+
+# Per-service statement coverage by tier: unit, unit+integration (needs
+# Docker) and unit+integration+E2E, against the 90% target
+# (scripts/service-coverage.sh). The E2E column merges the profile of the last
+# `make test-e2e-cover` run ($(E2E_COVERDIR)/report/profile.txt).
+# `make coverage COVER_TIERS=unit` runs only the unit tier (no Docker).
+COVER_TIERS ?= unit integration
+coverage:
+	COVER_TIERS='$(COVER_TIERS)' E2E_PROFILE='$(E2E_COVERDIR)/report/profile.txt' scripts/service-coverage.sh
+
 # The adversarial scenarios (certificate mirror stall, MongoDB outage, two
 # replicas killed in turn) are slow and outage-shaped, so CI runs them on pushes
 # to main only (docs/guides/ci.md), not on every PR.
@@ -260,7 +288,7 @@ test-e2e-adversarial:
 
 # `make seed` has two steps (tools/seed/README.md). First the first admin is
 # created inside the identity-api image with its identity-admin CLI
-# (/usr/local/bin/identity-admin, services/identity/README.md); it is the one
+# (/usr/local/bin/identity-admin, core/identity/README.md); it is the one
 # account the HTTP API cannot create, and it needs the stack's own database and
 # Redis settings, which is why it runs through `docker compose run` against the
 # identity-api service. Then tools/seed runs on the HOST as a plain HTTP client
@@ -277,21 +305,41 @@ seed:
 	  docker compose run --rm -T --no-deps --entrypoint identity-admin -e IDENTITY_ADMIN_EMAIL -e IDENTITY_ADMIN_PASSWORD identity-api
 	@SEED_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" SEED_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" go run ./tools/seed
 
+## --- Load test (tools/loadtest/README.md, docs/perf/README.md) -----------
+# A separate compose project (scperf) with the load-test overlay, so it never
+# touches the dev stack's volumes. `make loadtest-up` builds and starts it,
+# migrates and creates the first admin; `make loadtest` runs the harness
+# (LOADTEST_ARGS passes flags, e.g. LOADTEST_ARGS='-flows login -stage 20s');
+# `make loadtest-down` removes the project and its volumes.
+LOADTEST_COMPOSE := COMPOSE_PROJECT_NAME=scperf COMPOSE_FILE=docker-compose.yml:tools/loadtest/compose.perf.yml
+LOADTEST_ARGS ?=
+
+loadtest-up:
+	@$(LOADTEST_COMPOSE) IDENTITY_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" IDENTITY_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" \
+	  $(MAKE) --no-print-directory stack-up UP_FLAGS=--build
+
+loadtest:
+	@LOADTEST_ADMIN_EMAIL="$(SEED_ADMIN_EMAIL)" LOADTEST_ADMIN_PASSWORD="$(SEED_ADMIN_PASSWORD)" go run ./tools/loadtest $(LOADTEST_ARGS)
+
+loadtest-down:
+	$(LOADTEST_COMPOSE) docker compose --profile full down -v
+
 ## --- Binaries (docs/plans/microservices-split.md) -----------------------
 # One module per service, one or two binaries each. BINARY is <service>/<binary>.
 BINARIES := identity/identity-api identity/identity-worker identity/identity-admin \
             course/course-api course/course-worker \
             analytics/analytics-api analytics/analytics-worker \
             notification/notification-worker \
-            audit/audit-api audit/audit-worker
+            audit/audit-api audit/audit-worker \
+            orchestrator/orchestrator-worker
 
 # `make build` builds every binary into bin/; `make build-course-api` builds one.
 build:
-	@for b in $(BINARIES); do go build -o bin/$${b##*/} ./services/$${b%%/*}/cmd/$${b##*/} || exit 1; done
+	@for b in $(BINARIES); do go build -o bin/$${b##*/} ./core/$${b%%/*}/cmd/$${b##*/} || exit 1; done
 
 build-%:
-	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go build -o bin/$* ./services/$${b%%/*}/cmd/$*
+	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go build -o bin/$* ./core/$${b%%/*}/cmd/$*
 
 # `make run-course-api` runs one binary natively (its environment comes from your shell or .env).
 run-%:
-	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go run ./services/$${b%%/*}/cmd/$*
+	@b=$$(for x in $(BINARIES); do case $$x in */$*) echo $$x;; esac; done); [ -n "$$b" ] || { echo "unknown binary $*"; exit 1; }; go run ./core/$${b%%/*}/cmd/$*

@@ -1,10 +1,10 @@
 // Package eventstest is the producer payload-contract check. A producing
 // service writes its event payloads as JSON through libs/eventflow and
 // deliberately does not import this module (so its API binary does not link
-// Protobuf); the JSON field names are the proto field names, and the relay's
-// codec rejects a payload that does not fit. This package lets a producing
+// Protobuf); the JSON field names are the proto field names, and the publish
+// step's codec rejects a payload that does not fit. This package lets a producing
 // service's TEST prove the two stay in step, so a renamed or added field
-// fails in that service's test run and not at the first relay publish.
+// fails in that service's test run and not at the first publish.
 // Production code must not import it (it imports "testing").
 package eventstest
 

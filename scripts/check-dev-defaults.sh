@@ -59,7 +59,7 @@ keys=$(grep -rlE -e '-----BEGIN ([A-Z ]+)?PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_
 if [ -n "$keys" ]; then fail E "private keys / cloud tokens committed in: $keys"; else ok E "no private keys or cloud tokens in the tree"; fi
 
 # ---- F ---------------------------------------------------------------------
-for df in Dockerfile.*; do
+for df in $(ls core/*/cmd/*/Dockerfile libs/*/cmd/*/Dockerfile tools/*/cmd/*/Dockerfile 2>/dev/null); do
   last_from=$(grep -nE '^FROM ' "$df" | tail -1 | cut -d: -f1)
   if ! tail -n +"$last_from" "$df" | grep -qE '^USER '; then
     warn F "$df: the final stage has no USER directive, so the service runs as root in the container"

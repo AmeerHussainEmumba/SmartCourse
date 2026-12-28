@@ -5,17 +5,25 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
 	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
+
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"go.temporal.io/sdk/converter"
 )
 
 // Runner starts a flow and waits for its answer. TemporalRunner is the real one;
 // tests substitute a runner that runs the database step in process.
+//
+// No public API waits any more (owner decision 2026-12-28: every call that
+// starts a workflow answers 202 at once and the client polls a status read, see
+// Async). The one caller left is the identity-admin CLI's first-admin
+// bootstrap, an operator command that must print the outcome.
 type Runner interface {
 	// Run starts workflowName with in under workflowID and returns its result.
 	// A workflow already running under the same id is attached to, and so is a
@@ -45,12 +53,36 @@ type Flows interface {
 	Starter
 }
 
+// Looker reads how a flow started with Start stands (Lookup), for the status
+// read a 202 points at. It never starts or changes anything.
+type Looker interface {
+	Lookup(ctx context.Context, workflowID string) (FlowStatus, error)
+}
+
+// Async is what a public API holds: start a flow without waiting (Starter) and
+// read how it stands (Looker). The API answers 202 with the id of the thing
+// being changed and a Location; the status read answers pending while the flow
+// runs, then the final state, or rejected with the refusal's code. A refusal
+// leaves no row, so the read takes it from Temporal (Lookup) for as long as the
+// namespace keeps the closed run (its retention). TemporalRunner and
+// eventflowtest.Inline implement it.
+type Async interface {
+	Starter
+	Looker
+}
+
 // StartOption adjusts Start.
 type StartOption func(*startOptions)
 
 type startOptions struct {
 	memo        map[string]any
 	retryFailed bool
+	timeout     time.Duration
+}
+
+// WithExecutionTimeout ends the run (timed out) after d, whatever it is doing.
+func WithExecutionTimeout(d time.Duration) StartOption {
+	return func(o *startOptions) { o.timeout = d }
 }
 
 // WithMemo stores memo with the run, readable later with Lookup (the status
@@ -73,11 +105,10 @@ func RetryFailedRuns() StartOption {
 const StartTimeout = 5 * time.Second
 
 // DefaultResultTimeout is how long Run waits for the answer of a workflow it
-// started or attached to. It is below the API's HTTP write timeout (30 s by
-// default, HTTP_WRITE_TIMEOUT), so the caller gets a 503 from us and not a
-// connection the server cut. A workflow that has not answered by then (no worker
-// is polling, or it is overloaded) keeps running: only the wait ends, and the
-// client retries with the same Idempotency-Key to collect the answer.
+// started or attached to. A workflow that has not answered by then (no worker is
+// polling, or it is overloaded) keeps running: only the wait ends. Only the
+// identity-admin bootstrap waits (see Runner); the public APIs answer 202 and
+// never wait.
 const DefaultResultTimeout = 20 * time.Second
 
 // TemporalRunner runs flows on a Temporal client and task queue.
@@ -90,6 +121,8 @@ type TemporalRunner struct {
 	// ResultTimeout (optional) bounds the wait for the workflow's answer; zero
 	// means DefaultResultTimeout. Ending the wait never cancels the workflow.
 	ResultTimeout time.Duration
+	// LookupTimeout (optional) bounds one Lookup; zero means DefaultLookupTimeout.
+	LookupTimeout time.Duration
 	// Converter (optional) decodes the memo Lookup reads; nil means the SDK's
 	// default converter. Set it to the client's converter when the client has a
 	// payload codec, or the memo cannot be read.
@@ -143,16 +176,29 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 	defer rcancel()
 	var out json.RawMessage
 	if err := run.Get(rctx, &out); err != nil {
+		if rctx.Err() != nil && ctx.Err() == nil {
+			// Our wait ended, not the caller's: the workflow keeps running.
+			return nil, ErrStillRunning
+		}
 		return nil, Decode(err)
 	}
 	return out, nil
 }
 
+// ErrStillRunning is Run's answer when the workflow did not finish within
+// ResultTimeout. The workflow keeps running; a caller can tell it apart with
+// errors.Is, anyone else answers it as the 503 it is.
+//
+// Its code is the standard temporarily_unavailable, so clients see the same
+// 503 they always did; the variable is what tells it apart in code.
+var ErrStillRunning = apperrors.New(http.StatusServiceUnavailable, "temporarily_unavailable", "This is taking longer than usual; it will finish shortly.")
+
 // StartSettings is what a list of StartOptions asks for, for implementations of
 // Starter other than TemporalRunner (in-process runners, test fakes).
 type StartSettings struct {
-	Memo        map[string]any
-	RetryFailed bool
+	Memo             map[string]any
+	RetryFailed      bool
+	ExecutionTimeout time.Duration
 }
 
 // ResolveStartOptions applies opts and returns what they ask for.
@@ -161,7 +207,7 @@ func ResolveStartOptions(opts ...StartOption) StartSettings {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed}
+	return StartSettings{Memo: o.memo, RetryFailed: o.retryFailed, ExecutionTimeout: o.timeout}
 }
 
 // Start implements Starter.
@@ -187,6 +233,7 @@ func (r TemporalRunner) Start(ctx context.Context, workflowName, workflowID stri
 		WorkflowIDConflictPolicy: enumspb.WORKFLOW_ID_CONFLICT_POLICY_USE_EXISTING,
 		WorkflowIDReusePolicy:    reuse,
 		Memo:                     o.memo,
+		WorkflowExecutionTimeout: o.timeout,
 	}, workflowName, in)
 	if err != nil {
 		var already *serviceerror.WorkflowExecutionAlreadyStarted

@@ -3,7 +3,7 @@
 // Regression guards from the second adversarial pass: attacks that HELD
 // (docs/plans/week-3-findings-behaviour.md, "What held").
 //
-//	cd services/worker && go test -tags=integration -run TestAdversarial ./transport/
+//	cd libs/eventbus && go test -tags=integration -run TestAdversarial .
 package eventbus_test
 
 import (

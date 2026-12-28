@@ -1,11 +1,8 @@
 // Package eventingtest is test support for code that has handlers but wants to
-// drive them from a real outbox without a broker: DeliverTo is a eventing.Publisher
-// that runs the handlers registered for the row's event type through
-// delivery.Deliver, which is what a Kafka consumer does with the record. A relay
-// built on it (eventing.New(db, eventingtest.DeliverTo(db, handlers...))) therefore
-// retries, parks, gives up and keeps per-aggregate order exactly as the
-// publishing relay does; only the broker hop is skipped. Production code must
-// not import this package.
+// drive them without a broker: DeliverTo is an eventing.Publisher that runs the
+// handlers registered for the event's type through delivery.Deliver, which is
+// what a Kafka consumer does with the record; only the broker hop is skipped.
+// Production code must not import this package.
 package eventingtest
 
 import (

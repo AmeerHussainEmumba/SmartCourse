@@ -44,7 +44,7 @@ func TestTraceSurvivesHTTPEventConsumerJob(t *testing.T) {
 		t.Fatal("event got no trace context")
 	}
 
-	// Hop 2: relay (a different goroutine, fresh context) publishes the row.
+	// Hop 2: the publish step (a different goroutine, fresh context) publishes the event.
 	relayCtx, produce := StartProduce(ContinueFromEvent(context.Background(), rowTraceparent),
 		"enrollment.events", "enrollment.student_enrolled", "evt-1")
 	_, _, kafkaHeader := InjectTraceContext(relayCtx)
