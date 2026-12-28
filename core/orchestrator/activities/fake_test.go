@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/internalapi"
 )
 
@@ -30,6 +31,9 @@ type fakeCourse struct {
 	// onCall runs (under the lock) after each call is recorded and before it
 	// is answered.
 	onCall func(path string)
+	// published holds the events the publish tests hand off, appended under
+	// mu, so onCall can see what was handed off before a call.
+	published []eventflow.EventInput
 }
 
 type call struct {

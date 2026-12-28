@@ -1,9 +1,9 @@
 // Package outlinecache keeps a version's outline (modules and lessons, with
-// content) in the cache Redis under the version's own key. A version is never
-// edited once live, and a draft cannot be edited while its publish runs, so
-// the publish warms the draft's key, Promote makes that version live under the
-// same id, and the old live version's key is dropped. The catalogue reads
-// through it; a miss or a cache outage falls back to Postgres.
+// content) in the cache Redis under the version's own key. Only live versions
+// are written; draft keys are never written. A version is never edited once
+// live, so after Promote the publish's RefreshCache step writes the new live
+// version's key and drops the key of the version it replaced. The catalogue
+// reads through it; a miss or a cache outage falls back to Postgres.
 package outlinecache
 
 import (
@@ -18,7 +18,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 )
 
-// TTL bounds an entry nobody drops (a failed publish's draft).
+// TTL bounds a key nobody drops: a replaced or superseded version's key whose
+// Drop did not happen (RefreshCache ran out of tries, a late run's Put landed
+// after a newer run's Drop, or a catalogue read-through re-put a row that was
+// replaced meanwhile). Such a key is never served: reads use the live
+// version's key.
 const TTL = 24 * time.Hour
 
 // Key is the cache key of a version's outline.

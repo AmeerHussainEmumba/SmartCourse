@@ -35,6 +35,7 @@ func TestNamespace(t *testing.T) {
 	sub("TaskOfOneNamespaceIsNeverConsumedByAnother", testNamespaceIsolation)
 	sub("InspectorAndGaugesReportNamespacedQueues", testNamespaceInspector)
 	sub("SchedulersOfTwoNamespacesDoNotDedupeEachOther", testNamespaceSchedulers)
+	sub("DeleteArchivedOfTypeLeavesOtherTypesAndNamespaces", testDeleteArchivedOfType)
 }
 
 func nsClient(t *testing.T, redis asynqx.RedisOpt, ns string) *asynqx.Client {

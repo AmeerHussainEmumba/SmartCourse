@@ -41,7 +41,7 @@ func (a *Publish) VerifyAssets(ctx context.Context, in publishflow.Input) (event
 	return a.call(ctx, publishflow.PathVerifyAssets, in)
 }
 
-// BuildOutline builds the draft's outline and warms the cache.
+// BuildOutline checks the draft's outline builds (it writes nothing).
 func (a *Publish) BuildOutline(ctx context.Context, in publishflow.Input) (eventflow.Outcome, error) {
 	return a.call(ctx, publishflow.PathBuildOutline, in)
 }
@@ -49,6 +49,12 @@ func (a *Publish) BuildOutline(ctx context.Context, in publishflow.Input) (event
 // Promote makes the draft live (the deciding step).
 func (a *Publish) Promote(ctx context.Context, in publishflow.Input) (eventflow.Outcome, error) {
 	return a.call(ctx, publishflow.PathPromote, in)
+}
+
+// RefreshCache writes the new live version's outline key and drops the
+// replaced version's key (after Promote).
+func (a *Publish) RefreshCache(ctx context.Context, in publishflow.CacheInput) (eventflow.Outcome, error) {
+	return a.call(ctx, publishflow.PathRefreshCache, in)
 }
 
 // Release unlocks the draft and records the failure.

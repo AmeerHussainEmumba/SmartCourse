@@ -2,6 +2,8 @@ package testenv
 
 import (
 	"context"
+	"os/exec"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,6 +29,43 @@ func SetupRedis(t *testing.T) *redis.Client {
 // Redis runs (WAIT 1 needs a replica). It returns a client of the primary and a
 // function that stops the standby, so a test can see an unconfirmed delete.
 func SetupRedisWithStandby(t *testing.T) (primary *redis.Client, stopStandby func()) {
+	t.Helper()
+	client, s := startRedisPair(t)
+	return client, func() {
+		stop := 5 * time.Second
+		_ = s.Stop(context.Background(), &stop)
+	}
+}
+
+// SetupRedisWithPausableStandby is SetupRedisWithStandby with a standby that is
+// frozen (docker pause) instead of stopped: the primary still counts it as an
+// attached replica, with the last offset it acknowledged before the pause, as
+// a standby that hangs or loses its network does. pauseStandby returns the
+// function that unpauses it (also run at cleanup).
+func SetupRedisWithPausableStandby(t *testing.T) (primary *redis.Client, pauseStandby func() (unpause func())) {
+	t.Helper()
+	client, s := startRedisPair(t)
+	return client, func() func() {
+		id := s.GetContainerID()
+		if out, err := exec.Command("docker", "pause", id).CombinedOutput(); err != nil {
+			t.Fatalf("docker pause the standby: %v: %s", err, out)
+		}
+		var once sync.Once
+		unpause := func() {
+			once.Do(func() {
+				if out, err := exec.Command("docker", "unpause", id).CombinedOutput(); err != nil {
+					t.Errorf("docker unpause the standby: %v: %s", err, out)
+				}
+			})
+		}
+		t.Cleanup(unpause)
+		return unpause
+	}
+}
+
+// startRedisPair starts a primary and a standby replicating it and waits until
+// the standby acknowledges writes.
+func startRedisPair(t *testing.T) (*redis.Client, *tcredis.RedisContainer) {
 	t.Helper()
 	ctx := context.Background()
 	nw, err := network.New(ctx)
@@ -59,10 +98,7 @@ func SetupRedisWithStandby(t *testing.T) (primary *redis.Client, stopStandby fun
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	return client, func() {
-		stop := 5 * time.Second
-		_ = s.Stop(context.Background(), &stop)
-	}
+	return client, s
 }
 
 func connectRedis(t *testing.T, ctx context.Context, c *tcredis.RedisContainer) *redis.Client {

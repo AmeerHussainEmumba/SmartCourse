@@ -58,7 +58,7 @@ Each use case names the actor, the trigger, the expected outcome, and the requir
 
 ### UC-1 — Instructor authors and publishes a course
 
-An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, builds a search index entry, warms the outline cache, and initializes analytics (see the status note below) — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
+An instructor creates a course, adds modules and lessons (including uploaded assets), and requests publication. The system validates metadata, verifies assets, makes the course searchable in the same commit that makes it live, refreshes the outline cache right after, and initializes analytics (see the status note below) — all without the instructor needing to trigger or babysit each step individually. The course becomes visible to students only once every step succeeds; if any step fails, the course they already published (if any) is untouched, and the instructor is told what went wrong. *(FR-1, FR-2)*
 
 *Status (2026-11-30): analytics is initialised by the analytics service when it consumes `course.course_published`, not by a workflow step; the outcome is the same (DR-027).*
 
@@ -94,7 +94,7 @@ Numbered to match the brief's own FR groupings (`docs/baseline/SmartCourse.md` �
 
 ### FR-1 — Course & user management
 
-- Users register with a role (student/instructor/admin).
+- Users cannot choose their role at registration. Everyone registers as a student through the email-first flow (`POST /auth/register` takes the email only). Only an admin makes someone an instructor or an admin (`PATCH /admin/users/{id}/role`). Owner's decision (2026-12-28): people must not register as whoever they please. See DR-043.
 - Instructors create and update courses, modules, and learning assets (uploaded, not just referenced).
 - Students enroll in courses, subject to: no duplicate active enrollment, an optional seat limit, and optional prerequisites.
 - Enrollment history is retained, including past withdrawals.
@@ -230,7 +230,7 @@ Status at 2026-11-29. The RFC owns the delivery plan and the mapping to the Exec
 | M3 Events | Protobuf schemas and registry, event publication (outbox relay, then Temporal workflows, ADR-0037), Kafka topics and consumers, Asynq pools, scheduled reconciliation, dead-letter handling, certificates | 3 | Built in Week 3 and split into independent services (ADR-0033 to ADR-0035; five services after ADR-0036). The search indexer and cache invalidator stay inside the publish workflow (DR-018). The search-index and cache repair job was added on 2026-11-29 and is tested against Postgres and Redis containers only |
 | M4 Observability and hardening | OpenTelemetry with trace context through the envelope, Prometheus metrics, Grafana dashboard as code, Jaeger, rate limiting, admin and audit endpoints, onboarding guide, final documentation | 3 | Built, with the exceptions listed here (status at 2026-11-29; was "In progress" earlier the same week). Built: tracing, metrics, dashboard, alert rules, rate limiting, the failed-event admin endpoints (list, detail, replay), the onboarding guide and the final documentation (matrix rows EG-G-2 and DOC-2 are `proven`). Not built: `GET /admin/audit` and `GET /admin/events`, tail sampling, Alertmanager |
 
-One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The one production fan-out is the bounded `errgroup` in `VerifyAssets`. Owner decision of 2026-11-29, matrix row B-7.4.
+One item is a deliberate non-build, not a delay: a multi-stage fan-out/fan-in channel pipeline (SmartCourse.md §7 asks for pipelines "where appropriate"). The production fan-outs are the Temporal activity pairs of the publish workflow and the channel-fed pool of 8 goroutines in `VerifyAssets` (DR-045). Owner decision of 2026-11-29, matrix row B-7.4.
 
 ## 12. Open questions
 

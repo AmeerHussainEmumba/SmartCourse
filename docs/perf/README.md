@@ -301,7 +301,7 @@ At 30-60/min a 30 s stage holds only 15-30 operations, so the p99 there is the m
 - **Login: the same argon2 slots.** One identity-api CPU serves about 160 logins a minute. Past that, every extra
   request waits the full 5 s queue and then gets 503.
 - **Publishing: Temporal, then course-api.**
-  - The publish workflow has 6 steps (Start, Validate, VerifyAssets, BuildOutline, Promote, Release) plus the event hand-off.
+  - The publish workflow has 7 steps (Start, Validate, VerifyAssets, BuildOutline, Promote, RefreshCache, Release) plus the event hand-off. (RefreshCache was added on 2026-12-28, after these runs.)
   - At 384-768/min, Temporal ran at 100-190% CPU and temporal-db at about 95%.
   - At 1,536/min, course-api reached its 1 CPU limit. Each operation also authors a course (8 calls) before
     it publishes, and the authoring p95 rose to 1.5 s.

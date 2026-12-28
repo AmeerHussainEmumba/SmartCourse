@@ -282,9 +282,9 @@ func TestDatabaseFaults_PublishSteps(t *testing.T) {
 		})
 	}
 	t.Run("promote over a live version", func(t *testing.T) {
-		// The calls after the commit refresh the cache (best effort): a fault
-		// there is logged, and the step still succeeds. Before the commit,
-		// every fault fails the step and changes nothing.
+		// Every fault fails the step and changes nothing. Promote makes no
+		// call after its commit (the cache is RefreshCache's step), so no
+		// faulted run may succeed.
 		before := e.snapshot(t)
 		committed := false
 		n, err := e.faults.Sweep(t, func() error {
@@ -305,10 +305,16 @@ func TestDatabaseFaults_PublishSteps(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Positive(t, n)
-		require.True(t, committed, "the cache refresh after the commit was faulted too")
+		require.False(t, committed, "a faulted Promote reported success")
 		st, err := e.healthy.Status(ctx, owner, c.ID)
 		require.NoError(t, err)
 		require.Equal(t, coursesvc.StatusLive, st.Status)
+	})
+	t.Run("refresh cache", func(t *testing.T) {
+		// A fault fails the step (retried) and changes nothing in Postgres.
+		e.sweep(t, true, func() error {
+			return e.faulty.StepRefreshCache(ctx, flowOf(call.ID, publishflow.ActivityRefreshCache), publishflow.CacheInput{CourseID: c.ID, VersionID: in.VersionID})
+		})
 	})
 
 	t.Run("release", func(t *testing.T) {

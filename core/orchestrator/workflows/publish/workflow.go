@@ -39,18 +39,23 @@ func optsFrom(attempts int32, first time.Duration) workflow.ActivityOptions {
 // still be finishing: 2, 4, 8 and 16 s apart); Promote and Release retry
 // without limit, since they end the run. Worst case before Promote is about
 // 4 minutes, well inside publishflow.Timeout (the deadline to begin Promote).
+// RefreshCache, after Promote, gets 10 tries (about 2.5 minutes): giving up
+// costs only a cold cache, never a wrong answer (see PublishCourseWorkflow).
 const (
 	attemptsStep    = 5
 	attemptsAssets  = 5
 	attemptsPromote = 0 // unlimited
-	attemptsRelease = 0 // unlimited, within the run's execution timeout
+	attemptsCache   = 10
+	attemptsRelease = 0 // unlimited
 )
 
 // PublishCourseWorkflow runs Start, Validate, then VerifyAssets beside
-// BuildOutline (the first failure cancels the other), then Promote, and hands
-// course_published to a detached publish. Any failure runs Release (the draft
+// BuildOutline (the first failure cancels the other), then Promote. After
+// Promote it runs RefreshCache beside the hand-off of course_published to a
+// detached publish. Any failure before or in Promote runs Release (the draft
 // is unlocked with the failed step and reason; the live version is untouched)
-// and hands publish_failed off.
+// and hands publish_failed off. A RefreshCache failure is logged only: the
+// course is live and its event handed off.
 //
 // The run has no execution timeout (course-api starts it without one). A
 // timeout could close the run after Promote committed and before
@@ -101,14 +106,27 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 	if err != nil {
 		return publishflow.Promoted{}, fail(ctx, in, publishflow.ActivityPromote, err)
 	}
+	var res publishflow.Promoted
+	var resErr error
+	if len(out.Result) > 0 {
+		resErr = json.Unmarshal(out.Result, &res)
+	}
+	// After the commit, RefreshCache runs beside the hand-off of
+	// course_published (and the recheck). The hand-off never waits for it, so
+	// a cache that cannot be refreshed never holds back or loses the event.
+	// Search needs no step: it reads the live version's generated column, so
+	// Promote's commit already updated it.
+	var cache workflow.Future
+	if resErr == nil {
+		cache = workflow.ExecuteActivity(workflow.WithActivityOptions(pctx, opts(attemptsCache)), publishflow.ActivityRefreshCache, publishflow.CacheInput{
+			CourseID: in.CourseID, VersionID: in.VersionID, PreviousVersionID: res.PreviousVersionID,
+		})
+	}
 	if err := handOff(pctx, out); err != nil {
 		return publishflow.Promoted{}, err
 	}
-	var res publishflow.Promoted
-	if len(out.Result) > 0 {
-		if err := json.Unmarshal(out.Result, &res); err != nil {
-			return publishflow.Promoted{}, err
-		}
+	if resErr != nil {
+		return publishflow.Promoted{}, resErr
 	}
 	if res.RemovedLessons {
 		// Students who had done every lesson but the removed ones are now done:
@@ -125,6 +143,13 @@ func PublishCourseWorkflow(ctx workflow.Context, in publishflow.Input) (publishf
 			// would have completed is completed by their next lesson click.
 			workflow.GetLogger(ctx).Error("recheck not started after a publish that removed lessons", "error", err)
 		}
+	}
+	if err := cache.Get(pctx, nil); err != nil {
+		// The course is live and its event handed off; the publish succeeded.
+		// The catalogue reads the cache by version id and falls back to
+		// Postgres on a miss, so the first reader warms the new key; the old
+		// key is never read again and expires (outlinecache.TTL).
+		workflow.GetLogger(ctx).Error("outline cache not refreshed after a publish", "error", err)
 	}
 	return res, nil
 }

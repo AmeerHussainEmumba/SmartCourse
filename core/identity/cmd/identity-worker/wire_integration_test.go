@@ -12,7 +12,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/hibiken/asynq"
 
+	identityjobs "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs/linkmail"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/runtime"
@@ -140,6 +143,32 @@ func TestIdentityWorker_RunsItsJobsAndAnUnreachableTemporalDoesNotStopThem(t *te
 	env.Owner.Raw(`SELECT count(*) FROM identity.flow_results WHERE key = 'recent'`).Row().Scan(&kept)
 	if kept != 1 {
 		t.Error("the prune deleted a recent row")
+	}
+
+	// Archived link mails: a link mail Asynq archived without its handler (a
+	// lease expiry) is deleted by the sweep; another archived task is kept.
+	// No SMTP is configured, so nothing consumes the critical queue.
+	raw := asynq.NewInspector(asynqx.RedisClient(env.RDB.Options().Addr, "", 0))
+	defer raw.Close()
+	insp := asynqx.NewInspector(asynqx.RedisClient(env.RDB.Options().Addr, "", 0), asynqx.WithNamespace("identity"))
+	defer insp.Close()
+	for id, typ := range map[string]string{"archived-link": linkmail.TaskSendLink, "archived-other": "identity:other"} {
+		if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: typ, ID: id, Queue: asynqx.QueueCritical, Payload: []byte(`{"token":"t"}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := raw.ArchiveTask("identity:critical", id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := c.Enqueue(context.Background(), asynqx.Job{Type: identityjobs.TaskSweepArchivedLinks, ID: "wiring-sweep", Queue: asynqx.QueueLow}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the sweep to delete the archived link mail", func() bool {
+		_, found, err := insp.TaskState(asynqx.QueueCritical, "archived-link")
+		return err == nil && !found
+	})
+	if s, found, err := insp.TaskState(asynqx.QueueCritical, "archived-other"); err != nil || !found || s != "archived" {
+		t.Errorf("the other archived task = %q found=%v err=%v, want it left archived", s, found, err)
 	}
 
 	// Readiness: Postgres and Redis ok (fatal), Temporal unreachable but non-fatal;

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document; reviewed in full at the final code review (2026-12-01): every record is Accepted or Resolved except DR-028, which was proposed and rejected as not needed (not built, by decision) |
-| Last updated | 2026-12-20 |
+| Last updated | 2026-12-28 |
 | Related | `smartcourse-rfc.md`, `smartcourse-adr.md`, `docs/baseline/SmartCourse.md`, `docs/baseline/Execution Guidelines.md` |
 | Audience | The supervisor and reviewers who judge the project against the baseline documents, and engineers who need to know where and why the build departs from them |
 
@@ -65,10 +65,13 @@ An entry here is not an admission of a mistake. It's the record that lets a revi
 | [DR-036](#dr-036--an-instructor-demoted-while-active-keeps-live-courses) | An instructor demoted while active keeps live courses | Interpretation | Resolved by the project owner (2026-12-18): demotion archives, re-promotion unarchives; built |
 | [DR-037](#dr-037--a-slow-enroll-answers-202-without-a-status-url) | A slow enroll answers 202 without a status URL | Interpretation | Accepted by the project owner (2026-12-18) |
 | [DR-038](#dr-038--two-refusals-the-design-does-not-list) | Two refusals the design does not list | Clarification | Accepted by the project owner (2026-12-18) |
-| [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Proposed (2026-12-20); awaiting the project owner's call |
-| [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Proposed (2026-12-20); awaiting the project owner's call |
-| [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Proposed (2026-12-20); awaiting the project owner's call |
-| [DR-042](#dr-042--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Proposed 2026-12-20 (pre-merge review fix, rd-10); built; pending the project owner's confirmation |
+| [DR-039](#dr-039--a-delete-run-stopped-after-the-course-row-is-gone-does-not-re-send-course_deleted) | A delete run stopped after the course row is gone does not re-send course_deleted | Known gap | Accepted by the project owner (2026-12-22): the twice-daily stats reconciliation is the repair; no tombstone |
+| [DR-040](#dr-040--a-role-change-that-cannot-start-its-course-side-parks-it-a-lost-user_role_changed-is-only-logged) | A role change that cannot start its course side parks it; a lost user_role_changed is only logged | Interpretation | Accepted by the project owner (2026-12-22) |
+| [DR-041](#dr-041--a-suspension-inside-the-last-smtp-exchange-does-not-stop-that-mail) | A suspension inside the last SMTP exchange does not stop that mail | Clarification | Accepted by the project owner (2026-12-22): a very rare case; no row lock |
+| [DR-042](#dr-042--failed-events-expire-replayed-after-7-days-parked-after-89) | Failed events expire: replayed after 7 days, parked after 89 | Interpretation | Accepted by the project owner (2026-12-22); built as described |
+| [DR-043](#dr-043--users-cannot-choose-their-role-at-registration) | Users cannot choose their role at registration | Interpretation | Accepted by the project owner (2026-12-28) |
+| [DR-044](#dr-044--completion-rate-time-to-complete-and-new-enrollments-are-per-course-only) | Completion rate, time to complete and new enrollments are per course only | Interpretation | Accepted by the project owner (2026-12-28) |
+| [DR-045](#dr-045--go-concurrency-is-used-where-it-is-the-appropriate-tool) | Go concurrency is used where it is the appropriate tool | Interpretation | Accepted by the project owner (2026-12-28) |
 
 ---
 
@@ -348,7 +351,7 @@ If `internal/search` lands in M3 as its own module with its own schema and ranki
 
 ### Update 2026-12-18 (ADR-0040)
 
-The search index is no longer a separate table written by the publish workflow: `course_versions.search_vector` is a generated column, searched on the live version only, so search is current the moment Promote commits. The outline cache is still written by the publish workflow (`BuildOutline`).
+The search index is no longer a separate table written by the publish workflow: `course_versions.search_vector` is a generated column, searched on the live version only, so search is current the moment Promote commits. The outline cache is still written by the publish workflow (`RefreshCache`, after Promote, since 2026-12-28; `BuildOutline` before that).
 
 ---
 
@@ -812,6 +815,13 @@ Compare a per-page hash of (id, role, status, name) instead of a count, like the
 
 Done for the course and notification copies. The 07:00 check now compares `course.user_directory` and `notification.recipients` with identity row by row: each page of 1,000 non-pending identity users is compared, in its own child workflow, against the copies' rows in the same id range, by salted digests (8 bytes of SHA-256 salted with the run's workflow id; the directory digest covers the name, the recipient digest email, name and status; a deleted user's directory row by presence only). After the 5-minute recheck only the users that still differ are re-sent; more than 5,000 (`MaxUserRepairs`) re-sends every user. A copy row with no identity user is logged with an alert, not deleted. A re-sent deleted user carries no email or name. Analytics' `user_mirror` is still compared by counts per role and status. No email or name enters Temporal history; the digests are pseudonymous.
 
+### Owner decision (2026-12-22)
+
+The project owner accepted the stats-check choices above:
+
+- A copy row with no identity user is logged with an alert. It is not deleted.
+- The salted digests stay in Temporal history. The payload codec encrypts them, and the namespace keeps history 7 days.
+
 ---
 
 ## DR-034 — Audit and event history are kept 120 and 90 days
@@ -935,7 +945,7 @@ Both accepted. An unpublished prerequisite answers 404 (the frontend will only o
 
 ## DR-039 — A delete run stopped after the course row is gone does not re-send course_deleted
 
-**Category:** Known gap · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
+**Category:** Known gap · **Date:** 2026-12-20 · **Status:** Accepted by the project owner (2026-12-22). The twice-daily stats reconciliation (rd-09b) is the accepted repair; no tombstone is added. · **Related:** sequence doc flows 8 and 17, PR #65 review (finding A2), DR-030
 
 ### What differs
 
@@ -953,7 +963,7 @@ Keep a tombstone (course id and delete workflow id) written in the course-delete
 
 ## DR-040 — A role change that cannot start its course side parks it; a lost user_role_changed is only logged
 
-**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Accepted by the project owner (2026-12-22) · **Related:** sequence doc flow 3, the owner's park decision of 2026-12-19 (course side: an hour of retries, then `failed_events` + `audit_log` for an admin's replay), PR 7 review (2026-12-20)
 
 ### What differs
 
@@ -971,7 +981,7 @@ If a lost `user_role_changed` must be recoverable, `ChangeRoleWorkflow` would pa
 
 ## DR-041 — A suspension inside the last SMTP exchange does not stop that mail
 
-**Category:** Clarification · **Date:** 2026-12-20 · **Status:** Proposed (2026-12-20); awaiting the project owner's call · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
+**Category:** Clarification · **Date:** 2026-12-20 · **Status:** Accepted by the project owner (2026-12-22). It is a very rare case: the one mail already handed to the SMTP server is accepted, and no row lock is added. · **Related:** the zero-privacy-window rule of the schema redesign, PR #67 review, `core/notification/services/delivery/service.go`, `libs/smtp` (`Message.BeforeSend`)
 
 ### What differs
 
@@ -989,7 +999,7 @@ Hold the recipient row `FOR SHARE` in a transaction from the `BeforeSend` read u
 
 ## DR-042 — Failed events expire: replayed after 7 days, parked after 89
 
-**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Proposed (pre-merge review of PR #70, finding B1); built; pending the project owner's confirmation · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
+**Category:** Interpretation · **Date:** 2026-12-20 · **Status:** Accepted by the project owner (2026-12-22); built as described (pre-merge review of PR #70, finding B1) · **Related:** PRD A10, RFC §5.4, §6.9, DR-034, the zero-privacy-window rule
 
 ### What differs
 
@@ -1008,6 +1018,76 @@ Zero privacy window: no stored copy of personal data without an end date. An exp
 ### If this turns out to be wrong
 
 Change `ReplayedRetention` or `WorkflowParkRetention` in `libs/mongostore` (the consumer limit must stay below the consumers' 90-day tombstones). If operators need to remove a record sooner, add `DELETE /api/v1/admin/failed-events/{event_id}` (admin, audited) over the same delete.
+
+---
+
+## DR-043 — Users cannot choose their role at registration
+
+**Category:** Interpretation · **Date:** 2026-12-28 · **Status:** Accepted by the project owner (2026-12-28) · **Related:** `docs/baseline/SmartCourse.md` line 66, PRD section 5, `core/identity/README.md` (signup, role change)
+
+### What differs
+
+The brief asks for "User registration with appropriate roles (student/instructor/admin)". Registration does not take a role. Everyone registers as a student through the email-first flow: `POST /auth/register` takes the email only, and the link activates a student. Only an admin makes someone an instructor or an admin, with `PATCH /admin/users/{id}/role`. The first admin is created by `identity-admin` (the bootstrap).
+
+### Why
+
+The owner's choice: people must not register as whoever they please. A self-chosen role would let anyone become an instructor or an admin. Every role still exists; an admin assigns it.
+
+### If this turns out to be wrong
+
+Add an instructor application: a student asks, an admin approves through the existing role change. Do not add a role field to signup.
+
+---
+
+## DR-044 — Completion rate, time to complete and new enrollments are per course only
+
+**Category:** Interpretation · **Date:** 2026-12-28 · **Status:** Accepted by the project owner (2026-12-28) · **Related:** `docs/baseline/SmartCourse.md` line 123 (metric list), DR-017 (the per-course routes), DR-021 (the nine metrics), DR-024 (who reads per-course figures), PRD FR-5
+
+### What differs
+
+The brief lists Course Completion Rate, Average Time to Complete a Course and New Enrollments Over Time with the platform metrics. They are served per course only: `GET /analytics/courses/{id}` (completion rate, average time to complete) and `GET /analytics/courses/{id}/daily-enrollments` (new enrollments per day). There is no platform-wide version of these three. DR-017 added the routes and DR-024 says who may read them; neither recorded that the three stay per course.
+
+### Why
+
+The owner's view: platform-wide versions add little value. A completion rate or an average time mixed over every course says little about any one course.
+
+### If this turns out to be wrong
+
+Add the three to `GET /analytics/platform`, counted on read from the same analytics copies as the per-course figures.
+
+---
+
+## DR-045 — Go concurrency is used where it is the appropriate tool
+
+**Category:** Interpretation · **Date:** 2026-12-28 · **Status:** Accepted by the project owner (2026-12-28) · **Related:** SmartCourse.md §7, RFC §7.4, §10.1, §10.2, DR-016, DR-018, ADR-0040, ADR-0044
+
+### What differs
+
+SmartCourse.md §7 asks for goroutines, channels, worker pools, shared-state synchronization and channel pipelines across publishing, background work and shared counters. The build uses Go's primitives where the work runs inside one process and must end with it. Where state is shared by several replicas, or work must survive a crash, it uses Postgres, Redis, Temporal or Asynq instead. Each item of §7:
+
+| §7 item | Where it is handled | Why there |
+|---|---|---|
+| Concurrent course publishing | Temporal activity pairs in `core/orchestrator/workflows/publish/workflow.go`: VerifyAssets beside BuildOutline before Promote, RefreshCache beside the hand-off of `course_published` after it. Inside VerifyAssets, `CheckAssets` in `core/course/services/course/publish.go` checks the assets with a pool of 8 goroutines fed by a channel. | The steps must survive a crash and be retried one by one, so they are Temporal activities; workflow code must be deterministic, so it uses futures, not goroutines. The asset checks are short calls inside one step, so a goroutine pool is the right tool there. Search is not a step: Promote's commit updates it (ADR-0040). |
+| Goroutines, WaitGroups, channels | `libs/kafka/consumer.go` (one worker per partition, a `MaxInFlight` channel semaphore, stop and wake channels, a WaitGroup drain); `CheckAssets` (channel feed, WaitGroup, cancel on first failure); `libs/smtp/smtp_client.go` (a channel of connection slots); `libs/auth/argon_gate.go` (a channel semaphore). | Each bounds work inside one process. |
+| Fixed-size worker pools, job queues | Kafka consumers (`MaxInFlight`, default 10, below the DB pool); Asynq servers in `libs/asynqx/server.go` and `servers.go` (`ASYNQ_CRITICAL_CONCURRENCY`, `ASYNQ_DEFAULT_CONCURRENCY`, `ASYNQ_LOW_CONCURRENCY`) for notification mail and scheduled jobs (`libs/asynqx/scheduler.go`); Temporal workers (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`); the VerifyAssets pool. | The queues live in Kafka, Redis and Temporal, so a job is not lost when a process dies. A queue in process memory would lose it. |
+| Graceful worker shutdown | `libs/runtime/runtime.go` (`signal.NotifyContext` on SIGINT and SIGTERM, then servers and workers stop); the Kafka consumer drains its handlers before it commits and returns. | One shutdown path for every binary. |
+| Retry mechanisms | Kafka handler retry budget (`MaxAttempts`, then parked in `failed_events`); Asynq retries with backoff (`libs/asynqx/backoff.go`); Temporal retry policies per step. | The retry state must survive a restart, so it lives in the broker or Temporal, not in a goroutine. |
+| Backpressure | `libs/auth/argon_gate.go` (a full gate answers 503 instead of queueing password hashes); `MaxInFlight` holds Kafka partitions instead of reading ahead; the SMTP slot pool makes a sender wait for a connection; Temporal and Asynq hold extra work in their queues. | Each refuses or waits at the edge, so memory stays bounded. |
+| In-memory caches | Not in memory. The outline cache is the shared cache Redis (`core/course/clients/outlinecache`), read through by version id. | With 2 or more API replicas an in-process layer would need invalidation and could serve a stale outline. A cached outline is already one Redis read per request; no in-process layer was measured or needed for the load-test numbers (PR #73). |
+| Enrollment counters | Not in memory. Seats are counted from active enrollments in Postgres, under the course's advisory lock. | An in-memory counter is wrong as soon as there are 2 replicas. |
+| Analytics counters, course popularity | Not in memory. Postgres aggregates, written by idempotent consumers and counted on read (ADR-0044). | They must survive restarts and agree across replicas. |
+| Rate limiter state | Redis (`libs/ratelimit/ratelimit.go`). `libs/ratelimit/local.go` is only a fallback while Redis is down, a mutex-guarded table with a key bound. | A per-process limit multiplies by the number of replicas. |
+| `sync.Mutex`, `sync.RWMutex`, `sync/atomic` | `libs/kafka/producer.go` (the producer handle), `libs/temporal/observability.go` (observability settings), `libs/ratelimit/local.go`, `libs/smtp/smtp_client.go`, `libs/telemetry/gauges.go`; atomic counters where one number is shared (DR-016). | Used only for state that really is per process. |
+| Channel pipelines, fan-out and fan-in | The VerifyAssets pool (fan-out of checks, first result back); the Kafka consumer (producer-consumer between the poll loop and partition workers); the publish activity pairs. No multi-stage in-process pipeline. | No workload here has stages at different rates inside one process. A multi-stage pipeline would add code with no gain. |
+| Context propagation | Every request, consumer handler, job and activity takes a `context.Context`; the VerifyAssets pool cancels its other calls on the first failure; the shutdown context of `libs/runtime` stops everything. | Cancellation and deadlines reach every call. |
+
+### Why
+
+A goroutine dies with its process, and an in-memory value is per replica. Work that must not be lost goes to Temporal or Asynq, and shared numbers go to Postgres or Redis. Go concurrency is used inside one process, where a pool, a semaphore or a WaitGroup is the simplest correct tool.
+
+### If this turns out to be wrong
+
+If a profile shows a hot path that Redis or Postgres cannot serve, add an in-process layer for that path only, with a version-scoped key, so no invalidation is needed.
 
 ---
 
