@@ -116,6 +116,7 @@ type req struct {
 	method, path, token, key string
 	body                     any
 	out                      any
+	loc                      *string // when set, receives the Location header of a 2xx answer
 }
 
 // do sends one request and returns its wall time (request start to body read).
@@ -163,6 +164,9 @@ func (c *client) do(ctx context.Context, r req) (time.Duration, int, error) {
 			ae.Code = eb.Code
 		}
 		return took, resp.StatusCode, ae
+	}
+	if r.loc != nil {
+		*r.loc = resp.Header.Get("Location")
 	}
 	if r.out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, r.out); err != nil {

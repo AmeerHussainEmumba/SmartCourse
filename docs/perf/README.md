@@ -1,16 +1,215 @@
-# Performance of the main flows (laptop baseline, 2026-12-20)
+# Performance of the main flows (laptop baseline)
 
 This page gives numbers for the main positive flows, measured through the public API on the
 local Compose stack, with the bottleneck seen for each flow and **ESTIMATES** for a
 modest production setup. **Laptop numbers are not production numbers.** Read
 them as the relative cost of each flow and as the place where each flow breaks first.
 
-- Harness: [`tools/loadtest`](../../tools/loadtest/README.md) (to rerun it, see the end of this page).
-- Raw results: [`run1-results.json`](run1-results.json) / [`run1-summary.md`](run1-summary.md)
-  (signup, login, publish, enroll) and [`run2-results.json`](run2-results.json) /
-  [`run2-summary.md`](run2-summary.md) (publish at higher rates, lesson, complete).
+It holds two measurements of the same six flows with the same harness method:
 
-## Machine
+- **New (2026-12-28): the 202 contract** (ADR-0048, PR #77). Every call that starts a workflow answers
+  `202` with a `Location` at once; the status read answers `200` with pending, then the final state
+  (or rejected/failed). See [the rerun](#rerun-under-the-202-contract-2026-12-28).
+  Raw results: [`run3-results.json`](run3-results.json) / [`run3-summary.md`](run3-summary.md)
+  (signup, login, publish, enroll) and [`run4-results.json`](run4-results.json) /
+  [`run4-summary.md`](run4-summary.md) (publish at higher rates, lesson, complete).
+- **Old (2026-12-20): the synchronous API before PR #77**, where enroll and the last lesson held the
+  request open for up to 5 s waiting for the workflow. See
+  [the original baseline](#original-baseline-synchronous-api-before-pr-77-2026-12-20).
+  Raw results: [`run1-results.json`](run1-results.json) / [`run1-summary.md`](run1-summary.md) and
+  [`run2-results.json`](run2-results.json) / [`run2-summary.md`](run2-summary.md).
+
+Harness: [`tools/loadtest`](../../tools/loadtest/README.md) (to rerun it, see [Rerun](#rerun) at the end of this page).
+
+## Rerun under the 202 contract (2026-12-28)
+
+### What changed in the method
+
+The load shape, stages, knee rule, rate-limit overlay, setup sizes and container limits are the
+original ones (see [Method](#method) below). Only what an operation does changed, to follow ADR-0048:
+
+| Flow | Old operation (before PR #77) | New operation | "API" now means | "E2E" now means |
+|---|---|---|---|---|
+| Sign-up | register (202), link from Mailpit, confirm (200, or 202 while activating), log in until 200 | the same, but confirm **always** answers 202 `activating` with no Location; the login is the status read | register: time to its 202 (confirm's 202 is reported too) | register sent -> first successful login (unchanged) |
+| Login | `POST /auth/login` | unchanged | - | (sync) |
+| Publishing | `POST /publish` (202), poll `publish-status` | unchanged, but the harness now follows the 202's `Location` (it is `publish-status`) | time to the 202 | publish sent -> `live` (unchanged) |
+| Enrollment | `POST /enrollments`, which waited up to 5 s for the workflow: 201, or 202 pending without an id, repeated with the same key until 201 | `POST /enrollments` answers 202 `{id, status: pending}` + `Location: /enrollments/{id}` at once; poll that until `active` (rejected/failed = error) | **time to the 202** | POST sent -> status read shows `active` |
+| Lesson (not the last) | 200, one transaction | 202 `recorded`, the same transaction, no workflow; nothing to poll | time to the 202 | (nothing to wait for) |
+| Course completion (last lesson) | waited up to 5 s for the completion workflow: 200 `course_completed: true` with the certificate; 503 repeated | 202 `completing` + `Location: /enrollments/{id}/progress`; poll that until `course_completed: true` (a refused or failed `last_request` = error) | **time to the 202** | POST sent -> progress shows `course_completed` |
+
+- **Poll interval: 100 ms**, as before (`-poll`). The harness reads the status once right after the 202
+  and then every 100 ms, so an E2E figure is quantised to the 100 ms grid: at light load the
+  first read is still pending and the second is final, which is why enroll and completion
+  show about **110-120 ms** E2E at light load. The workflow itself finishes in under 100 ms
+  after the 202 there; finer polling would show a smaller figure and cost more reads.
+- A 503 on the starting POST is sent again with the same id (it joins the same run). None happened.
+  Pending polls are counted per stage in the raw results (`enroll_status_pending`, `progress_pending`).
+- No harness change for login, and none in the knee rule: for enroll and completion the
+  primary (knee) metric is still E2E, so the sustainable rate is comparable with the old one.
+
+### Machine
+
+The same laptop and Docker settings as the original run: Apple M4 (10 cores: 4 performance + 6 efficiency),
+16 GB, macOS 26.5, Docker Desktop engine 29.5.3, VM limits 10 CPUs and 7.75 GiB, container limits as shipped
+(every Go binary 1.0 CPU / 512 MiB). The harness ran on the same laptop over loopback.
+
+**One environment difference matters: this time nothing else ran on the Docker engine.** `docker ps`
+was empty before the run and the `docker stats` samples (about every 8 s) show only the `scperf` containers.
+The original run shared the engine with another agent's tests (mean 45-67% of a core, peaks of 3-4 cores).
+That alone explains the better login, signup and publish numbers below, which PR #77 did not change.
+
+Both runs used one fresh `scperf` stack built from PR #77's head (`feat/async-202-status`, a26d3889), run A
+(signup, login, publish, enroll) at 17:29-17:43 PKT and run B (publish, lesson, complete) at 17:43-17:58 PKT. A 10 s
+smoke run with 10 students preceded them on the same stack. Images had to be built one at a time
+(`docker compose build <service>` per service): the parallel `make loadtest-up` build ran out of memory
+in the 7.75 GiB VM twice (`cannot allocate memory` in `go build`). That only affects the build, not the run.
+
+### Results, old vs new
+
+Latencies in ms as p50 / p95 / p99, at the sustainable stage of each run; throughput in ops/min.
+"202" is the time to the starting call's answer. "Errors" counts failed operations (including
+rejected or failed status reads; there were none) at the sustainable stage, and in brackets at the knee.
+
+| Flow | Old API (ms) | **New 202** (ms) | Old E2E (ms) | **New E2E** (ms, 100 ms polls) | Old sustainable | **New sustainable** | Errors old -> new (at the knee) | New knee |
+|---|---|---|---|---|---|---|---|---|
+| Sign-up incl. activation | register 8 / 112 / 298; confirm 297 / 498 / 499 | register 75 / 349 / 485; confirm 202: 254 / 614 / 818 | 1,098 / 1,897 / 2,384 | **1,587 / 2,696 / 3,185** | 60 | **120** (served 116) | 0 -> 0 (20 x 503 at 240 -> 30 x 503 at 240) | 240/min: 25% errors (503 `temporarily_unavailable`, argon2 slots), E2E p50 13.5 s |
+| Login | 91 / 266 / 507 | 88 / 136 / 145 (sync) | (sync) | (sync) | 120 | **240** | 0 -> 0 (23% 503 at 240 -> none at 480; 191 x 503 at 960) | 480/min by the p95 rule (463 ms, served 480, no errors); collapses at 960 (served 491, p50 5.3 s) |
+| Course publishing | 7 / 30 / 104 | 5 / 29 / 63 | 112 / 352 / 567 (at 192) | **412 / 560 / 953** (at 384) | 192 | **384** (served 381) | 0 -> 0 | 768/min by the p95 rule (924 ms, served 752); at 1,536 served 844, E2E p50 12.5 s, no drops (old: served 665, p50 19 s, drops) |
+| Enrollment | 136 / 496 / 777 | **4 / 19 / 54** | 137 / 497 / 778 | **110 / 226 / 414** | 480 | **960** (served 955) | 0 -> 0 (none at either knee) | 1,920/min by the p95 rule (E2E 217 / 716 / 894, served 1,908, no errors); collapses at 3,840 (served 1,248, 920 dropped, E2E p50 15.5 s) |
+| Lesson (not the last) | 2 / 63 / 216 (at 15,360) | **2 / 4 / 9** (at 15,360) | (sync) | (recorded in the 202) | at least 15,360 | **at least 15,360** (highest stage) | 0 -> 0 | not reached |
+| Course completion (last lesson) | 261 / 402 / 713 | **8 / 45 / 99** | 261 / 402 / 713 | **116 / 332 / 543** | 960 | **960** (served 953) | 0 -> 0 (843 x 503 + 41 x 409 at 1,920 -> **none**) | 1,920/min: served 1,128 (< 90%), E2E p50 5.5 s / p95 20.2 s, no errors |
+
+The same flows at light load (the lowest stage), and at the old sustainable rate where it helps:
+
+| Flow | Stage (ops/min) | Old API | New 202 | Old E2E | New E2E |
+|---|---|---|---|---|---|
+| Sign-up | 30 | register 6 / 35 / 35; confirm 228 / 401 / 401 | register 7 / 12 / 12; confirm 118 / 141 / 141 | 1,218 / 1,991 / 1,991 | 1,071 / 2,000 / 2,000 |
+| Sign-up | 60 | register 8 / 112 / 298; confirm 297 / 498 / 499 | register 3 / 38 / 59; confirm 112 / 218 / 255 | 1,098 / 1,897 / 2,384 | 1,170 / 1,981 / 2,006 |
+| Login | 60 | 171 / 293 / 296 | 98 / 167 / 201 | - | - |
+| Login | 120 | 91 / 266 / 507 | 95 / 118 / 180 | - | - |
+| Publishing | 6 | 25 / 43 / 43 | 21 / 22 / 22 | 129 / 250 / 250 | 128 / 230 / 230 |
+| Publishing | 192 | 7 / 30 / 104 | 5 / 13 / 32 (run 4) | 112 / 352 / 567 | 110 / 418 / 422 (run 4); 109 / 118 / 416 (run 3) |
+| Enrollment | 60 | 89 / 519 / 749 | 14 / 27 / 31 | 89 / 519 / 752 | 124 / 141 / 150 |
+| Enrollment | 480 | 136 / 496 / 777 | 4 / 14 / 35 | 137 / 497 / 778 | 109 / 128 / 218 |
+| Lesson | 120 | 6 / 12 / 33 | 6 / 17 / 30 | - | - |
+| Course completion | 60 | 66 / 177 / 184 | 11 / 25 / 31 | 66 / 177 / 184 | 120 / 139 / 156 |
+
+Notification mails, sampled for 20% of operations (request -> mail searchable in Mailpit), p50 / p95:
+
+| Mail | Old, at the old sustainable stage | New, at the new sustainable stage | New, under collapse |
+|---|---|---|---|
+| Signup link | 0.6 / 1.4 s (60/min) | 0.6 / 1.2 s (120/min) | 1.3 / 2.1 s (240/min) |
+| Welcome mail | 3.8 / 7.1 s | 4.5 / 8.4 s (120/min) | 14.4 / 16.8 s |
+| Enrollment confirmation | 4.4 / 6.9 s (480/min) | 4.4 / 6.8 s (960/min); 6.8 / 8.6 s at 1,920 | 34 / 44 s (3,840/min) |
+| Course published | 4.4 / 7.1 s (192/min) | 4.0 / 6.8 s (384/min) | 37 / 44 s (1,536/min) |
+| Certificate issued | 21 / 55 s at 960/min, 34 not within 60 s | **22 / 57 s at 960/min, 41 not within 60 s** | 48 more not within 60 s at 1,920 |
+
+### Bottleneck per flow (observed, `docker stats`, 100% = one core)
+
+- **Sign-up and login: identity-api CPU (argon2), unchanged.** The confirm call still hashes the password
+  (argon2id, 64 MiB) **before** it answers 202, so the 202 does not make confirm cheap: confirm
+  p95 rose from 0.2 s to 3.7 s at 240/min and 30 operations got 503 after the 5 s argon2 slot wait.
+  identity-api sat at 97-104% of its 1 CPU in every saturated signup and login stage, and its memory
+  peaked at **466 MiB of 512 MiB** (old: 449 MiB).
+- **Publishing: Temporal and temporal-db.** At 768/min Temporal averaged 147% (peak 218%) and temporal-db 87%;
+  at 1,536/min 150% and 113% (peak 186%). course-api reached 90% only in peaks (authoring p95 0.84 s).
+- **Enrollment: Temporal and temporal-db, as before.** At 960/min Temporal 84% and temporal-db 63%; at 1,920/min
+  146% and 123%, with orchestrator-worker at 22% and course-api at 17%. At 3,840/min Temporal 180% (peak 259%),
+  temporal-db 107% (peak 154%), and **course-api up to 105%**, driven by the status reads (next point).
+- **Lesson completion: not reached.** At 15,360/min (256/s) course-api averaged about 16% CPU, Postgres 12%,
+  PgBouncer 8%, p95 4 ms. The original run reported 94% / 84% / 56% at the same rate. The ordinary-lesson code
+  path is the same transaction before and after PR #77 (one `HasProgress` read moved ahead of the status check),
+  so the difference is **not explained by the code**. The likeliest cause is the other agent's load on the original
+  run, which this run did not have; it is **unverified**. The laptop ceiling for this flow is well above 256/s.
+- **Course completion: Temporal.** At 960/min Temporal 93% and temporal-db 78%; at 1,920/min Temporal
+  peaked at 266% and temporal-db at 161%. Mailpit ran at about 100% from 960/min up, as in the original run.
+- **Notification path: unchanged.** The certificate mail still falls behind from 960 completions/min
+  (41 sampled mails not within 60 s). The mail times under load are an upper bound (Mailpit is loaded by the
+  harness's own searches too).
+
+### What changed and why the numbers differ (honest reading)
+
+1. **Enrollment and course completion: the 202 is now 4-8 ms at p50, instead of 136-261 ms.** The old API held the
+   request open while it waited (up to 5 s, `ResultTimeout`) for the workflow, so its API latency *was* the workflow
+   time, and past the knee it turned into 202-without-id or 503 replies. Now the request only takes the cheap checks
+   and starts the workflow.
+2. **End-to-end is about the same at light load and better under load.** At light load the E2E figure is a bit higher
+   than the old synchronous one (enroll 124 vs 89 ms p50 at 60/min; completion 120 vs 66 ms) because of the
+   100 ms poll grid, not because the work is slower. Under load the old E2E p95 was 0.5 s at 480 enrollments/min;
+   the new one is 0.13 s at 480 and 0.23 s at 960/min.
+3. **Enrollment sustains 960/min instead of 480; completion stays at 960/min but fails cleanly.** The capacity limit is
+   still Temporal plus its database (both near or above 1 core at the knee in both runs). The old enrollment
+   knee at 960/min failed only the p95 rule, and the old run had the other agent's load on the same engine, so **part
+   of the gain is the quieter machine, not the contract**. What the contract did change: at the completion knee
+   (1,920/min) the old API gave **843 x 503 and 41 x 409**; the new one gives **no errors**, only slower completions
+   (served 1,128/min, E2E p95 20 s).
+4. **Polling costs Temporal capacity.** Every `GET /enrollments/{id}` while the enrollment has no row asks Temporal
+   (`DescribeWorkflowExecution` on `enroll-<id>`). Even a read of an **active** enrollment describes `withdraw-<id>`
+   (`withWithdrawal`, `core/course/services/enrollment/public.go`), so every status read is one Temporal call. The
+   progress read asks Temporal only while one lesson is left. Under saturation the polls grow: **75,468 pending
+   reads** in the 3,840/min enrollment stage (about 75 per operation) and **38,273** in the 1,920/min completion stage,
+   all at the 100 ms interval. These are added to Temporal exactly when it is the bottleneck, and they raise
+   course-api to its 1 CPU limit. A real client should back off (for example 250 ms, doubling to 2 s), and the
+   API could send `Retry-After`; this was not measured.
+5. **Login, sign-up and publishing doubled their sustainable rate without any relevant code change.** Login is
+   unchanged; publishing only gained a `Location`; confirm still hashes before its 202. These gains come from the
+   environment (see Machine), and they show how far the original run's noise moved the knees. Treat the old
+   login/sign-up/publish numbers as pessimistic and these as the better laptop baseline.
+6. **Sign-up E2E got slower at 120/min (1.6 / 2.7 s, passing) where the old run failed (2.5 / 6.9 s).** The cause is
+   the same argon2 queue; the new run simply reaches it at a higher rate.
+
+### Findings (not fixed here)
+
+- **No functional bug was found in the 202 flows.** In the measured stages (2,890 enrollments and 1,890 course
+  completions) there was no rejected or failed status, no 409 and no 503. The untimed setup made about 3,200 more
+  enrollments through the same code without a failure.
+- **Cost: every enrollment status read is a Temporal call, including reads of active enrollments.** See point 4 above.
+  It is a design cost of reading pending and withdrawing state from Temporal (ADR-0048 stores nothing extra), not a
+  correctness bug, but it means `GET /enrollments/{id}` load competes with enrollments for Temporal capacity. Options
+  for the owner: send `Retry-After` on pending reads; skip the withdraw lookup unless a withdrawal was asked for (for
+  example a flag on the row, which is a schema change); or cache the describe briefly.
+- **Build: `make loadtest-up` runs out of memory in a 7.75 GiB Docker VM** when it builds all images in parallel.
+  Building images one by one first works (commands below).
+- The certificate-mail backlog at 960 completions/min (41 of 89 sampled mails over 60 s) is the same as in the original run.
+
+### Production estimates after the change
+
+The [ESTIMATES](#estimates-for-a-modest-production-setup) below still apply, and they stay **estimates, not
+measurements**. What the rerun changes in them:
+- Enrollment and completion remain Temporal-bound, so their estimated ranges are unchanged. Their API latency
+  is now an estimated 10-30 ms for the 202 plus the client's poll interval, rather than the workflow time.
+- **Status reads count against Temporal capacity** (one describe per read). With a client polling every 1 s for
+  about 1 s, an enrollment costs about two describes on top of the workflow; budget for that when sizing Temporal.
+- Login and sign-up estimates were derived from argon2 cost per core, which did not change.
+
+### Commands used
+
+```
+until mkdir /tmp/sc-docker.lock 2>/dev/null; do sleep 20; done   # shared Docker engine
+export COMPOSE_PROJECT_NAME=scperf COMPOSE_FILE=docker-compose.yml:tools/loadtest/compose.perf.yml
+for s in analytics-api analytics-worker audit-api audit-worker course-api course-worker identity-api \
+         identity-worker notification-worker orchestrator-worker schema-init; do
+  COMPOSE_BAKE=false docker compose --profile full build $s       # one at a time: the parallel build ran out of memory
+done
+unset COMPOSE_PROJECT_NAME COMPOSE_FILE
+COMPOSE_BAKE=false make loadtest-up
+make loadtest LOADTEST_ARGS='-flows signup,login,publish,enroll -out run3-results.json'          # run 3 (as run 1)
+make loadtest LOADTEST_ARGS='-flows publish,lesson,complete -students 220 -login-users 1 -stages-publish 192,384,768,1536 -stages-lesson 120,240,480,960,1920,3840,7680,15360 -out run4-results.json'   # run 4 (as run 2)
+make loadtest-down
+rmdir /tmp/sc-docker.lock
+```
+
+`docker stats --no-stream` was sampled in a loop (about every 8 s) during both runs.
+
+---
+
+## Original baseline: synchronous API before PR #77 (2026-12-20)
+
+Everything below is the original measurement, kept as it was written, apart from heading levels. In it,
+"API" for enrollment and course completion is a call that waited for the workflow; those calls now answer 202
+(see above).
+
+### Machine
 
 | | |
 |---|---|
@@ -20,7 +219,7 @@ them as the relative cost of each flow and as the place where each flow breaks f
 | Load generator | the harness ran on the same laptop, over loopback |
 | Noise | another agent's test containers ran on the same Docker engine during both runs: **mean 45-67% of one core, peaks of 3-4 cores** (sampled with `docker stats`). Load average peaked around 15 |
 
-## Method
+### Method
 
 - **Public API only.** The harness calls identity-api (`:8090`) and course-api (`:8091`)
   as a client would. It reads two things from Mailpit: the signup link, which signup cannot finish
@@ -52,7 +251,7 @@ them as the relative cost of each flow and as the place where each flow breaks f
   and 20 courses of 6 text lessons. The lesson and complete flows prepare their
   enrollments and earlier lessons before their stages start.
 
-## Results
+### Results
 
 Latencies are in ms as p50 / p95 / p99, and throughput is in ops/min. "API" is the first HTTP call of the flow;
 "E2E" is the time until the work is done as the public API shows it. Values are taken at the
@@ -90,7 +289,7 @@ Side effects that close the event path. Sampled for 20% of operations; each figu
 
 At 30-60/min a 30 s stage holds only 15-30 operations, so the p99 there is the maximum.
 
-### Bottleneck per flow (observed)
+#### Bottleneck per flow (observed)
 
 - **Sign-up: identity-api CPU (argon2).**
   - `verify-email/confirm` hashes the password (argon2id, 64 MiB, t=3, p=2), and the first login hashes it again.
@@ -127,7 +326,7 @@ At 30-60/min a 30 s stage holds only 15-30 operations, so the p99 there is the m
 - **Kafka.** Kafka showed periodic CPU bursts of 100-170%, even between stages. The cause is unverified
   (possibly JVM work under the 512 MiB heap). No flow waits on Kafka: events are handed off after the request answers.
 
-### Bug found (now fixed): retrying the last lesson after a 503 answered 409
+#### Bug found (now fixed): retrying the last lesson after a 503 answered 409
 
 The API and `tools/seed` both treat a 503 on the last lesson the same way: repeat the same call, and it joins
 the completion workflow. Once that workflow has finished, the retry fails instead. In run 2, complete
@@ -154,7 +353,7 @@ is not recorded still answers 409. The ownership check still runs first. `TestCo
 and `TestCompletion_DoubleClickIsHarmless` cover it. The numbers in this document were measured before
 the fix; the 41 replies of 409 would now be answers with the certificate.
 
-## ESTIMATES for a modest production setup
+### ESTIMATES for a modest production setup
 
 **ESTIMATE, not measured.** The estimates assume this setup:
 - 2 replicas each of identity-api and course-api, 2 vCPU each;
@@ -182,7 +381,7 @@ Scale these first, in this order:
 2. identity-api CPU for argon2. Give it more than 512 MiB too: 2 slots of 64 MiB already reach 449 MiB.
 3. course-api replicas.
 
-## Caveats
+### Caveats
 
 - **Single runs.** Each flow ran once, with 30 s stages, and the noise between stages is visible: in run 1, publishing failed
   the p95 rule at 96/min (674 ms) and then passed at 192/min. Treat each knee as a range, not a point.
@@ -196,7 +395,7 @@ Scale these first, in this order:
 - **Measurement resolution.** E2E times are polled every 100 ms, and the mail times include Mailpit search time.
 - **Test-only overlay.** The `TRUSTED_PROXIES` overlay exists for load generation and must never be used in production.
 
-## Health of the stack used (requested in review)
+### Health of the stack used (requested in review)
 
 On the `scperf` stack, after `make loadtest-up`:
 - **PgBouncer** was `healthy`. Every service DSN points at it. At lesson stage 8 it ran at 56% CPU, and clients saw no
@@ -211,7 +410,7 @@ On the `scperf` stack, after `make loadtest-up`:
 - **Smoke test through PgBouncer.** Before the main run, 2 logins and 2 enrollments passed, and the enrollment mail
   was delivered. The runs then made hundreds of logins and thousands of enrollments.
 
-## Rerun
+### Rerun
 
 ```
 make loadtest-up                      # project scperf: build, migrate, register schemas, first admin
@@ -222,3 +421,6 @@ docker compose -p scperf down -v      # or: make loadtest-down
 
 `go run ./tools/loadtest -h` lists every flag. A full default run takes about 30 minutes, including
 2-3 minutes of setup. Take the shared Docker lock first if other agents use the engine.
+
+Since PR #77 the harness follows the 202 contract (see the rerun above). If `make loadtest-up` fails with
+`cannot allocate memory` during the image build, build the images one at a time first (see [Commands used](#commands-used)).

@@ -97,12 +97,13 @@ func (w *world) me(ctx context.Context, token string) (string, string, error) {
 }
 
 // signup is the whole signup: register (202), read the link from Mailpit,
-// confirm (200 active, or 202 still activating), then log in. It returns the
-// account once a login succeeds. With an op it records:
+// confirm (always 202 {status: activating}, no Location: ADR-0048), then log
+// in until it succeeds (the login is the status read of the activation). It
+// returns the account once a login succeeds. With an op it records:
 //
 //	signup.register_api   POST /auth/register
 //	signup.link_mail      register sent -> verification mail readable in Mailpit
-//	signup.confirm_api    POST /auth/verify-email/confirm
+//	signup.confirm_api    POST /auth/verify-email/confirm (time to its 202)
 //	signup.e2e            register sent -> first successful login
 //	signup.welcome_mail   (sampled) register sent -> welcome mail (activation event delivered)
 func (w *world) signup(ctx context.Context, o *op) (*account, error) {
@@ -131,15 +132,15 @@ func (w *world) signup(ctx context.Context, o *op) (*account, error) {
 	})
 	if o != nil {
 		o.observe("signup.confirm_api", d)
-		if status == http.StatusAccepted {
-			o.retry("confirm_202_activating")
+		if err == nil && status != http.StatusAccepted {
+			o.retry(fmt.Sprintf("confirm_%d_not_202", status))
 		}
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Log in; a 202 confirm means activation is still running, and a pending
-	// account is refused like a wrong password, so retry the 401 for a while.
+	// Log in; the activation runs after the 202, and a pending account is
+	// refused like a wrong password, so retry the 401 for a while.
 	deadline := time.Now().Add(w.cfg.AsyncWait)
 	var token string
 	for {
@@ -270,16 +271,22 @@ func (w *world) author(ctx context.Context, owner *account, o *op) (*course, err
 	return c, nil
 }
 
-// publish starts the publish workflow (202) and polls publish-status until the
-// version is live, then reads the lesson keys. With an op it records:
+// publish starts the publish workflow (202) and polls its Location
+// (publish-status) until the version is live, then reads the lesson keys. With
+// an op it records:
 //
 //	publish.api           POST /courses/{id}/publish (the first attempt)
 //	publish.e2e           publish sent -> publish-status says live
 //	publish.mail          (sampled) publish sent -> "is now published" mail
 func (w *world) publish(ctx context.Context, c *course, o *op) error {
 	start := time.Now()
+	statusPath := "/api/v1/courses/" + c.id + "/publish-status"
 	for attempt := 0; ; attempt++ {
-		d, _, err := w.course.do(ctx, req{method: http.MethodPost, path: "/api/v1/courses/" + c.id + "/publish?confirm_removals=true", token: c.owner.tok()})
+		var loc string
+		d, _, err := w.course.do(ctx, req{method: http.MethodPost, path: "/api/v1/courses/" + c.id + "/publish?confirm_removals=true", token: c.owner.tok(), loc: &loc})
+		if loc != "" {
+			statusPath = loc
+		}
 		if o != nil && attempt == 0 {
 			o.observe("publish.api", d)
 		}
@@ -303,7 +310,7 @@ func (w *world) publish(ctx context.Context, c *course, o *op) error {
 			FailedStep string `json:"failed_step"`
 			Reason     string `json:"reason"`
 		}
-		if _, _, err := w.course.do(ctx, req{method: http.MethodGet, path: "/api/v1/courses/" + c.id + "/publish-status", token: c.owner.tok(), out: &st}); err != nil {
+		if _, _, err := w.course.do(ctx, req{method: http.MethodGet, path: statusPath, token: c.owner.tok(), out: &st}); err != nil {
 			if statusOf(err) != http.StatusServiceUnavailable {
 				return err
 			}
@@ -362,27 +369,66 @@ func (w *world) publish(ctx context.Context, c *course, o *op) error {
 
 // ---------------------------------------------------------------- enrollment and progress
 
-// enroll is POST /enrollments, repeated with the same Idempotency-Key while it
-// answers 202 pending (or 503 while the workflow cannot be waited on), until
-// 201. With an op it records enroll.api (the first call), enroll.e2e (until
-// 201) and, sampled, enroll.mail (until the confirmation mail).
+// enroll is POST /enrollments (ADR-0048: 202 {id, status: pending} with a
+// Location at once), then polls the Location (GET /enrollments/{id}) until it
+// is no longer pending. A 503 on the POST (Temporal could not take the start)
+// is sent again with the same Idempotency-Key, which names the same
+// enrollment and run. With an op it records enroll.api (the first POST, time
+// to the 202), enroll.e2e (POST sent -> the status read shows active) and,
+// sampled, enroll.mail (until the confirmation mail). A rejected or failed
+// enrollment is an error classed by its reason.
 func (w *world) enroll(ctx context.Context, s *account, c *course, o *op) (*enrollment, error) {
 	key := fmt.Sprintf("lt-%s-enroll-%s-%s", w.runID, s.id, c.id)
 	start := time.Now()
 	deadline := start.Add(w.cfg.AsyncWait)
+	var acc struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	var loc string
 	for attempt := 0; ; attempt++ {
-		var e struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-		}
 		d, status, err := w.course.do(ctx, req{method: http.MethodPost, path: "/api/v1/enrollments", token: s.tok(), key: key,
-			body: map[string]string{"course_id": c.id}, out: &e})
+			body: map[string]string{"course_id": c.id}, out: &acc, loc: &loc})
 		if o != nil && attempt == 0 {
 			o.observe("enroll.api", d)
 		}
-		pending := (err == nil && status == http.StatusAccepted) || statusOf(err) == http.StatusServiceUnavailable
-		if err == nil && !pending {
-			en := &enrollment{id: e.ID, student: s, course: c}
+		if err == nil && status != http.StatusAccepted {
+			return nil, fail("enroll_not_202", "POST /enrollments answered %d", status)
+		}
+		if err == nil {
+			break
+		}
+		if statusOf(err) != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			return nil, err
+		}
+		if o != nil {
+			o.retry("enroll_post_503")
+		}
+		if err := sleepCtx(ctx, w.cfg.Poll); err != nil {
+			return nil, err
+		}
+	}
+	if acc.ID == "" {
+		return nil, fail("enroll_no_id", "202 without an enrollment id")
+	}
+	if loc == "" {
+		return nil, fail("enroll_no_location", "202 without a Location")
+	}
+	for {
+		var st struct {
+			Status string `json:"status"`
+			Reason string `json:"reason"`
+		}
+		_, _, err := w.course.do(ctx, req{method: http.MethodGet, path: loc, token: s.tok(), out: &st})
+		switch {
+		case err != nil && statusOf(err) != http.StatusServiceUnavailable:
+			return nil, err
+		case err != nil:
+			if o != nil {
+				o.retry("enroll_status_503")
+			}
+		case st.Status == "active":
+			en := &enrollment{id: acc.ID, student: s, course: c}
 			if o != nil {
 				o.observe("enroll.e2e", time.Since(start))
 				w.probes.maybe(func() {
@@ -396,12 +442,13 @@ func (w *world) enroll(ctx context.Context, s *account, c *course, o *op) (*enro
 				})
 			}
 			return en, nil
-		}
-		if !pending {
-			return nil, err
-		}
-		if o != nil {
-			o.retry(fmt.Sprintf("enroll_%d", maxInt(status, statusOf(err))))
+		case st.Status == "pending":
+			if o != nil {
+				o.retry("enroll_status_pending")
+			}
+		default:
+			// rejected (with a reason such as course_full) or failed.
+			return nil, fail("enroll_"+st.Status+":"+st.Reason, "enrollment %s ended %s %s", acc.ID, st.Status, st.Reason)
 		}
 		if time.Now().After(deadline) {
 			return nil, fail("enroll_timeout", "still pending after %s", w.cfg.AsyncWait)
@@ -412,29 +459,28 @@ func (w *world) enroll(ctx context.Context, s *account, c *course, o *op) (*enro
 	}
 }
 
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
-
-// completeLesson is POST /enrollments/{id}/lessons/{key}/complete. The last
-// lesson runs the completion workflow; while course-api cannot wait for it, it
-// answers 503 and the same call is repeated (it joins the same workflow). It
-// returns whether the course completed. With an op and last=true it records
-// complete.api (the first call), complete.e2e (until course_completed) and,
-// sampled, complete.mail (until the certificate mail); with last=false,
-// lesson.api.
+// completeLesson is POST /enrollments/{id}/lessons/{key}/complete. Under
+// ADR-0048 it answers 202 at once: `recorded` for an ordinary lesson (saved in
+// the request's transaction, no workflow), `completing` for the last lesson
+// (the completion workflow starts) or `completed` (the course was completed
+// already). The Location is GET /enrollments/{id}/progress. A 503 on the POST
+// is sent again (it joins the same workflow id). For the last lesson the
+// progress read is polled until course_completed; a completion that was
+// refused or failed (last_request) is an error. With an op it records
+// lesson.api (an ordinary lesson: time to the 202) or, for the last lesson,
+// complete.api (the first POST, time to the 202), complete.e2e (POST sent ->
+// progress shows course_completed) and, sampled, complete.mail (until the
+// certificate mail).
 func (w *world) completeLesson(ctx context.Context, e *enrollment, key string, last bool, o *op) error {
 	start := time.Now()
 	deadline := start.Add(w.cfg.AsyncWait)
+	var acc struct {
+		Status string `json:"status"`
+	}
+	var loc string
 	for attempt := 0; ; attempt++ {
-		var out struct {
-			CourseCompleted bool `json:"course_completed"`
-		}
-		d, _, err := w.course.do(ctx, req{method: http.MethodPost,
-			path: "/api/v1/enrollments/" + e.id + "/lessons/" + url.PathEscape(key) + "/complete", token: e.student.tok(), out: &out})
+		d, status, err := w.course.do(ctx, req{method: http.MethodPost,
+			path: "/api/v1/enrollments/" + e.id + "/lessons/" + url.PathEscape(key) + "/complete", token: e.student.tok(), out: &acc, loc: &loc})
 		if o != nil && attempt == 0 {
 			if last {
 				o.observe("complete.api", d)
@@ -442,11 +488,55 @@ func (w *world) completeLesson(ctx context.Context, e *enrollment, key string, l
 				o.observe("lesson.api", d)
 			}
 		}
+		if err == nil && status != http.StatusAccepted {
+			return fail("lesson_not_202", "lesson complete answered %d", status)
+		}
 		if err == nil {
-			if last && !out.CourseCompleted {
-				return fail("not_completed", "last lesson answered course_completed=false")
+			break
+		}
+		if statusOf(err) != http.StatusServiceUnavailable || time.Now().After(deadline) {
+			return err
+		}
+		if o != nil {
+			o.retry("complete_post_503")
+		}
+		if err := sleepCtx(ctx, w.cfg.Poll); err != nil {
+			return err
+		}
+	}
+	if !last {
+		// An ordinary lesson is recorded when the 202 is sent; there is
+		// nothing to wait for.
+		if acc.Status != "recorded" && acc.Status != "completed" {
+			return fail("lesson_status_"+acc.Status, "an ordinary lesson answered %q, want recorded", acc.Status)
+		}
+		return nil
+	}
+	if acc.Status != "completing" && acc.Status != "completed" {
+		return fail("complete_status_"+acc.Status, "the last lesson answered %q, want completing", acc.Status)
+	}
+	if loc == "" {
+		return fail("complete_no_location", "202 without a Location")
+	}
+	for {
+		var p struct {
+			Status          string `json:"status"`
+			CourseCompleted bool   `json:"course_completed"`
+			LastRequest     *struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"last_request"`
+		}
+		_, _, err := w.course.do(ctx, req{method: http.MethodGet, path: loc, token: e.student.tok(), out: &p})
+		switch {
+		case err != nil && statusOf(err) != http.StatusServiceUnavailable:
+			return err
+		case err != nil:
+			if o != nil {
+				o.retry("progress_503")
 			}
-			if o != nil && last {
+		case p.CourseCompleted:
+			if o != nil {
 				o.observe("complete.e2e", time.Since(start))
 				w.probes.maybe(func() {
 					pctx, cancel := context.WithTimeout(context.Background(), w.cfg.AsyncWait)
@@ -459,12 +549,15 @@ func (w *world) completeLesson(ctx context.Context, e *enrollment, key string, l
 				})
 			}
 			return nil
+		case p.Status != "completing" && p.LastRequest != nil && (p.LastRequest.Status == "rejected" || p.LastRequest.Status == "failed"):
+			return fail("complete_"+p.LastRequest.Status+":"+p.LastRequest.Reason, "completion ended %s %s", p.LastRequest.Status, p.LastRequest.Reason)
+		default:
+			if o != nil {
+				o.retry("progress_pending")
+			}
 		}
-		if statusOf(err) != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			return err
-		}
-		if o != nil {
-			o.retry("complete_503")
+		if time.Now().After(deadline) {
+			return fail("complete_timeout", "course not completed after %s", w.cfg.AsyncWait)
 		}
 		if err := sleepCtx(ctx, w.cfg.Poll); err != nil {
 			return err
