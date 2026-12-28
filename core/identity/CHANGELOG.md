@@ -4,6 +4,9 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- Fix (2026-12-22): the link-mail job is registered with `asynqx.Servers.RegisterSensitive`. A panic or a timeout on its last attempt now deletes the task at once too. Before, only an ordinary error did; a panic or a timeout left the raw token and the address in Asynq's archive for 90 days. The dead-letter sink still parks only the redacted copy. Test: `TestBuildAsynq_PoolsPerQueueAndJobHandlers` checks the registration; `libs/asynqx` tests the behaviour.
+- Added (2026-12-28): the every-minute job `identity:sweep-archived-links` deletes archived link-mail tasks (`identity:send-link`, no other type) from identity's queues, at most 500 looked at per queue and tick, and logs only the count. A lease expiry (the worker was killed, or Redis was lost for longer than the lease) or a `CancelProcessing` can still let Asynq archive a link mail without its handler; the sweep removes it within about a minute. Tests: `TestSweepArchivedLinks_*` (unit) and `TestIdentityWorker_RunsItsJobsAndAnUnreachableTemporalDoesNotStopThem` (real Redis).
+
 - Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 
 - Pre-merge review fixes for PR #61 (2026-12-20):

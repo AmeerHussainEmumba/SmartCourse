@@ -94,7 +94,7 @@ Numbered to match the brief's own FR groupings (`docs/baseline/SmartCourse.md` Â
 
 ### FR-1 â€” Course & user management
 
-- Users register with a role (student/instructor/admin).
+- Users cannot choose their role at registration. Everyone registers as a student through the email-first flow (`POST /auth/register` takes the email only). Only an admin makes someone an instructor or an admin (`PATCH /admin/users/{id}/role`). Owner's decision (2026-12-28): people must not register as whoever they please. See DR-043.
 - Instructors create and update courses, modules, and learning assets (uploaded, not just referenced).
 - Students enroll in courses, subject to: no duplicate active enrollment, an optional seat limit, and optional prerequisites.
 - Enrollment history is retained, including past withdrawals.

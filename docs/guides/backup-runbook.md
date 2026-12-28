@@ -33,14 +33,14 @@ mongodump --uri="$MONGO_ADMIN_URI" --gzip --archive="mongo-$(date +%F).gz"
 mc mirror --overwrite local/smartcourse-assets backup/smartcourse-assets
 ```
 
-Keep the dumps encrypted, off the hosts they came from, for at least 30 days. Confirm the retention period with whoever owns Emumba's retention policy.
+Keep the dumps encrypted, off the hosts they came from. Dumps are kept 14 days and deleted after that (project owner's decision, 2026-12-22).
 
 **The dumps hold personal data.** The identity dump holds every user's email, name and password hash; the course and notification dumps hold copies of names and emails; the MongoDB dump holds event payloads (names, emails) in the archive and in `failed_events`. So:
 
-- A deleted account is gone from the live system at once, but it stays in every dump taken before the deletion until that dump expires. Set a maximum retention as well as the minimum, and delete expired dumps (proposal: 35 days). The privacy notice must state that period. Confirm it with the retention policy owner.
+- A deleted account is gone from the live system at once. It stays in the dumps taken before the deletion until they are deleted, so it is fully gone from backups within 14 days. The privacy notice must state 14 days.
 - Access to the dumps is restricted like access to production data: encrypted at rest, a named operator group, and every read logged.
 
-Status: proposal. No retention job exists yet, and the period is not confirmed.
+Status: the project owner chose 14 days (2026-12-22). It is still to be confirmed with Emumba's retention-policy owner. No retention job exists yet: expired dumps must be deleted by hand until one does.
 
 ## Restore, in this order
 

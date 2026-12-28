@@ -14,11 +14,17 @@ import (
 )
 
 // Open connects to one Redis instance and pings it.
+//
+// ContextTimeoutEnabled makes go-redis apply the caller's context deadline
+// to the socket. Without it a stalled Redis holds a call for the client's
+// own read timeout (5 s by default in go-redis v9.22), whatever deadline the
+// request has.
 func Open(cfg config.RedisEndpoint) (*redis.Client, error) {
 	client := redis.NewClient(&redis.Options{
-		Addr:     cfg.Addr,
-		Password: cfg.Password,
-		DB:       cfg.DB,
+		Addr:                  cfg.Addr,
+		Password:              cfg.Password,
+		DB:                    cfg.DB,
+		ContextTimeoutEnabled: true,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

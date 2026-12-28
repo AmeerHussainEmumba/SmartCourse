@@ -63,6 +63,10 @@ func TestAsynqx(t *testing.T) {
 	sub("ShutdownDeadlineCancelsAndRequeues", testShutdownDeadline)
 	sub("PanicIsRecoveredAndRetried", testPanicRetried)
 	sub("PanicExhaustsAsFailure", testPanicExhausts)
+	sub("SensitivePanicOnLastAttemptIsDeleted", testSensitivePanicOnLastAttempt)
+	sub("SensitiveTimeoutOnLastAttemptIsDeleted", testSensitiveTimeoutOnLastAttempt)
+	sub("SensitiveHandlerIgnoringContextIsDeleted", testSensitiveHandlerIgnoresContext)
+	sub("SensitiveRetriesThenSucceeds", testSensitiveRetriesThenSucceeds)
 	sub("SchedulerReplicasEnqueueOncePerTick", testSchedulerDuplicate)
 }
 
