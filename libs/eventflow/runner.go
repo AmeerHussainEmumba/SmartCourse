@@ -121,6 +121,8 @@ type TemporalRunner struct {
 	// ResultTimeout (optional) bounds the wait for the workflow's answer; zero
 	// means DefaultResultTimeout. Ending the wait never cancels the workflow.
 	ResultTimeout time.Duration
+	// LookupTimeout (optional) bounds one Lookup; zero means DefaultLookupTimeout.
+	LookupTimeout time.Duration
 	// Converter (optional) decodes the memo Lookup reads; nil means the SDK's
 	// default converter. Set it to the client's converter when the client has a
 	// payload codec, or the memo cannot be read.

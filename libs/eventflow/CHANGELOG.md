@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- PR #77 review fixes: `TemporalRunner.Lookup` is bounded to `LookupTimeout` (new field; default `DefaultLookupTimeout`, 2 s) covering the describe and the result read, so a status read no longer hangs while the SDK retries an unreachable frontend; callers answer from the row. A failed run's error is read from the described run id, not the latest run (a later run started with `RetryFailedRuns` is no longer waited on).
+
 - ADR-0048 (owner decision 2026-12-28): no public API waits for a workflow. New interfaces `Looker` (`Lookup`) and `Async` (`Starter` plus `Looker`), which `TemporalRunner` implements; the APIs hold `Async`, answer 202 and look the run up for the status read. `Runner`/`Run`, `DefaultResultTimeout` and `ErrStillRunning` are kept only for the `identity-admin` bootstrap. **Breaking (tests):** `eventflowtest.Inline.Start` now runs the flow to its end and records the outcome; a rejection is not returned (nil, like Temporal) and `Lookup` reports it as `FlowRejected`; other errors are returned. A rejected or failed id runs again only with `RetryFailedRuns`; a completed id is joined. New `Hold(workflowName)`, `Release(workflowID)` and `Fail(workflowID)` for pending and failed states. Memo values are stored as strings.
 
 - `step.Flow.PerWorkflow(part)`: keys a step's stored result on the workflow id, the step and part instead of the run, so a run of the same id started again gets what an earlier run committed (the course lifecycle steps, schema redesign PR 6 review fix).
