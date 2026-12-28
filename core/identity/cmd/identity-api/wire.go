@@ -38,10 +38,6 @@ import (
 // shutdownGrace bounds the drain of in-flight requests (inside runtime's shutdown timeout).
 const shutdownGrace = 15 * time.Second
 
-// workflowWait is how long a request waits for its workflow (activation, role
-// change) before answering 202 or 503 while the workflow finishes.
-const workflowWait = 5 * time.Second
-
 // asynqNamespace prefixes identity's queues (identity-worker runs them).
 const asynqNamespace = "identity"
 
@@ -60,7 +56,15 @@ func wire(p *runtime.Process) error {
 		return fmt.Errorf("build temporal client: %w", err)
 	}
 	p.OnShutdown("temporal-client", func(context.Context) error { tc.Close(); return nil })
-	runner := eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor, ResultTimeout: workflowWait}
+	// No request waits for its workflow (owner decision 2026-12-28): the
+	// activation and the role change answer 202, and the role change's status
+	// read looks the run up. The converter is the client's, so Lookup can read
+	// the memo when the payload codec is on.
+	conv, err := libtemporal.DataConverter(p.Config)
+	if err != nil {
+		return fmt.Errorf("temporal data converter: %w", err)
+	}
+	runner := eventflow.TemporalRunner{Client: tc, Queue: p.Config.Temporal.IdentityTaskQueue, Actor: requestActor, Converter: conv}
 	queue := asynqx.NewClient(asynqx.RedisClient(p.Config.Redis.Queues.Addr, p.Config.Redis.Queues.Password, p.Config.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 	p.OnShutdown("asynq-client", func(context.Context) error { return queue.Close() })
 	if err := p.Obs.Register(ratelimit.FailOpen); err != nil {
@@ -149,7 +153,7 @@ func serve(ctx context.Context, logger *slog.Logger, srv *http.Server) error {
 // newRouter builds the public router: the identity routes and the public
 // health routes, with tracing and request metrics recorded by obs. It does not
 // mount /metrics: that is served by the internal listener (libs/runtime).
-func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner eventflow.Flows, queue linkmail.Enqueuer) (*gin.Engine, error) {
+func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observability, runner usersvc.Flows, queue linkmail.Enqueuer) (*gin.Engine, error) {
 	r, err := router.NewWithOptions(router.Options{
 		Env:            cfg.Env,
 		AllowedOrigins: cfg.CORSAllowedOrigins,
@@ -170,7 +174,7 @@ func newRouter(cfg *config.Config, deps *infra.Dependencies, obs *infra.Observab
 // self-contained: no other module reads identity's tables directly; everyone
 // else gets the caller's identity from the JWT claims (auth.FromContext), never
 // a lookup into `users`. See ADR-0023.
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner eventflow.Flows, queue linkmail.Enqueuer) {
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, runner usersvc.Flows, queue linkmail.Enqueuer) {
 	api := r.Group("/api/v1")
 	entries := auth.NewEntries(deps.Auth, cfg.AuthRedis)
 	// Rate limits live in the queues-and-rate-limits Redis (durable); while it

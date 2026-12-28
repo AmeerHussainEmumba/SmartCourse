@@ -71,7 +71,9 @@ func pageOf(raw []byte) (int, string) {
 //     another letter case is 409 category_exists, a blank name 400, an
 //     instructor 403; the fallback category cannot be deleted (409), an
 //     unknown one is 404, a malformed id 400; deleting a used category moves
-//     its course to the fallback (204, the course's category is Misc).
+//     its course to the fallback (202; GET /admin/categories/{id} reads
+//     active before and deleted after; an unknown id 404, an instructor 403;
+//     the course's category is Misc).
 //  2. Course creation refusals: a bad level and a zero seat limit (400), an
 //     unknown category (404 category_not_found). Settings: PATCH changes the
 //     category and the seat limit (200); another instructor gets 404; an
@@ -90,14 +92,17 @@ func pageOf(raw []byte) (int, string) {
 //  5. Prerequisites: added (201), again 409 prerequisite_exists, itself and a
 //     ring 409 prerequisite_cycle, an unpublished or unknown course 404, an
 //     archived one 409 prerequisite_archived; a student without it is refused
-//     (409 prerequisite_not_met) and admitted once it is completed; the
+//     (202, then the status read says rejected prerequisite_not_met) and
+//     admitted once it is completed; the
 //     prerequisite cannot be deleted (409 is_prerequisite); removed (204),
 //     removed again (404).
-//  6. Enrollment switch: closed (200), an enrollment is refused (409
-//     enrollment_closed), a missing field 400, reopened (200).
+//  6. Enrollment switch: closed (200), an enrollment is refused (202, then
+//     rejected enrollment_closed), a missing field 400, reopened (200).
 //  7. The instructor's student list, paged by cursor (limit 1), a bad cursor
-//     400, another instructor's 404; the instructor removes a student (200),
-//     again (404: no active enrollment to remove).
+//     400, another instructor's 404; the instructor removes a student (202,
+//     then GET /courses/{id}/students/{studentId} reads withdrawn), again
+//     (404: no active enrollment to remove); that status read is 404 for
+//     another instructor and for a student never enrolled.
 //  8. Catalogue: list and search filtered by level and category and paged by
 //     cursor; a bad level, a bad category id and a bad cursor are 400.
 //  9. A student's enrollments paged by cursor; progress (200), another
@@ -212,8 +217,8 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 		return nil
 	})
 	a.call("another instructor adds one", "POST", P, other.Token, map[string]string{"prerequisite_id": pre.ID.String()}, 404, "")
-	if r, err := s.TryEnroll(stu2, course, ""); err != nil || r.HTTP != 409 || r.Code != "prerequisite_not_met" {
-		t.Errorf("enroll without the prerequisite: %+v (err %v), want 409 prerequisite_not_met", r, err)
+	if r, err := s.TryEnroll(stu2, course, ""); err != nil || !r.Rejected("prerequisite_not_met") {
+		t.Errorf("enroll without the prerequisite: %+v (err %v), want 202 then rejected prerequisite_not_met", r, err)
 	}
 	pe := s.Enroll(t, stu2, pre)
 	s.CompleteAll(t, stu2, pe)
@@ -227,8 +232,8 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 	E := C + "/courses/" + cid + "/enrollment"
 	a.call("close enrollment", "PUT", E, inst.Token, map[string]any{"open": false}, 200, "")
 	late := s.NewStudentNamed(t, "Late")
-	if r, err := s.TryEnroll(late, course, ""); err != nil || r.HTTP != 409 || r.Code != "enrollment_closed" {
-		t.Errorf("enroll in a closed course: %+v (err %v), want 409 enrollment_closed", r, err)
+	if r, err := s.TryEnroll(late, course, ""); err != nil || !r.Rejected("enrollment_closed") {
+		t.Errorf("enroll in a closed course: %+v (err %v), want 202 then rejected enrollment_closed", r, err)
 	}
 	a.call("switch without a value", "PUT", E, inst.Token, map[string]any{}, 400, "")
 	a.call("switch by another instructor", "PUT", E, other.Token, map[string]any{"open": true}, 404, "")
@@ -246,8 +251,12 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 	}
 	a.call("students with a bad cursor", "GET", S+"?cursor=!!", inst.Token, nil, 400, "")
 	a.call("another instructor's students", "GET", S, other.Token, nil, 404, "")
-	a.call("remove a student", "DELETE", C+"/courses/"+cid+"/students/"+late.ID.String(), inst.Token, nil, 200, "")
+	// 202, then GET /courses/{id}/students/{studentId} (the Location) turns
+	// withdrawn.
+	s.RemoveStudent(t, inst, course, late.ID)
 	a.call("remove the student again", "DELETE", C+"/courses/"+cid+"/students/"+late.ID.String(), inst.Token, nil, 404, "")
+	a.call("the removal's status read by another instructor", "GET", C+"/courses/"+cid+"/students/"+late.ID.String(), other.Token, nil, 404, "")
+	a.call("the status read of a student never enrolled", "GET", C+"/courses/"+cid+"/students/"+other.ID.String(), inst.Token, nil, 404, "")
 	s.WaitEnrollment(t, late, enrLate, "withdrawn")
 
 	// 8. Catalogue.
@@ -269,7 +278,13 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 	a.call("outline for an enrolled student", "GET", C+"/courses/"+course.Slug, stu.Token, nil, 200, "")
 
 	// A used category is deleted: its course moves to the fallback.
-	a.call("delete a used category", "DELETE", A+"/"+cat, admin.Token, nil, 204, "")
+	// 202, then GET /admin/categories/{id} (the Location) turns deleted.
+	if st := field(a.call("a used category's status read", "GET", A+"/"+cat, admin.Token, nil, 200, ""), "status"); st != "active" {
+		t.Errorf("a used category's status read says %q, want active", st)
+	}
+	s.DeleteCategory(t, admin.Token, cat)
+	a.call("the status read of an unknown category", "GET", A+"/"+uuid.NewString(), admin.Token, nil, 404, "")
+	a.call("a category's status read by an instructor", "GET", A+"/"+cat, inst.Token, nil, 403, "")
 	var moved string
 	if err := s.DB().Raw(`SELECT category_id::text FROM course.courses WHERE id = ?`, course.ID).Row().Scan(&moved); err != nil || moved != misc {
 		t.Errorf("course category after its category was deleted: %q (err %v), want the fallback %s", moved, err, misc)
@@ -296,8 +311,8 @@ func TestE2E_S01_CourseAuthoringSurface(t *testing.T) {
 	a.call("complete with a malformed key", "POST", ER+"/"+enr2.String()+"/lessons/x/complete", stu2.Token, nil, 400, "")
 	s.CompleteAll(t, stu2, enr2) // a second certificate, so the list has two pages
 	s.WaitEnrollment(t, stu2, enr2, "completed")
-	if r, err := s.TryEnroll(stu2, course, ""); err != nil || r.HTTP != 409 || r.Code != "already_enrolled" {
-		t.Errorf("enroll in a completed course: %+v (err %v), want 409 already_enrolled", r, err)
+	if r, err := s.TryEnroll(stu2, course, ""); err != nil || !r.Rejected("already_enrolled") {
+		t.Errorf("enroll in a completed course: %+v (err %v), want 202 then rejected already_enrolled", r, err)
 	}
 
 	CT := C + "/certificates"

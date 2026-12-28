@@ -81,10 +81,46 @@ func (h *Handler) ChangeRole(c *gin.Context) {
 		return
 	}
 	caller, _ := libauth.FromContext(c.Request.Context())
-	u, err := h.svc.ChangeRole(c.Request.Context(), uuid.NewString(), caller.UserID, target, domain.Role(req.Role), domain.Status(req.Status))
+	rc, err := h.svc.ChangeRole(c.Request.Context(), uuid.New(), caller.UserID, target, domain.Role(req.Role), domain.Status(req.Status))
 	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, mappers.User(u))
+	if !rc.Started {
+		// Nothing to change, no workflow: the user as they are.
+		c.JSON(http.StatusOK, mappers.User(rc.User))
+		return
+	}
+	httpx.Accepted(c, roleChangePath(target, rc.RequestID), apiv1.RoleChangeAcceptedResponse{UserID: target, RequestID: rc.RequestID, Status: usersvc.RequestPending})
+}
+
+func roleChangePath(target, requestID uuid.UUID) string {
+	return "/api/v1/admin/users/" + target.String() + "/role-changes/" + requestID.String()
+}
+
+// RoleChangeStatus is GET /admin/users/{id}/role-changes/{requestId}, the
+// status read of ChangeRole: 200 pending, completed (with the user's role and
+// status now), rejected (reason) or failed; 404 for a request that is not a
+// role change of that user.
+func (h *Handler) RoleChangeStatus(c *gin.Context) {
+	target, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+		return
+	}
+	requestID, err := uuid.Parse(c.Param("requestId"))
+	if err != nil {
+		httpx.Fail(c, apperrors.ErrValidation.Wrap(err))
+		return
+	}
+	v, err := h.svc.RoleChangeStatus(c.Request.Context(), target, requestID)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	out := apiv1.RoleChangeStatusResponse{UserID: target, RequestID: requestID, Status: v.State, Reason: v.Reason, Message: v.Message}
+	if v.State == usersvc.RequestCompleted || v.State == usersvc.RequestFailed {
+		out.Role, out.UserStatus = string(v.User.Role), string(v.User.Status)
+	}
+	c.JSON(http.StatusOK, out)
 }

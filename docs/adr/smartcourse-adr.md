@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Status | Living document |
-| Last updated | 2026-12-18 |
+| Last updated | 2026-12-28 |
 | Related | `smartcourse-rfc.md` |
 | Audience | Engineers and reviewers who want to know why a design choice was made, what was rejected, and what would reverse it. Each record is meant to be read on its own; the RFC gives the surrounding design |
 
@@ -84,10 +84,10 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0033](#adr-0033--independent-services-per-service-outbox-and-idempotency-tables-kafka-only-integration-per-service-roles) | Independent services: per-service outbox and idempotency tables, Kafka-only integration, per-service roles | Accepted; the outbox points amended by ADR-0037; `processed_events` superseded in part by ADR-0041 | §4.1, §4.2, §4.4, §5.3.5, §6 |
 | [0034](#adr-0034--the-audit-service-archive-dead-letter-store-and-replay-as-republish) | The audit service: archive, dead-letter store, and replay as republish | Accepted — amended by ADR-0041 and ADR-0047 | §6.9 |
 | [0036](#adr-0036--publish-workflow-runs-in-course-worker-one-task-queue) | Publish workflow runs in course-worker; one task queue | Accepted; where the workflows run superseded by ADR-0039 (legacy part below) | §7.4, §7.6 |
-| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted; queues, activity caps and the producer moved to the orchestrator by ADR-0039 (legacy part below) | §6, §7 |
-| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted, implemented (2026-12-12); superseded in part by ADR-0040 (enroll answer, signup) | §7, §8, §11 |
+| [0037](#adr-0037--events-are-published-by-temporal-workflows-the-outbox-and-relay-are-removed) | Events are published by Temporal workflows; the outbox and relay are removed | Accepted; queues, activity caps and the producer moved to the orchestrator by ADR-0039 (legacy part below); the bounded wait superseded by ADR-0048 | §6, §7 |
+| [0038](#adr-0038--api-level-changes-from-the-supervisors-review-202-for-the-slow-flows-a-pending-user-at-signup-an-encrypted-payload-codec) | API-level changes from the supervisor's review: 202 for the slow flows, a pending user at signup, an encrypted payload codec | Accepted, implemented (2026-12-12); superseded in part by ADR-0040 (enroll answer, signup); its status read through Temporal is extended to every 202 flow by ADR-0048 | §7, §8, §11 |
 | [0039](#adr-0039--workflow-activities-call-each-services-internal-api-one-thin-orchestrator-worker) | Workflow activities call each service's internal API; one thin orchestrator worker | Accepted, implemented (2026-12-12); amended 2026-12-18 (per-service keys, request-bound tokens) | §4, §7 |
-| [0040](#adr-0040--schema-redesign-fresh-migrations-a-roles-table-sessions-without-stored-expiry) | Schema redesign: fresh migrations, a roles table, sessions without stored expiry | Accepted, implemented (redesign PRs 1 to 11) | §5.3, §8, §11.2 |
+| [0040](#adr-0040--schema-redesign-fresh-migrations-a-roles-table-sessions-without-stored-expiry) | Schema redesign: fresh migrations, a roles table, sessions without stored expiry | Accepted, implemented (redesign PRs 1 to 11); the enroll answer and the waits superseded by ADR-0048 | §5.3, §8, §11.2 |
 | [0041](#adr-0041--no-processed_events-consumers-are-idempotent-by-their-own-keys) | No `processed_events`: consumers are idempotent by their own keys | Accepted, implemented | §6.6 |
 | [0042](#adr-0042--authorization-entries-in-redis-instead-of-token_version) | Authorization entries in Redis instead of `token_version` | Accepted, implemented | §11.2, §11.4 |
 | [0043](#adr-0043--a-twice-daily-stats-check-replaces-the-per-minute-reconcilers) | A twice-daily stats check replaces the per-minute reconcilers | Accepted, implemented | §9 |
@@ -95,6 +95,7 @@ The status text in the index is a summary; the record's `Status` line and its da
 | [0045](#adr-0045--three-redis-instances-auth-queues-and-rate-limits-cache) | Three Redis instances: auth, queues and rate limits, cache | Accepted, implemented | §5.7 |
 | [0046](#adr-0046--pgbouncer-in-transaction-pooling-mode) | PgBouncer in transaction pooling mode | Accepted, implemented | §13.3 |
 | [0047](#adr-0047--audit-retention-archive-90-days-audit_log-120-days-replay-limit-89-days) | Audit retention: archive 90 days, `audit_log` 120 days, replay limit 89 days | Accepted, implemented | §5.4, §16 |
+| [0048](#adr-0048--every-call-that-starts-a-workflow-answers-202-with-a-location-status-reads-answer-200) | Every call that starts a workflow answers 202 with a Location; status reads answer 200 | Accepted (project owner, 2026-12-28) | §3.4, §6.2, §8 |
 
 ### Index: LEGACY OR NOT ACCEPTED
 
@@ -1568,7 +1569,7 @@ If the publish workflow needs to scale or deploy separately from the consumers a
 
 ## ADR-0037 — Events are published by Temporal workflows; the outbox and relay are removed
 
-**Status:** Accepted (implemented 2026-12-10); duplicates absorbed by `processed_events` superseded in part by ADR-0041 · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
+**Status:** Accepted (implemented 2026-12-10); duplicates absorbed by `processed_events` superseded in part by ADR-0041; the bounded wait for a result superseded by ADR-0048 (2026-12-28) · **Date:** 2026-12-09 · **RFC:** §6, §7 · **Supersedes:** ADR-0006, ADR-0027 and ADR-0009's scope ("Temporal for publishing only") · **Amends:** ADR-0033 (the per-service outbox table) · **Related:** ADR-0007, ADR-0008, ADR-0030, ADR-0036, ADR-0038, ADR-0039
 
 > **Superseded in part (note added 2026-12-18; the text below is kept as written).** The schema redesign (ADR-0040 to ADR-0045) changed details this ADR names. The events `identity.user_registered`, `identity.user_profile_updated` and `progress.lesson_completed` no longer exist: identity publishes `user_activated` and `user_role_changed` with the user's full state, and a lesson completion is a direct transaction that publishes nothing (the live catalogue is `libs/events/catalog.go`, twelve domain events plus three `resync.*`). Consumers no longer keep `processed_events` (ADR-0041): each is idempotent by its own keys (a `last_event_seq` guard on mirrors, `ON CONFLICT DO NOTHING` on inserts), so the mirrors' `last_event_id` guard is now `last_event_seq`. Temporal no longer shares the application's Postgres server: in compose it runs on its own `temporal-db` container.
 
@@ -1633,7 +1634,7 @@ The supervisor's review said a role change could be a plain API call. It stays `
 - **Sensitive data enters workflow history.** The identity flows carry an email address and an argon2id hash in their input, which Temporal stores for its retention period in its own database. No payload codec encrypts them yet. Encrypting them with a Temporal payload codec (and a key held outside the database) is a goal for future work, to be done before real users or production use; until then retention and access to Temporal and its UI must be treated like the identity database. A codec acts between the workers and Temporal only, so API clients (including manual Postman runs) are unaffected.
 - **Unlimited retries hide an outage unless something watches them.** The alerts above are part of the decision, not an extra.
 - **The orchestrator starts while Kafka is down (resolved 2026-12-10, carried to the orchestrator 2026-12-12).** Provisioning topics and reading schema ids at start-up used to fail when Kafka or the Schema Registry was down, so a restart during an outage blocked writes until Kafka returned. The orchestrator builds its producer on the first publish (`eventbus.LazyPublisher`): a failed build is a transient publish failure that the workflow retries, and the next attempt builds again. E2E scenario F6 restarts the worker that publishes with Kafka stopped and shows it stays up, keeps the publish pending and delivers the event once after Kafka is back. `analytics-worker` and `notification-worker` (pure consumers) still provision topics at start; no write path depends on them.
-- **A dead worker is a 503 after 20 s, and a retry returns the first answer.** The wait for a workflow's result is bounded (`eventflow.DefaultResultTimeout`, 20 s, below the 30 s HTTP write timeout); with no worker polling, the request answers 503 and the workflow stays queued (E2E F7). A repeated Idempotency-Key whose run already finished returns that run's original result, the success or the rejection, because the run is started with REJECT_DUPLICATE and an existing id is read, not rerun; this holds for the Temporal namespace's retention period (the HTTP idempotency table stores only 2xx responses and is the other layer). A rejected request counts as `workflow_rejected_total`, not as a failure (E2E F8).
+- *Superseded 2026-12-28 by ADR-0048: no API call waits for a workflow now; only the `identity-admin` bootstrap keeps this bounded wait.* **A dead worker is a 503 after 20 s, and a retry returns the first answer.** The wait for a workflow's result is bounded (`eventflow.DefaultResultTimeout`, 20 s, below the 30 s HTTP write timeout); with no worker polling, the request answers 503 and the workflow stays queued (E2E F7). A repeated Idempotency-Key whose run already finished returns that run's original result, the success or the rejection, because the run is started with REJECT_DUPLICATE and an existing id is read, not rerun; this holds for the Temporal namespace's retention period (the HTTP idempotency table stores only 2xx responses and is the other layer). A rejected request counts as `workflow_rejected_total`, not as a failure (E2E F8).
 - **Latency under burst is real.** In E09 (150 concurrent enroll requests against 25 seats) a request took p50 4.9 s and p95 8.3 s on one development machine, because the steps queue behind the activity cap (default 16) and the Postgres pool. The scenario passes and the seat limit holds; no tuning or production sizing has been done.
 - **More moving parts per request.** Starting a workflow adds a round trip to every write; the idempotency table adds a row per change.
 - **Tests change shape.** Assertions on outbox rows become assertions on returned events and on workflow behaviour (Temporal's test environment), plus end-to-end runs for ordering and outage behaviour.
@@ -1782,7 +1783,7 @@ If the extra hop or the extra binary becomes the limiting factor, the steps can 
 
 ## ADR-0040 — Schema redesign: fresh migrations, a roles table, sessions without stored expiry
 
-**Status:** Accepted (project owner, 2026-12-15; build approved 2026-12-17); implemented in redesign PRs 1 to 11 · **Date:** 2026-12-15 · **RFC:** §5.3, §8, §11.2 · **Supersedes in part:** ADR-0010 (version pointers and `superseded` versions), ADR-0016 (the separate `course_search_index` table), ADR-0024 (its table lists and mirror tables), ADR-0025's amendment of 2026-11-29 (the repair job), ADR-0038 (signup and the enroll answer) · **Amends:** ADR-0012 (the enrollment lock) · **Related:** ADR-0041 to ADR-0047
+**Status:** Accepted (project owner, 2026-12-15; build approved 2026-12-17); implemented in redesign PRs 1 to 11 · **Date:** 2026-12-15 · **RFC:** §5.3, §8, §11.2 · **Supersedes in part:** ADR-0010 (version pointers and `superseded` versions), ADR-0016 (the separate `course_search_index` table), ADR-0024 (its table lists and mirror tables), ADR-0025's amendment of 2026-11-29 (the repair job), ADR-0038 (signup and the enroll answer) · **Amends:** ADR-0012 (the enrollment lock) · **Related:** ADR-0041 to ADR-0047 · **Superseded in part by:** ADR-0048 (2026-12-28: the enroll answer and the waits)
 
 ### Context
 
@@ -1802,7 +1803,7 @@ An examiner's review of the schema (2026-12-15) and five further review rounds f
 - **course.** `categories` (CITEXT names, one fallback row), `courses` (`category_id`, `enrollment_open`, `archived_at`, `lifecycle_workflow_id`, `first_published_at`), `course_versions` with at most two rows per course (`slot` live or draft), a generated `search_vector` on the row (indexed only where `slot = 'live'`) and `publish_error` (step and reason in one column). `lessons.duration_s` is dropped. `certificates` have no foreign keys, so they survive a course delete. `user_directory` holds users' names for course. `idempotency_keys` has no `expires_at`.
 - **notification.** `recipients` and `deliveries` (primary key `event_id, kind, recipient_id`; statuses pending, sent, failed; every row pruned 30 days after creation).
 - **analytics.** `user_mirror`, `course_mirror` (with a tombstone for a deleted course), `enrollment_mirror` and `workflow_failures`. No stored totals (ADR-0044).
-- **Flows.** Enroll waits for its workflow and answers 201, a 409 refusal, or 202 after about 5 seconds (the client repeats the request with the same `Idempotency-Key` to read the answer). Lesson completion is a direct transaction; the course-completion workflow records the last lesson and issues the certificate. Archive, unarchive and delete are workflows. Enroll takes the course's shared advisory lock and locks the course row only when a seat limit is set (amends ADR-0012).
+- *Superseded 2026-12-28 by ADR-0048: every call that starts a workflow, enroll included, answers 202 at once with a `Location`.* **Flows.** Enroll waits for its workflow and answers 201, a 409 refusal, or 202 after about 5 seconds (the client repeats the request with the same `Idempotency-Key` to read the answer). Lesson completion is a direct transaction; the course-completion workflow records the last lesson and issues the certificate. Archive, unarchive and delete are workflows. Enroll takes the course's shared advisory lock and locks the course row only when a seat limit is set (amends ADR-0012).
 
 ### Consequences
 
@@ -2022,6 +2023,48 @@ The event archive and the audit log grew without bound and kept personal data in
 ### Reversal trigger
 
 A legal or contractual retention period longer than 120 days.
+
+---
+
+## ADR-0048 — Every call that starts a workflow answers 202 with a Location; status reads answer 200
+
+**Status:** Accepted (project owner, 2026-12-28) · **Date:** 2026-12-28 · **RFC:** §3.4, §6.2, §8 · **Supersedes in part:** ADR-0040 (the "Flows" item: enroll's wait and 201), ADR-0037 (the bounded wait: "a dead worker is a 503 after 20 s") · **Related:** ADR-0038 (its status read through Temporal is reused), ADR-0039
+
+### Context
+
+After the redesign, some calls that start a workflow waited for it and some did not. Enroll waited about 5 s and answered 201, 409 or a 202 with no id. Withdraw, the instructor's removal, the last lesson, unarchive, the category delete, the role change and the account activation also waited (about 5 s, 503 or 202 after). Publish, archive and course delete already answered 202 at once. So a client had to handle two shapes, and a slow queue still held API requests open. An enroll that took longer than the wait gave the client nothing to poll.
+
+### Options
+
+**A. Keep the waits and tune them.** No contract change. The request still carries the queue, and the two shapes stay.
+
+**B. 202 at once, the outcome kept in a request table written by the API or the workflow.** One more table per service, a write per request and a copy of what Temporal already holds. The API-written variant is a dual write (ADR-0037 option B).
+
+**C. 202 at once, the outcome read from Temporal (chosen).** No new table. The no-row states come from a Temporal lookup of a workflow whose id the API can compute.
+
+### Decision
+
+- **Every public call that starts a workflow answers 202 at once** with the id of the thing being changed and a status, and a `Location` header naming its status read (`libs/httpx.Accepted`). It never waits. Cheap checks that take no lock (auth, ownership, input, the resource exists) still answer 4xx at once.
+- **Status reads answer 200** with the current state: pending (or withdrawing, completing, deleting) while the workflow runs, then the final state, or rejected or failed with the reason code. Completion is a 200 on the status read, never a second 202. New reads: `GET /courses/{id}/students/{studentId}`, `GET /admin/categories/{id}`, `GET /admin/users/{id}/role-changes/{requestId}`. `GET /enrollments/{id}` and the progress read gain the new states; the owner's course view gains `last_request`.
+- **No-row states come from Temporal Lookup.** Workflow ids are deterministic: the enrollment id is a UUIDv5 of student, course and Idempotency-Key, and the enroll workflow is `enroll-<id>`; withdraw, remove, complete, unarchive and category delete have ids built from their resource (`libs/contracts/courseflow`). The memo holds ids only (`student_id`, `course_id`; `target_user_id` for a role change), so a read can refuse another user's id. A read checks the row first and looks the run up only when the row cannot answer. A refusal that left no row is readable for the Temporal namespace's retention, then 404.
+- **Re-running.** These flows start with `RetryFailedRuns`: a refused or failed run can be started again under the same id, and a completed one is never repeated. Enroll keeps its first answer for the same key.
+- **The identity-admin bootstrap still waits** (`eventflow.Runner.Run`, `DefaultResultTimeout`). It is a CLI, not a public API call; the operator wants the answer in the terminal.
+- **Account activation** answers 202 with no `Location`: its status read is login (401 until the activation commits).
+
+### Consequences
+
+**Positive.** One response shape for every asynchronous call. No API request holds a connection while a queue drains. No request table and no stored copy of a workflow outcome. Every 202 names something the client can poll.
+
+**Negative.**
+- A fast call costs one extra poll: the client cannot learn the outcome from the first answer, even when the workflow finished in milliseconds.
+- The last lesson's answer has no certificate. The client reads it from `GET /certificates` once progress shows `course_completed`.
+- The status reads depend on Temporal for the no-row and in-flight states. With Temporal down, a read of an existing row degrades to the row alone (logged), and a read with no row answers 503.
+- A rejected enroll, a refused role change and a deleted category are readable only for the namespace's retention.
+- Workflow ids and start options changed for enroll, withdraw, remove, complete, unarchive and category delete. Nothing is deployed, so no running workflow is migrated; a deployed system would drain those workflows first.
+
+### Reversal trigger
+
+If polling costs more than clients accept, or Temporal lookups become a bottleneck under load, add a status table written by the workflow's first step (option B without the dual write).
 
 ---
 

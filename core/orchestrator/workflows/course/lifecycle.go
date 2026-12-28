@@ -137,7 +137,7 @@ func lifecycle(ctx workflow.Context, in courseflow.LifecycleInput, self any) err
 }
 
 // UnarchiveCourseWorkflow is the unarchive step and the hand-off of
-// course_unarchived (flow 16); course-api waits on it.
+// course_unarchived (flow 16); course-api starts it without waiting (202).
 func UnarchiveCourseWorkflow(ctx workflow.Context, in courseflow.CourseInput) (json.RawMessage, error) {
 	return eventflow.Change(ctx, courseflow.ActivityUnarchiveCourse, in)
 }

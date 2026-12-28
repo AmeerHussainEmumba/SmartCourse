@@ -4,8 +4,8 @@ import "github.com/google/uuid"
 
 // An admin's category delete (sequence doc, flow 9, made a workflow by the
 // owner's decision on DR-031 so it reaches the audit log): one deciding step,
-// waited on by course-api, whose event course.category_deleted is handed to a
-// detached publish.
+// started by course-api without waiting (202), whose event
+// course.category_deleted is handed to a detached publish.
 const (
 	DeleteCategoryWorkflowName = "DeleteCategoryWorkflow"
 	ActivityDeleteCategory     = "DeleteCategory"
@@ -20,8 +20,12 @@ type DeleteCategoryInput struct {
 	CategoryID uuid.UUID `json:"category_id" binding:"required"`
 }
 
-// DeleteCategoryWorkflowID names one delete request: the category and a fresh
-// request id, so a second request after a refusal is its own run.
-func DeleteCategoryWorkflowID(categoryID, requestID uuid.UUID) string {
-	return "category-delete-" + categoryID.String() + "-" + requestID.String()
+// DeleteCategoryWorkflowID names the delete of a category: one id per category,
+// so GET /admin/categories/{id} finds the run from the category id alone (the
+// row is gone once it completes, and a refusal leaves no trace in the
+// database). course-api starts it with eventflow.RetryFailedRuns: a request
+// after a refusal runs again, a request while it runs joins it (the first
+// admin stays the actor), and a completed delete is never repeated.
+func DeleteCategoryWorkflowID(categoryID uuid.UUID) string {
+	return "category-delete-" + categoryID.String()
 }

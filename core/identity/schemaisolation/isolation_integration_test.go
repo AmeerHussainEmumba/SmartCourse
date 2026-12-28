@@ -45,7 +45,7 @@ func TestSchemaIsolation_IdentityServiceMainFlows(t *testing.T) {
 	}
 	must("Register", kit.Accounts.Register(ctx, "iso@example.com"))
 	must("Resend", kit.Accounts.Resend(ctx, "iso@example.com"))
-	_, err := kit.Accounts.Verify(ctx, link(), "correct-horse-battery", "Iso User")
+	err := kit.Accounts.Verify(ctx, link(), "correct-horse-battery", "Iso User")
 	must("Verify", err)
 	tok, err := kit.Sessions.Login(ctx, "ISO@example.com", "correct-horse-battery", "10.0.0.1")
 	must("Login", err)
@@ -53,7 +53,7 @@ func TestSchemaIsolation_IdentityServiceMainFlows(t *testing.T) {
 	must("Refresh", err)
 	uid, sid, err := auth.ParseAccessToken(kit.JWT, tok.AccessToken)
 	must("parse", err)
-	_, err = kit.Users.ChangeRole(ctx, uuid.NewString(), kit.ActingAdmin(t), uid, domain.RoleInstructor, domain.StatusActive)
+	_, err = kit.Users.ChangeRole(ctx, uuid.New(), kit.ActingAdmin(t), uid, domain.RoleInstructor, domain.StatusActive)
 	must("ChangeRole", err)
 	must("RequestReset", kit.Accounts.RequestReset(ctx, "iso@example.com"))
 	must("ConfirmReset", kit.Accounts.ConfirmReset(ctx, link(), "another-long-password"))

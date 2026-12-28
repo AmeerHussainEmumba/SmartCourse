@@ -218,7 +218,7 @@ func TestE2E_E04_PoisonMessage(t *testing.T) {
 //  5. Wait for every publish workflow to finish.
 //
 // Assertions:
-//   - While down: every enroll is 201 and every read is 200 (an enrollment is a
+//   - While down: every enroll is accepted (202, then active) and every read is 200 (an enrollment is a
 //     workflow whose database step commits and answers; the publish is a
 //     detached workflow that retries without limit; /health/ready for course-api
 //     stays 200). The 20 enrollments are committed, their events are not on
@@ -634,7 +634,7 @@ func TestE2E_E06_ConsumerKilledMidFlow(t *testing.T) {
 //  3. Observe the deliveries for a while. Start Mailpit again.
 //
 // Assertions:
-//   - The enroll requests are all 201 and the Kafka offsets for the
+//   - The enroll requests are all accepted (202, then active) and the Kafka offsets for the
 //     notification consumer advance (the consumer writes the delivery row and
 //     commits at once, ADR-0014): delivery trouble does not block event
 //     processing.
@@ -661,7 +661,7 @@ func TestE2E_E07_SMTPProviderDown(t *testing.T) {
 
 	s.StopSMTP(t)
 	for _, st := range students {
-		s.Enroll(t, st, course) // 201 with the provider down
+		s.Enroll(t, st, course) // 202, then active, with the provider down
 	}
 	s.WaitSettled(t, time.Minute) // the notification consumer's offsets advanced
 

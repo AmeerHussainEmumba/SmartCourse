@@ -197,20 +197,24 @@ func TestCompleteCourse_NamePendingGivesUpAndCloses(t *testing.T) {
 	require.ErrorAs(t, eventflow.Decode(e.GetWorkflowError()), &ae)
 	require.Equal(t, courseflow.CodeNamePending, ae.Code)
 	require.Equal(t, courseflow.CompleteNameAttempts, calls)
-	require.Equal(t, 15*time.Second, waited, "1+2+4+8 s, inside the request's 20 s wait")
+	require.Equal(t, 15*time.Second, waited, "1+2+4+8 s; the progress read shows completing meanwhile")
 	require.Empty(t, rec.seen)
 }
 
-func TestWorkflowIDs_AreScopedToTheRequest(t *testing.T) {
-	// An enroll run is named by the student, the course and the client's
-	// Idempotency-Key: a retry joins the run, another key starts a new one.
+func TestWorkflowIDs_NameWhatTheStatusReadFinds(t *testing.T) {
+	// An enroll run is named by the enrollment id, itself named by the student,
+	// the course and the client's Idempotency-Key: a retry joins the run,
+	// another key starts a new one, and GET /enrollments/{id} finds the run.
 	s, c := uuid.New(), uuid.New()
-	require.Equal(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k"))
-	require.NotEqual(t, courseflow.EnrollWorkflowID(s, c, "k"), courseflow.EnrollWorkflowID(s, c, "k2"))
-	// A completion is named by its request too: a finished id replays its
-	// answer, so a refusal must never answer a later click.
+	id := courseflow.EnrollmentID(s, c, "k")
+	require.Equal(t, courseflow.EnrollWorkflowID(id), courseflow.EnrollWorkflowID(courseflow.EnrollmentID(s, c, "k")))
+	require.NotEqual(t, courseflow.EnrollWorkflowID(id), courseflow.EnrollWorkflowID(courseflow.EnrollmentID(s, c, "k2")))
+	// A completion is named by the enrollment and its last lesson, so the
+	// progress read finds it; course-api restarts a refused one
+	// (RetryFailedRuns), so a refusal never answers a later click.
 	en, l := uuid.New(), uuid.New()
-	require.NotEqual(t, courseflow.CompleteWorkflowID(en, l, uuid.New()), courseflow.CompleteWorkflowID(en, l, uuid.New()))
+	require.Equal(t, courseflow.CompleteWorkflowID(en, l), courseflow.CompleteWorkflowID(en, l))
+	require.NotEqual(t, courseflow.CompleteWorkflowID(en, l), courseflow.CompleteWorkflowID(en, uuid.New()))
 }
 
 // recheckEnv is a test environment for the recheck with do as its step.

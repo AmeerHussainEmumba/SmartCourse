@@ -72,7 +72,7 @@ func (h *Handler) View(c *gin.Context, id uuid.UUID) {
 		httpx.Fail(c, err)
 		return
 	}
-	out := apiv1.OwnerViewResponse{Course: mappers.Course(v.Course), Prerequisites: v.Prerequisites}
+	out := apiv1.OwnerViewResponse{Course: mappers.Course(v.Course), Prerequisites: v.Prerequisites, LastRequest: mappers.Request(v.LastRequest)}
 	if v.Live != nil {
 		live := mappers.Outline(*v.Live, true)
 		out.Live = &live
@@ -339,7 +339,7 @@ func (h *Handler) Publish(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusAccepted, apiv1.PublishResponse{Status: coursesvc.StatusPublishing, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
+	httpx.Accepted(c, coursePath(id)+"/publish-status", apiv1.PublishResponse{Status: coursesvc.StatusPublishing, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
 }
 
 // PublishStatus is GET /courses/{id}/publish-status.
@@ -400,18 +400,25 @@ func (h *Handler) lifecycle(c *gin.Context, del bool) {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusAccepted, apiv1.LifecycleResponse{Status: status, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
+	httpx.Accepted(c, coursePath(id), apiv1.LifecycleResponse{Status: status, WorkflowID: started.WorkflowID, AlreadyRunning: started.AlreadyRunning})
 }
 
-// Unarchive is POST /courses/{id}/unarchive.
+// coursePath is the owner's view, the status read of archive, delete and
+// unarchive.
+func coursePath(id uuid.UUID) string { return "/api/v1/courses/" + id.String() }
+
+// Unarchive is POST /courses/{id}/unarchive: 202 unarchiving with the run's
+// id and Location GET /courses/{id} (course.archived turns false; a refusal is
+// last_request). 404, 409 lifecycle_running and 409 not_archived at once.
 func (h *Handler) Unarchive(c *gin.Context) {
 	id, ok := handlersv1.PathID(c, "id")
 	if !ok {
 		return
 	}
-	if err := h.svc.Unarchive(c.Request.Context(), handlersv1.Caller(c), id); err != nil {
+	started, err := h.svc.Unarchive(c.Request.Context(), handlersv1.Caller(c), id)
+	if err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, apiv1.LifecycleResponse{Status: "live"})
+	httpx.Accepted(c, coursePath(id), apiv1.LifecycleResponse{Status: "unarchiving", WorkflowID: started.WorkflowID})
 }

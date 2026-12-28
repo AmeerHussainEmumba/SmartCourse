@@ -76,15 +76,16 @@ func meRole(s *harness.Stack, token string) (int, string) {
 	return code, m.Role
 }
 
-// setRoleAsync sends PATCH /admin/users/{id}/role and returns its status on
-// the channel (the request waits about 5 s for the change, then answers 503
-// and the workflow finishes on its own).
-func setRoleAsync(s *harness.Stack, adminToken string, user uuid.UUID, role, status string) <-chan int {
-	out := make(chan int, 1)
+// setRoleAsync sends PATCH /admin/users/{id}/role (202 at once) and polls its
+// Location until the change is decided; the outcome comes on the channel.
+func setRoleAsync(s *harness.Stack, adminToken string, user uuid.UUID, role, status string) <-chan harness.RoleChange {
+	out := make(chan harness.RoleChange, 1)
 	go func() {
-		code, _, _ := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+user.String()+"/role", adminToken,
-			map[string]string{"role": role, "status": status})
-		out <- code
+		r, err := s.TryChangeRole(adminToken, user, role, status)
+		if err != nil {
+			r.Reason = err.Error()
+		}
+		out <- r
 	}()
 	return out
 }
@@ -125,7 +126,9 @@ func waitUserRole(t *testing.T, s *harness.Stack, user *harness.User, role strin
 // Steps:
 //  1. An instructor holds three sessions (A, B, C). The test share-locks the
 //     user row, so the admin's demotion to student blocks in the ChangeRole
-//     step (it takes the row FOR UPDATE) after its workflow started.
+//     step (it takes the row FOR UPDATE) after its workflow started. The
+//     PATCH answered 202 at once; its status read says pending until the
+//     step commits, then completed.
 //  2. While it is blocked: session A refreshes, session B logs out.
 //  3. The lock is released; the demotion commits.
 //  4. The same for a second instructor who is suspended: session A refreshes
@@ -221,8 +224,8 @@ func TestE2E_R01_RefreshAndLogoutDuringRoleChange(t *testing.T) {
 		}
 		select {
 		case pc := <-patched:
-			if pc != http.StatusOK && pc != http.StatusServiceUnavailable {
-				t.Errorf("PATCH role answered %d, want 200 or 503", pc)
+			if pc.HTTP != http.StatusAccepted || pc.Status != "completed" || pc.Role != role || pc.UserStatus != status {
+				t.Errorf("PATCH role ended %+v, want 202 then completed %s/%s", pc, role, status)
 			}
 		case <-time.After(time.Minute):
 			t.Error("PATCH role never answered")
@@ -447,8 +450,11 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 
 	t.Run("publish adds a lesson while one is completed", func(t *testing.T) {
 		r := completeDuringPromote(y, c, enrC, y.LessonKeys[1])
-		if r.HTTP != http.StatusOK || r.CourseCompleted {
-			t.Errorf("completing lesson 2 during a publish that adds lesson 3: %+v, want 200 and not completed", r)
+		if r.HTTP != http.StatusAccepted || r.Status != "recorded" {
+			t.Errorf("completing lesson 2 during a publish that adds lesson 3: %+v, want 202 recorded (not the last lesson any more)", r)
+		}
+		if p, err := s.ReadProgress(c, enrC); err != nil || !p.Has(y.LessonKeys[1]) || p.CourseCompleted {
+			t.Errorf("C's progress after lesson 2 of 3: %+v (err %v), want lesson 2 recorded and not completed", p, err)
 		}
 		st, err := s.EnrollmentStatus(c, enrC)
 		if err != nil || st.Status != "active" {
@@ -472,11 +478,13 @@ func TestE2E_R02_LessonCompletedDuringPublish(t *testing.T) {
 //
 // Steps: course live, student A enrolled. The course row is locked; the
 // archive is requested (202) and its first step blocks holding the course's
-// exclusive advisory lock. Student B enrolls (the request waits about 5 s and
-// answers 202; the client repeats it with the same key). The lock is
-// released.
+// exclusive advisory lock. Student B enrolls: the course is still live, so
+// the request answers 202 at once, and the enroll workflow's step queues on
+// the course's advisory lock. The lock is released.
 //
-// Assertions: B's enrollment is refused (409 course_unavailable), never
+// Assertions: B's enrollment is rejected (the status read says rejected with
+// reason course_unavailable; a 409 course_unavailable at once is accepted
+// too, if the archive committed before the request read the course), never
 // created; no student_enrolled for B; A is withdrawn by the archive (reason
 // archived), once; the archive's claim is cleared.
 func TestE2E_R03_EnrollDuringArchive(t *testing.T) {
@@ -508,8 +516,8 @@ func TestE2E_R03_EnrollDuringArchive(t *testing.T) {
 	case <-time.After(3 * time.Minute):
 		t.Fatal("the enrollment during the archive never got a final answer")
 	}
-	if r.HTTP != http.StatusConflict || r.Code != "course_unavailable" {
-		t.Errorf("enroll during the archive: %+v, want 409 course_unavailable", r)
+	if !r.Rejected("course_unavailable") && (r.HTTP != http.StatusConflict || r.Code != "course_unavailable") {
+		t.Errorf("enroll during the archive: %+v, want 202 then rejected course_unavailable", r)
 	}
 	s.WaitEnrollment(t, a, enrA, "withdrawn")
 	harness.Eventually(t, time.Minute, "the archive's claim to clear", func() error {
@@ -538,8 +546,9 @@ func TestE2E_R03_EnrollDuringArchive(t *testing.T) {
 //   - archive 1: the platform's published-course count drops by one, the
 //     course leaves popular-courses, its stats count A withdrawn and none
 //     active; the outline is 404.
-//   - unarchive: the count is back, the outline is 200 again, A stays
-//     withdrawn; B enrolls (201) and the course is in popular-courses.
+//   - unarchive (202, then the owner view reads archived false): the count is
+//     back, the outline is 200 again, A stays withdrawn; B enrolls (202, then
+//     active) and the course is in popular-courses.
 //   - archive 2: the count drops again, B is withdrawn, the stats say two
 //     withdrawn, none active; two course_archived and one course_unarchived
 //     events; each student has exactly one withdrawal.
@@ -582,15 +591,10 @@ func TestE2E_R04_ArchiveUnarchiveArchive(t *testing.T) {
 			return nil
 		})
 	}
+	// 202, then GET /courses/{id} (the Location) turns course.archived false.
 	unarchive := func() {
 		t.Helper()
-		harness.Eventually(t, time.Minute, "unarchive 200", func() error {
-			code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/unarchive", inst.Token, nil)
-			if err != nil || code != http.StatusOK {
-				return harness.Errf("HTTP %d %s (err %v)", code, body, err)
-			}
-			return nil
-		})
+		s.Unarchive(t, inst, course)
 	}
 	waitClaimCleared := func() {
 		t.Helper()
@@ -821,14 +825,15 @@ func TestE2E_R05_FlowsStoppedHalfway(t *testing.T) {
 // student S and a bystander student P log in.
 //  1. No confirmation: the standby is frozen (docker pause), so WAIT 1 times
 //     out. The admin suspends S. Then the standby is unpaused.
-//  2. Failover: the admin suspends S (repeating on 503 until 200); as soon as
-//     the PATCH answers 200, the primary is killed, the standby promoted and
-//     the proxy moved to it.
+//  2. Failover: the admin suspends S (202, then the role change's status read
+//     says completed; or 200 if the first request's workflow finished it after
+//     the unpause); as soon as it is done, the primary is killed, the standby
+//     promoted and the proxy moved to it.
 //
 // Assertions:
-//   - 1 proves WAIT 1: with no standby acknowledging, the suspension is
-//     refused (503) and nothing commits: S is still active in the database and
-//     S's password still logs in (200).
+//   - 1 proves WAIT 1: with no standby acknowledging, the PATCH answers 202
+//     but its status read never says completed, and nothing commits: S is
+//     still active in the database and S's password still logs in (200).
 //   - 2 proves a committed suspension survives the loss of the primary: S's
 //     token is refused everywhere (course-api, analytics-api, identity-api:
 //     401), S's refresh is refused (401 or 503) and login is 401, and S cannot
@@ -846,10 +851,28 @@ func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 
 	// 1. The standby confirms nothing: the suspension must be refused.
 	unpause := pair.PauseStandby(t)
-	code, raw, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+victim.ID.String()+"/role", adminToken,
-		map[string]string{"role": "student", "status": "suspended"})
-	if err != nil || code != http.StatusServiceUnavailable {
-		t.Errorf("suspend with the standby paused: HTTP %d %s (err %v), want 503 (WAIT 1 unconfirmed)", code, raw, err)
+	// The PATCH answers 202 at once; the workflow's step cannot get its WAIT 1
+	// confirmed, so its status read must never say completed while the standby
+	// is paused (pending while it retries, or rejected/failed).
+	res, err := s.StartRoleChange(adminToken, victim.ID, "student", "suspended")
+	if err != nil {
+		t.Fatalf("suspend with the standby paused: %v", err)
+	}
+	if loc, err := harness.Accepted(res); err != nil {
+		t.Errorf("suspend with the standby paused: %v, want 202", err)
+	} else {
+		harness.Never(t, 10*time.Second, "the suspension to stay unconfirmed while the standby is paused", func() error {
+			code, raw, err := harness.Do("GET", s.IdentityURL+loc, adminToken, nil)
+			if err != nil || code != http.StatusOK {
+				return harness.Errf("status read HTTP %d %s (err %v)", code, raw, err)
+			}
+			var v harness.RoleChangeStatus
+			_ = json.Unmarshal(raw, &v)
+			if v.Status == "completed" {
+				return harness.Errf("the role change reads completed with no standby acknowledging: %s", raw)
+			}
+			return nil
+		})
 	}
 	var st string
 	if err := s.DB().Raw(`SELECT status FROM identity.users WHERE id = ?`, victim.ID).Row().Scan(&st); err != nil || st != "active" {
@@ -910,18 +933,19 @@ func TestE2E_R06_AuthRedisFailoverAfterSuspension(t *testing.T) {
 	s.Enroll(t, bystander, course)
 }
 
-// TestE2E_R07_FullCourseAnswers409Quickly: a full course refuses at once.
+// TestE2E_R07_FullCourseRejectsQuickly: a full course refuses quickly.
 //
 // Steps: a course with a seat limit of 1 is filled; then 15 students ask for
-// the seat at the same time, and once more one after the other.
+// the seat at the same time, and once more one after the other. Each request
+// answers 202 at once and its status read (the Location) is polled.
 //
-// Assertions: every request is answered 409 course_full on its first answer
-// (never a 202 that the client must repeat); the wall-clock bounds are loose
-// (each burst answer under 15 s, the median one-by-one answer under 3 s) so a
-// slow CI machine does not fail them, while still catching a 409 that waited
-// out the workflow's 5 s bound and was repeated; the course still has one
-// active enrollment and one student_enrolled.
-func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
+// Assertions: every request is answered 202 and its status read ends
+// rejected with reason course_full (the seats are counted under the course
+// lock); the wall-clock bounds are loose (each burst request decided under
+// 15 s, the median one-by-one request decided under 3 s) so a slow CI machine
+// does not fail them, while still catching a decision that is grossly slow;
+// the course still has one active enrollment and one student_enrolled.
+func TestE2E_R07_FullCourseRejectsQuickly(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
 	course := s.NewCourse(t, inst, 1, 1)
@@ -932,17 +956,14 @@ func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
 	others := s.NewStudents(t, 15, 4)
 
 	type answer struct {
-		status int
-		code   string
-		took   time.Duration
+		r    harness.EnrollResult
+		err  error
+		took time.Duration
 	}
 	ask := func(u *harness.User) answer {
 		began := time.Now()
-		r, err := enrollRaw(s, u, course, enrollKey())
-		if err != nil {
-			return answer{code: err.Error(), took: time.Since(began)}
-		}
-		return answer{r.Status, r.ErrorCode(), time.Since(began)}
+		r, err := s.TryEnroll(u, course, "")
+		return answer{r, err, time.Since(began)}
 	}
 	var mu sync.Mutex
 	var burst []answer
@@ -958,26 +979,26 @@ func TestE2E_R07_FullCourseAnswers409Quickly(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	// Generous wall-clock bounds: the status (409 on the first answer, never a
-	// 202) is the real assertion; the times only catch an answer that is
-	// grossly slow, not a busy test machine.
+	// Generous wall-clock bounds: the outcome (202, then rejected course_full)
+	// is the real assertion; the times only catch a decision that is grossly
+	// slow, not a busy test machine.
 	const burstBound, medianBound = 15 * time.Second, 3 * time.Second
 	for _, a := range burst {
-		if a.status != http.StatusConflict || a.code != "course_full" || a.took >= burstBound {
-			t.Errorf("burst answer %d %s after %s, want 409 course_full within %s", a.status, a.code, a.took, burstBound)
+		if a.err != nil || !a.r.Rejected("course_full") || a.took >= burstBound {
+			t.Errorf("burst request %+v (err %v) decided after %s, want 202 then rejected course_full within %s", a.r, a.err, a.took, burstBound)
 		}
 	}
 	var serial []time.Duration
 	for _, u := range others {
 		a := ask(u)
-		if a.status != http.StatusConflict || a.code != "course_full" {
-			t.Errorf("one-by-one answer %d %s, want 409 course_full", a.status, a.code)
+		if a.err != nil || !a.r.Rejected("course_full") {
+			t.Errorf("one-by-one request %+v (err %v), want 202 then rejected course_full", a.r, a.err)
 		}
 		serial = append(serial, a.took)
 	}
 	sort.Slice(serial, func(i, j int) bool { return serial[i] < serial[j] })
 	if med := serial[len(serial)/2]; med >= medianBound {
-		t.Errorf("median one-by-one 409 took %s, want under %s (all: %v)", med, medianBound, serial)
+		t.Errorf("median one-by-one rejection took %s, want under %s (all: %v)", med, medianBound, serial)
 	}
 	if n := activeEnrollments(t, s, course.ID); n != 1 {
 		t.Errorf("%d active enrollments, want 1", n)

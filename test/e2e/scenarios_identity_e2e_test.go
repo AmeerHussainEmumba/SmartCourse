@@ -48,13 +48,16 @@ import (
 //     cursor 400; a student 403. Role changes: an unknown role 400, a
 //     malformed id 400, an unknown user 404, a fresh pending signup 404
 //     not_found exactly like an unknown id (it is not a user anyone else
-//     knows yet) and stays pending with its role unchanged, the last admin's demotion
-//     409 last_admin, a no-op 200. The changes that run the workflow accept a
-//     503 (the request stopped waiting) and repeat until 200.
+//     knows yet) and stays pending with its role unchanged, the last admin's
+//     demotion 202 then rejected last_admin on the status read, a no-op 200.
+//     The changes that run the workflow answer 202 and their status read
+//     (GET /admin/users/{id}/role-changes/{requestId}) turns completed.
+//   - Confirming a link answers 202 activating; the login is retried until
+//     it answers 200.
 //   - Suspending a student withdraws their enrollment; suspending an
 //     instructor archives their live course (the role change's course step);
 //     a deleted user whose email was taken by a new signup cannot be restored
-//     (409 email_taken).
+//     (202, then rejected email_taken).
 //   - Within three minutes every aged row is gone and the fresh ones stay.
 func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	s := harness.Start(t, harness.Options{WorkerEnv: map[string]string{
@@ -137,13 +140,11 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.call("short password", "POST", I+"/auth/verify-email/confirm", "", map[string]string{"token": link, "password": "short", "full_name": "X"}, 400, "")
-	harness.Eventually(t, time.Minute, "the resent link activates", func() error {
-		code, raw, err := harness.Do("POST", I+"/auth/verify-email/confirm", "", map[string]string{"token": link, "password": harness.Password, "full_name": "Resent"})
-		if err != nil || (code != 200 && code != 202) {
-			return harness.Errf("HTTP %d %s (err %v)", code, raw, err)
-		}
-		return nil
-	})
+	confirm(t, s, link, "Resent")
+	// The login is the activation's status read: 401 until it commits.
+	if code, raw, err := s.WaitActive(second); err != nil {
+		t.Fatalf("the resent link's account did not become active: HTTP %d %s (err %v)", code, raw, err)
+	}
 	s.Login(t, second)
 	a.call("used link", "POST", I+"/auth/verify-email/confirm", "", map[string]string{"token": link, "password": harness.Password, "full_name": "Again"}, 400, "link_invalid")
 	// A mail still queued would arrive after the count: wait for the link-mail
@@ -266,7 +267,12 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 		t.Errorf("the pending user became an instructor through the refused change")
 	}
 	adminUser := s.Login(t, s.AdminEmail())
-	a.call("last admin demoted", "PATCH", R(adminUser.ID.String()), adminToken, map[string]string{"role": "student", "status": "active"}, 409, "last_admin")
+	// The last-admin rule is decided by the workflow: 202, then the status
+	// read says rejected with reason last_admin.
+	if r, err := s.TryChangeRole(adminToken, adminUser.ID, "student", "active"); err != nil || r.HTTP != http.StatusAccepted || r.Status != "rejected" || r.Reason != "last_admin" {
+		t.Errorf("last admin demoted: %+v (err %v), want 202 then rejected last_admin", r, err)
+	}
+	// Nothing to change: 200 with the user, no workflow, no Location.
 	a.call("no-op change", "PATCH", R(stu.ID.String()), adminToken, map[string]string{"role": "student", "status": "active"}, 200, "")
 
 	// ---- suspensions and deletion ----
@@ -299,14 +305,15 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	harness.Eventually(t, time.Minute, "the new account to activate", func() error {
-		code, raw, err := harness.Do("POST", I+"/auth/verify-email/confirm", "", map[string]string{"token": reborn, "password": harness.Password, "full_name": "Reborn"})
-		if err != nil || (code != 200 && code != 202) {
-			return harness.Errf("HTTP %d %s (err %v)", code, raw, err)
-		}
-		return nil
-	})
-	a.call("restore a user whose email was taken", "PATCH", R(gone.ID.String()), adminToken, map[string]string{"role": "student", "status": "active"}, 409, "email_taken")
+	confirm(t, s, reborn, "Reborn")
+	if code, raw, err := s.WaitActive(gone.Email); err != nil {
+		t.Fatalf("the new account did not become active: HTTP %d %s (err %v)", code, raw, err)
+	}
+	// The workflow decides the email clash: 202, then the status read says
+	// rejected with reason email_taken.
+	if r, err := s.TryChangeRole(adminToken, gone.ID, "student", "active"); err != nil || r.HTTP != http.StatusAccepted || r.Status != "rejected" || r.Reason != "email_taken" {
+		t.Errorf("restore a user whose email was taken: %+v (err %v), want 202 then rejected email_taken", r, err)
+	}
 
 	// ---- housekeeping ----
 	harness.Eventually(t, 3*time.Minute, "the prune jobs to remove every aged row", func() error {
@@ -343,25 +350,26 @@ func TestE2E_S02_IdentitySurfaceAndHousekeeping(t *testing.T) {
 	}
 }
 
-// changeRole sends PATCH /admin/users/{id}/role until it answers 200. A 503
-// means the request stopped waiting (about 5 s) while the workflow goes on;
-// the repeat is then a no-op 200 once the change has committed (as R01
-// tolerates). Any other answer fails the test.
+// changeRole sends PATCH /admin/users/{id}/role: a 202 is followed to its
+// status read until completed, a no-op 200 is accepted. Anything else fails
+// the test (harness.ChangeRole).
 func changeRole(t *testing.T, s *harness.Stack, adminToken string, user uuid.UUID, role, status string) {
 	t.Helper()
-	harness.Eventually(t, 2*time.Minute, "role change of "+user.String()+" to "+role+"/"+status, func() error {
-		code, raw, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+user.String()+"/role", adminToken,
-			map[string]string{"role": role, "status": status})
-		switch {
-		case err != nil:
-			return err
-		case code == http.StatusServiceUnavailable:
-			return harness.Errf("HTTP 503 (still waiting for the change)")
-		case code != http.StatusOK:
-			t.Fatalf("role change of %s to %s/%s: HTTP %d %s, want 200 (or 503 then 200)", user, role, status, code, raw)
-		}
-		return nil
-	})
+	s.ChangeRole(t, adminToken, user, role, status)
+}
+
+// confirm posts a verification link's token with the password and name and
+// checks the answer: 202 {status: activating}, no Location.
+func confirm(t *testing.T, s *harness.Stack, token, name string) {
+	t.Helper()
+	res, err := harness.DoFull("POST", s.IdentityURL+"/api/v1/auth/verify-email/confirm", "",
+		map[string]string{"token": token, "password": harness.Password, "full_name": name}, nil)
+	if err != nil {
+		t.Fatalf("confirm the link: %v", err)
+	}
+	if err := harness.CheckActivating(res); err != nil {
+		t.Fatalf("confirm the link: %v", err)
+	}
 }
 
 // waitLinkMailQueueEmpty waits until identity's link-mail queue (Asynq queue

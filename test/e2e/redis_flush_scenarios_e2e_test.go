@@ -5,7 +5,6 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -34,9 +33,11 @@ import (
 //  2. A background client enrolls a dozen students in a course the whole time,
 //     and one student completes a lesson, so consumers and Asynq are active
 //     across the flushes; its status codes (and those of every request below)
-//     are collected: none may be a 5xx. The client refreshes on 401
-//     auth_entry_missing, and on 409 not_authorized (a flush between the
-//     request and the enroll's deciding step) also retries with a new key.
+//     are collected: none may be a 5xx. Each enroll answers 202 and the
+//     client polls its Location (GET /enrollments/{id}) until it is decided.
+//     The client refreshes on 401 auth_entry_missing, and on a status read of
+//     rejected not_authorized (a flush between the request and the enroll's
+//     deciding step) also retries with a new key.
 //  3. FLUSHALL. The pre-flush instructor token is refused with 401
 //     auth_entry_missing on a course write (never a 5xx, never accepted); the
 //     second admin's token on audit-api is refused the same way; the
@@ -44,15 +45,15 @@ import (
 //  4. Log in again: both tokens work (course write 201, worker admin 200) and
 //     the entries are written again. FLUSHALL again, refresh instead of
 //     login: the new access token works.
-//  5. Demote the instructor, FLUSHALL, log the demoted user in: the old
+//  5. Demote the instructor (202, then the role change reads completed), FLUSHALL, log the demoted user in: the old
 //     instructor token stays refused, the demoted user's own token is 403.
 //  6. Demote the bootstrap admin, then FLUSHALL without any
 //     login: the old admin token must still be refused by the worker admin
 //     API (revocation survives a flush).
 //  7. The rate limit on the public certificate verification route is exhausted
 //     (429), FLUSHALL, and the route answers 404 again (the state is gone, the
-//     answer is not a 5xx). An Idempotency-Key replay after the flush is a 201
-//     replay or a clean 409, not a 5xx.
+//     answer is not a 5xx). An Idempotency-Key replay after the flush is a 202
+//     naming the same id or a clean 4xx, not a 5xx.
 //
 // Assertions beyond the existing test's:
 //   - The worker process did not exit; a student who enrolls after the flushes
@@ -123,8 +124,7 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	// the other; students[12] completes a lesson; students[13] enrolls last.
 	var bg sync.WaitGroup
 	var enrolled sync.Map // email -> struct{}
-	var created sync.Map  // enrollment id -> the student, for every 201 of the background traffic
-	var pending sync.Map  // Idempotency-Key -> the student, for every 202 (still being decided)
+	var created sync.Map  // enrollment id -> the student, for every background enrollment that reads active
 	stopBG := make(chan struct{})
 	bg.Add(1)
 	go func() {
@@ -154,55 +154,85 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 				u.Token, u.RefreshToken = tok.AccessToken, tok.RefreshToken
 				return true
 			}
-			resp, err := enroll()
-		retry:
-			for attempt := 0; err == nil && attempt < 3; attempt++ {
+			// settle polls the 202's status read (GET /enrollments/{id}) until
+			// the enroll is decided, refreshing when a flush removed the
+			// entries mid-poll.
+			settle := func(id uuid.UUID) (harness.EnrollmentStatus, error) {
+				var last harness.EnrollmentStatus
+				err := harness.WaitFor(harness.StatusTimeout, func() error {
+					st, err := s.EnrollmentStatus(u, id)
+					if err != nil {
+						return err
+					}
+					last = st
+					if st.HTTP == http.StatusUnauthorized && st.Code == "auth_entry_missing" {
+						obs.add("GET /enrollments/{id} (entries flushed, refresh)", st.HTTP)
+						refresh()
+						return harness.Errf("refreshed")
+					}
+					obs.add("GET /enrollments/{id}", st.HTTP)
+					if st.HTTP == http.StatusOK && st.Status != "pending" {
+						return nil
+					}
+					return harness.Errf("HTTP %d status %q", st.HTTP, st.Status)
+				})
+				return last, err
+			}
+		attempts:
+			for attempt := 0; attempt < 4; attempt++ {
+				resp, err := enroll()
+				if err != nil {
+					obs.add("background enroll error: "+err.Error(), 599)
+					break
+				}
+				obs.add("POST /enrollments", resp.Status)
 				switch {
 				case resp.Status == http.StatusUnauthorized && resp.ErrorCode() == "auth_entry_missing":
 					// A flush removed the entries before the request: refresh
 					// and retry with the same key.
-					obs.add("POST /enrollments (entries flushed, refresh)", resp.Status)
-				case resp.Status == http.StatusConflict && resp.ErrorCode() == "not_authorized":
-					// A flush landed between the request and the enroll's
-					// deciding step, which re-reads the entry and finds none: an
-					// accepted 409 (fail closed on a missing entry), and the key
-					// repeats it. Refresh and retry with a new key.
-					obs.add("POST /enrollments (entry flushed mid-flow, new key)", resp.Status)
-					key = fmt.Sprintf("e10-%s-%d", u.ID, attempt+1)
-				default:
-					break retry
+					if !refresh() {
+						break attempts
+					}
+					continue
+				case resp.Status != http.StatusAccepted:
+					obs.add(fmt.Sprintf("background enroll answered %d %s", resp.Status, resp.Body), 598)
+					break attempts
 				}
-				if !refresh() {
-					err = errors.New("refresh failed")
-					break retry
-				}
-				resp, err = enroll()
-			}
-			if err != nil {
-				obs.add("background enroll error: "+err.Error(), 599)
-				continue
-			}
-			obs.add("POST /enrollments", resp.Status)
-			switch resp.Status {
-			case http.StatusCreated:
-				enrolled.Store(u.Email, struct{}{})
 				var body struct {
 					ID string `json:"id"`
 				}
-				if json.Unmarshal(resp.Body, &body) == nil {
-					if id, err := uuid.Parse(body.ID); err == nil {
-						created.Store(id, u)
-					}
+				id, perr := uuid.Nil, json.Unmarshal(resp.Body, &body)
+				if perr == nil {
+					id, perr = uuid.Parse(body.ID)
 				}
-			case http.StatusAccepted:
-				// Still being decided: the same key gets the answer later.
-				enrolled.Store(u.Email, struct{}{})
-				pending.Store(key, u)
-			default:
-				obs.add(fmt.Sprintf("background enroll answered %d %s", resp.Status, resp.Body), 598)
+				if perr != nil {
+					obs.add(fmt.Sprintf("background enroll's 202 body %s: %v", resp.Body, perr), 598)
+					break
+				}
+				st, err := settle(id)
+				switch {
+				case err == nil && st.Status == "active":
+					enrolled.Store(u.Email, struct{}{})
+					created.Store(id, u)
+					break attempts
+				case err == nil && st.Status == "rejected" && st.Reason == "not_authorized":
+					// A flush landed between the request and the enroll's
+					// deciding step, which re-reads the entry and finds none:
+					// an accepted rejection (fail closed on a missing entry),
+					// and the key keeps it. Refresh and retry with a new key.
+					obs.add("POST /enrollments (entry flushed mid-flow, rejected not_authorized, new key)", 409)
+					key = fmt.Sprintf("e10-%s-%d", u.ID, attempt+1)
+					if !refresh() {
+						break attempts
+					}
+				default:
+					obs.add(fmt.Sprintf("background enroll ended %+v (err %v)", st, err), 598)
+					break attempts
+				}
 			}
 		}
 	}()
+
 	completer := students[12]
 	completerEnrollment := s.Enroll(t, completer, course)
 	enrolled.Store(completer.Email, struct{}{})
@@ -261,9 +291,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	}
 
 	// Step 5: demotion survives a flush.
-	if r := call("PATCH", s.IdentityURL+"/api/v1/admin/users/"+inst.ID.String()+"/role", admin2.Token,
-		map[string]string{"role": "student", "status": "active"}, nil); r.Status != 200 {
-		t.Fatalf("demote the instructor: HTTP %d %s", r.Status, r.Body)
+	if r := s.ChangeRole(t, admin2.Token, inst.ID, "student", "active"); r.HTTP != http.StatusAccepted {
+		t.Fatalf("demote the instructor: %+v, want 202 then completed", r)
 	}
 	flush()
 	demoted := s.Login(t, inst.Email)
@@ -276,9 +305,8 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 
 	// Step 6: the bootstrap admin is demoted; a flush must not bring its old
 	// token back.
-	if r := call("PATCH", s.IdentityURL+"/api/v1/admin/users/"+bootstrap.ID.String()+"/role", admin2.Token,
-		map[string]string{"role": "student", "status": "active"}, nil); r.Status != 200 {
-		t.Fatalf("demote the bootstrap admin: HTTP %d %s", r.Status, r.Body)
+	if r := s.ChangeRole(t, admin2.Token, bootstrap.ID, "student", "active"); r.HTTP != http.StatusAccepted {
+		t.Fatalf("demote the bootstrap admin: %+v, want 202 then completed", r)
 	}
 	if r := workerAdmin(bootstrap.Token); !stale(r) {
 		t.Fatalf("the demoted admin's token on the audit-api failed-events API before any flush: HTTP %d %s, want 401 auth_entry_missing (the role change deleted the entry)", r.Status, r.Body)
@@ -309,25 +337,18 @@ func TestE2E_E10_RedisFlushWithNewServices(t *testing.T) {
 	}
 	if r := call("POST", s.CourseURL+"/api/v1/enrollments", students[0].Token, map[string]string{"course_id": course.ID.String()},
 		map[string]string{"Idempotency-Key": "e10-" + students[0].ID.String()}); r.Status >= 500 {
-		t.Errorf("a retried enrollment after the flush: HTTP %d %s, want a replay or a clean 4xx", r.Status, r.Body)
+		t.Errorf("a retried enrollment after the flush: HTTP %d %s, want a 202 naming the same id or a clean 4xx", r.Status, r.Body)
 	}
 
 	// Let the background enrollments finish while another flush lands in them.
 	flush()
 	bg.Wait()
 	close(stopBG)
-	// Every background enrollment is active; a 202 is asked again with its key.
+	// Every background enrollment read active once; it still does.
 	created.Range(func(k, v any) bool {
 		u := s.Login(t, v.(*harness.User).Email) // the last flush removed its entries
 		if st, err := s.EnrollmentStatus(u, k.(uuid.UUID)); err != nil || st.Status != "active" {
 			t.Errorf("background enrollment %s reads %+v (err %v), want active", k, st, err)
-		}
-		return true
-	})
-	pending.Range(func(k, v any) bool {
-		u := s.Login(t, v.(*harness.User).Email)
-		if r, err := s.TryEnroll(u, course, k.(string)); err != nil || r.HTTP != http.StatusCreated {
-			t.Errorf("background enrollment with key %s answered %+v (err %v) when asked again, want 201", k, r, err)
 		}
 		return true
 	})
@@ -407,11 +428,7 @@ func promoted(t *testing.T, s *harness.Stack, role string) *harness.User {
 	email := fmt.Sprintf("%s-%s@e2e.example.test", role, uuid.NewString()[:8])
 	s.Register(t, email, role+" E2E")
 	u := s.Login(t, email)
-	code, body, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+u.ID.String()+"/role", s.AdminToken(t),
-		map[string]string{"role": role, "status": "active"})
-	if err != nil || code != http.StatusOK {
-		t.Fatalf("promote %s to %s: HTTP %d %s (err %v)", email, role, code, body, err)
-	}
+	s.ChangeRole(t, s.AdminToken(t), u.ID, role, "active") // 202, then completed
 	return s.Login(t, email)
 }
 

@@ -18,7 +18,24 @@ const (
 
 type fakeUser struct {
 	id, email, name, password, role string
+	// pendingLogins is how many more logins are refused (401) while the
+	// activation the verification confirm started is still running.
+	pendingLogins int
 }
+
+// roleChange is one started role change (PATCH answered 202): pending for
+// the first roleChangePendingPolls reads of its status, then completed (the
+// role is applied) or rejected.
+type roleChange struct {
+	user          *fakeUser
+	role          string
+	reads         int
+	state, reason string
+}
+
+// roleChangePendingPolls is how many status reads of a role change answer
+// pending before it is decided.
+const roleChangePendingPolls = 2
 
 type fakeCourse struct {
 	id, slug, owner string
@@ -50,21 +67,32 @@ type moduleRef struct {
 type fakeEnrollment struct {
 	id, student, course string
 	done                map[string]bool
+	completed           bool
+	// completing is the last lesson whose completion workflow runs; progress
+	// answers completing for completingReads more reads, then commits it.
+	completing      string
+	completingReads int
 }
 
-// enrollKeyState is one Idempotency-Key of POST /enrollments: undecided for
-// the first enrollPendingPolls requests (202), as a slow workflow would be,
-// then the decision, which every repeat replays.
+// enrollKeyState is one Idempotency-Key of POST /enrollments, which fixes the
+// enrollment id (as courseflow.EnrollmentID does): every POST with it answers
+// 202 with that id, and the status read answers pending for the first
+// enrollPendingPolls reads, as a running workflow would, then the decision.
 type enrollKeyState struct {
-	posts    int
-	decided  bool
-	status   int
-	code, id string
+	id, course string
+	posts      int
+	reads      int
+	decided    bool
+	reason     string // the rejection's code; "" when the enrollment was made
 }
 
-// enrollPendingPolls is how many requests with one key answer 202 before the
-// enrollment is decided.
+// enrollPendingPolls is how many status reads of an enroll answer pending
+// before it is decided.
 const enrollPendingPolls = 2
+
+// completingPolls is how many progress reads answer completing before the
+// completion workflow of a last lesson commits.
+const completingPolls = 2
 
 // engineering is the fake's one category.
 const engineering = "cat-engineering"
@@ -89,9 +117,16 @@ type fake struct {
 	pendingPolls   int  // publish-status answers publishing this many times first
 	registerLimits int  // the first N register calls answer 429
 	complete503    int  // the next N lesson completions answer 503
-	counts         map[string]int
-	xff            map[string]bool
-	seenXFF        int
+	// activationLogins is how many logins of a just-verified account are
+	// refused before its activation commits.
+	activationLogins int
+	// rejectRoleChanges makes every started role change end rejected
+	// not_authorized.
+	rejectRoleChanges bool
+	roleChanges       map[string]*roleChange // by request id
+	counts            map[string]int
+	xff               map[string]bool
+	seenXFF           int
 
 	pendingTokens map[string]string // verification link token -> email
 	mails         []fakeMail
@@ -129,12 +164,13 @@ func (f *fake) serveMailpit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func init() { enrollPoll = time.Millisecond }
+func init() { statusPoll = time.Millisecond }
 
 func newFake(t *testing.T) *fake {
 	f := &fake{t: t, users: map[string]*fakeUser{}, tokens: map[string]*fakeUser{}, courses: map[string]*fakeCourse{},
 		byID: map[string]*fakeCourse{}, moduleOf: map[string]moduleRef{}, counts: map[string]int{}, xff: map[string]bool{},
-		pendingTokens: map[string]string{}, enrollKeys: map[string]*enrollKeyState{}, courseKeys: map[string]string{}}
+		pendingTokens: map[string]string{}, enrollKeys: map[string]*enrollKeyState{}, courseKeys: map[string]string{},
+		roleChanges: map[string]*roleChange{}}
 	f.addUser(testAdminEmail, "Admin", testAdminPW, "admin")
 	f.identity = httptest.NewServer(http.HandlerFunc(f.serveIdentity))
 	f.course = httptest.NewServer(http.HandlerFunc(f.serveCourse))
@@ -199,6 +235,11 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, 401, "invalid_credentials")
 			return
 		}
+		if u.pendingLogins > 0 {
+			u.pendingLogins-- // still pending: refused like a wrong password
+			apiErr(w, 401, "invalid_credentials")
+			return
+		}
 		tok := "tok-" + f.id("t")
 		f.tokens[tok] = u
 		writeJSON(w, 200, map[string]any{"access_token": tok})
@@ -217,9 +258,11 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if f.users[email] == nil {
-			f.addUser(email, fmt.Sprint(b["full_name"]), fmt.Sprint(b["password"]), "student")
+			u := f.addUser(email, fmt.Sprint(b["full_name"]), fmt.Sprint(b["password"]), "student")
+			u.pendingLogins = f.activationLogins
 		}
-		writeJSON(w, 200, map[string]string{"message": "active"})
+		// Always 202 at once, no Location: login is the status read.
+		writeJSON(w, 202, map[string]string{"status": "activating", "message": "being activated"})
 	case r.URL.Path == "/api/v1/auth/register":
 		if f.registerLimits > 0 {
 			f.registerLimits--
@@ -242,12 +285,46 @@ func (f *fake) serveIdentity(w http.ResponseWriter, r *http.Request) {
 		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/admin/users/"), "/role")
 		for _, u := range f.users {
 			if u.id == id {
-				u.role = fmt.Sprint(decode(r)["role"])
-				writeJSON(w, 200, map[string]string{"id": id})
+				role := fmt.Sprint(decode(r)["role"])
+				if u.role == role {
+					writeJSON(w, 200, map[string]string{"id": id, "role": role}) // no-op: the user, no workflow
+					return
+				}
+				rid := f.id("rc")
+				f.roleChanges[rid] = &roleChange{user: u, role: role, state: "pending"}
+				w.Header().Set("Location", "/api/v1/admin/users/"+id+"/role-changes/"+rid)
+				writeJSON(w, 202, map[string]string{"user_id": id, "request_id": rid, "status": "pending"})
 				return
 			}
 		}
 		apiErr(w, 404, "not_found")
+	case strings.HasPrefix(r.URL.Path, "/api/v1/admin/users/") && strings.Contains(r.URL.Path, "/role-changes/") && r.Method == http.MethodGet:
+		if c := f.caller(r); c == nil || c.role != "admin" {
+			apiErr(w, 403, "forbidden")
+			return
+		}
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/admin/users/"), "/role-changes/")
+		rc := f.roleChanges[parts[1]]
+		if rc == nil || rc.user.id != parts[0] {
+			apiErr(w, 404, "not_found")
+			return
+		}
+		rc.reads++
+		if rc.state == "pending" && rc.reads > roleChangePendingPolls {
+			if f.rejectRoleChanges {
+				rc.state, rc.reason = "rejected", "not_authorized"
+			} else {
+				rc.state, rc.user.role = "completed", rc.role
+			}
+		}
+		out := map[string]string{"user_id": rc.user.id, "request_id": parts[1], "status": rc.state}
+		if rc.reason != "" {
+			out["reason"] = rc.reason
+		}
+		if rc.state == "completed" {
+			out["role"], out["user_status"] = rc.user.role, "active"
+		}
+		writeJSON(w, 200, out)
 	default:
 		apiErr(w, 404, "not_found")
 	}
@@ -374,30 +451,17 @@ func (f *fake) serveCourse(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeJSON(w, 200, map[string]any{"items": items})
+	case len(parts) == 4 && parts[2] == "enrollments" && r.Method == http.MethodGet:
+		f.enrollmentStatus(w, parts[3], caller)
 	case len(parts) == 7 && parts[2] == "enrollments" && parts[4] == "lessons" && r.Method == http.MethodPost:
-		for _, e := range f.enrollments {
-			if e.id == parts[3] && e.student == caller.id {
-				if f.complete503 > 0 {
-					f.complete503--
-					apiErr(w, 503, "temporarily_unavailable")
-					return
-				}
-				e.done[parts[5]] = true
-				writeJSON(w, 200, map[string]bool{"course_completed": false})
-				return
-			}
+		if e := f.enrollmentOf(parts[3], caller); e != nil {
+			f.completeLesson(w, e, parts[5])
+			return
 		}
 		apiErr(w, 404, "not_found")
 	case len(parts) == 5 && parts[2] == "enrollments" && parts[4] == "progress" && r.Method == http.MethodGet:
-		for _, e := range f.enrollments {
-			if e.id != parts[3] || e.student != caller.id {
-				continue
-			}
-			keys := []string{}
-			for k := range e.done {
-				keys = append(keys, k)
-			}
-			writeJSON(w, 200, map[string]any{"completed_lesson_keys": keys, "lessons_completed": len(keys)})
+		if e := f.enrollmentOf(parts[3], caller); e != nil {
+			f.progress(w, e)
 			return
 		}
 		apiErr(w, 404, "not_found")
@@ -454,53 +518,154 @@ func (f *fake) createCourse(w http.ResponseWriter, r *http.Request, caller *fake
 	writeJSON(w, 201, map[string]any{"course": map[string]string{"id": c.id, "slug": slug}, "draft": map[string]any{"modules": []any{}}})
 }
 
-// enroll is POST /enrollments: 202 for the first enrollPendingPolls requests of
-// a key, then the decision (201 or a 409), which every repeat of the key replays.
+// enroll is POST /enrollments: 422 without a key, 409 course_unavailable for a
+// course that is not live, otherwise 202 {id, course_id, status: pending} with
+// Location GET /enrollments/{id}. The key fixes the id.
 func (f *fake) enroll(w http.ResponseWriter, r *http.Request, caller *fakeUser) {
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" {
-		apiErr(w, 400, "idempotency_key_required")
+		apiErr(w, 422, "idempotency_key_required")
+		return
+	}
+	cid := fmt.Sprint(decode(r)["course_id"])
+	if c := f.byID[cid]; c == nil || !c.live || c.archived {
+		apiErr(w, 409, "course_unavailable")
 		return
 	}
 	ks := f.enrollKeys[caller.id+"|"+key]
 	if ks == nil {
-		ks = &enrollKeyState{}
+		ks = &enrollKeyState{id: f.id("e"), course: cid}
 		f.enrollKeys[caller.id+"|"+key] = ks
 	}
 	ks.posts++
-	if !ks.decided && ks.posts <= enrollPendingPolls {
-		writeJSON(w, 202, map[string]string{"status": "pending", "message": "Still being decided."})
-		return
-	}
-	if !ks.decided {
-		ks.decided = true
-		ks.status, ks.code, ks.id = f.decide(fmt.Sprint(decode(r)["course_id"]), caller)
-	}
-	if ks.status != 201 {
-		apiErr(w, ks.status, ks.code)
-		return
-	}
-	writeJSON(w, 201, map[string]string{"id": ks.id, "status": "active"})
+	w.Header().Set("Location", "/api/v1/enrollments/"+ks.id)
+	writeJSON(w, 202, map[string]string{"id": ks.id, "course_id": cid, "status": "pending"})
 }
 
-func (f *fake) decide(cid string, caller *fakeUser) (int, string, string) {
+// enrollmentStatus is GET /enrollments/{id}: the row when there is one, else
+// the enroll request with that id, pending for its first enrollPendingPolls
+// reads, then decided.
+func (f *fake) enrollmentStatus(w http.ResponseWriter, id string, caller *fakeUser) {
+	if e := f.enrollmentOf(id, caller); e != nil {
+		st := "active"
+		if e.completed {
+			st = "completed"
+		}
+		writeJSON(w, 200, map[string]string{"id": e.id, "course_id": e.course, "status": st})
+		return
+	}
+	var ks *enrollKeyState
+	for k, s := range f.enrollKeys {
+		if s.id == id && strings.HasPrefix(k, caller.id+"|") {
+			ks = s
+		}
+	}
+	if ks == nil {
+		apiErr(w, 404, "not_found")
+		return
+	}
+	ks.reads++
+	if !ks.decided && ks.reads > enrollPendingPolls {
+		ks.decided = true
+		ks.reason = f.decide(ks.id, ks.course, caller)
+	}
+	switch {
+	case !ks.decided:
+		writeJSON(w, 200, map[string]string{"id": id, "course_id": ks.course, "status": "pending"})
+	case ks.reason != "":
+		writeJSON(w, 200, map[string]string{"id": id, "course_id": ks.course, "status": "rejected", "reason": ks.reason, "message": ks.reason})
+	default:
+		f.enrollmentStatus(w, id, caller) // the row now
+	}
+}
+
+func (f *fake) enrollmentOf(id string, caller *fakeUser) *fakeEnrollment {
+	for _, e := range f.enrollments {
+		if e.id == id && e.student == caller.id {
+			return e
+		}
+	}
+	return nil
+}
+
+// decide is the enroll workflow's deciding step: "" when it made enrollment id,
+// else the rejection's code.
+func (f *fake) decide(id, cid string, caller *fakeUser) string {
 	c := f.byID[cid]
 	if c == nil || !c.live || c.archived {
-		return 404, "not_found", ""
+		return "course_unavailable"
 	}
 	n := 0
 	for _, e := range f.enrollments {
 		if e.course == cid {
 			n++
 			if e.student == caller.id {
-				return 409, "already_enrolled", ""
+				return "already_enrolled"
 			}
 		}
 	}
 	if c.limit > 0 && n >= c.limit {
-		return 409, "course_full", ""
+		return "course_full"
 	}
-	e := &fakeEnrollment{id: f.id("e"), student: caller.id, course: cid, done: map[string]bool{}}
-	f.enrollments = append(f.enrollments, e)
-	return 201, "", e.id
+	f.enrollments = append(f.enrollments, &fakeEnrollment{id: id, student: caller.id, course: cid, done: map[string]bool{}})
+	return ""
+}
+
+// completeLesson is POST /enrollments/{id}/lessons/{key}/complete: 202 recorded
+// for an ordinary lesson (saved at once), completing for the last one (its
+// completion workflow commits it after completingPolls progress reads), or
+// completed once the course is.
+func (f *fake) completeLesson(w http.ResponseWriter, e *fakeEnrollment, key string) {
+	if f.complete503 > 0 {
+		f.complete503--
+		apiErr(w, 503, "temporarily_unavailable")
+		return
+	}
+	status := "recorded"
+	switch {
+	case e.completed:
+		e.done[key], status = true, "completed"
+	case e.completing != "":
+		status = "completing"
+	case f.isLast(e, key):
+		e.completing, e.completingReads, status = key, completingPolls, "completing"
+	default:
+		e.done[key] = true
+	}
+	w.Header().Set("Location", "/api/v1/enrollments/"+e.id+"/progress")
+	writeJSON(w, 202, map[string]string{"enrollment_id": e.id, "lesson_key": key, "status": status})
+}
+
+// isLast reports whether key is the only live lesson of e's course not done.
+func (f *fake) isLast(e *fakeEnrollment, key string) bool {
+	left := 0
+	for _, m := range f.byID[e.course].modules {
+		for _, k := range m {
+			if !e.done[k] && k != key {
+				left++
+			}
+		}
+	}
+	return left == 0
+}
+
+// progress is GET /enrollments/{id}/progress, the status read of a completion.
+func (f *fake) progress(w http.ResponseWriter, e *fakeEnrollment) {
+	status := "active"
+	if e.completing != "" {
+		if e.completingReads > 0 {
+			e.completingReads--
+			status = "completing"
+		} else {
+			e.done[e.completing], e.completing, e.completed = true, "", true
+		}
+	}
+	if e.completed {
+		status = "completed"
+	}
+	keys := []string{}
+	for k := range e.done {
+		keys = append(keys, k)
+	}
+	writeJSON(w, 200, map[string]any{"status": status, "course_completed": e.completed, "completed_lesson_keys": keys, "lessons_completed": len(keys)})
 }

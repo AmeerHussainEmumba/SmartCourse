@@ -3,7 +3,8 @@
 // What this file checks: DELETE /admin/categories/{id} end to end in one
 // process: the public route starts DeleteCategoryWorkflow, whose one step is
 // served by the internal route (courseia.RegisterCategory) the orchestrator
-// calls, and the answer is today's (204, 404, 409), now with the
+// calls; the delete answers 202 with the status read (GET
+// /admin/categories/{id}) as its Location, 404 and 409 at once, with the
 // course.category_deleted event the audit log is fed from.
 package main
 
@@ -82,7 +83,19 @@ func TestCategoryDeleteOverHTTP_ThroughTheInternalStep(t *testing.T) {
 
 	require.Equal(t, http.StatusForbidden, call(r, "DELETE", "/api/v1/admin/categories/"+law, instructor, "").Code)
 	require.Equal(t, http.StatusBadRequest, call(r, "DELETE", "/api/v1/admin/categories/not-a-uuid", admin, "").Code)
-	require.Equal(t, http.StatusNoContent, call(r, "DELETE", "/api/v1/admin/categories/"+law, admin, "").Code)
+	loc := "/api/v1/admin/categories/" + law
+	w = call(r, "GET", loc, admin, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, `{"id":"`+law+`","name":"Law","status":"active"}`, w.Body.String())
+	require.Equal(t, http.StatusForbidden, call(r, "GET", loc, instructor, "").Code)
+	w = call(r, "DELETE", loc, admin, "")
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	require.Equal(t, loc, w.Header().Get("Location"))
+	require.JSONEq(t, `{"id":"`+law+`","status":"deleting"}`, w.Body.String())
+	w = call(r, "GET", loc, admin, "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.JSONEq(t, `{"id":"`+law+`","status":"deleted"}`, w.Body.String())
+	require.Equal(t, http.StatusNotFound, call(r, "GET", "/api/v1/admin/categories/"+uuid.NewString(), admin, "").Code, "never a category")
 	var cat string
 	require.NoError(t, env.DB.Raw(`SELECT category_id FROM courses WHERE id = ?`, course.ID).Scan(&cat).Error)
 	require.Equal(t, coursetest.Misc.String(), cat)
@@ -101,6 +114,39 @@ func TestCategoryDeleteOverHTTP_ThroughTheInternalStep(t *testing.T) {
 	require.Equal(t, http.StatusConflict, w.Code)
 	require.Equal(t, "fallback_category", decode(t, w)["code"])
 	require.Len(t, runner.Events(), 1)
+
+	// Held: deleting, and a second click joins; refused once the admin is
+	// demoted (the step re-reads the entry): active with the refusal; asked
+	// again by an admin: deleted.
+	w = call(r, "POST", "/api/v1/admin/categories", admin, `{"name":"Tax"}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	tax := decode(t, w)["id"].(string)
+	taxLoc := "/api/v1/admin/categories/" + tax
+	taxID := uuid.MustParse(tax)
+	runner.Hold(courseflow.DeleteCategoryWorkflowName)
+	demotedID := uuid.New()
+	demotedTok := authtest.Token(t, env.RDB, demotedID, "admin")
+	w = call(r, "DELETE", taxLoc, demotedTok, "")
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	require.Equal(t, taxLoc, w.Header().Get("Location"))
+	require.JSONEq(t, `{"id":"`+tax+`","name":"Tax","status":"deleting"}`, call(r, "GET", taxLoc, admin, "").Body.String())
+	require.Equal(t, http.StatusAccepted, call(r, "DELETE", taxLoc, demotedTok, "").Code, "a second click joins")
+	authtest.Token(t, env.RDB, demotedID, "instructor")
+	require.NoError(t, runner.Release(courseflow.DeleteCategoryWorkflowID(taxID)))
+	w = call(r, "GET", taxLoc, admin, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	got := decode(t, w)
+	require.Equal(t, "active", got["status"])
+	last, _ := got["last_request"].(map[string]any)
+	require.Equal(t, "delete", last["action"])
+	require.Equal(t, "rejected", last["status"])
+	require.Equal(t, "not_authorized", last["reason"])
+	require.NotEmpty(t, last["message"])
+	w = call(r, "DELETE", taxLoc, admin, "")
+	require.Equal(t, http.StatusAccepted, w.Code, "a refused delete can be asked again")
+	require.NoError(t, runner.Release(courseflow.DeleteCategoryWorkflowID(taxID)))
+	require.JSONEq(t, `{"id":"`+tax+`","status":"deleted"}`, call(r, "GET", taxLoc, admin, "").Body.String())
+	require.Len(t, runner.Events(), 2)
 
 	// The internal route refuses a call without the flow identity, and the
 	// step's own refusal (an admin since demoted) is its 409 with the code.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
@@ -17,11 +18,11 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/clients/mail"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/domain"
 	identityjobs "github.com/AmeerHussainEmumba/SmartCourse/core/identity/jobs"
-	accountsvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/account"
 	usersvc "github.com/AmeerHussainEmumba/SmartCourse/core/identity/services/user"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	libjobs "github.com/AmeerHussainEmumba/SmartCourse/libs/jobs"
@@ -65,9 +66,7 @@ func TestSignupThenVerify_ActivatesWithOneEvent(t *testing.T) {
 	l := f.lastLink(t)
 	require.Equal(t, mail.KindVerify, l.Kind)
 
-	res, err := f.kit.Accounts.Verify(ctx, l.Token, "correct horse battery", "Ada Lovelace")
-	require.NoError(t, err)
-	require.Equal(t, accountsvc.Activated, res)
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "correct horse battery", "Ada Lovelace"))
 	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
 	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM email_verification_tokens`), "the activation deleted the used link")
 	evs := f.kit.Flows.Events()
@@ -79,7 +78,7 @@ func TestSignupThenVerify_ActivatesWithOneEvent(t *testing.T) {
 	require.NotZero(t, evs[0].Seq)
 
 	// The link is gone now: a further click is invalid.
-	_, err = f.kit.Accounts.Verify(ctx, l.Token, "another password", "Someone")
+	err := f.kit.Accounts.Verify(ctx, l.Token, "another password", "Someone")
 	require.ErrorIs(t, err, domain.ErrLinkInvalid)
 }
 
@@ -92,12 +91,12 @@ func TestVerify_BlankNameIsRefused(t *testing.T) {
 	ctx := context.Background()
 	require.NoError(t, f.kit.Accounts.Register(ctx, "blank@example.com"))
 	token := f.lastLink(t).Token
-	_, err := f.kit.Accounts.Verify(ctx, token, "password123", "   ")
+	err := f.kit.Accounts.Verify(ctx, token, "password123", "   ")
 	ae, ok := apperrors.As(err)
 	require.True(t, ok, "%v", err)
 	require.Equal(t, apperrors.ErrValidation.Code, ae.Code)
 	require.Equal(t, "0", f.scalar(t, `SELECT count(*) FROM users WHERE email = 'blank@example.com' AND password_hash IS NOT NULL`))
-	_, err = f.kit.Accounts.Verify(ctx, token, "password123", "  Ann  ")
+	err = f.kit.Accounts.Verify(ctx, token, "password123", "  Ann  ")
 	require.NoError(t, err)
 	require.Equal(t, "Ann", f.scalar(t, `SELECT full_name FROM users WHERE email = 'blank@example.com'`))
 }
@@ -113,9 +112,9 @@ func TestRepeatSignupAndResend_ReplaceTheLink(t *testing.T) {
 	require.NoError(t, f.kit.Accounts.Resend(ctx, "b@example.com"))
 	third := f.lastLink(t)
 	require.Equal(t, "1", f.scalar(t, `SELECT count(*) FROM email_verification_tokens`))
-	_, err := f.kit.Accounts.Verify(ctx, first.Token, "password123", "B")
+	err := f.kit.Accounts.Verify(ctx, first.Token, "password123", "B")
 	require.ErrorIs(t, err, domain.ErrLinkInvalid)
-	_, err = f.kit.Accounts.Verify(ctx, third.Token, "password123", "B")
+	err = f.kit.Accounts.Verify(ctx, third.Token, "password123", "B")
 	require.NoError(t, err)
 
 	// An active account: signup and resend queue nothing and still succeed.
@@ -132,7 +131,7 @@ func TestVerify_ExpiredLinkIs410AndCleanupRemovesTheSignup(t *testing.T) {
 	require.NoError(t, f.kit.Accounts.Register(ctx, "late@example.com"))
 	l := f.lastLink(t)
 	require.NoError(t, f.db.Exec(`UPDATE email_verification_tokens SET created_at = now() - interval '25 hours'`).Error)
-	_, err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Late")
+	err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Late")
 	require.ErrorIs(t, err, domain.ErrLinkExpired)
 	n, err := f.kit.Users.CleanupExpiredSignups(ctx, 100)
 	require.NoError(t, err)
@@ -199,13 +198,72 @@ func TestVerify_SecondClickJoinsTheActivationAndKeepsThePassword(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.db.Exec(`UPDATE users SET password_hash = ?, full_name = 'First' WHERE email = 'd@example.com'`, hash).Error)
 
-	res, err := f.kit.Accounts.Verify(ctx, l.Token, "second-password", "Second")
-	require.NoError(t, err)
-	require.Equal(t, accountsvc.Activated, res)
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "second-password", "Second"))
 	require.Equal(t, "First", f.scalar(t, `SELECT full_name FROM users`))
 	tok, err := f.kit.Sessions.Login(ctx, "d@example.com", "first-password", "10.0.0.1")
 	require.NoError(t, err)
 	require.NotEmpty(t, tok.AccessToken)
+}
+
+// Verify starts the activation and returns without waiting for it: while the
+// run is held the user stays pending (login answers 401), a second click joins
+// the running run (the password of the first click stands), and Release
+// activates.
+func TestVerify_StartsTheActivationWithoutWaiting(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.kit.Flows.Hold(identityflow.ActivateWorkflowName)
+	require.NoError(t, f.kit.Accounts.Register(ctx, "held@example.com"))
+	l := f.lastLink(t)
+
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "first-password", "Held"))
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users`), "Verify returned before the activation ran")
+	require.Empty(t, f.kit.Flows.Events())
+	uid := uuid.MustParse(f.scalar(t, `SELECT id::text FROM users`))
+	wfID := identityflow.ActivateWorkflowID(uid)
+	st, err := f.kit.Flows.Lookup(ctx, wfID)
+	require.NoError(t, err)
+	require.Equal(t, eventflow.FlowRunning, st.State)
+	_, err = f.kit.Sessions.Login(ctx, "held@example.com", "first-password", "10.0.0.1")
+	require.ErrorIs(t, err, domain.ErrInvalidCredentials, "login is the status read: 401 until active")
+
+	// A second click on the same link (still there: the activation step deletes
+	// it) joins the run and keeps the first password.
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "second-password", "Second"))
+	require.Equal(t, "Held", f.scalar(t, `SELECT full_name FROM users`))
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users`))
+
+	require.NoError(t, f.kit.Flows.Release(wfID))
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
+	require.Len(t, f.kit.Flows.Events(), 1, "one activation, one event")
+	_, err = f.kit.Sessions.Login(ctx, "held@example.com", "first-password", "10.0.0.1")
+	require.NoError(t, err)
+}
+
+// A run that ended without activating (failed, terminated) is started again by
+// the next click: Verify starts with RetryFailedRuns, as the sweeper does.
+func TestVerify_RestartsAFailedActivation(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.kit.Flows.Hold(identityflow.ActivateWorkflowName)
+	require.NoError(t, f.kit.Accounts.Register(ctx, "failed@example.com"))
+	l := f.lastLink(t)
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "password123", "Failed"))
+	uid := uuid.MustParse(f.scalar(t, `SELECT id::text FROM users`))
+	wfID := identityflow.ActivateWorkflowID(uid)
+
+	f.kit.Flows.Fail(wfID)
+	st, err := f.kit.Flows.Lookup(ctx, wfID)
+	require.NoError(t, err)
+	require.Equal(t, eventflow.FlowFailed, st.State)
+	require.Equal(t, "pending", f.scalar(t, `SELECT status FROM users`))
+
+	require.NoError(t, f.kit.Accounts.Verify(ctx, l.Token, "password123", "Failed"))
+	st, err = f.kit.Flows.Lookup(ctx, wfID)
+	require.NoError(t, err)
+	require.Equal(t, eventflow.FlowRunning, st.State, "the failed run was started again")
+	require.NoError(t, f.kit.Flows.Release(wfID))
+	require.Equal(t, "active", f.scalar(t, `SELECT status FROM users`))
 }
 
 // The stuck-activation job restarts activation for a verified, still pending
@@ -227,7 +285,7 @@ func TestRestartStuckActivations(t *testing.T) {
 }
 
 // failingStarts is a flow runner whose starts fail, as with Temporal down.
-type failingStarts struct{ eventflow.Flows }
+type failingStarts struct{ usersvc.Flows }
 
 func (failingStarts) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
 	return errors.New("temporal unavailable")
@@ -295,7 +353,7 @@ func TestVerify_LocksTheUserBeforeTheLink(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Order")
+		err := f.kit.Accounts.Verify(ctx, l.Token, "password123", "Order")
 		done <- err
 	}()
 	// Wait until Verify is blocked on a lock.
@@ -318,7 +376,7 @@ func TestConfirmReset_LocksTheUserBeforeTheLink(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	require.NoError(t, f.kit.Accounts.Register(ctx, "rorder@example.com"))
-	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+	err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
 	require.NoError(t, err)
 	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "rorder@example.com"))
 	reset := f.lastLink(t)
@@ -343,7 +401,7 @@ func TestPasswordReset_SetsThePasswordAndEndsEverySession(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	require.NoError(t, f.kit.Accounts.Register(ctx, "r@example.com"))
-	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+	err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
 	require.NoError(t, err)
 	tok, err := f.kit.Sessions.Login(ctx, "r@example.com", "old-password", "10.0.0.1")
 	require.NoError(t, err)
@@ -378,7 +436,7 @@ func TestPasswordReset_ExpiredLinkIsRefused(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	require.NoError(t, f.kit.Accounts.Register(ctx, "x@example.com"))
-	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "X")
+	err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "X")
 	require.NoError(t, err)
 	require.NoError(t, f.kit.Accounts.RequestReset(ctx, "x@example.com"))
 	tok := f.lastLink(t).Token
@@ -407,6 +465,6 @@ func TestMailBudget_StopsSilently(t *testing.T) {
 		require.NoError(t, f.kit.Accounts.Register(ctx, "spam@example.com"))
 	}
 	require.Len(t, f.kit.Queue.Jobs, 5)
-	_, err := f.kit.Accounts.Verify(ctx, mailed.Token, "password123", "Spam")
+	err := f.kit.Accounts.Verify(ctx, mailed.Token, "password123", "Spam")
 	require.NoError(t, err)
 }

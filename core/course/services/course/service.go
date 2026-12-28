@@ -190,6 +190,10 @@ type OwnerView struct {
 	Draft  *domain.Outline
 	// Prerequisites are the ids of the courses that must be completed first.
 	Prerequisites []uuid.UUID
+	// LastRequest is the unarchive of an archived course that has not
+	// unarchived it: pending while it runs, or its refusal (the status read of
+	// POST /courses/{id}/unarchive).
+	LastRequest *domain.Request
 }
 
 // View reads the owner's view (the owner, or an admin).
@@ -220,6 +224,7 @@ func (s *Service) View(ctx context.Context, caller Caller, id uuid.UUID) (OwnerV
 	if view.Prerequisites, err = s.repo.Prerequisites(ctx, id); err != nil {
 		return OwnerView{}, unavailable(err)
 	}
+	view.LastRequest = s.unarchiveRequest(ctx, c)
 	return view, nil
 }
 

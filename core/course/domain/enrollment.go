@@ -20,11 +20,45 @@ type Enrollment struct {
 	WithdrawnAt *time.Time
 }
 
-// Enrollment states.
+// Enrollment states. Active, completed and withdrawn are a row's; the others
+// are what the status reads answer while a workflow runs or after it refused
+// (owner decision 2026-12-28: the calls that start a workflow answer 202).
 const (
 	EnrollmentActive    = "active"
 	EnrollmentCompleted = "completed"
 	EnrollmentWithdrawn = "withdrawn"
+	// EnrollmentPending: the enroll workflow runs; no row yet.
+	EnrollmentPending = "pending"
+	// EnrollmentRejected: the enroll workflow refused (course_full,
+	// prerequisite_not_met, already_enrolled, ...); no row, ever.
+	EnrollmentRejected = "rejected"
+	// EnrollmentFailed: the enroll workflow ended without deciding (terminated,
+	// timed out); no row. Enrolling again with a new Idempotency-Key is safe.
+	EnrollmentFailed = "failed"
+	// EnrollmentWithdrawing: the row is active and a withdrawal (the student's,
+	// or the instructor's removal) runs.
+	EnrollmentWithdrawing = "withdrawing"
+	// EnrollmentCompleting: the row is active and the completion its last
+	// lesson started runs (the progress read only).
+	EnrollmentCompleting = "completing"
+)
+
+// Request is how the latest asynchronous request on a resource stands when it
+// has not changed the resource: still running (pending), refused (rejected,
+// with the refusal's code and message) or ended any other way (failed). The
+// status reads answer it next to the resource's own state.
+type Request struct {
+	Action  string // enroll, withdraw, remove, complete_course, unarchive, delete
+	State   string // pending, rejected, failed
+	Reason  string // the refusal's code; workflow_failed for failed
+	Message string
+}
+
+// Request states.
+const (
+	RequestPending  = "pending"
+	RequestRejected = "rejected"
+	RequestFailed   = "failed"
 )
 
 // Status is the enrollment's state.

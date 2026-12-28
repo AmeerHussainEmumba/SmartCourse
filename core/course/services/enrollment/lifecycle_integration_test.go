@@ -4,7 +4,6 @@ package enrollment_test
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -26,7 +25,8 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/events/eventstest"
 )
 
-// lifecycleRunner records what course-api starts, and runs unarchive in process.
+// lifecycleRunner records what course-api starts; the tests run the started
+// flows' steps themselves (drive, unarchive). Nothing is ever found by Lookup.
 type lifecycleRunner struct {
 	svc     *coursesvc.Service
 	started []startCall
@@ -44,12 +44,17 @@ func (r *lifecycleRunner) Start(_ context.Context, name, id string, in any, opts
 	return nil
 }
 
-func (r *lifecycleRunner) Run(ctx context.Context, name, id string, in any) (json.RawMessage, error) {
-	ev, err := r.svc.StepUnarchive(ctx, step.Flow{Key: id + "/1", WorkflowID: id, Step: name}, in.(courseflow.CourseInput))
+func (r *lifecycleRunner) Lookup(context.Context, string) (eventflow.FlowStatus, error) {
+	return eventflow.FlowStatus{State: eventflow.FlowNotFound}, nil
+}
+
+// unarchive runs the started unarchive call the way its workflow does.
+func (r *lifecycleRunner) unarchive(ctx context.Context, call startCall) error {
+	ev, err := r.svc.StepUnarchive(ctx, step.Flow{Key: call.id + "/1", WorkflowID: call.id, Step: call.name}, call.in.(courseflow.CourseInput))
 	if ev != nil {
 		r.events = append(r.events, *ev)
 	}
-	return nil, err
+	return err
 }
 
 // files is an object store of keys.
@@ -156,9 +161,9 @@ func TestArchiveUnarchive(t *testing.T) {
 	authtest.Token(t, l.RDB, owner, "instructor")
 	caller := coursesvc.Caller{UserID: owner}
 	ann, bob := l.student(t, "Ann"), l.student(t, "Bob")
-	_, err := l.svc.Enroll(ctx, ann, c.ID, "k")
+	_, err := l.enroll(ctx, ann, c.ID, "k")
 	require.NoError(t, err)
-	_, err = l.svc.Enroll(ctx, bob, c.ID, "k")
+	_, err = l.enroll(ctx, bob, c.ID, "k")
 	require.NoError(t, err)
 
 	_, err = l.course.Archive(ctx, coursesvc.Caller{UserID: uuid.New()}, c.ID)
@@ -176,7 +181,8 @@ func TestArchiveUnarchive(t *testing.T) {
 	}
 	_, err = l.course.Delete(ctx, caller, c.ID)
 	requireCode(t, err, "lifecycle_running", "a delete waits for the archive")
-	requireCode(t, l.course.Unarchive(ctx, caller, c.ID), "lifecycle_running", "unarchive waits too")
+	_, err = l.course.Unarchive(ctx, caller, c.ID)
+	requireCode(t, err, "lifecycle_running", "unarchive waits too")
 
 	evs := l.drive(t, l.last())
 	require.Equal(t, coursesvc.EventCourseArchived, evs[0].EventType)
@@ -185,15 +191,22 @@ func TestArchiveUnarchive(t *testing.T) {
 		require.NoError(t, eventstest.Check(ev.EventType, ev.Payload))
 	}
 	require.Contains(t, string(evs[1].Payload), `"reason":"archived"`)
-	_, err = l.svc.Enroll(ctx, l.student(t, "Cy"), c.ID, "k")
+	_, err = l.enroll(ctx, l.student(t, "Cy"), c.ID, "k")
 	require.ErrorIs(t, err, domain.ErrCourseUnavailable)
 	_, err = l.course.Archive(ctx, caller, c.ID)
 	require.ErrorIs(t, err, domain.ErrCourseArchived)
 
-	require.NoError(t, l.course.Unarchive(ctx, caller, c.ID))
+	var archivedAt time.Time
+	require.NoError(t, l.DB.Raw(`SELECT archived_at FROM courses WHERE id = ?`, c.ID).Row().Scan(&archivedAt))
+	un, err := l.course.Unarchive(ctx, caller, c.ID)
+	require.NoError(t, err)
+	require.Equal(t, courseflow.UnarchiveWorkflowID(c.ID, archivedAt), un.WorkflowID)
+	require.Equal(t, startCall{name: courseflow.UnarchiveWorkflowName, id: un.WorkflowID, in: courseflow.CourseInput{CourseID: c.ID}, retry: true}, l.last())
+	require.Empty(t, l.runner.events, "nothing changes before the workflow runs")
+	require.NoError(t, l.runner.unarchive(ctx, l.last()))
 	require.Len(t, l.runner.events, 1)
 	require.Equal(t, coursesvc.EventCourseUnarchived, l.runner.events[0].EventType)
-	got, err := l.svc.Enroll(ctx, ann, c.ID, "again")
+	got, err := l.enroll(ctx, ann, c.ID, "again")
 	require.NoError(t, err, "a withdrawn student may enroll again")
 	require.NotEmpty(t, got.EnrollmentID)
 
@@ -245,11 +258,11 @@ func TestDeleteCourse(t *testing.T) {
 
 	// A completed student keeps the certificate; an active one is withdrawn.
 	done, active := l.student(t, "Done"), l.student(t, "Active")
-	d, err := l.svc.Enroll(ctx, done, c.ID, "k")
+	d, err := l.enroll(ctx, done, c.ID, "k")
 	require.NoError(t, err)
-	_, err = l.svc.CompleteLesson(as(done), done, d.EnrollmentID, l1.LessonKey)
+	_, _, err = l.complete(as(done), done, d.EnrollmentID, l1.LessonKey)
 	require.NoError(t, err)
-	_, err = l.svc.Enroll(ctx, active, c.ID, "k")
+	_, err = l.enroll(ctx, active, c.ID, "k")
 	require.NoError(t, err)
 
 	// Refused while another course requires it.
@@ -348,8 +361,8 @@ type failingRunner struct{}
 func (failingRunner) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
 	return fmt.Errorf("temporal down")
 }
-func (failingRunner) Run(context.Context, string, string, any) (json.RawMessage, error) {
-	return nil, fmt.Errorf("temporal down")
+func (failingRunner) Lookup(context.Context, string) (eventflow.FlowStatus, error) {
+	return eventflow.FlowStatus{}, fmt.Errorf("temporal down")
 }
 
 // The role change's course steps (PR 7): a suspended student's enrollments are
@@ -363,9 +376,9 @@ func TestRoleChangeCourseSteps(t *testing.T) {
 	a, _ := liveCourse(t, l.env, "A")
 	b, _ := liveCourse(t, l.env, "B")
 	require.NoError(t, l.DB.Exec(`UPDATE courses SET enrollment_limit = 1 WHERE id = ?`, a.ID).Error)
-	_, err := l.svc.Enroll(ctx, ann, a.ID, "k")
+	_, err := l.enroll(ctx, ann, a.ID, "k")
 	require.NoError(t, err)
-	_, err = l.svc.Enroll(ctx, ann, b.ID, "k")
+	_, err = l.enroll(ctx, ann, b.ID, "k")
 	require.NoError(t, err)
 
 	authtest.TokenWithStatus(t, l.RDB, ann, "student", "suspended") // the role change
@@ -379,7 +392,7 @@ func TestRoleChangeCourseSteps(t *testing.T) {
 		require.NoError(t, eventstest.Check(ev.EventType, ev.Payload))
 		require.Contains(t, string(ev.Payload), `"reason":"suspended"`)
 	}
-	_, err = l.svc.Enroll(ctx, l.student(t, "Bob"), a.ID, "k")
+	_, err = l.enroll(ctx, l.student(t, "Bob"), a.ID, "k")
 	require.NoError(t, err, "the seat was freed")
 
 	inst := uuid.New()
@@ -415,7 +428,7 @@ func TestRoleChangeStepsStopForAnActiveUser(t *testing.T) {
 	ctx := context.Background()
 	ann := l.student(t, "Ann") // l.student writes an active entry
 	a, _ := liveCourse(t, l.env, "A")
-	_, err := l.svc.Enroll(ctx, ann, a.ID, "k")
+	_, err := l.enroll(ctx, ann, a.ID, "k")
 	require.NoError(t, err)
 	res, evs, err := l.svc.StepWithdrawStudentBatch(ctx, step.Flow{Key: "s/1", WorkflowID: "w", Step: "s"}, courseflow.StudentBatchInput{StudentID: ann, Reason: courseflow.ReasonSuspended})
 	require.NoError(t, err)
@@ -456,9 +469,9 @@ func TestDemotionArchivesAndPromotionUnarchives(t *testing.T) {
 		coursetest.GoLive(t, l.DB, id)
 	}
 	ann := l.student(t, "Ann")
-	_, err := l.svc.Enroll(ctx, ann, mine1.ID, "k")
+	_, err := l.enroll(ctx, ann, mine1.ID, "k")
 	require.NoError(t, err)
-	_, err = l.svc.Enroll(ctx, ann, mine3.ID, "k")
+	_, err = l.enroll(ctx, ann, mine3.ID, "k")
 	require.NoError(t, err)
 
 	// The owner archived one course before; a suspension archived another.
@@ -629,7 +642,7 @@ func TestRoleChangeStepsStopForAnOlderChange(t *testing.T) {
 	c, _ := coursetest.Course(t, l.DB, inst, "Mine")
 	coursetest.GoLive(t, l.DB, c.ID)
 	ann := l.student(t, "Ann")
-	_, err := l.svc.Enroll(ctx, ann, c.ID, "k")
+	_, err := l.enroll(ctx, ann, c.ID, "k")
 	require.NoError(t, err)
 	require.NoError(t, l.RDB.Del(ctx, auth.UserKey(ann)).Err())
 
@@ -747,7 +760,7 @@ func TestRestartedRunReplaysCommittedSteps(t *testing.T) {
 	require.NoError(t, l.DB.Raw(`SELECT instructor_id::text FROM courses WHERE id = ?`, c.ID).Row().Scan(&owner))
 	authtest.Token(t, l.RDB, owner, "instructor")
 	for _, name := range []string{"Ann", "Bob"} {
-		_, err := l.svc.Enroll(ctx, l.student(t, name), c.ID, "k")
+		_, err := l.enroll(ctx, l.student(t, name), c.ID, "k")
 		require.NoError(t, err)
 	}
 	_, err := l.course.Delete(ctx, coursesvc.Caller{UserID: owner}, c.ID)

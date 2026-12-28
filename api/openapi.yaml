@@ -33,6 +33,17 @@ info:
     `cursor` (opaque, from the previous page's `next_cursor`) and `limit`
     (default 20, at most 100); `next_cursor` is absent or empty on the last
     page. Rate limits answer 429 rate_limited.
+
+    Asynchronous calls (owner decision 2026-12-28). A call that starts a
+    workflow never waits for it. It answers 202 at once with the id of the
+    thing being changed and a status, and a `Location` header naming the
+    status read. The status read answers 200 with the current state: pending
+    (or a word such as withdrawing or deleting) while the workflow runs, then
+    the final state, or a refusal with its reason code. Completion is a 200 on
+    the status read, never a second 202. Cheap checks that take no lock (auth,
+    ownership, input, the resource exists) still answer 4xx at once. A refusal
+    that left no row is read from Temporal, so it stays readable for the
+    Temporal namespace's retention only.
 servers:
   - &srv-identity
     url: http://localhost:8090/api/v1
@@ -88,11 +99,13 @@ paths:
       tags: [auth]
       summary: Finish signup from the emailed link; activates the account
       description: >-
-        Sets the password and name and starts the activation workflow. 200 when
-        the account is active; 202 "being activated" when activation takes
-        longer than the wait (log in shortly). A second click on the same link
-        joins the running activation and never changes the password already
-        set. Rate limited per IP (30 a minute).
+        Sets the password and name and starts the activation workflow. Always
+        answers 202 activating at once; it does not wait for the workflow.
+        There is no Location header: the status read is POST /auth/login,
+        which answers 401 until the activation commits and then signs in. A
+        second click on the same link joins the running activation and never
+        changes the password already set. Link errors still answer 4xx at
+        once. Rate limited per IP (30 a minute).
       security: []
       requestBody:
         required: true
@@ -106,8 +119,15 @@ paths:
                 password: { type: string, minLength: 8, maxLength: 128 }
                 full_name: { type: string, minLength: 1, maxLength: 200 }
       responses:
-        '200': { $ref: '#/components/responses/Message' }
-        '202': { $ref: '#/components/responses/Message' }
+        '202':
+          description: Activation started; log in to learn the outcome
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, enum: [activating] }
+                  message: { type: string }
         '400': { description: "validation_failed, or link_invalid (unknown or already used link)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '409': { description: "not_pending (the account is not waiting for activation) or email_taken", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '410': { description: link_expired, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
@@ -245,9 +265,15 @@ paths:
       tags: [users]
       summary: (admin) Change a user's role and status
       description: >-
-        Runs the role-change workflow and answers 200 once the new role is
-        committed and the user's auth entry is rewritten (the old role is
-        refused from the next request). status accepts active, suspended and
+        A change that changes nothing (the same role and status) answers 200
+        with the user and starts no workflow. Otherwise it starts the
+        role-change workflow and answers 202 pending at once with a
+        request_id, and a Location header naming GET
+        /admin/users/{id}/role-changes/{requestId}. That read answers
+        completed once the new role is committed and the user's auth entry is
+        rewritten (the old role is refused from the next request), or
+        rejected with the reason (last_admin, email_taken, not_authorized).
+        status accepts active, suspended and
         deleted (schema redesign 5.13): deleted is the user delete (there is no
         separate route); it frees the email for a new signup, while suspended
         keeps it reserved, and a deleted user can be restored with active
@@ -271,14 +297,63 @@ paths:
                 role: { type: string, enum: [student, instructor, admin] }
                 status: { type: string, enum: [active, suspended, deleted] }
       responses:
-        '200': { description: The user after the change, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '200': { description: Nothing to change (the user already has this role and status); no workflow ran, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '202':
+          description: The role change started; poll the Location
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: string, format: uuid }
+                  request_id: { type: string, format: uuid }
+                  status: { type: string, enum: [pending] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "last_admin (would leave no active admin), email_taken (reactivating a deleted user whose email is now taken), not_authorized (the acting admin is no longer an active admin, or the change is not allowed on this user)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "not_authorized (the acting admin cannot be named). last_admin, email_taken and a not_authorized from the deciding step come back as rejected on the status read.", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '429': { $ref: '#/components/responses/RateLimited' }
-        '503': { description: "temporarily_unavailable: the workflow did not finish in time, or the auth Redis write was not confirmed; retry", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { description: "temporarily_unavailable: the workflow could not be started; retry", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  /admin/users/{id}/role-changes/{requestId}:
+    servers: [*srv-identity]
+    get:
+      tags: [users]
+      summary: (admin) The status read of a role change
+      description: >-
+        Looked up in Temporal by the workflow id role-change-{requestId}; no
+        row stores the request. pending while it runs; completed with the
+        user's role and status now; rejected with the refusal's code (such as
+        last_admin, email_taken or not_authorized); failed (workflow_failed)
+        when it ended any other way, with the user's role and status now (the
+        workflow can fail after its change committed, so failed does not mean
+        nothing changed; compare role and user_status before asking again). A request that is not a role change of this user is 404, and
+        so is one older than the Temporal namespace's retention.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: requestId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user_id: { type: string, format: uuid }
+                  request_id: { type: string, format: uuid }
+                  status: { type: string, enum: [pending, completed, rejected, failed] }
+                  reason: { type: string, description: The error code, when rejected or failed }
+                  message: { type: string, description: The error text, when rejected or failed }
+                  role: { type: string, enum: [student, instructor, admin], description: The user's role now; when completed or failed }
+                  user_status: { type: string, enum: [active, suspended, deleted], description: The user's status now; when completed or failed }
+        '400': { description: "validation_failed (an id that is not a UUID)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 
   # ---------------------------------------------------------------- course: categories and catalogue
   /categories:
@@ -315,18 +390,66 @@ paths:
         '503': { $ref: '#/components/responses/Unavailable' }
   /admin/categories/{id}:
     servers: [*srv-course]
-    delete:
+    get:
       tags: [catalogue]
-      summary: (admin) Delete a category; its courses move to Misc
-      description: Misc itself is 409 fallback_category. Runs as DeleteCategoryWorkflow and waits about 5 s (503 after, while it finishes); 409 not_authorized when the admin may no longer act. The delete is in the audit log (course.category_deleted, DR-031).
+      summary: (admin) The status read of a category delete
+      description: >-
+        active, deleting while the delete runs, or deleted (no name then). A
+        delete that was refused or failed is last_request (action delete),
+        for example not_authorized when the admin may no longer act. With
+        the row gone, deleted is known from the delete workflow's run in
+        Temporal (whatever its end: only that workflow deletes a category, so
+        a run that failed after its change committed is deleted too), so after the
+        namespace's retention a deleted category is 404. 404
+        category_not_found for an id that never was a category.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
       responses:
-        '204': { description: Deleted }
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  name: { type: string, description: Absent once deleted }
+                  status: { type: string, enum: [active, deleting, deleted] }
+                  last_request: { $ref: '#/components/schemas/RequestStatus' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: category_not_found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
-        '409': { $ref: '#/components/responses/Conflict' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [catalogue]
+      summary: (admin) Delete a category; its courses move to Misc
+      description: >-
+        Starts DeleteCategoryWorkflow and answers 202 deleting at once, with
+        Location GET /admin/categories/{id}. Unknown id (404
+        category_not_found) and Misc itself (409 fallback_category) answer at
+        once. A refusal from the workflow (such as not_authorized when the
+        admin may no longer act) is last_request on the status read. A
+        refused or failed delete can be sent again; a finished one is not
+        repeated. The delete is in the audit log (course.category_deleted,
+        DR-031).
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses:
+        '202':
+          description: Deleting; poll the Location
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string, enum: [deleting] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: category_not_found, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: fallback_category, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
   /courses:
     servers: [*srv-course]
@@ -407,7 +530,10 @@ paths:
         outline of the live version (CourseDetail); lesson content and asset
         keys are included only for enrolled students, the owner and admins. No
         token is needed for the outline; a token that is sent is checked, and a
-        bad one is 401.
+        bad one is 401. The owner's view is also the status read of archive,
+        delete and unarchive: course.archived changes when they commit, a
+        deleted course is 404, and last_request shows an unarchive of the
+        archived course that is pending, rejected or failed.
       security: [{}, { bearerAuth: [] }]
       parameters: [{ name: id, in: path, required: true, schema: { type: string }, description: Course slug, or course UUID for the owner's view }]
       responses:
@@ -448,12 +574,13 @@ paths:
       tags: [lifecycle]
       summary: (owner) Delete the course; only certificates survive
       description: >-
-        Starts the delete workflow and answers 202 deleting. A second call
+        Starts the delete workflow and answers 202 deleting, with Location
+        GET /courses/{id} (404 once the delete has committed). A second call
         while it runs answers 202 with already_running. 409 is_prerequisite
         when another course lists it as a prerequisite.
       parameters: [{ $ref: '#/components/parameters/CourseID' }]
       responses:
-        '202': { description: Deleting, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
+        '202': { description: Deleting, headers: { Location: { $ref: '#/components/headers/Location' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -737,28 +864,68 @@ paths:
         '503': { $ref: '#/components/responses/Unavailable' }
   /courses/{id}/students/{studentId}:
     servers: [*srv-course]
-    delete:
+    get:
       tags: [lifecycle]
-      summary: (owner) Remove a student; the student is withdrawn and emailed
+      summary: (owner) The student's newest enrollment in the course; the status read of a removal
+      description: >-
+        status is active, completed or withdrawn, or withdrawing while a
+        removal runs. A removal that was refused (such as not_authorized) or
+        failed is last_request (action remove). Another instructor's course,
+        or a student never enrolled in it, is 404.
       parameters:
         - $ref: '#/components/parameters/CourseID'
         - { name: studentId, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
         '200':
-          description: Withdrawn
+          description: OK
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   enrollment_id: { type: string, format: uuid }
-                  status: { type: string, enum: [withdrawn] }
+                  course_id: { type: string, format: uuid }
+                  student_id: { type: string, format: uuid }
+                  status: { type: string, enum: [active, withdrawing, withdrawn, completed] }
+                  enrolled_at: { type: string, format: date-time }
+                  completed_at: { type: string, format: date-time }
                   withdrawn_at: { type: string, format: date-time }
+                  last_request: { $ref: '#/components/schemas/RequestStatus' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "enrollment_not_active, not_authorized", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      tags: [lifecycle]
+      summary: (owner) Remove a student; the student is withdrawn and emailed
+      description: >-
+        Starts the removal and answers 202 withdrawing at once, with Location
+        GET /courses/{id}/students/{studentId}. Another instructor's course,
+        or a student who is not active in the course, is 404 at once. A
+        refusal from the workflow is last_request on the status read. A
+        refused or failed removal can be sent again.
+      parameters:
+        - $ref: '#/components/parameters/CourseID'
+        - { name: studentId, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202':
+          description: Withdrawing; poll the Location
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enrollment_id: { type: string, format: uuid }
+                  course_id: { type: string, format: uuid }
+                  student_id: { type: string, format: uuid }
+                  status: { type: string, enum: [withdrawing] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
         '503': { $ref: '#/components/responses/Unavailable' }
 
   # ---------------------------------------------------------------- course: publish and lifecycle
@@ -797,14 +964,17 @@ paths:
         publish_running. A draft that removes lessons needs
         confirm_removals=true, otherwise 409 removals_not_confirmed with
         details lessons_removed and active_students_affected. A validation
-        failure ends the publish; read it from publish-status. 503 when the
-        workflow cannot be started (the claim is dropped; retry).
+        failure ends the publish; read it from publish-status (the Location
+        header). 503 when the workflow cannot be started (the claim is
+        dropped; retry).
       parameters:
         - $ref: '#/components/parameters/CourseID'
         - { name: confirm_removals, in: query, schema: { type: boolean } }
       responses:
         '202':
-          description: Publishing
+          description: Publishing; Location is GET /courses/{id}/publish-status
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema:
@@ -866,9 +1036,13 @@ paths:
     post:
       tags: [lifecycle]
       summary: (owner) Archive the course; it is hidden and its active students are withdrawn in batches
+      description: >-
+        Starts the archive workflow and answers 202 archiving, with Location
+        GET /courses/{id} (course.archived turns true when it commits). A
+        second call while it runs answers 202 with already_running.
       parameters: [{ $ref: '#/components/parameters/CourseID' }]
       responses:
-        '202': { description: Archiving, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
+        '202': { description: Archiving, headers: { Location: { $ref: '#/components/headers/Location' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -880,9 +1054,16 @@ paths:
     post:
       tags: [lifecycle]
       summary: (owner) Unarchive the course
+      description: >-
+        Starts the unarchive workflow and answers 202 unarchiving at once,
+        with the run's workflow_id and Location GET /courses/{id}.
+        course.archived turns false when it commits; while the course is
+        still archived, last_request (action unarchive) shows it pending,
+        rejected or failed. 404, 409 not_archived and 409 lifecycle_running
+        answer at once. A refused or failed unarchive can be sent again.
       parameters: [{ $ref: '#/components/parameters/CourseID' }]
       responses:
-        '200': { description: Live again, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
+        '202': { description: Unarchiving; poll the Location, headers: { Location: { $ref: '#/components/headers/Location' } }, content: { application/json: { schema: { $ref: '#/components/schemas/Lifecycle' } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -898,12 +1079,17 @@ paths:
       summary: (student) Enroll in a course
       description: >-
         The Idempotency-Key header is REQUIRED here (1-200 characters; a new
-        UUID per action). The key names the enroll workflow (scoped to the
-        student and course), so a retry with the same key joins the first run
-        and gets its answer, refusals included. 201 with the enrollment; 409
-        with the refusal code; 202 pending when the decision takes longer than
-        the wait. There is no status URL: send the same POST with the same key
-        to get the answer.
+        UUID per action). The enrollment id is derived from the student, the
+        course and the key (UUIDv5), and it names the enroll workflow
+        (enroll-{id}). So the same key always answers the same id and joins
+        the same run. Answers 202 pending at once with the id and Location
+        GET /enrollments/{id}; it does not wait for the decision. A repeat
+        after the enrollment exists answers the same 202 and starts nothing.
+        At once: 400 for a missing key, 409 course_unavailable for an unknown,
+        draft or archived course. The other refusals (course_full,
+        enrollment_closed, already_enrolled, prerequisite_not_met,
+        not_authorized) come back on the status read as status rejected with
+        that reason.
       parameters:
         - in: header
           name: Idempotency-Key
@@ -915,20 +1101,22 @@ paths:
           application/json:
             schema: { type: object, required: [course_id], properties: { course_id: { type: string, format: uuid } } }
       responses:
-        '201': { description: Enrolled, content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } } }
         '202':
-          description: Still being decided; repeat the same request with the same key
+          description: Accepted; poll the Location (GET /enrollments/{id})
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  id: { type: string, format: uuid }
+                  course_id: { type: string, format: uuid }
                   status: { type: string, enum: [pending] }
-                  message: { type: string }
         '400': { description: validation_failed (including a missing Idempotency-Key), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { description: "course_full, enrollment_closed, course_unavailable (unknown, draft or archived course), already_enrolled (also for a completed course), prerequisite_not_met, not_authorized", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: "course_unavailable (unknown, draft or archived course)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
     get:
       tags: [enrollment]
@@ -954,7 +1142,17 @@ paths:
     servers: [*srv-course]
     get:
       tags: [enrollment]
-      summary: (student, own) One enrollment
+      summary: (student, own) One enrollment; the status read of enroll and withdraw
+      description: >-
+        With a row: active, completed or withdrawn, or withdrawing while a
+        withdrawal runs; a withdrawal that was refused or failed is
+        last_request (action withdraw). With no row yet, the enroll workflow
+        is looked up in Temporal: pending while it runs, rejected with reason
+        and message (course_full, prerequisite_not_met, already_enrolled,
+        enrollment_closed, course_unavailable, not_authorized), or failed
+        (workflow_failed) when it ended without deciding. rejected and failed
+        have no enrolled_at. They stay readable for the Temporal namespace's
+        retention. An id that is not the caller's is 404.
       parameters: [{ $ref: '#/components/parameters/EnrollmentID' }]
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Enrollment' } } } }
@@ -968,29 +1166,45 @@ paths:
     post:
       tags: [enrollment]
       summary: (student, own) Withdraw; the seat is freed and the student may enroll again later
+      description: >-
+        Starts the withdrawal and answers 202 withdrawing at once, with
+        Location GET /enrollments/{id}. That read shows withdrawing, then
+        withdrawn, or the refusal (such as not_authorized) as last_request.
+        Another student's enrollment is 404 and an enrollment that is not
+        active is 409 enrollment_not_active, both at once. A refused or failed
+        withdrawal can be sent again.
       parameters: [{ $ref: '#/components/parameters/EnrollmentID' }]
       responses:
-        '200':
-          description: Withdrawn
+        '202':
+          description: Withdrawing; poll the Location
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   id: { type: string, format: uuid }
-                  status: { type: string, enum: [withdrawn] }
-                  withdrawn_at: { type: string, format: date-time }
+                  status: { type: string, enum: [withdrawing] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "enrollment_not_active, not_authorized", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: enrollment_not_active, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
   /enrollments/{id}/progress:
     servers: [*srv-course]
     get:
       tags: [enrollment]
-      summary: (student, own) Completed lesson keys, counts and percent (100 once completed)
+      summary: (student, own) Completed lesson keys, counts and percent (100 once completed); the status read of lesson completion
+      description: >-
+        status is the enrollment's (active, completed, withdrawn), or
+        completing while the completion started by the last lesson runs.
+        course_completed is true once the enrollment is completed; the
+        certificate is then in GET /certificates. A completion that was
+        refused (name_pending, not_authorized, enrollment_not_active,
+        not_found) or failed is last_request (action complete_course). The
+        completion is looked up only when exactly one live lesson is left.
       parameters: [{ $ref: '#/components/parameters/EnrollmentID' }]
       responses:
         '200':
@@ -1000,10 +1214,13 @@ paths:
               schema:
                 type: object
                 properties:
+                  status: { type: string, enum: [active, completing, completed, withdrawn] }
+                  course_completed: { type: boolean }
                   completed_lesson_keys: { type: array, items: { type: string, format: uuid } }
                   lessons_completed: { type: integer }
                   lessons_total: { type: integer }
                   percent: { type: integer }
+                  last_request: { $ref: '#/components/schemas/RequestStatus' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -1015,41 +1232,43 @@ paths:
       tags: [enrollment]
       summary: (student, own, active enrollment) Mark a lesson complete
       description: >-
-        lessonKey comes from the course outline. Each lesson is recorded once;
-        sending it again changes nothing. When it was the last lesson of the
-        live version the course completes and the certificate is returned.
-        Each click that finishes the course is its own completion run, so a
-        refusal is never replayed for a later click. Repeating a recorded lesson
-        of a completed enrollment (a retry after a 503, a double click) answers
-        course_completed true with the existing certificate and changes
-        nothing; a lesson the completed enrollment never recorded is 409
-        enrollment_not_active. 409 name_pending: the student's name has not
-        reached the course service yet (retried for about 15 s first); nothing
-        was written, try again later. 404 if the key is not a lesson of the live
-        version.
+        lessonKey comes from the course outline. Answers 202 at once with
+        Location GET /enrollments/{id}/progress; the body has no certificate.
+        status recorded: an ordinary lesson, saved before the answer (no
+        workflow); sending it again changes nothing. status completing: it
+        was the last lesson of the live version, so the completion workflow
+        started (id complete-{enrollmentId}-{lessonKey}); it records the
+        lesson, completes the enrollment and issues the certificate together.
+        Poll progress until course_completed is true, then read the
+        certificate from GET /certificates. A refusal (name_pending: the
+        student's name has not reached the course service yet;
+        not_authorized; ...) is last_request on progress, and nothing was
+        written; click again to run the completion again. status completed: a
+        repeat of a recorded lesson of a completed enrollment (a retry, a
+        double click); nothing changes. A lesson the completed enrollment
+        never recorded is 409 enrollment_not_active, at once. 404 if the key
+        is not a lesson of the live version.
       parameters:
         - $ref: '#/components/parameters/EnrollmentID'
         - { name: lessonKey, in: path, required: true, schema: { type: string, format: uuid } }
       responses:
-        '200':
-          description: OK
+        '202':
+          description: Accepted; poll the Location (progress)
+          headers:
+            Location: { $ref: '#/components/headers/Location' }
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  course_completed: { type: boolean }
-                  certificate:
-                    type: object
-                    description: Present when the course is completed (by this call, or earlier for a repeat)
-                    properties:
-                      id: { type: string, format: uuid }
-                      verification_code: { type: string }
+                  enrollment_id: { type: string, format: uuid }
+                  lesson_key: { type: string, format: uuid }
+                  status: { type: string, enum: [recorded, completing, completed] }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: "enrollment_not_active, not_authorized, name_pending", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: enrollment_not_active, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '503': { $ref: '#/components/responses/Unavailable' }
   /certificates:
     servers: [*srv-course]
@@ -1453,6 +1672,11 @@ components:
       description: YYYY-MM-DD in Asia/Karachi, inclusive; default today
       schema: { type: string, format: date }
 
+  headers:
+    Location:
+      description: The status read to poll (a path under /api/v1). It answers 200 with the current state.
+      schema: { type: string }
+
   responses:
     Message:
       description: A fixed message (the same for every email where it could reveal an account)
@@ -1479,7 +1703,7 @@ components:
       description: rate_limited
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
     Unavailable:
-      description: temporarily_unavailable (a dependency such as the auth Redis or the database is unreachable, or a workflow did not answer in time); retry
+      description: temporarily_unavailable (a dependency such as the auth Redis, the database or Temporal is unreachable, or a workflow could not be started); retry
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 
   schemas:
@@ -1607,6 +1831,7 @@ components:
         live: { $ref: '#/components/schemas/Version' }
         draft: { $ref: '#/components/schemas/Version' }
         prerequisites: { type: array, items: { type: string, format: uuid } }
+        last_request: { $ref: '#/components/schemas/RequestStatus' }
 
     UploadURL:
       type: object
@@ -1621,7 +1846,7 @@ components:
     Lifecycle:
       type: object
       properties:
-        status: { type: string, enum: [archiving, deleting, live] }
+        status: { type: string, enum: [archiving, deleting, unarchiving] }
         workflow_id: { type: string }
         already_running: { type: boolean }
 
@@ -1632,12 +1857,38 @@ components:
         course_id: { type: string, format: uuid }
         course_slug: { type: string, description: In the list }
         course_title: { type: string, description: In the list }
-        status: { type: string, enum: [active, completed, withdrawn] }
-        enrolled_at: { type: string, format: date-time }
+        status:
+          type: string
+          enum: [pending, active, rejected, failed, withdrawing, withdrawn, completed]
+          description: >-
+            A row is active, completed or withdrawn (the list shows only
+            these). On GET /enrollments/{id}: pending (the enroll runs, no row
+            yet), rejected or failed (no row; see reason), or withdrawing (a
+            withdrawal runs).
+        reason: { type: string, description: "When rejected or failed: the error code (course_full, prerequisite_not_met, already_enrolled, enrollment_closed, course_unavailable, not_authorized; workflow_failed when failed)" }
+        message: { type: string, description: When rejected or failed, the error text }
+        enrolled_at: { type: string, format: date-time, description: Absent when pending, rejected or failed }
         completed_at: { type: string, format: date-time }
         withdrawn_at: { type: string, format: date-time }
+        last_request: { $ref: '#/components/schemas/RequestStatus' }
         lessons_completed: { type: integer, description: In the list }
         lessons_total: { type: integer, description: In the list }
+
+    RequestStatus:
+      type: object
+      description: >-
+        The latest asynchronous request on a resource that has not changed it
+        (yet). pending while it runs; rejected when refused (reason is the
+        error code, message the text); failed when it ended any other way
+        (reason workflow_failed). failed does not say whether the change was
+        made: the workflow can fail after it committed, so read the resource
+        itself (shown alongside) before asking again. Read
+        from Temporal, so it is kept for the namespace's retention only.
+      properties:
+        action: { type: string, enum: [enroll, withdraw, remove, complete_course, unarchive, delete] }
+        status: { type: string, enum: [pending, rejected, failed] }
+        reason: { type: string }
+        message: { type: string }
 
     Certificate:
       type: object

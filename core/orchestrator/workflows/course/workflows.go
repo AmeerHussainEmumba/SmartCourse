@@ -58,8 +58,9 @@ func WithdrawWorkflow(ctx workflow.Context, in courseflow.WithdrawInput) (json.R
 // student's name has not reached course's user_directory. That refusal is
 // retried courseflow.CompleteNameAttempts times in all, waiting
 // courseflow.CompleteNameRetryFirst and doubling, and then ends the run with
-// it: the run always closes, and the student's next click is a new run (the id
-// has a request part), not a replay of this answer.
+// it: the run always closes, and the student's next click runs it again under
+// the same id (course-api starts it with eventflow.RetryFailedRuns, which
+// restarts a refused run), not a replay of this answer.
 func CompleteCourseWorkflow(ctx workflow.Context, in courseflow.CompleteInput) (json.RawMessage, error) {
 	wait := courseflow.CompleteNameRetryFirst
 	for attempt := 1; ; attempt++ {

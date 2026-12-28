@@ -138,8 +138,9 @@ func decode(t testing.TB, raw []byte, into any) {
 
 // Register signs email up the way a person does (sequence doc, flow 1): signup
 // with the email only (202), the verification mail arrives in Mailpit, the link's
-// token is posted back with the password and name (200, or 202 while the
-// activation workflow finishes), and the account becomes active.
+// token is posted back with the password and name (always 202 {status:
+// activating}, no Location), and the login is retried until it answers 200:
+// the login is the status read of the activation.
 func (s *Stack) Register(t testing.TB, email, name string) {
 	t.Helper()
 	if err := s.signup(email, name); err != nil {
@@ -156,17 +157,44 @@ func (s *Stack) signup(email, name string) error {
 	if err != nil {
 		return fmt.Errorf("verification link for %s: %w", email, err)
 	}
-	code, raw, err = Do("POST", s.IdentityURL+"/api/v1/auth/verify-email/confirm", "", map[string]string{
+	res, err := postAccepted("POST", s.IdentityURL+"/api/v1/auth/verify-email/confirm", "", map[string]string{
 		"token": token, "password": Password, "full_name": name,
-	})
-	if err != nil || (code != http.StatusOK && code != http.StatusAccepted) {
-		return fmt.Errorf("verify %s: HTTP %d %s (err %v)", email, code, raw, err)
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("verify %s: %w", email, err)
+	}
+	if err := CheckActivating(res); err != nil {
+		return fmt.Errorf("verify %s: %w", email, err)
 	}
 	if code, body, err := s.waitActive(email); err != nil {
 		return fmt.Errorf("account %s did not become active: HTTP %d %s (err %v)", email, code, body, err)
 	}
 	return nil
 }
+
+// CheckActivating checks the answer of POST /auth/verify-email/confirm: 202
+// {status: activating} with a message and no Location (the status read is
+// the login).
+func CheckActivating(res *Response) error {
+	if res.Status != http.StatusAccepted {
+		return fmt.Errorf("HTTP %d %s, want 202 activating", res.Status, res.Body)
+	}
+	var r struct {
+		Status  string `json:"status"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(res.Body, &r); err != nil || r.Status != "activating" || r.Message == "" {
+		return fmt.Errorf("202 body %s (err %v), want status activating with a message", res.Body, err)
+	}
+	if loc := res.Header.Get("Location"); loc != "" {
+		return fmt.Errorf("202 with Location %q, want none (the login is the status read)", loc)
+	}
+	return nil
+}
+
+// WaitActive polls the login of an account whose link was confirmed until it
+// answers 200 (the activation committed). It never fails the test.
+func (s *Stack) WaitActive(email string) (int, []byte, error) { return s.waitActive(email) }
 
 // waitActive polls the login of a just-registered account until it succeeds. A
 // pending account is refused like a wrong password (401) and each refusal counts
@@ -225,7 +253,8 @@ func (s *Stack) NewStudentNamed(t testing.TB, name string) *User {
 }
 
 // NewInstructor signs a user up, promotes it to instructor through the admin
-// API (PATCH /admin/users/{id}/role) and logs in again. The role is read from
+// API (PATCH /admin/users/{id}/role: 202, then the role change's status read
+// turns completed) and logs in again. The role is read from
 // the auth Redis on every request, so the old token would work too; a fresh
 // login keeps User.Role right.
 func (s *Stack) NewInstructor(t testing.TB) *User {
@@ -233,8 +262,7 @@ func (s *Stack) NewInstructor(t testing.TB) *User {
 	email := uniqueEmail("instructor")
 	s.Register(t, email, "Instructor E2E")
 	u := s.Login(t, email)
-	call(t, http.StatusOK, "PATCH", s.IdentityURL+"/api/v1/admin/users/"+u.ID.String()+"/role", s.AdminToken(t),
-		map[string]string{"role": "instructor", "status": "active"})
+	s.ChangeRole(t, s.AdminToken(t), u.ID, "instructor", "active")
 	return s.Login(t, email)
 }
 
@@ -360,68 +388,100 @@ func (s *Stack) PublishedCourse(t testing.TB, inst *User, lessons int) *Course {
 
 // ---- enrollment and progress ----
 
-// EnrollResult is one POST /enrollments: the HTTP status, the enrollment id on
-// 201, the refusal code otherwise.
+// EnrollResult is one enrollment request followed to its end. HTTP is the
+// status of POST /enrollments: 202, or a refusal answered at once (409
+// course_unavailable, 400 without a key, 403 for a non-student) with Code.
+// For a 202, ID and Location come from the answer, and Status is the final
+// state of GET /enrollments/{id}: active, rejected or failed (Code is then
+// the reason, such as course_full).
 type EnrollResult struct {
-	HTTP int
-	ID   uuid.UUID
-	Code string
+	HTTP     int
+	ID       uuid.UUID
+	Location string
+	Status   string
+	Code     string
+	Message  string
 }
 
-// TryEnroll posts one enrollment with key (a new key when empty), retrying a
-// 202 with the same key until the answer is final. It never fails the test.
-func (s *Stack) TryEnroll(student *User, c *Course, key string) (EnrollResult, error) {
+// Active reports whether the enrollment was accepted and is active.
+func (r EnrollResult) Active() bool { return r.HTTP == http.StatusAccepted && r.Status == "active" }
+
+// Rejected reports whether the enrollment was accepted (202) and then
+// rejected with the reason code.
+func (r EnrollResult) Rejected(code string) bool {
+	return r.HTTP == http.StatusAccepted && r.Status == "rejected" && r.Code == code
+}
+
+// StartEnroll posts one enrollment with key (a new key when empty) and does
+// not poll. A 503 is sent again with the same key. On a 202 the result has
+// the id and the Location; Status is the 202 body's (pending).
+func (s *Stack) StartEnroll(student *User, c *Course, key string) (EnrollResult, error) {
 	if key == "" {
 		key = uuid.NewString()
 	}
-	var out EnrollResult
-	err := WaitFor(2*time.Minute, func() error {
-		res, err := DoFull("POST", s.CourseURL+"/api/v1/enrollments", student.Token, map[string]string{"course_id": c.ID.String()}, map[string]string{"Idempotency-Key": key})
-		if err != nil {
-			return err
-		}
-		out = EnrollResult{HTTP: res.Status, Code: res.ErrorCode()}
-		switch res.Status {
-		case http.StatusAccepted, http.StatusServiceUnavailable:
-			return Errf("HTTP %d: still being decided", res.Status)
-		case http.StatusCreated:
-			var r struct {
-				ID string `json:"id"`
-			}
-			if err := json.Unmarshal(res.Body, &r); err != nil {
-				return err
-			}
-			out.ID, err = uuid.Parse(r.ID)
-			return err
-		}
-		return nil
-	})
+	res, err := postAccepted("POST", s.CourseURL+"/api/v1/enrollments", student.Token,
+		map[string]string{"course_id": c.ID.String()}, map[string]string{"Idempotency-Key": key})
+	if err != nil {
+		return EnrollResult{}, err
+	}
+	out := EnrollResult{HTTP: res.Status, Code: res.ErrorCode()}
+	if res.Status != http.StatusAccepted {
+		return out, nil
+	}
+	if out.Location, err = Accepted(res); err != nil {
+		return out, err
+	}
+	var r struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(res.Body, &r); err != nil {
+		return out, err
+	}
+	out.Status = r.Status
+	out.ID, err = uuid.Parse(r.ID)
 	return out, err
 }
 
-// Enroll enrolls student in c and returns the enrollment id (201).
+// TryEnroll posts one enrollment with key (a new key when empty) and, on a
+// 202, follows the Location until the status is no longer pending. It never
+// fails the test.
+func (s *Stack) TryEnroll(student *User, c *Course, key string) (EnrollResult, error) {
+	out, err := s.StartEnroll(student, c, key)
+	if err != nil || out.HTTP != http.StatusAccepted {
+		return out, err
+	}
+	st, err := s.AwaitEnrollmentSettled(student, out.ID, StatusTimeout)
+	out.Status, out.Code, out.Message = st.Status, st.Reason, st.Message
+	return out, err
+}
+
+// Enroll enrolls student in c (202, then active) and returns the enrollment id.
 func (s *Stack) Enroll(t testing.TB, student *User, c *Course) uuid.UUID {
 	t.Helper()
 	r, err := s.TryEnroll(student, c, "")
-	if err != nil || r.HTTP != http.StatusCreated {
-		t.Fatalf("enroll in %s: %v %+v", c.Slug, err, r)
+	if err != nil || !r.Active() {
+		t.Fatalf("enroll in %s: %+v (err %v), want 202 then active", c.Slug, r, err)
 	}
 	return r.ID
 }
 
-// EnrollAccepted is Enroll (enrollment answers at once now; the name stays for
-// the scenarios).
+// EnrollAccepted is Enroll (the name stays for the scenarios).
 func (s *Stack) EnrollAccepted(t testing.TB, student *User, c *Course) uuid.UUID {
 	t.Helper()
 	return s.Enroll(t, student, c)
 }
 
-// EnrollmentStatus is one read of GET /enrollments/{id}.
+// EnrollmentStatus is one read of GET /enrollments/{id}. Code is the error
+// code of a non-200 answer; Reason and Message explain a rejected or failed
+// enroll; LastRequest is a withdrawal that was refused or failed.
 type EnrollmentStatus struct {
-	HTTP    int
-	Status  string
-	Code    string
-	Message string
+	HTTP        int
+	Status      string
+	Code        string
+	Reason      string
+	Message     string
+	LastRequest *RequestStatus
 }
 
 // EnrollmentStatus reads the enrollment as student. A transport error is returned.
@@ -433,12 +493,15 @@ func (s *Stack) EnrollmentStatus(student *User, id uuid.UUID) (EnrollmentStatus,
 	st := EnrollmentStatus{HTTP: res.Status, Code: res.ErrorCode()}
 	if res.Status == http.StatusOK {
 		var r struct {
-			Status string `json:"status"`
+			Status      string         `json:"status"`
+			Reason      string         `json:"reason"`
+			Message     string         `json:"message"`
+			LastRequest *RequestStatus `json:"last_request"`
 		}
 		if err := json.Unmarshal(res.Body, &r); err != nil {
 			return st, err
 		}
-		st.Status = r.Status
+		st.Status, st.Reason, st.Message, st.LastRequest = r.Status, r.Reason, r.Message, r.LastRequest
 	}
 	return st, nil
 }
@@ -456,7 +519,25 @@ func (s *Stack) AwaitEnrollment(student *User, id uuid.UUID, want string, timeou
 		if st.HTTP == http.StatusOK && st.Status == want {
 			return nil
 		}
-		return Errf("HTTP %d status %q, want %q", st.HTTP, st.Status, want)
+		return Errf("HTTP %d status %q reason %q last_request %s, want %q", st.HTTP, st.Status, st.Reason, st.LastRequest, want)
+	})
+	return last, err
+}
+
+// AwaitEnrollmentSettled polls the enrollment until the enroll is decided:
+// any status but pending. It never fails the test.
+func (s *Stack) AwaitEnrollmentSettled(student *User, id uuid.UUID, timeout time.Duration) (EnrollmentStatus, error) {
+	var last EnrollmentStatus
+	err := WaitFor(timeout, func() error {
+		st, err := s.EnrollmentStatus(student, id)
+		if err != nil {
+			return err
+		}
+		last = st
+		if st.HTTP == http.StatusOK && st.Status != "pending" {
+			return nil
+		}
+		return Errf("HTTP %d status %q, want it decided", st.HTTP, st.Status)
 	})
 	return last, err
 }
@@ -464,26 +545,55 @@ func (s *Stack) AwaitEnrollment(student *User, id uuid.UUID, want string, timeou
 // WaitEnrollment waits until the enrollment's status is want.
 func (s *Stack) WaitEnrollment(t testing.TB, student *User, id uuid.UUID, want string) EnrollmentStatus {
 	t.Helper()
-	st, err := s.AwaitEnrollment(student, id, want, 2*time.Minute)
+	st, err := s.AwaitEnrollment(student, id, want, StatusTimeout)
 	if err != nil {
 		t.Fatalf("enrollment %s did not become %s: %v (last %+v)", id, want, err, st)
 	}
 	return st
 }
 
-// Withdraw withdraws an enrollment (POST /enrollments/{id}/withdraw, 200).
-func (s *Stack) Withdraw(t testing.TB, student *User, enrollment uuid.UUID) {
-	t.Helper()
-	Eventually(t, time.Minute, "withdraw", func() error {
-		code, raw, err := Do("POST", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/withdraw", student.Token, nil)
+// StartWithdraw sends POST /enrollments/{id}/withdraw once (a 503 is sent
+// again). The answer is 202 {id, status: withdrawing} with a Location, or a
+// refusal (404, 409 enrollment_not_active).
+func (s *Stack) StartWithdraw(student *User, enrollment uuid.UUID) (*Response, error) {
+	return postAccepted("POST", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/withdraw", student.Token, nil, nil)
+}
+
+// TryWithdraw withdraws the enrollment (202) and polls the Location until it
+// is withdrawn, or the withdrawal is refused or failed (last_request). It
+// never fails the test.
+func (s *Stack) TryWithdraw(student *User, enrollment uuid.UUID) (EnrollmentStatus, error) {
+	res, err := s.StartWithdraw(student, enrollment)
+	if err != nil {
+		return EnrollmentStatus{}, err
+	}
+	if _, err := Accepted(res); err != nil {
+		return EnrollmentStatus{HTTP: res.Status, Code: res.ErrorCode()}, err
+	}
+	var last EnrollmentStatus
+	err = WaitFor(StatusTimeout, func() error {
+		st, err := s.EnrollmentStatus(student, enrollment)
 		if err != nil {
 			return err
 		}
-		if code != http.StatusOK {
-			return Errf("HTTP %d %s", code, raw)
+		last = st
+		if st.HTTP == http.StatusOK && (st.Status == "withdrawn" || st.LastRequest.Settled()) {
+			return nil
 		}
-		return nil
+		return Errf("HTTP %d status %q", st.HTTP, st.Status)
 	})
+	if err == nil && last.Status != "withdrawn" {
+		err = fmt.Errorf("withdrawal ended %s", last.LastRequest)
+	}
+	return last, err
+}
+
+// Withdraw withdraws an enrollment: 202, then the status read turns withdrawn.
+func (s *Stack) Withdraw(t testing.TB, student *User, enrollment uuid.UUID) {
+	t.Helper()
+	if st, err := s.TryWithdraw(student, enrollment); err != nil {
+		t.Fatalf("withdraw %s: %v (last %+v)", enrollment, err, st)
+	}
 }
 
 // WithdrawAccepted is Withdraw (the name stays for the scenarios).
@@ -531,75 +641,137 @@ func (s *Stack) LessonKeys(t testing.TB, student *User, enrollment uuid.UUID) []
 	return keys
 }
 
-// CompleteLessonResult is one completion: the status and the answer.
+// CompleteLessonResult is one POST .../lessons/{key}/complete. HTTP is 202 or
+// a refusal answered at once (404, 409) with Code. Status is the 202 body's:
+// recorded (an ordinary lesson, saved already), completing (the last lesson:
+// the completion workflow runs) or completed (the course was completed
+// already). Location is the progress read.
 type CompleteLessonResult struct {
-	HTTP            int
-	Code            string
-	CourseCompleted bool
+	HTTP     int
+	Code     string
+	Status   string
+	Location string
 }
 
-// TryCompleteLesson completes one lesson; it never fails the test.
+// TryCompleteLesson sends one completion (a 503 is sent again) and does not
+// poll; it never fails the test.
 func (s *Stack) TryCompleteLesson(student *User, enrollment, lessonKey uuid.UUID) (CompleteLessonResult, error) {
-	res, err := DoFull("POST", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/lessons/"+lessonKey.String()+"/complete", student.Token, nil, nil)
+	res, err := postAccepted("POST", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/lessons/"+lessonKey.String()+"/complete", student.Token, nil, nil)
 	if err != nil {
 		return CompleteLessonResult{}, err
 	}
 	out := CompleteLessonResult{HTTP: res.Status, Code: res.ErrorCode()}
-	if res.Status == http.StatusOK {
+	if res.Status == http.StatusAccepted {
+		if out.Location, err = Accepted(res); err != nil {
+			return out, err
+		}
 		var r struct {
-			CourseCompleted bool `json:"course_completed"`
+			Status string `json:"status"`
 		}
 		if err := json.Unmarshal(res.Body, &r); err != nil {
 			return out, err
 		}
-		out.CourseCompleted = r.CourseCompleted
+		out.Status = r.Status
 	}
 	return out, nil
 }
 
-// CompleteLessonAccepted is CompleteLesson (completion answers at once now).
+// CompleteLessonAccepted is CompleteLesson (the name stays for the scenarios).
 func (s *Stack) CompleteLessonAccepted(t testing.TB, student *User, enrollment, lessonKey uuid.UUID) {
 	t.Helper()
 	s.CompleteLesson(t, student, enrollment, lessonKey)
 }
 
+// Progress is GET /enrollments/{id}/progress, the status read of lesson
+// completion. Status is active, completing (the completion runs), completed
+// or withdrawn; LastRequest is a completion that was refused or failed.
+type Progress struct {
+	Status              string         `json:"status"`
+	CourseCompleted     bool           `json:"course_completed"`
+	CompletedLessonKeys []string       `json:"completed_lesson_keys"`
+	LessonsCompleted    int            `json:"lessons_completed"`
+	LessonsTotal        int64          `json:"lessons_total"`
+	Percent             int            `json:"percent"`
+	LastRequest         *RequestStatus `json:"last_request"`
+}
+
+// Has reports whether the progress lists lessonKey.
+func (p Progress) Has(lessonKey uuid.UUID) bool {
+	for _, k := range p.CompletedLessonKeys {
+		if k == lessonKey.String() {
+			return true
+		}
+	}
+	return false
+}
+
+// ReadProgress reads the enrollment's progress as student.
+func (s *Stack) ReadProgress(student *User, enrollment uuid.UUID) (Progress, error) {
+	var p Progress
+	code, raw, err := Do("GET", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/progress", student.Token, nil)
+	if err != nil {
+		return p, err
+	}
+	if code != http.StatusOK {
+		return p, Errf("GET progress: HTTP %d %s", code, raw)
+	}
+	err = json.Unmarshal(raw, &p)
+	return p, err
+}
+
 // LessonCompleted reports whether the enrollment's progress lists lessonKey.
 func (s *Stack) LessonCompleted(student *User, enrollment, lessonKey uuid.UUID) (bool, error) {
-	code, raw, err := Do("GET", s.CourseURL+"/api/v1/enrollments/"+enrollment.String()+"/progress", student.Token, nil)
+	p, err := s.ReadProgress(student, enrollment)
 	if err != nil {
 		return false, err
 	}
-	if code != http.StatusOK {
-		return false, Errf("GET progress: HTTP %d %s", code, raw)
-	}
-	var r struct {
-		Done []string `json:"completed_lesson_keys"`
-	}
-	if err := json.Unmarshal(raw, &r); err != nil {
-		return false, err
-	}
-	for _, k := range r.Done {
-		if k == lessonKey.String() {
-			return true, nil
-		}
-	}
-	return false, nil
+	return p.Has(lessonKey), nil
 }
 
-// CompleteLesson marks a lesson complete (200), retrying a 503 (the last
-// lesson waits for its workflow).
-func (s *Stack) CompleteLesson(t testing.TB, student *User, enrollment, lessonKey uuid.UUID) {
-	t.Helper()
-	Eventually(t, 2*time.Minute, "lesson "+lessonKey.String()+" completed", func() error {
-		r, err := s.TryCompleteLesson(student, enrollment, lessonKey)
+// AwaitCourseCompleted polls the progress until course_completed, or until
+// the completion is refused or failed (last_request), which is an error. It
+// never fails the test.
+func (s *Stack) AwaitCourseCompleted(student *User, enrollment uuid.UUID, timeout time.Duration) (Progress, error) {
+	var last Progress
+	err := WaitFor(timeout, func() error {
+		p, err := s.ReadProgress(student, enrollment)
 		if err != nil {
 			return err
 		}
-		if r.HTTP != http.StatusOK {
-			return Errf("HTTP %d %s", r.HTTP, r.Code)
+		last = p
+		if p.CourseCompleted || (p.Status != "completing" && p.LastRequest.Settled()) {
+			return nil
 		}
-		return nil
+		return Errf("progress status %q course_completed %v last_request %s", p.Status, p.CourseCompleted, p.LastRequest)
 	})
+	if err == nil && !last.CourseCompleted {
+		err = fmt.Errorf("the completion ended %s", last.LastRequest)
+	}
+	return last, err
+}
+
+// CompleteLesson marks a lesson complete (202) and polls the progress read
+// until the lesson is recorded, or, for the last lesson, until the course is
+// completed (the certificate is then in GET /certificates).
+func (s *Stack) CompleteLesson(t testing.TB, student *User, enrollment, lessonKey uuid.UUID) {
+	t.Helper()
+	r, err := s.TryCompleteLesson(student, enrollment, lessonKey)
+	if err != nil || r.HTTP != http.StatusAccepted {
+		t.Fatalf("complete lesson %s: %+v (err %v), want 202", lessonKey, r, err)
+	}
+	switch r.Status {
+	case "recorded":
+		p, err := s.ReadProgress(student, enrollment)
+		if err != nil || !p.Has(lessonKey) {
+			t.Fatalf("lesson %s answered recorded but progress is %+v (err %v)", lessonKey, p, err)
+		}
+	case "completing", "completed":
+		if p, err := s.AwaitCourseCompleted(student, enrollment, StatusTimeout); err != nil {
+			t.Fatalf("the last lesson %s: %v (progress %+v)", lessonKey, err, p)
+		}
+	default:
+		t.Fatalf("complete lesson %s: status %q, want recorded, completing or completed", lessonKey, r.Status)
+	}
 }
 
 // CompleteAll completes every lesson of the enrollment, one after the other.

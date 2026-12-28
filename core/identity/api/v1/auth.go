@@ -57,3 +57,11 @@ type TokensResponse struct {
 type MessageResponse struct {
 	Message string `json:"message"`
 }
+
+// ActivationResponse is the 202 of POST /auth/verify-email/confirm: status
+// activating. The client logs in to learn the outcome (401 until the
+// activation commits).
+type ActivationResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message"`
+}

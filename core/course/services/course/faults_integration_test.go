@@ -11,7 +11,6 @@ package course_test
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -29,28 +28,35 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
-// lcRunner records the lifecycle runs the service starts; Run (unarchive) only
-// records too.
+// lcRunner records the lifecycle runs the service starts (nothing runs);
+// Lookup answers what a test put in looks (not found otherwise), or lookErr.
 type lcRunner struct {
 	started []startCall
 	err     error
+	looks   map[string]eventflow.FlowStatus
+	lookErr error
 }
 
-func (r *lcRunner) Start(_ context.Context, name, id string, in any, _ ...eventflow.StartOption) error {
+func (r *lcRunner) Start(_ context.Context, name, id string, in any, opts ...eventflow.StartOption) error {
 	if r.err != nil {
 		return r.err
 	}
-	r.started = append(r.started, startCall{Name: name, ID: id, In: in})
+	r.started = append(r.started, startCall{Name: name, ID: id, In: in, Settings: eventflow.ResolveStartOptions(opts...)})
 	return nil
 }
 
-func (r *lcRunner) Run(_ context.Context, name, id string, in any) (json.RawMessage, error) {
-	if r.err != nil {
-		return nil, r.err
+func (r *lcRunner) Lookup(_ context.Context, id string) (eventflow.FlowStatus, error) {
+	if r.lookErr != nil {
+		return eventflow.FlowStatus{}, r.lookErr
 	}
-	r.started = append(r.started, startCall{Name: name, ID: id, In: in})
-	return nil, nil
+	if st, ok := r.looks[id]; ok {
+		return st, nil
+	}
+	return eventflow.FlowStatus{State: eventflow.FlowNotFound}, nil
 }
+
+// errOf drops a call's first result.
+func errOf[T any](_ T, err error) error { return err }
 
 func (r *lcRunner) last() startCall { return r.started[len(r.started)-1] }
 
@@ -358,10 +364,10 @@ func TestDatabaseFaults_Lifecycle(t *testing.T) {
 		})
 	})
 	t.Run("unarchive request", func(t *testing.T) {
-		e.sweep(t, true, func() error { return e.faulty.Unarchive(ctx, owner, c.ID) })
+		e.sweep(t, true, func() error { _, err := e.faulty.Unarchive(ctx, owner, c.ID); return err })
 	})
 	t.Run("unarchive step", func(t *testing.T) {
-		id := courseflow.UnarchiveWorkflowID(c.ID, uuid.New())
+		id := courseflow.UnarchiveWorkflowID(c.ID, time.Now())
 		e.sweep(t, true, func() error {
 			_, err := e.faulty.StepUnarchive(ctx, step.Flow{Key: id + "/u", WorkflowID: id, Step: courseflow.ActivityUnarchiveCourse}, courseflow.CourseInput{CourseID: c.ID})
 			return err

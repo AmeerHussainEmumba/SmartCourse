@@ -63,17 +63,17 @@ func (h *Handler) Verify(c *gin.Context) {
 	if !httpx.BindJSON(c, &req) {
 		return
 	}
-	res, err := h.accounts.Verify(c.Request.Context(), req.Token, req.Password, req.FullName)
-	if err != nil {
+	if err := h.accounts.Verify(c.Request.Context(), req.Token, req.Password, req.FullName); err != nil {
 		httpx.Fail(c, err)
 		return
 	}
-	if res == accountsvc.BeingActivated {
-		c.JSON(http.StatusAccepted, apiv1.MessageResponse{Message: "Your account is being activated. Try logging in shortly."})
-		return
-	}
-	c.JSON(http.StatusOK, apiv1.MessageResponse{Message: "Your account is active. Log in to continue."})
+	// 202 at once (owner decision 2026-12-28). The status read is login (kept
+	// as it is): 401 until the activation commits, then a session. Login is a
+	// POST, so there is no Location.
+	httpx.Accepted(c, "", apiv1.ActivationResponse{Status: "activating", Message: msgActivating})
 }
+
+const msgActivating = "Your account is being activated. Log in to continue; if login fails, try again in a few seconds."
 
 func (h *Handler) Login(c *gin.Context) {
 	var req apiv1.LoginRequest

@@ -4,7 +4,7 @@
 // routes through the real registerRoutes: paging with the opaque cursor (each
 // item once, a bad cursor is 400), the catalogue filters (a bad category id
 // or level is 400), malformed path ids (400 before any work), the enroll
-// answer while the workflow is still deciding (202 pending), progress, and a
+// answer before the workflow has decided (202 pending), progress, and a
 // database failure behind any of these routes (a 5xx, never a 404 or an empty
 // page).
 package main
@@ -24,16 +24,20 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 )
 
-// pendingRunner answers every workflow as still running (the request's wait
-// ran out before the workflow decided).
-type pendingRunner struct{}
+// acceptingFlows accepts every start (nothing runs) and finds no run.
+type acceptingFlows struct{}
 
-func (pendingRunner) Run(context.Context, string, string, any) (json.RawMessage, error) {
-	return nil, eventflow.ErrStillRunning
+func (acceptingFlows) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
+	return nil
+}
+
+func (acceptingFlows) Lookup(context.Context, string) (eventflow.FlowStatus, error) {
+	return eventflow.FlowStatus{State: eventflow.FlowNotFound}, nil
 }
 
 func faultyEngine(t *testing.T) (*gin.Engine, coursetest.Env, *coursetest.Faults) {
@@ -42,7 +46,7 @@ func faultyEngine(t *testing.T) (*gin.Engine, coursetest.Env, *coursetest.Faults
 	fdb, faults := coursetest.Faulty(t, env.DB)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	registerRoutes(r, &infra.Dependencies{DB: fdb, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, &config.Config{JWT: authtest.JWT()}, nil, nil, pendingRunner{})
+	registerRoutes(r, &infra.Dependencies{DB: fdb, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB}, &config.Config{JWT: authtest.JWT()}, nil, nil, acceptingFlows{})
 	return r, env, faults
 }
 
@@ -140,30 +144,39 @@ func TestStudentRoutes_PagingFiltersAndBadInput(t *testing.T) {
 	inst := authtest.Token(t, env.RDB, uuid.New(), "instructor")
 	require.Equal(t, http.StatusBadRequest, call(r, "DELETE", "/api/v1/courses/nope/students/"+uuid.NewString(), inst, "").Code)
 	require.Equal(t, http.StatusBadRequest, call(r, "DELETE", "/api/v1/courses/"+uuid.NewString()+"/students/nope", inst, "").Code)
+	require.Equal(t, http.StatusBadRequest, call(r, "GET", "/api/v1/courses/nope/students/"+uuid.NewString(), inst, "").Code)
+	require.Equal(t, http.StatusBadRequest, call(r, "GET", "/api/v1/courses/"+uuid.NewString()+"/students/nope", inst, "").Code)
 	admin := authtest.Token(t, env.RDB, uuid.New(), "admin")
 	require.Equal(t, http.StatusBadRequest, call(r, "DELETE", "/api/v1/admin/categories/nope", admin, "").Code)
+	require.Equal(t, http.StatusBadRequest, call(r, "GET", "/api/v1/admin/categories/nope", admin, "").Code)
 	require.Equal(t, http.StatusBadRequest, call(r, "POST", "/api/v1/admin/categories", admin, `{"name":`).Code)
 
 	// Progress of an enrollment with nothing done.
 	rows := pages(t, r, "/api/v1/enrollments?limit=10", tok)
 	w := call(r, "GET", "/api/v1/enrollments/"+rows[0]+"/progress", tok, "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.JSONEq(t, `{"completed_lesson_keys":[],"lessons_completed":0,"lessons_total":1,"percent":0}`, w.Body.String())
+	require.JSONEq(t, `{"status":"active","course_completed":false,"completed_lesson_keys":[],"lessons_completed":0,"lessons_total":1,"percent":0}`, w.Body.String())
 }
 
-// The enroll workflow that has not decided within the wait answers 202 with
-// a pending status; the client retries with the same Idempotency-Key.
-func TestEnroll_StillDecidingIs202(t *testing.T) {
+// Enroll answers 202 at once, before the workflow has decided: the id the
+// workflow will create (from the student, the course and the key) and a
+// Location naming its status read.
+func TestEnroll_Answers202AtOnce(t *testing.T) {
 	r, env, _ := faultyEngine(t)
-	tok := authtest.Token(t, env.RDB, uuid.New(), "student")
-	req := httptest.NewRequest("POST", "/api/v1/enrollments", strings.NewReader(`{"course_id":"`+uuid.NewString()+`"}`))
+	student := uuid.New()
+	tok := authtest.Token(t, env.RDB, student, "student")
+	c, _ := coursetest.Course(t, env.DB, uuid.New(), "Pending")
+	coursetest.GoLive(t, env.DB, c.ID)
+	req := httptest.NewRequest("POST", "/api/v1/enrollments", strings.NewReader(`{"course_id":"`+c.ID.String()+`"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+tok)
 	req.Header.Set("Idempotency-Key", "k-1")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
-	require.Contains(t, w.Body.String(), `"status":"pending"`)
+	id := courseflow.EnrollmentID(student, c.ID, "k-1")
+	require.Equal(t, "/api/v1/enrollments/"+id.String(), w.Header().Get("Location"))
+	require.JSONEq(t, `{"id":"`+id.String()+`","course_id":"`+c.ID.String()+`","status":"pending"}`, w.Body.String())
 }
 
 // A database failure behind any of these routes is a 5xx: the first database
@@ -185,6 +198,8 @@ func TestStudentRoutes_ADatabaseFailureIs5xx(t *testing.T) {
 		{"GET", "/api/v1/enrollments/" + e + "/progress", tok, ""},
 		{"POST", "/api/v1/enrollments/" + e + "/lessons/" + l.LessonKey.String() + "/complete", tok, ""},
 		{"DELETE", "/api/v1/courses/" + c.ID.String() + "/students/" + ann.String(), instTok, ""},
+		{"GET", "/api/v1/courses/" + c.ID.String() + "/students/" + ann.String(), instTok, ""},
+		{"GET", "/api/v1/admin/categories/" + uuid.NewString(), admin, ""},
 		{"GET", "/api/v1/certificates", tok, ""},
 		{"GET", "/api/v1/certificates/" + uuid.NewString(), tok, ""},
 		{"GET", "/api/v1/certificates/verify/ABCDEFGHJKLM", "", ""},

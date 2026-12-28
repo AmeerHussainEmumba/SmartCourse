@@ -162,9 +162,10 @@ func (s *seeder) login(ctx context.Context, email, password string) (account, er
 	return account{email: email, id: me.ID, token: resp.AccessToken, role: me.Role}, nil
 }
 
-// activationWait bounds how long a registered account may stay pending: the API
-// answers 202 as soon as the user is saved and a workflow activates it a moment
-// later (ADR-0038), so the first logins can still be refused.
+// activationWait bounds how long a registered account may stay pending: the
+// verification confirm answers 202 activating at once and a workflow activates
+// the account a moment later (ADR-0038); login is its status read, so the
+// first logins can still be refused.
 const activationWait = 60 * time.Second
 
 // loginWhenActive logs in, waiting for a just-registered account to become active.
@@ -173,7 +174,7 @@ const activationWait = 60 * time.Second
 // a 429 waits out the budget.
 func (s *seeder) loginWhenActive(ctx context.Context, email, password string) (account, error) {
 	deadline := time.Now().Add(activationWait)
-	pause := 250 * time.Millisecond
+	pause := statusPoll
 	for {
 		a, err := s.login(ctx, email, password)
 		if err == nil {
@@ -229,9 +230,7 @@ func (s *seeder) ensureUser(ctx context.Context, name, email, role string) (acco
 	}
 	a.name = name
 	if a.role != role {
-		err := s.identity.do(ctx, http.MethodPatch, "/api/v1/admin/users/"+url.PathEscape(a.id)+"/role", s.admin.token,
-			map[string]string{"role": role, "status": "active"}, nil)
-		if err != nil {
+		if err := s.changeRole(ctx, a.id, role); err != nil {
 			return account{}, fmt.Errorf("promote to %s: %w", role, err)
 		}
 		if a, err = s.login(ctx, email, seedPassword); err != nil {
@@ -243,6 +242,36 @@ func (s *seeder) ensureUser(ctx context.Context, name, email, role string) (acco
 		}
 	}
 	return a, nil
+}
+
+// changeRole is PATCH /admin/users/{id}/role as the admin. A change that
+// changes nothing answers 200; otherwise it answers 202 with Location, the
+// role change's status read (GET /admin/users/{id}/role-changes/{request_id}),
+// which the seed polls until it is completed. rejected or failed is an error
+// with its reason.
+func (s *seeder) changeRole(ctx context.Context, userID, role string) error {
+	loc, err := s.identity.doLoc(ctx, http.MethodPatch, "/api/v1/admin/users/"+url.PathEscape(userID)+"/role", s.admin.token, "",
+		map[string]string{"role": role, "status": "active"}, nil)
+	if err != nil || loc == "" {
+		return err
+	}
+	return s.waitFor(ctx, "the role change of "+userID, func() (bool, error) {
+		var st struct {
+			Status  string `json:"status"`
+			Reason  string `json:"reason"`
+			Message string `json:"message"`
+		}
+		if err := s.identity.do(ctx, http.MethodGet, loc, s.admin.token, nil, &st); err != nil {
+			return false, retryable(err)
+		}
+		switch st.Status {
+		case "completed":
+			return true, nil
+		case "rejected", "failed":
+			return false, fmt.Errorf("the role change was %s: %s %s", st.Status, st.Reason, st.Message)
+		}
+		return false, nil
+	})
 }
 
 type idResponse struct {
@@ -549,69 +578,160 @@ func (s *seeder) enrollWithKeys(ctx context.Context, spec courseSpec, courseID s
 	return nil
 }
 
-// completeLesson is POST /enrollments/{id}/lessons/{key}/complete (200). The
-// last lesson runs the completion workflow and answers 503 while it cannot
-// finish; it is retried until enrollWait passes.
+// requestStatus is the last_request of a status read: an asynchronous request
+// that has not changed the resource (pending, rejected or failed).
+type requestStatus struct {
+	Action  string `json:"action"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// progressResponse is GET /enrollments/{id}/progress, the status read of a
+// lesson completion.
+type progressResponse struct {
+	Status          string         `json:"status"`
+	CourseCompleted bool           `json:"course_completed"`
+	Done            []string       `json:"completed_lesson_keys"`
+	LastRequest     *requestStatus `json:"last_request"`
+}
+
+// completeLesson is POST /enrollments/{id}/lessons/{key}/complete: 202 at once
+// (recorded, or completing for the last lesson, whose completion workflow then
+// runs), with Location the progress. The seed polls the progress until it lists
+// the lesson or says course_completed. A 503 (the completion workflow could
+// not be started) is retried until statusWait passes.
 func (s *seeder) completeLesson(ctx context.Context, st account, enrollmentID, key string) error {
-	deadline := time.Now().Add(enrollWait)
+	var loc string
+	err := s.waitFor(ctx, "the completion of lesson "+key, func() (bool, error) {
+		var err error
+		loc, err = s.course.doLoc(ctx, http.MethodPost,
+			"/api/v1/enrollments/"+enrollmentID+"/lessons/"+url.PathEscape(key)+"/complete", st.token, "", nil, nil)
+		if statusOf(err) == http.StatusServiceUnavailable {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil {
+		return err
+	}
+	if loc == "" {
+		loc = "/api/v1/enrollments/" + enrollmentID + "/progress"
+	}
+	return s.waitFor(ctx, "the completion of lesson "+key, func() (bool, error) {
+		var p progressResponse
+		if err := s.course.do(ctx, http.MethodGet, loc, st.token, nil, &p); err != nil {
+			return false, retryable(err)
+		}
+		if p.CourseCompleted {
+			return true, nil
+		}
+		for _, k := range p.Done {
+			if k == key {
+				return true, nil
+			}
+		}
+		if r := p.LastRequest; r != nil && r.Action == "complete_course" && (r.Status == "rejected" || r.Status == "failed") {
+			return false, fmt.Errorf("the course completion was %s: %s %s", r.Status, r.Reason, r.Message)
+		}
+		return false, nil
+	})
+}
+
+// statusWait bounds how long the seed waits for one asynchronous request (an
+// enrollment, a completion, a role change) to be decided.
+const statusWait = 60 * time.Second
+
+// statusPoll is the pause between two reads of a status read; a variable so the
+// tests can shorten it.
+var statusPoll = 250 * time.Millisecond
+
+// retryable is nil for a 503 (read again) and err otherwise.
+func retryable(err error) error {
+	if statusOf(err) == http.StatusServiceUnavailable {
+		return nil
+	}
+	return err
+}
+
+// waitFor calls check until it reports done or an error, pausing statusPoll
+// between calls, for at most statusWait.
+func (s *seeder) waitFor(ctx context.Context, what string, check func() (bool, error)) error {
+	deadline := time.Now().Add(statusWait)
 	for {
-		err := s.course.do(ctx, http.MethodPost,
-			"/api/v1/enrollments/"+enrollmentID+"/lessons/"+url.PathEscape(key)+"/complete", st.token, nil, nil)
-		if statusOf(err) != http.StatusServiceUnavailable || time.Now().After(deadline) {
+		done, err := check()
+		if err != nil || done {
 			return err
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%s still not decided after %s (is orchestrator-worker running?)", what, statusWait)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(enrollPoll):
+		case <-time.After(statusPoll):
 		}
 	}
 }
 
-// enrollWait bounds how long the seed waits for one enrollment or completion to
-// be decided.
-const enrollWait = 60 * time.Second
-
-// enrollPoll is the pause before repeating an undecided request; a variable so
-// the tests can shorten it.
-var enrollPoll = 250 * time.Millisecond
+// enrollmentStatus is GET /enrollments/{id}, the status read of an enroll.
+type enrollmentStatus struct {
+	ID      string `json:"id"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
 
 // enrollOne enrolls st in the course and returns the enrollment id. POST
-// /enrollments answers 201 with the enrollment, a 409 refusal, or 202 while
-// the decision takes longer: the seed then repeats the same request with the
-// same Idempotency-Key, which answers 201 or the refusal once it is decided
-// (ADR-0040, DR-037). A course that is full for this student, or an enrollment
-// that already exists, is not an error: the seed is rerunnable.
+// /enrollments answers 202 at once with the enrollment id (fixed by the student,
+// the course and the Idempotency-Key) and Location GET /enrollments/{id}; the
+// seed polls that until the status leaves pending: active (or completed) is
+// done, rejected carries the reason. The same key gives the same id, so a rerun
+// reads the existing enrollment. A rejection already_enrolled (an earlier run
+// used another key) or course_full is not an error when the student's own list
+// has the enrollment: the seed is rerunnable.
 func (s *seeder) enrollOne(ctx context.Context, st account, courseID string) (string, error) {
-	deadline := time.Now().Add(enrollWait)
-	var err error
-	for {
-		var e struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-		}
-		err = s.course.doWith(ctx, http.MethodPost, "/api/v1/enrollments", st.token, enrollKey(courseID),
-			map[string]string{"course_id": courseID}, &e)
-		pending := err == nil && e.Status == "pending" || statusOf(err) == http.StatusServiceUnavailable
-		if err == nil && !pending {
-			s.enrollmentsDone++
-			return e.ID, nil
-		}
-		if !pending {
-			break
-		}
-		if time.Now().After(deadline) {
-			return "", fmt.Errorf("enrollment in %s still not decided after %s (is orchestrator-worker running?)", courseID, enrollWait)
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(enrollPoll):
-		}
+	var acc struct {
+		ID string `json:"id"`
 	}
-	if code := codeOf(err); statusOf(err) != http.StatusConflict || (code != "already_enrolled" && code != "course_full") {
+	var loc string
+	err := s.waitFor(ctx, "the enrollment request in "+courseID, func() (bool, error) {
+		var err error
+		loc, err = s.course.doLoc(ctx, http.MethodPost, "/api/v1/enrollments", st.token, enrollKey(courseID),
+			map[string]string{"course_id": courseID}, &acc)
+		if statusOf(err) == http.StatusServiceUnavailable {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	if err != nil {
 		return "", err
 	}
+	if loc == "" {
+		loc = "/api/v1/enrollments/" + url.PathEscape(acc.ID)
+	}
+	var e enrollmentStatus
+	err = s.waitFor(ctx, "the enrollment in "+courseID, func() (bool, error) {
+		e = enrollmentStatus{}
+		if err := s.course.do(ctx, http.MethodGet, loc, st.token, nil, &e); err != nil {
+			return false, retryable(err)
+		}
+		return e.Status != "pending", nil
+	})
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case e.Status == "active" || e.Status == "completed":
+		s.enrollmentsDone++
+		if e.ID == "" {
+			e.ID = acc.ID
+		}
+		return e.ID, nil
+	case e.Status != "rejected" || (e.Reason != "already_enrolled" && e.Reason != "course_full"):
+		return "", fmt.Errorf("enrollment in %s is %s: %s %s", courseID, e.Status, e.Reason, e.Message)
+	}
+	err = fmt.Errorf("enrollment in %s was rejected: %s", courseID, e.Reason)
 	var list struct {
 		Items []struct {
 			ID       string `json:"id"`

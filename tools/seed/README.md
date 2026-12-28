@@ -59,11 +59,16 @@ tokens or request bodies.
 3. For each instructor and student: logs in; if the login is refused, signs
    up with the email only (`POST /auth/register`, 202), reads the
    verification link from Mailpit, posts its token back with the password and
-   name (`POST /auth/verify-email/confirm`), waits until the login succeeds
-   and reads the id and role from `GET /me`. Instructors are promoted through
-   `PATCH /admin/users/{id}/role` (`{"role": "instructor", "status":
-   "active"}`) and log in again (the role is read from the auth Redis on every
-   request, ADR-0042; a fresh login keeps the summary right).
+   name (`POST /auth/verify-email/confirm`, 202 `activating` at once), then
+   retries the login until it succeeds (login is the status read: 401 until
+   the activation commits) and reads the id and role from `GET /me`.
+   Instructors are promoted through `PATCH /admin/users/{id}/role`
+   (`{"role": "instructor", "status": "active"}`). That answers 202 with a
+   `Location` (`GET /admin/users/{id}/role-changes/{request_id}`), which the
+   seed polls until `completed` (`rejected` or `failed` stops the run with the
+   reason); a change that changes nothing answers 200. It then logs in again
+   (the role is read from the auth Redis on every request, ADR-0042; a fresh
+   login keeps the summary right).
 4. Reads the categories (`GET /categories`; the course migration seeds
    Engineering, Medical, FineArts and Misc). For each course: a published one
    already in the catalogue (`GET /courses/{slug}`) is only topped up.
@@ -77,11 +82,14 @@ tokens or request bodies.
    archives the archived one (`POST /courses/{id}/archive`, 202, then waits
    for the owner's view to say `archived`). It then enrolls the planned
    students (`POST /enrollments` with a fixed `Idempotency-Key` per student
-   and course; a 202 is repeated with the same key until it answers 201 or a
-   refusal, DR-037) and completes the planned lessons that
-   `GET /enrollments/{id}/progress` does not already list
-   (`POST /enrollments/{id}/lessons/{lessonKey}/complete`, 200, retrying a
-   503 while the completion workflow of the last lesson cannot finish).
+   and course: 202 at once with the enrollment id and a `Location`; the seed
+   polls `GET /enrollments/{id}` until the status leaves `pending`: `active`
+   is done, `rejected` carries the reason) and completes the planned lessons
+   that `GET /enrollments/{id}/progress` does not already list
+   (`POST /enrollments/{id}/lessons/{lessonKey}/complete`, 202 `recorded`, or
+   `completing` for the last lesson, whose completion workflow then runs; the
+   seed polls the progress until it lists the lesson or says
+   `course_completed`, and retries a 503 on the POST).
 5. Prints a summary: accounts, the shared password, counts.
 
 ## What it creates
@@ -112,9 +120,10 @@ a fast run on a bare-metal dev setup.
 ## Idempotency
 
 Accounts are found by logging in; published courses by their slug in the
-catalogue; enrollments by their fixed `Idempotency-Key` (which replays the
-first answer) or, once it has expired, by the `already_enrolled` refusal and
-the student's own list; completions by the enrollment's progress. A second run
+catalogue; enrollments by their fixed `Idempotency-Key` (the same key gives
+the same enrollment id, whose status read shows the existing enrollment) or,
+for an enrollment made under another key, by the `already_enrolled` rejection
+and the student's own list; completions by the enrollment's progress. A second run
 creates nothing and prints `0 created, 15 already existed`, and a run that was
 interrupted is topped up: a course that was created but not published (for
 example, publishing was down) gets the same course back from its key, keeps its

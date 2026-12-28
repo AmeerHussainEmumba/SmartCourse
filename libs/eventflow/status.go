@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	commonpb "go.temporal.io/api/common/v1"
 	enumspb "go.temporal.io/api/enums/v1"
@@ -40,9 +41,25 @@ type FlowStatus struct {
 	Rejection *apperrors.AppError
 }
 
+// DefaultLookupTimeout bounds one Lookup (the describe and, for a failed run, the
+// read of its error). A status read falls back to the row when Temporal does not
+// answer in time; without a bound the SDK retries an unreachable frontend for up
+// to a minute and the read hangs past the API's write timeout.
+const DefaultLookupTimeout = 2 * time.Second
+
+func (r TemporalRunner) lookupTimeout() time.Duration {
+	if r.LookupTimeout > 0 {
+		return r.LookupTimeout
+	}
+	return DefaultLookupTimeout
+}
+
 // Lookup reports how the flow started under workflowID stands. It never starts or
-// changes anything. An error means Temporal could not be asked.
+// changes anything. An error means Temporal could not be asked, or did not answer
+// within LookupTimeout (DefaultLookupTimeout).
 func (r TemporalRunner) Lookup(ctx context.Context, workflowID string) (FlowStatus, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.lookupTimeout())
+	defer cancel()
 	resp, err := r.Client.DescribeWorkflowExecution(ctx, workflowID, "")
 	if err != nil {
 		var nf *serviceerror.NotFound
@@ -63,8 +80,14 @@ func (r TemporalRunner) Lookup(ctx context.Context, workflowID string) (FlowStat
 	case enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED:
 		out.State = FlowCompleted
 	case enumspb.WORKFLOW_EXECUTION_STATUS_FAILED:
-		// A finished run: its error is available at once.
-		werr := r.Client.GetWorkflow(ctx, workflowID, "").Get(ctx, nil)
+		// A finished run: its error is available at once. Read the run that was
+		// described, not the latest: a later run of the same id (RetryFailedRuns)
+		// may be running, and reading it would wait for it.
+		runID := info.GetExecution().GetRunId()
+		werr := r.Client.GetWorkflow(ctx, workflowID, runID).Get(ctx, nil)
+		if ctx.Err() != nil {
+			return FlowStatus{}, fmt.Errorf("read result of %s: %w", workflowID, ctx.Err())
+		}
 		if IsRejection(werr) {
 			var app *apperrors.AppError
 			if errors.As(Decode(werr), &app) {

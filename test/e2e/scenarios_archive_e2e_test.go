@@ -80,7 +80,8 @@ func asMap(v any) map[string]any {
 //     delivery do not duplicate the archive).
 //   - After a graceful restart of audit-worker the archive is complete and holds
 //     the new event once.
-//   - With MongoDB stopped, the enrollment is 201, analytics counts it, its
+//   - With MongoDB stopped, the enrollment is accepted (202, then active),
+//     analytics counts it, its
 //     mail is delivered and only the audit-archiver's lag grows; after MongoDB
 //     returns the archive catches up and holds the event once.
 func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
@@ -130,9 +131,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	} else if err := json.Unmarshal(body, &category); err != nil || category.ID == "" {
 		t.Fatalf("create category answer %s (err %v)", body, err)
 	}
-	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/admin/categories/"+category.ID, admin.Token, nil); err != nil || code != http.StatusNoContent {
-		t.Fatalf("delete category: HTTP %d %s (err %v), want 204", code, body, err)
-	}
+	s.DeleteCategory(t, admin.Token, category.ID) // 202, then the status read says deleted
 	s.WaitSettled(t, time.Minute)
 	enrA := s.Enroll(t, a, course1)
 	s.CompleteAll(t, a, enrA) // course_completed
@@ -150,14 +149,21 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 		}
 		return nil
 	})
-	// CourseUnarchived: once the archive run has let go of the course (409 until then).
-	harness.Eventually(t, time.Minute, "the unarchive to answer 200", func() error {
-		code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/courses/"+course2.ID.String()+"/unarchive", inst.Token, nil)
-		if err != nil || code != http.StatusOK {
-			return harness.Errf("HTTP %d %s (err %v)", code, body, err)
+	// CourseUnarchived: once the archive run has let go of the course (409
+	// until then), the unarchive answers 202 and its Location (GET
+	// /courses/{id}) turns course.archived false.
+	var unarchiveAt string
+	harness.Eventually(t, time.Minute, "the unarchive to answer 202", func() error {
+		res, err := s.StartUnarchive(inst, course2)
+		if err != nil {
+			return err
 		}
-		return nil
+		unarchiveAt, err = harness.Accepted(res)
+		return err
 	})
+	if err := s.AwaitUnarchived(inst, unarchiveAt); err != nil {
+		t.Fatalf("unarchive: %v", err)
+	}
 	s.WaitSettled(t, time.Minute)
 
 	type eventRow struct {
@@ -408,7 +414,7 @@ func TestE2E_E13_ArchiveAndAudit(t *testing.T) {
 	s.WaitSettled(t, time.Minute)
 	statsBefore := s.CourseStatsFor(t, inst, course1)
 	s.StopMongo(t)
-	enrE := s.Enroll(t, e, course1) // 201 with MongoDB down
+	enrE := s.Enroll(t, e, course1) // 202, then active, with MongoDB down
 	var evE string
 	harness.Eventually(t, time.Minute, "the StudentEnrolled event on its topic", func() error {
 		var err error
@@ -513,9 +519,9 @@ func TestE2E_E15_AuditLogEndpoint(t *testing.T) {
 	email := fmt.Sprintf("auditee-%s@e2e.example.test", uuid.NewString()[:8])
 	s.Register(t, email, fullName)
 	u := s.Login(t, email)
-	if code, body, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+u.ID.String()+"/role", admin.Token,
-		map[string]string{"role": "instructor", "status": "active"}); err != nil || code != http.StatusOK {
-		t.Fatalf("promote to instructor: HTTP %d %s (err %v)", code, body, err)
+	// 202, then the role change's status read says completed.
+	if r := s.ChangeRole(t, admin.Token, u.ID, "instructor", "active"); r.HTTP != http.StatusAccepted || r.Role != "instructor" {
+		t.Fatalf("promote to instructor: %+v, want 202 then completed with role instructor", r)
 	}
 	inst := s.Login(t, email)
 
@@ -525,9 +531,7 @@ func TestE2E_E15_AuditLogEndpoint(t *testing.T) {
 	enrRemoved := s.Enroll(t, removed, course)
 	enrLeaver := s.Enroll(t, leaver, course)
 	s.WaitSettled(t, time.Minute)
-	if code, body, err := harness.Do("DELETE", s.CourseURL+"/api/v1/courses/"+course.ID.String()+"/students/"+removed.ID.String(), inst.Token, nil); err != nil || code != http.StatusOK {
-		t.Fatalf("the instructor removes a student: HTTP %d %s (err %v), want 200", code, body, err)
-	}
+	s.RemoveStudent(t, inst, course, removed.ID) // 202, then the status read says withdrawn
 	s.Withdraw(t, leaver, enrLeaver)
 	s.WaitSettled(t, 2*time.Minute)
 
