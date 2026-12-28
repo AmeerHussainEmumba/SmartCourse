@@ -16,14 +16,22 @@ runs a subset. `go run ./tools/loadtest -h` lists every flag.
 
 ## What it measures
 
+The calls that start a workflow follow the 202 contract (ADR-0048, PR #77): they
+answer `202 Accepted` at once with a `Location`, and the harness polls that
+status read (`200` with pending, then the final state, or rejected/failed with a
+reason) every `-poll`. The API metric is the time to the 202; the end-to-end
+metric includes the polls. A rejected or failed status is an error, classed by
+its reason. A 503 on the starting POST is sent again with the same id (it joins
+the same run) and counted in Retries; pending polls are counted there too.
+
 | Flow | One operation | API metric | End-to-end metric (done as the public API shows it) |
 |---|---|---|---|
-| signup | `POST /auth/register` (202), read the link from Mailpit, `POST /auth/verify-email/confirm` (200, or 202 while activation runs), log in until it succeeds | `signup.register_api` | `signup.e2e`: register sent -> first successful login |
+| signup | `POST /auth/register` (202), read the link from Mailpit, `POST /auth/verify-email/confirm` (always 202 `activating`, no Location), log in until it succeeds (the login is the activation's status read) | `signup.register_api`; `signup.confirm_api` (time to the confirm 202) | `signup.e2e`: register sent -> first successful login |
 | login | `POST /auth/login` | `login.api` | (synchronous) |
-| publish | create a course, one module, `-lessons` text lessons (`publish.authoring`), `POST /courses/{id}/publish` (202), poll `publish-status` | `publish.api` | `publish.e2e`: publish sent -> `live` |
-| enroll | `POST /enrollments` with an Idempotency-Key, repeated with the same key while it answers 202 pending or 503 | `enroll.api` (first call) | `enroll.e2e`: until 201 |
-| lesson | `POST /enrollments/{id}/lessons/{key}/complete` for a lesson that is not the last | `lesson.api` | (synchronous: one transaction, no workflow) |
-| complete | the same call for the last lesson: the completion workflow, certificate in the answer; repeated while it answers 503 | `complete.api` (first call) | `complete.e2e`: until `course_completed: true` |
+| publish | create a course, one module, `-lessons` text lessons (`publish.authoring`), `POST /courses/{id}/publish` (202), poll its Location (`publish-status`) | `publish.api` | `publish.e2e`: publish sent -> `live` |
+| enroll | `POST /enrollments` with an Idempotency-Key (202 `{id, status: pending}`), poll its Location `GET /enrollments/{id}` | `enroll.api` (time to the 202) | `enroll.e2e`: POST sent -> status `active` |
+| lesson | `POST /enrollments/{id}/lessons/{key}/complete` for a lesson that is not the last: 202 `recorded`, saved in the request's transaction | `lesson.api` | (nothing to wait for: no workflow) |
+| complete | the same call for the last lesson: 202 `completing` (the completion workflow starts), poll its Location `GET /enrollments/{id}/progress` | `complete.api` (time to the 202) | `complete.e2e`: POST sent -> `course_completed: true` |
 
 Sampled side effects (`-mail-sample`, default 20% of operations): the time until
 the notification mail that closes the event path (Temporal -> Kafka ->
@@ -80,4 +88,4 @@ courses and mails behind (`make loadtest-down` removes them).
 ## Tests
 
 `go test ./tools/loadtest/` covers the percentile maths, the knee rule, the
-open-model runner (rate, exhaustion) and the pair allocation.
+open-model runner (rate, exhaustion), the pair allocation, and the 202 polling of enroll and lesson completion against a fake server (pending, active, rejected, recorded, course completed).
