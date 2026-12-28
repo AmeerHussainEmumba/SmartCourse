@@ -769,7 +769,7 @@ Either a small workflow for category delete that publishes `course.category_dele
 
 ### Owner decision (2026-12-18)
 
-Option A. Deleting a category is now a workflow like the other admin actions: `DELETE /admin/categories/{id}` runs `DeleteCategoryWorkflow` in the orchestrator, whose deciding step in course-api re-reads the admin's entry, moves the category's courses to Misc, deletes the category and describes `course.category_deleted` (the category id; the admin is the envelope's `actor_id`). The audit log records it. The answers are 204, 404, 409 `fallback_category`, 409 `not_authorized` when the caller is no longer an active admin, and 503 when the workflow has not answered within the wait. The entry above describes the build before this decision.
+Option A. Deleting a category is now a workflow like the other admin actions: `DELETE /admin/categories/{id}` runs `DeleteCategoryWorkflow` in the orchestrator, whose deciding step in course-api re-reads the admin's entry, moves the category's courses to Misc, deletes the category and describes `course.category_deleted` (the category id; the admin is the envelope's `actor_id`). The audit log records it. *(Changed 2026-12-28, ADR-0048: the delete answers 202 `deleting` at once with `Location: GET /admin/categories/{id}`; 404 and 409 `fallback_category` answer at once, and a `not_authorized` refusal is `last_request` on the status read.)* The entry above describes the build before this decision.
 
 
 ---
@@ -898,6 +898,10 @@ ADR-0040 has the client read the answer by repeating the request with the same `
 ### If this turns out to be wrong
 
 Add a status URL (a `Location` header naming a status route) to the 202 answer; the route would read the workflow's outcome, as ADR-0038's status read did.
+
+### Update (2026-12-28): closed by ADR-0048
+
+Owner decision. This difference no longer exists. `POST /enrollments` answers 202 at once with the enrollment id and `Location: /api/v1/enrollments/{id}`; that status read answers pending, active, or rejected with the reason. It never waits and never answers 201. Every other call that starts a workflow follows the same rule (ADR-0048).
 
 ### Owner decision (2026-12-18)
 

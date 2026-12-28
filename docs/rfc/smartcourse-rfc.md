@@ -6,7 +6,7 @@
 | Version | 1.0                         |
 | Author | Ameer Hussain               |
 | Reviewers | Vajiha                      |
-| Last updated | 2026-12-18                  |
+| Last updated | 2026-12-28                  |
 | Supersedes | —                           |
 | Related | `smartcourse-adr.md`, `differences-from-requirements.md`, `docs/plans/microservices-split.md`, `/docs` |
 | Audience | Engineers who build or review the backend, and the supervisor reviewing the design. It assumes you know Go, REST and SQL. Product background is in the PRD; read §4 first for the overall picture, then the section for the area you work on |
@@ -14,6 +14,8 @@
 > This document describes the system as currently designed. It is expected to change. When a decision is reversed during implementation, this document is edited **and** a superseding ADR is added to `docs/adr/`, so the reasoning history survives the edit. A decision changed with a recorded rationale is a healthy outcome; a decision changed silently is not.
 
 > **Revision note (2026-12-10).** This revision brings the document in line with the five-service topology (ADR-0033, ADR-0034, ADR-0036, `docs/plans/microservices-split.md`) and with ADR-0037 (Accepted, implemented 2026-12-10): every state change that produces an event is a Temporal workflow whose last step publishes the event to Kafka, and the text below describes that state. Designs that were rejected, superseded or removed are kept only in the rejected-alternatives section (§19), where the entries that no longer apply are marked LEGACY, and in the ADRs (`docs/adr/`, section LEGACY OR NOT ACCEPTED). Statements about what is built were checked against the code at the time of the revision; statements about test results are cited from `docs/plans/week-3-acceptance-matrix.md` and the ADRs and were not re-run here. Where an ADR and the code disagree, the code was followed and the disagreement reported to the owner.
+
+> **Revision note (2026-12-28).** ADR-0048 (owner decision 2026-12-28): every call that starts a workflow answers 202 at once with a `Location` naming its status read, and status reads answer 200. §3.3, §3.4, §4.6 (path 1), §6.2, §7.5, §8.1 to §8.3, §13.4, §15 and §16 were changed for it. Only the `identity-admin` CLI still waits for a workflow.
 
 > **Revision note (2026-12-18).** The schema redesign (ADR-0040 to ADR-0047) changed §3.2, §4.2, §4.6, §5.3 to §5.7, §6.2, §6.5 to §6.7, §7, §8, §9, §11.2 to §11.4, §13.4, §14, §16 and §21.0, which now describe the redesigned system. Other sections may still mention the old model; where they do, the sections above and the ADRs win.
 
@@ -160,27 +162,30 @@ The figures above are goals for this phase, not measured SLOs. They exist so tha
 
 Stated plainly, because these are the behaviours a reviewer will probe:
 
-- Enroll returns `202` with an enrollment id; the enrollment shows as `pending` at `GET /enrollments/{id}` and, within a moment, as `active` (or `rejected`, for example `course_full`), and then in "my courses" (ADR-0038)
+- Enroll returns `202` with an enrollment id and a `Location`; the enrollment shows as `pending` at `GET /enrollments/{id}` and, within a moment, as `active` (or `rejected`, for example `course_full`), and then in "my courses" (ADR-0038, ADR-0048)
+- Every call that starts a workflow answers `202` at once with a `Location`; the outcome is a `200` on that status read (ADR-0048)
 - The enrollment count shown on a course card may lag by seconds
 - Publishing returns `202`; the course becomes searchable within seconds of reaching `Ready`
-- Completing a lesson updates progress immediately; the completion-rate dashboard lags
+- Completing a lesson updates progress immediately; the last lesson answers `completing`, and the certificate appears in `GET /certificates` once progress shows `course_completed`; the completion-rate dashboard lags
 - A failed publish never changes what students currently see
 
 ### 3.4 The synchronous/asynchronous boundary
 
 **Synchronous** — the user waits:
 
-Authentication · all reads · course and content CRUD · lesson completion (a direct transaction) · role changes, withdrawal, unarchive and the last lesson's completion (the call waits for its workflow's database step, about 5 s, then answers 503 while the workflow finishes on its own; the `identity-admin` CLI waits up to 20 s) · certificate retrieval · search queries · analytics dashboard reads
+Authentication · all reads, including the status reads · course and content CRUD · lesson completion of an ordinary lesson (a direct transaction) · certificate retrieval · search queries · analytics dashboard reads. The `identity-admin` CLI is the one caller that waits for a workflow (up to 20 s); it is not a public API.
 
-**Accepted (202), then asynchronous** — the API answers when its cheap checks pass and the workflow has started; the client reads the outcome (ADR-0038):
+The `202` flows below never wait for a workflow (owner decision 2026-12-28, ADR-0048).
 
-Signup (the link mail follows) · publish, archive and course delete (the client polls) · enrollment, only when its workflow takes longer than about 5 s (otherwise 201; on 202 the client repeats the POST with the same Idempotency-Key, ADR-0040)
+**Accepted (202), then asynchronous** — the API answers when its cheap checks pass and the workflow has started. The answer carries the id of what changes and a `Location` naming the status read; the client polls it and gets `200` with the current state (ADR-0038, ADR-0048):
+
+Signup (the link mail follows) · signup confirmation (no `Location`; the status read is login) · enrollment and withdrawal (`GET /enrollments/{id}`) · the last lesson's completion (`GET /enrollments/{id}/progress`) · the instructor's removal of a student (`GET /courses/{id}/students/{studentId}`) · publish (`publish-status`), archive, unarchive and course delete (`GET /courses/{id}`) · category delete (`GET /admin/categories/{id}`) · role change (`GET /admin/users/{id}/role-changes/{requestId}`; a change that changes nothing answers 200 at once)
 
 **Asynchronous** — the user does not wait:
 
 The publishing pipeline · search index updates · analytics aggregation · notification delivery · cache warming · certificate issuance · event archival · audit writes
 
-**The rule:** a learner-facing synchronous request (student or instructor) may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes a later step of the workflow the request started (publishing an event is the usual one). The request starts the workflow. The 202 flows do not wait for it; the flows that wait (role change, withdrawal, unarchive, the last lesson's completion) wait for the workflow's result for about 5 s (then 503, and the workflow keeps running; the `identity-admin` CLI waits up to 20 s); no request waits for Kafka. With Temporal unreachable, starting the workflow fails within 5 s and the request answers 503 and commits nothing (signup is the one exception: its pending user is already saved and the sweeper activates it later, §6.2).
+**The rule:** a learner-facing synchronous request (student or instructor) may write to PostgreSQL and read from PostgreSQL or Redis. It may not call Kafka, Temporal (beyond starting a workflow, or looking one up by id for a status read), an external provider, or MongoDB. Any work that does not affect what the caller is told becomes a later step of the workflow the request started (publishing an event is the usual one). The request starts the workflow and does not wait for it (ADR-0048); only the `identity-admin` CLI waits, up to 20 s. No request waits for Kafka. With Temporal unreachable, starting the workflow fails within 5 s and the request answers 503 and commits nothing (signup is the one exception: its pending user is already saved and the sweeper activates it later, §6.2).
 
 Two admin or metrics paths are deliberate exceptions, and no learner-facing request depends on them (ADR-0004 amendment 2026-11-27, ADR-0034): `audit-api` reads MongoDB and replays a parked event by producing it to Kafka, and `analytics-api` reads the failed-event counts from MongoDB for `GET /analytics/issues`. With MongoDB or Kafka down those routes answer 503 and leave the record parked; enrollment, progress, catalogue and publish-accept are unaffected.
 
@@ -369,7 +374,7 @@ Each consuming worker parks an event whose retry budget is spent in MongoDB `fai
 
 Three critical paths, traced end to end. Together they cover every execution substrate in the system.
 
-**Path 1 — Enrollment (the API waits for the workflow, up to about 5 seconds)**
+**Path 1 — Enrollment (the API answers 202 at once; the client polls the status read, ADR-0048)**
 
 ```mermaid
 sequenceDiagram
@@ -384,15 +389,17 @@ sequenceDiagram
 
     C->>A: POST /enrollments (Idempotency-Key)
     A->>R: read the caller's role|status and session entries
-    A->>T: start EnrollWorkflow (id from the student, course and key) and wait
+    A->>T: start EnrollWorkflow (id enroll-<enrollment id>; the id is a UUIDv5 of student, course and key; memo: student and course ids)
+    A-->>C: 202 {id, course_id, status pending}, Location /enrollments/{id}
     T->>O: workflow task, then the Enroll activity
     O->>A: internal step Enroll (signed, request-bound token; workflow, run and activity ids in headers)
     A->>P: BEGIN; course advisory lock (shared); course row lock only with a seat limit; all checks; insert enrollment + flow_results row; take event_seq
     A->>P: COMMIT
     A-->>O: result + StudentEnrolled event
-    O-->>A: workflow result
-    A-->>C: 201 {enrollment} or 409 {code}, or 202 {status pending} after about 5 s
-    Note over C,A: after a 202 the client repeats the same POST with the same key to read the answer
+    C->>A: GET /enrollments/{id}
+    A->>P: read the row
+    A->>T: no row: look up enroll-<id> (DescribeWorkflowExecution)
+    A-->>C: 200 {status pending}, then active (the row), or rejected {reason}
     O->>T: HandOff: start a detached PublishEventWorkflow
     O->>K: publish StudentEnrolled; success after the broker ack
     K->>X: fan-out to independent consumer groups
@@ -967,23 +974,23 @@ The obvious cure, a Temporal workflow whose last step publishes the event, only 
 
 ### 6.2 Workflow-first publication (ADR-0037)
 
-Every state change that produces an event is a Temporal workflow, and nothing is committed before the workflow exists. Since the schema redesign (ADR-0040) signup and lesson completion are direct transactions that produce no event of their own; activation and course completion are workflows. The handler starts the workflow by a request-scoped id: for enrollment an id built from the student, the course and the `Idempotency-Key` (a retry joins the first run and gets its answer); for the other flows that wait, an id built from the aggregate and the `Idempotency-Key` (or a fresh uuid), so a retried request attaches to the run in flight or, for a finished run, gets that run's first answer, success or rejection (`eventflow.TemporalRunner.Run`), while a new request is a new run. Business uniqueness stays with the database constraints, never with the workflow id: a student may enroll again after withdrawing.
+Every state change that produces an event is a Temporal workflow, and nothing is committed before the workflow exists. Since the schema redesign (ADR-0040) signup and lesson completion are direct transactions that produce no event of their own; activation and course completion are workflows. The handler starts the workflow by a deterministic id and answers 202 without waiting (`eventflow.Starter.Start`; ADR-0048). For enrollment the id is `enroll-<enrollment id>`, where the enrollment id is a UUIDv5 of the student, the course and the `Idempotency-Key`, so a retry joins the first run. Withdraw, remove, complete, unarchive and category delete use ids built from their resource (`withdraw-<enrollment>`, `remove-<enrollment>`, `complete-<enrollment>-<lesson>`, `unarchive-<course>-<archived at>`, `category-delete-<category>`) and start with `RetryFailedRuns`: a run in flight is joined, a refused or failed run can be run again, a completed run is not repeated. A role change is `role-change-<request id>`. The status read checks the row first and, when the row cannot answer, looks the run up by the same id (`eventflow.Looker.Lookup`): running is pending, a refusal is rejected with its code. Memos hold ids only. Business uniqueness stays with the database constraints, never with the workflow id: a student may enroll again after withdrawing.
 
 ```
-handler ── start workflow (5 s bound; 503 if Temporal is unreachable) ──▶ Temporal ──▶ orchestrator
+handler ── start workflow, answer 202 + Location (5 s bound; 503 if Temporal is unreachable) ──▶ Temporal ──▶ orchestrator
   step 1  activity      an HTTP call to the owning service's internal step, which runs
                         BEGIN
                           lock, check, INSERT enrollments ...
                           take event_seq, INSERT INTO flow_results (key, result)
-                        COMMIT                      ── the result a waiting request is answered from
+                        COMMIT                      ── the row the status read answers from
   step 2  HandOff       start a detached PublishEventWorkflow (id = the event id); the parent finishes
           PublishEvent  encode and produce to Kafka; retried with no attempt limit
 ```
 
 - **Exactly-once database effect.** Temporal runs activities at least once. Step 1 runs inside `step.Run` (`libs/eventflow/step`): it takes an advisory lock on the activity's identity, returns the stored `flow_results` row if one exists and otherwise runs the transaction and stores its result in the same transaction. A retry after a lost acknowledgement therefore returns the committed result and the same event instead of changing the data again.
 - **At-least-once publication, absorbed by consumers.** The event id is a UUIDv5 of the workflow id, the step, the event type and the subject, so a retry, a replay and a redelivery name one event, and each consumer absorbs the duplicate by its own key (§6.6, ADR-0041). Duplicates are normal; consumer idempotency is mandatory.
-- **No request waits for Kafka.** Publish, archive and delete answer 202 once their workflow has started; enroll waits up to about 5 seconds and then answers 202; the other flows that wait (role change, withdraw, activation) wait for the workflow's result for about 5 s (`ResultTimeout` set by `course-api` and `identity-api`), and the `identity-admin` CLI's bootstrap admin waits up to 20 s (`eventflow.DefaultResultTimeout`, below the 30 s HTTP write timeout): past the wait, or with no worker polling, they answer 503 and the workflow stays queued or finishes on its own. `HandOff` lets the parent workflow finish as soon as the child publish workflow has started, so a Kafka outage never slows or fails a request. Flows nobody waits on (publish, course completion, the stale-publish release, the stats check's repairs) publish inside their own workflow.
-- **Rejections and failures.** A rejection of the request (an `AppError` below 500: course full, not found, validation) ends the workflow without retry and reaches the handler with its original status and code (`eventflow.Fail`, `eventflow.Decode`). Any other error is retried (500 ms, doubling to 10 s, no attempt limit, 15 s per attempt) because giving up on a step that may have committed would lose its event. Nothing is rolled back when Kafka is down: a committed enrollment is never undone for a downstream outage.
+- **No request waits for a workflow or for Kafka.** Every call that starts a workflow answers 202 once it has started, with a `Location` naming the status read (ADR-0048). With no worker polling, the workflow stays queued and the status read keeps answering pending. Only the `identity-admin` CLI's bootstrap admin waits, up to 20 s (`eventflow.Runner.Run`, `eventflow.DefaultResultTimeout`). `HandOff` lets the parent workflow finish as soon as the child publish workflow has started, so a Kafka outage never slows or fails a request. Flows nobody waits on (publish, course completion, the stale-publish release, the stats check's repairs) publish inside their own workflow.
+- **Rejections and failures.** A rejection of the request (an `AppError` below 500: course full, not found, validation) ends the workflow without retry; the status read reports it as rejected with its code (`eventflow.Fail`; `Lookup` returns it as `FlowRejected`). The bootstrap CLI, which waits, gets it with its original status and code (`eventflow.Decode`). Any other error is retried (500 ms, doubling to 10 s, no attempt limit, 15 s per attempt) because giving up on a step that may have committed would lose its event. Nothing is rolled back when Kafka is down: a committed enrollment is never undone for a downstream outage.
 - **Who the actor is.** The activity does not run in the request, so the authenticated user is carried by a Temporal context propagator (`eventflow.ActorPropagator`, set by the API runners from the request) and stamped on the event as `actor_id`; the orchestrator forwards it to the service's internal step in the `X-Actor-Id` header, and the service stamps it on the event it describes. Consumer-started and system flows have none.
 - **Ordering.** The event carries `event_seq`, a number from the schema's `event_seq` sequence taken in the writing transaction, in the Kafka header `event_seq`. Mirrors' `last_event_seq` guards compare it (§5.3.6, ADR-0041). Events of separate workflows for one aggregate can reach Kafka in a different order than they were written. The mirror handlers guard by `event_seq` and figures are counted from the mirrors on read, but order-dependence was not re-audited consumer by consumer; the end-to-end ordering scenarios are the check.
 
@@ -1148,7 +1155,7 @@ The run has a 15-minute execution timeout; the `course-worker` release job acts 
 
 ### 7.5 API contract
 
-`POST /courses/{id}/publish` saves `workflow_id` and `publish_started_at` on the draft, starts the workflow and returns `202 Accepted`. A second click while the publish runs gets that publish back (202), checked before the removals warning. If the workflow cannot be started, the claim is dropped at once and the call answers 503. The client polls `GET /courses/{id}/publish-status`.
+`POST /courses/{id}/publish` saves `workflow_id` and `publish_started_at` on the draft, starts the workflow and returns `202 Accepted` with `Location: /api/v1/courses/{id}/publish-status`. A second click while the publish runs gets that publish back (202), checked before the removals warning. If the workflow cannot be started, the claim is dropped at once and the call answers 503. The client polls `GET /courses/{id}/publish-status`.
 
 ### 7.6 Where the workflows and the activities run (ADR-0036, ADR-0039)
 
@@ -1165,7 +1172,7 @@ The workflows run in the orchestrator (`orchestrator-worker`, ADR-0039); its act
 
 ### 8.1 Enrollment path
 
-`POST /enrollments` (student, `Idempotency-Key` required) starts `EnrollWorkflow` with an id built from the student, the course and the key, and waits up to about 5 seconds. It answers 201 with the enrollment, 409 with a code (`course_full`, `enrollment_closed`, `course_unavailable`, `already_enrolled`, `prerequisite_not_met`, `not_authorized`), or 202 `pending`; after a 202 the client repeats the same request with the same key and gets the first run's answer. The enrollment id is made by `course-api` (UUIDv7) and passed into the workflow.
+`POST /enrollments` (student, `Idempotency-Key` required) computes the enrollment id as a UUIDv5 of the student, the course and the key (`courseflow.EnrollmentID`), starts `EnrollWorkflow` as `enroll-<id>` with a memo of the student and course ids, and answers 202 `{id, course_id, status: pending}` at once with `Location: /api/v1/enrollments/{id}` (ADR-0048). A missing key (400) and an unknown, draft or archived course (409 `course_unavailable`) are refused at once. A repeat with the same key answers the same id; if the row exists nothing is started. `GET /enrollments/{id}` answers from the row (active), or, with no row, from a Temporal lookup of the run: pending, rejected with a `reason` (`course_full`, `enrollment_closed`, `course_unavailable`, `already_enrolled`, `prerequisite_not_met`, `not_authorized`), or failed (`workflow_failed`). Another student's id is 404 (the memo names the student). A rejection is readable for the Temporal namespace's retention.
 
 ```
 In the workflow's step (a call to course-api's internal API, inside step.Run):
@@ -1181,15 +1188,15 @@ In the workflow's step (a call to course-api's internal API, inside step.Run):
 
 Seats are counted from active enrollments; nothing is stored. Changing the seat limit or closing enrollment takes the course's exclusive advisory lock, so an enroll in flight is seen through. Known gap (logged): the seat-limit path reads the course and then locks the row only when a limit is set, so a limit set concurrently between the two reads is not seen by that one enrollment. The concurrency test (§18.3) checks that the count never exceeds the limit.
 
-Duplicate enrollment is caught by the partial unique index `uq_enrollments_live` (§5.3.4) and mapped to `409`.
+Duplicate enrollment is caught by the partial unique index `uq_enrollments_live` (§5.3.4) and reported as rejected `already_enrolled` on the status read.
 
 ### 8.2 Withdrawal
 
-Withdrawal sets `withdrawn_at`, never deletes. `POST /enrollments/{id}/withdraw` (the student) and `DELETE /courses/{id}/students/{studentId}` (the owning instructor) run one `WithdrawWorkflow` and answer 200 when it has committed. The step re-checks the actor strictly (self is the student; a removal needs the owning, active instructor). The seat is freed; the partial unique index permits a later enrollment. A suspended or deleted student's active enrollments are withdrawn in batches by the role-change workflow (no mail).
+Withdrawal sets `withdrawn_at`, never deletes. `POST /enrollments/{id}/withdraw` (the student) and `DELETE /courses/{id}/students/{studentId}` (the owning instructor) start one `WithdrawWorkflow` (`withdraw-<enrollment>` or `remove-<enrollment>`) and answer 202 `withdrawing` at once. The status reads are `GET /enrollments/{id}` and `GET /courses/{id}/students/{studentId}`: withdrawing while it runs, then withdrawn, or the refusal as `last_request`. An enrollment that is not active is refused at once (409 for the student, 404 for the instructor). The step re-checks the actor strictly (self is the student; a removal needs the owning, active instructor). The seat is freed; the partial unique index permits a later enrollment. A suspended or deleted student's active enrollments are withdrawn in batches by the role-change workflow (no mail).
 
 ### 8.3 Progress and completion
 
-`POST /enrollments/{id}/lessons/{lessonKey}/complete` is a direct transaction (no workflow): the enrollment must be the caller's and active, and the key a lesson of the live version, or the answer is 404. Each lesson is recorded once in `lesson_progress`. When it would be the last missing lesson, the `complete-<enrollment>-<lesson>` workflow records it, completes the enrollment and issues the certificate, so a failed start cannot lose the certificate; the answer is 200 "completed" with the certificate. Completion is self-reported (PRD UC-4).
+`POST /enrollments/{id}/lessons/{lessonKey}/complete` is a direct transaction (no workflow): the enrollment must be the caller's and active, and the key a lesson of the live version, or the answer is 404. Each lesson is recorded once in `lesson_progress`. When it would be the last missing lesson, the `complete-<enrollment>-<lesson>` workflow records it, completes the enrollment and issues the certificate, so a failed start cannot lose the certificate. Every answer is 202 with `Location: /api/v1/enrollments/{id}/progress`: `recorded` for an ordinary lesson, `completing` for the last one, `completed` for a repeat after completion. The answer has no certificate: progress shows `completing`, then `course_completed: true` (or the refusal as `last_request`), and the certificate is read from `GET /certificates` (ADR-0048). Completion is self-reported (PRD UC-4).
 
 Because students follow the live version, a republish that adds lessons leaves a student incomplete again; a republish that removes their last missing lessons completes them through the recheck (§7.2). An issued certificate is never revoked.
 
@@ -1485,8 +1492,8 @@ Known ceiling: a single Postgres primary. Read replicas are the documented next 
 |---|---|
 | Redis (three instances, ADR-0045) | **auth:** every authenticated request answers 503 (the entry cannot be read); public reads are unaffected; identity-api falls back to Postgres only for a missing entry. **queues:** rate limiting fails open (identity-api uses an in-process limit); queued Asynq work waits, notifications are delayed, not lost (§5.7). **cache:** outline reads fall through to Postgres; analytics counts without the cache |
 | Kafka | Writes continue: each event's publish workflow keeps retrying (no attempt limit, up to 30 s between tries) and the backlog is held in Temporal, then drains within about 30 s of recovery. Read models go stale, mail stops, the archive stops. Workers report `degraded`, not unready (`audit-worker` reports unready). `audit-api` replay answers 503. **No data loss** by design; `event_publish_total{outcome="retry"}` and the `EventPublishRetrying` alert show it. End-to-end scenario E05 (Kafka stopped and restarted), rewritten for the workflow design, passed on 2026-12-10 on one development machine (not CI). How much backlog Temporal's database can hold has not been measured |
-| Temporal | **Every write that produces an event is unavailable** (ADR-0037): role changes, enrollment, withdrawal, the last lesson of a course, archive, delete and publish answer 503 within about 5 s and commit nothing (starting the workflow is bounded, and the database change is the workflow's first step); a clicked verification link leaves the user pending, and the activation-restart job starts it after recovery. Signup and other lesson completions are direct transactions and continue. Workflows already running resume when Temporal returns. The stale-publish reconciliation cannot ask Temporal while it is down, so a version already claimed waits for the 15 minute claim lease; `course-worker`, `identity-worker` and the orchestrator report `degraded`. Reads, login and refresh, authoring and the consumers are unaffected. This is the largest availability cost of the design: before ADR-0037 only publishing needed Temporal |
-| Orchestrator (`orchestrator-worker`) or an internal API | Starting a workflow still succeeds, so the 202 flows keep answering 202 and the work waits in Temporal's queues until the orchestrator is back; the flows that wait (role change, enroll, withdraw) answer 503 or 202 with the workflow still queued; a retry with the same key collects its first answer. If a service's internal listener is down, the orchestrator's activity retries and nothing is committed by that step. Reads, login, authoring and the consumers are unaffected. This is one more process whose outage stops event-producing writes from completing (ADR-0039) |
+| Temporal | **Every write that produces an event is unavailable** (ADR-0037): role changes, enrollment, withdrawal, the last lesson of a course, archive, delete and publish answer 503 within about 5 s and commit nothing (starting the workflow is bounded, and the database change is the workflow's first step); a clicked verification link leaves the user pending, and the activation-restart job starts it after recovery. The status reads answer from the row alone where there is one (the Temporal lookup error is logged) and 503 where there is no row (a pending enroll, a role change). Signup and other lesson completions are direct transactions and continue. Workflows already running resume when Temporal returns. The stale-publish reconciliation cannot ask Temporal while it is down, so a version already claimed waits for the 15 minute claim lease; `course-worker`, `identity-worker` and the orchestrator report `degraded`. Reads, login and refresh, authoring and the consumers are unaffected. This is the largest availability cost of the design: before ADR-0037 only publishing needed Temporal |
+| Orchestrator (`orchestrator-worker`) or an internal API | Starting a workflow still succeeds, so the 202 flows keep answering 202 and the work waits in Temporal's queues until the orchestrator is back; every 202 flow (ADR-0048) answers 202 and its status read shows pending until the work runs. If a service's internal listener is down, the orchestrator's activity retries and nothing is committed by that step. Reads, login, authoring and the consumers are unaffected. This is one more process whose outage stops event-producing writes from completing (ADR-0039) |
 | MongoDB | The audit archiver cannot archive and its partition stalls once a record exhausts its retries and cannot be parked (§6.9); its lag grows and it catches up on recovery. Any consumer that must park a poison record holds its partition until MongoDB accepts the record, with `DeadLetterRecordHeld` as the alert. `audit-api` failed-event routes and `GET /analytics/issues` answer 503. Enrollment, analytics reads, mail and publishing are unaffected (E13 stopped MongoDB and observed that). **No data loss**, but a stalled partition delays every event behind the held record |
 | Schema Registry | Not exercised. The producer needs the schema ids loaded at start-up; behaviour of a running worker when the registry goes away is not verified |
 | Object store (MinIO/S3) | Storage errors in `VerifyAssets` are treated as transient and retried; if they persist the publish ends `publish_failed`. Not exercised in the end-to-end scenarios |
@@ -1539,18 +1546,18 @@ Retrying publish workflows are what make the Kafka row read "no data loss" rathe
 
 ### 15.1 Conventions
 
-REST over JSON. Plural nouns, nested only one level. `snake_case` fields. `TIMESTAMPTZ` as RFC 3339 UTC. Keyset pagination via `?limit=&cursor=`, with `next_cursor` in the response. The `Idempotency-Key` middleware (`libs/idempotency`, DR-023) wraps only `POST /courses`: an optional key, the stored 2xx answer replayed for 24 hours, `400 idempotency_key_invalid`, `409 idempotency_request_in_progress` and `422 idempotency_key_reused`. `POST /enrollments` requires an `Idempotency-Key` of its own, which names the enroll workflow (a repeat with the same key joins the first run and gets its answer, ADR-0040); it is not the middleware. Other routes are idempotent by construction or refuse a repeat with a 409. Errors as `{ "code", "message", "details" }` with stable machine-readable codes. Versioned under `/api/v1`.
+REST over JSON. Plural nouns, nested only one level. `snake_case` fields. `TIMESTAMPTZ` as RFC 3339 UTC. Keyset pagination via `?limit=&cursor=`, with `next_cursor` in the response. The `Idempotency-Key` middleware (`libs/idempotency`, DR-023) wraps only `POST /courses`: an optional key, the stored 2xx answer replayed for 24 hours, `400 idempotency_key_invalid`, `409 idempotency_request_in_progress` and `422 idempotency_key_reused`. `POST /enrollments` requires an `Idempotency-Key` of its own: the enrollment id is a UUIDv5 of the student, the course and the key, and it names the enroll workflow (a repeat with the same key answers the same id and joins the first run, ADR-0048); it is not the middleware. Every call that starts a workflow answers 202 with a `Location` naming its status read, which answers 200 (ADR-0048). Other routes are idempotent by construction or refuse a repeat with a 409. Errors as `{ "code", "message", "details" }` with stable machine-readable codes. Versioned under `/api/v1`.
 
-Full specification in `api/openapi.yaml`, which is the contract (one spec, four backing processes: `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093 on the host); the summary below is orientation only and lists the routes of the spec as of 2026-12-18.
+Full specification in `api/openapi.yaml`, which is the contract (one spec, four backing processes: `identity-api` 8090, `course-api` 8091, `analytics-api` 8092, `audit-api` 8093 on the host); the summary below is orientation only and lists the routes of the spec as of 2026-12-28.
 
 ### 15.2–15.8 Endpoint groups
 
 | Group | Served by | Endpoints |
 |---|---|---|
 | Identity | `identity-api` | `POST /auth/register` (email only); `POST /auth/verify-email/resend`; `POST /auth/verify-email/confirm` (token, password, name); `POST /auth/login`, `/auth/refresh`, `/auth/logout`; `POST /auth/password-reset/request`, `/auth/password-reset/confirm`; `GET /me` (there is no profile update) |
-| Users (admin) | `identity-api` | `GET /admin/users` (paged, `q` filter); `PATCH /admin/users/{id}/role` (role and status: active, suspended, deleted) |
-| Categories | `course-api` | `GET /categories` (public); `POST /admin/categories`, `DELETE /admin/categories/{id}` (admin) |
-| Courses (instructor) | `course-api` | `POST /courses`; `GET|PATCH|DELETE /courses/{id}` (owner's view, settings, delete); `POST /courses/{id}/draft` (new draft of a published course), `PATCH /courses/{id}/draft`, `GET /courses/{id}/draft/changes`; `POST /courses/{id}/modules`; `PATCH|DELETE /modules/{id}`; `POST /modules/{id}/lessons`; `PATCH|DELETE /lessons/{id}`; `POST /assets/upload-url`; `POST /courses/{id}/prerequisites`, `DELETE /courses/{id}/prerequisites/{prerequisiteId}`; `GET /courses/{id}/students`, `DELETE /courses/{id}/students/{studentId}`; `POST /courses/{id}/publish`, `GET /courses/{id}/publish-status`; `PUT /courses/{id}/enrollment` (open or closed); `POST /courses/{id}/archive`, `POST /courses/{id}/unarchive` |
+| Users (admin) | `identity-api` | `GET /admin/users` (paged, `q` filter); `PATCH /admin/users/{id}/role` (role and status: active, suspended, deleted; 202), `GET /admin/users/{id}/role-changes/{requestId}` (its status read) |
+| Categories | `course-api` | `GET /categories` (public); `POST /admin/categories`, `DELETE /admin/categories/{id}` (202), `GET /admin/categories/{id}` (its status read) (admin) |
+| Courses (instructor) | `course-api` | `POST /courses`; `GET|PATCH|DELETE /courses/{id}` (owner's view, settings, delete); `POST /courses/{id}/draft` (new draft of a published course), `PATCH /courses/{id}/draft`, `GET /courses/{id}/draft/changes`; `POST /courses/{id}/modules`; `PATCH|DELETE /modules/{id}`; `POST /modules/{id}/lessons`; `PATCH|DELETE /lessons/{id}`; `POST /assets/upload-url`; `POST /courses/{id}/prerequisites`, `DELETE /courses/{id}/prerequisites/{prerequisiteId}`; `GET /courses/{id}/students`, `DELETE /courses/{id}/students/{studentId}` (202), `GET /courses/{id}/students/{studentId}` (its status read); `POST /courses/{id}/publish`, `GET /courses/{id}/publish-status`; `PUT /courses/{id}/enrollment` (open or closed); `POST /courses/{id}/archive`, `POST /courses/{id}/unarchive` |
 | Discovery | `course-api` | `GET /courses` (category and level filters, keyset); `GET /courses/search`; `GET /courses/{slug}` |
 | Enrollment and progress | `course-api` | `POST /enrollments`; `GET /enrollments` (mine); `GET /enrollments/{id}`; `POST /enrollments/{id}/withdraw`; `GET /enrollments/{id}/progress`; `POST /enrollments/{id}/lessons/{lessonKey}/complete` |
 | Certificates | `course-api` | `GET /certificates`; `GET /certificates/{id}`; `GET /certificates/verify/{code}` (public) |
@@ -1570,6 +1577,7 @@ Full specification in `api/openapi.yaml`, which is the contract (one spec, four 
 | Progress | Life of enrollment | Cascades with enrollment |
 | Certificates | Permanent | Never deleted — third parties may verify them |
 | `flow_results` | 7 days (`FLOW_RESULTS_RETENTION`, 168 h; intended to exceed Temporal's workflow retention, not checked against its configuration) | Pruned hourly by each producing worker's scheduled job (`JOBS_PRUNE_INTERVAL`) |
+| Request outcomes with no row (a rejected or failed enroll, a role change, a deleted category; ADR-0048) | The Temporal namespace's retention | Kept only as closed workflow runs; the status read answers 404 after that |
 | Idempotency keys | 24 hours | Pruned hourly by `course-worker` |
 | Kafka | 7 days (`scripts/kafka-topics.conf`) | Broker retention |
 | `notification.deliveries` | 30 days | Pruned by `notification-worker` |
@@ -1790,7 +1798,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 - **Scheduled reconciliation** — *(superseded 2026-12-18 by ADR-0043 and ADR-0044: figures are counted on read, and the stats check runs at 07:00 and 19:00 Asia/Karachi; `course-worker` keeps the stuck-publish release job.)*
 - **Dead letters** — an event whose consumer retries are spent is parked in MongoDB `failed_events` by the worker that ran it and replayed through `audit-api` by republish to `retry.<consumer>` (ADR-0031, ADR-0034); a refused park holds the partition and raises an alert (§6.9). Without `MONGO_URI` the event is logged in full and dropped, which is the remaining gap.
 - **Observability (ADR-0032)** — trace context through the workflow and the event envelope, 15 metric families, 16 alert rules and one dashboard (§12; `observability/README.md`).
-- **Idempotency-Key** — implemented by `libs/idempotency` (DR-023); since the redesign it wraps only `POST /courses` (`course.idempotency_keys`), while `POST /enrollments` uses its required key as the enroll workflow's id (§15.1); stored responses replay byte for byte; expired keys are pruned hourly by `course-worker`. Identity routes are not covered.
+- **Idempotency-Key** — implemented by `libs/idempotency` (DR-023); since the redesign it wraps only `POST /courses` (`course.idempotency_keys`), while `POST /enrollments` derives the enrollment id, and so the enroll workflow's id, from its required key (§15.1); stored responses replay byte for byte; expired keys are pruned hourly by `course-worker`. Identity routes are not covered.
 - **Asset upload** — `POST /assets/upload-url` issues pre-signed PUT URLs scoped to the course, and `VerifyAssets` checks every lesson asset against object storage.
 
 **Not built / not verified, each with its reason:**
@@ -1964,6 +1972,7 @@ ADRs record decisions as point-in-time events with their context intact. This RF
 | 0045 | Three Redis instances: auth, queues and rate limits, cache | §5.7 |
 | 0046 | PgBouncer in transaction pooling mode | §5.3 |
 | 0047 | Audit retention: archive 90 days, `audit_log` 120 days, replay limit 89 days | §5.4, §16 |
+| 0048 | Every call that starts a workflow answers 202 with a Location; status reads answer 200 | §3.4, §6.2, §8 |
 
 ### LEGACY OR NOT ACCEPTED
 

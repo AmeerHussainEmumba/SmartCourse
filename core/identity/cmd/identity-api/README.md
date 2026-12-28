@@ -7,7 +7,7 @@ go run ./core/identity/cmd/identity-api
 docker compose --profile core up -d   # or containerized
 ```
 
-`main.go` is `runtime.Main("identity-api", wire, options()...)`. `wire.go` builds the public router (`/auth`, `/me`, `/admin/users`) and the internal listener (`INTERNAL_API_ADDR`, default `:8190`, never published; the orchestrator calls `ActivateUser` and `ChangeRole` there with a signed, request-bound service token). It starts the workflows through `eventflow.TemporalRunner` with a 5-second wait, and queues the link mails on the queues Redis (`identity:critical`), which identity-worker sends.
+`main.go` is `runtime.Main("identity-api", wire, options()...)`. `wire.go` builds the public router (`/auth`, `/me`, `/admin/users`) and the internal listener (`INTERNAL_API_ADDR`, default `:8190`, never published; the orchestrator calls `ActivateUser` and `ChangeRole` there with a signed, request-bound service token). It starts the workflows through `eventflow.TemporalRunner` without waiting (the activation and the role change answer 202, ADR-0048), with the client's data converter so the role change's status read can read the memo, and queues the link mails on the queues Redis (`identity:critical`), which identity-worker sends.
 
 - `/metrics` is not on the public port; the internal metrics listener (`METRICS_HTTP_ADDR`, default `:9100`) serves it with `/health/*` (`TestIdentityAPI_MetricsOnlyOnTheInternalListener`).
 - Signup needs no Temporal: with nothing listening on the Temporal address it still answers 202 (the same test).

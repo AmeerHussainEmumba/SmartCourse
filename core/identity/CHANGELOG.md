@@ -4,6 +4,8 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
+- **Breaking (API), ADR-0048 (owner decision 2026-12-28):** no identity request waits for a workflow. `POST /auth/verify-email/confirm` always answers 202 `{status: activating, message}` with no `Location`; the client logs in to learn the outcome (401 until active). `PATCH /admin/users/{id}/role` answers 200 with the user only when nothing changes; otherwise 202 `{user_id, request_id, status: pending}` with `Location` naming the new status read `GET /admin/users/{id}/role-changes/{requestId}` (pending, completed with role and user_status, rejected with reason, failed). It looks the run up in Temporal (memo `target_user_id`), so it is readable for the namespace's retention. Go API: `usersvc.Flows` (Runner plus Async) replaces `eventflow.Flows` in `NewService`; `ChangeRole` takes a `uuid.UUID` request id and returns `RoleChange`; `RoleChangeStatus`, `RoleChangeView` and the `Request*` constants are new. `accountsvc.NewService` takes an `eventflow.Starter`; `Verify` returns only an error (`Activation`, `Activated`, `BeingActivated` removed) and starts with `RetryFailedRuns`. The `identity-admin` bootstrap still waits.
+
 - Schema redesign PR 11 review fix (2026-12-20): the runtime stage of every image in this module is Alpine 3.25.1, pinned by its multi-arch index digest (was `alpine:3.20`, past its end of life, so `apk upgrade` and Trivy's ignore-unfixed hid fixes it would never get). The build stage is unchanged.
 
 - Pre-merge review fixes for PR #61 (2026-12-20):

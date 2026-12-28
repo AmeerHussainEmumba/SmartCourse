@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Breaking (ADR-0048, 2026-12-28):** the course workflow ids are deterministic so the status reads can find the runs. New: `courseflow.EnrollmentID(student, course, key)` (UUIDv5), `EnrollMemoStudent`, `EnrollMemoCourse`, `RemoveWorkflowID(enrollment)`, and `identityflow.RoleChangeMemoTarget`. Changed signatures: `EnrollWorkflowID(enrollmentID)`, `WithdrawWorkflowID(enrollment)`, `CompleteWorkflowID(enrollment, lesson)` (the request id added on 2026-12-20 is gone again; `RetryFailedRuns` stops a refusal being replayed), `UnarchiveWorkflowID(course, archivedAt time.Time)` and `DeleteCategoryWorkflowID(category)`. Names, inputs and paths are unchanged.
+
 - **Breaking:** `courseflow.CompleteWorkflowID(enrollment, lesson, request)` takes a request id, so a refused or not-finished completion is never replayed for a later click (PR 5 review fix, 2026-12-20). New: `CodeNamePending`, `CompleteNameAttempts`, `CompleteNameRetryFirst`.
 
 - `publishflow.Input` gains `PromoteBy` (`promote_by`, omitted when zero): the deadline for the publish run to begin Promote (claim plus `Timeout`). `Timeout` is no longer the run's execution timeout (the run has none, so a committed Promote is always handed off); `ReleaseAfter` is unchanged (2026-12-20, PR 4 review).
