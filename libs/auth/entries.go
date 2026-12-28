@@ -135,9 +135,9 @@ func (e *Entries) DeleteSessions(ctx context.Context, sessionIDs ...uuid.UUID) e
 	return e.del(ctx, keys...)
 }
 
-// waitBarrierKey is written right before every WAIT (see del). It holds no
-// authorization and expires on its own.
-const waitBarrierKey = "auth:wait-barrier"
+// waitBarrierChannel is the channel del publishes to right before every WAIT.
+// Nobody subscribes; the message only exists to be replicated (see del).
+const waitBarrierChannel = "auth:wait-barrier"
 
 // del deletes keys and, with standbys configured, runs WAIT on the same
 // connection (a pipeline), so the wait covers this delete.
@@ -147,9 +147,19 @@ const waitBarrierKey = "auth:wait-barrier"
 // retry after an unconfirmed delete (the first attempt already removed the key
 // on the primary): its WAIT would then cover an older write of whichever
 // pooled connection it ran on, often one the standby acknowledged long ago, and
-// answer at once while the standby still holds the entry. So a barrier write,
-// always replicated, goes between the DEL and the WAIT: the wait then covers
-// everything the primary has replicated so far, the earlier delete included.
+// answer at once while the standby still holds the entry. So a barrier goes
+// between the DEL and the WAIT: a PUBLISH, which Redis always replicates and
+// which moves this connection's replication offset to the primary's current
+// one. The WAIT then needs WaitReplicas replicas to have acknowledged
+// everything the primary replicated so far, the earlier delete included. With
+// the single standby (WaitReplicas 1) that is the standby holding no entry a
+// failover could bring back; with more replicas the guarantee holds only for
+// the ones that acknowledged.
+//
+// The barrier is PUBLISH, not a key write such as SET: the auth Redis runs
+// with noeviction, and when it is full Redis refuses SET (OOM) but still runs
+// DEL, PUBLISH and WAIT, so a revocation is still confirmed exactly when the
+// store is full. PUBLISH also leaves no key behind.
 func (e *Entries) del(ctx context.Context, keys ...string) error {
 	if e.wait.WaitReplicas == 0 {
 		if err := e.rdb.Del(ctx, keys...).Err(); err != nil {
@@ -157,12 +167,12 @@ func (e *Entries) del(ctx context.Context, keys ...string) error {
 		}
 		return nil
 	}
-	// WAIT is not in the Pipeliner interface; Do sends it raw on the pipeline's
-	// connection, right after the DEL it must cover.
+	// WAIT is not in the Pipeliner interface; Process sends it raw on the
+	// pipeline's connection, after the DEL and the barrier it must cover.
 	acked := redis.NewIntCmd(ctx, "wait", e.wait.WaitReplicas, e.wait.WaitTimeout.Milliseconds())
 	_, err := e.rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
 		p.Del(ctx, keys...)
-		p.Set(ctx, waitBarrierKey, "1", time.Minute)
+		p.Publish(ctx, waitBarrierChannel, "1")
 		return p.Process(ctx, acked)
 	})
 	if err != nil {
