@@ -51,8 +51,11 @@ type Accepted struct {
 // live; everything else is the deciding step's (StepEnroll) and reaches the
 // client through Get.
 func (s *Service) Enroll(ctx context.Context, studentID, courseID uuid.UUID, key string) (Accepted, error) {
-	if key == "" || len(key) > 200 {
+	switch {
+	case key == "":
 		return Accepted{}, apperrors.ErrValidation.Wrap(errors.New("an Idempotency-Key header is required"))
+	case len(key) > 200:
+		return Accepted{}, apperrors.ErrValidation.Wrap(errors.New("the Idempotency-Key header must be at most 200 characters"))
 	}
 	id := courseflow.EnrollmentID(studentID, courseID, key)
 	out := Accepted{EnrollmentID: id, CourseID: courseID}
@@ -344,13 +347,18 @@ var errLast = errors.New("the last lesson")
 //
 // A repeat after the completion has committed is answered completed when the
 // lesson is recorded for the completed enrollment; a lesson it never recorded
-// is still refused as enrollment_not_active.
+// is still refused as enrollment_not_active. A click on a lesson recorded
+// earlier that leaves nothing to do while the enrollment is still active (the
+// course's lessons changed since) starts the completion under
+// courseflow.CompleteAgainWorkflowID, since the lesson's own id may have
+// completed without completing the course.
 func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey uuid.UUID) (LessonAccepted, error) {
 	e, err := s.own(ctx, studentID, id)
 	if err != nil {
 		return LessonAccepted{}, err
 	}
 	out := LessonAccepted{EnrollmentID: e.ID, LessonKey: lessonKey, Status: LessonRecorded}
+	var workflowID string // the completion to start, when this lesson finishes the course
 	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		repo := s.repo.WithTx(tx)
 		if err := repo.TakeCourseLock(ctx, e.CourseID); err != nil {
@@ -360,15 +368,13 @@ func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey u
 		if err != nil {
 			return err
 		}
-		if cur.Status() == domain.EnrollmentCompleted {
-			recorded, err := repo.HasProgress(ctx, e.ID, lessonKey)
-			if err != nil {
-				return err
-			}
-			if recorded {
-				out.Status = LessonCompleted
-				return nil
-			}
+		recorded, err := repo.HasProgress(ctx, e.ID, lessonKey)
+		if err != nil {
+			return err
+		}
+		if cur.Status() == domain.EnrollmentCompleted && recorded {
+			out.Status = LessonCompleted
+			return nil
 		}
 		if cur.Status() != domain.EnrollmentActive {
 			return domain.ErrEnrollmentInactive
@@ -387,14 +393,28 @@ func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey u
 		if err != nil {
 			return err
 		}
-		if left == 0 {
-			return errLast
+		if left > 0 {
+			return nil
 		}
-		return nil
+		workflowID = courseflow.CompleteWorkflowID(e.ID, lessonKey)
+		if recorded {
+			// The lesson was recorded before this click and nothing is left,
+			// yet the enrollment is active: the lessons changed since (a
+			// completion of this lesson answered not finished because a
+			// publish added one, and a later publish removed it). That run
+			// completed, so its id would join it and run nothing; name the
+			// completion by the live version instead.
+			version, err := repo.LiveVersionID(ctx, e.CourseID)
+			if err != nil {
+				return err
+			}
+			workflowID = courseflow.CompleteAgainWorkflowID(e.ID, lessonKey, version)
+		}
+		return errLast
 	})
 	if errors.Is(err, errLast) {
 		out.Status = LessonCompleting
-		err = s.start(ctx, courseflow.CompleteCourseWorkflowName, courseflow.CompleteWorkflowID(e.ID, lessonKey),
+		err = s.start(ctx, courseflow.CompleteCourseWorkflowName, workflowID,
 			courseflow.CompleteInput{EnrollmentID: e.ID, LessonKey: lessonKey}, eventflow.RetryFailedRuns())
 		if err != nil {
 			return LessonAccepted{}, err

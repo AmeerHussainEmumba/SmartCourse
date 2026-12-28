@@ -210,6 +210,18 @@ func (r *Repository) HasProgress(ctx context.Context, enrollmentID, lessonKey uu
 	return ok, err
 }
 
+// LiveVersionID is the id of the course's live version. Every publish makes a
+// new one (the draft is promoted and a new draft is made), so it names the set
+// of live lessons.
+func (r *Repository) LiveVersionID(ctx context.Context, courseID uuid.UUID) (uuid.UUID, error) {
+	var id uuid.UUID
+	err := r.q(ctx).Raw(`SELECT id FROM course_versions WHERE course_id = ? AND slot = 'live'`, courseID).Row().Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return uuid.Nil, ErrNotFound
+	}
+	return id, err
+}
+
 // Remaining counts the live lessons of the course the enrollment has not
 // completed.
 func (r *Repository) Remaining(ctx context.Context, enrollmentID, courseID uuid.UUID) (int64, error) {

@@ -147,6 +147,17 @@ func CompleteWorkflowID(enrollmentID, lessonKey uuid.UUID) string {
 	return "complete-" + enrollmentID.String() + "-" + lessonKey.String()
 }
 
+// CompleteAgainWorkflowID names the completion a click on a lesson already
+// recorded starts when nothing is left: the course's lessons changed since the
+// lesson was recorded (a run of CompleteWorkflowID that answered not finished
+// because a publish had added a lesson, which a later publish removed), so the
+// lesson's own id may have completed and would not run again. The live version
+// names the set of lessons, so a double click joins and a later publish gets a
+// new id.
+func CompleteAgainWorkflowID(enrollmentID, lessonKey, liveVersionID uuid.UUID) string {
+	return CompleteWorkflowID(enrollmentID, lessonKey) + "-" + liveVersionID.String()
+}
+
 // CodeNamePending is the code of the completion step's refusal when the
 // student's name has not reached course's user_directory yet: nothing is
 // written, and the certificate (a permanent copy carrying the name) waits.

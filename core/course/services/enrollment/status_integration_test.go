@@ -20,6 +20,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
 // requireRequest checks r is action's request in state with reason (the
@@ -304,6 +305,57 @@ func TestCompleteLesson_RecordedCompletingCompleted(t *testing.T) {
 
 	_, err = e.svc.Progress(ctx, uuid.New(), id)
 	require.ErrorIs(t, err, domain.ErrEnrollmentNotFound)
+}
+
+// The last lesson's completion answered not finished (a publish added a lesson
+// while it ran) and a later publish removed that lesson: the lesson is recorded,
+// nothing is left, the enrollment is still active, and the lesson's own
+// completion id has completed. A click on the lesson again starts the completion
+// under an id named by the live version, which completes the course once.
+func TestCompleteLesson_ARepeatAfterTheLessonsChangedCompletes(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	ann := e.student(t, "Ann")
+	c, first := liveCourse(t, e, "Go")
+	got, err := e.enroll(ctx, ann, c.ID, "k")
+	require.NoError(t, err)
+	id := got.EnrollmentID
+
+	e.runner.hold(courseflow.CompleteCourseWorkflowName)
+	acc, err := e.svc.CompleteLesson(as(ann), ann, id, first.LessonKey)
+	require.NoError(t, err)
+	require.Equal(t, enrollmentsvc.LessonCompleting, acc.Status)
+	// A publish adds lesson Two while the completion is queued (simulated).
+	var secondID uuid.UUID
+	require.NoError(t, e.DB.Raw(`INSERT INTO lessons (id, module_id, version_id, lesson_key, position, title, content_type)
+		VALUES (gen_random_uuid(), ?, ?, gen_random_uuid(), 1, 'Two', 'text') RETURNING id::text`, first.ModuleID, first.VersionID).Row().Scan(&secondID))
+	e.runner.release(t, courseflow.CompleteWorkflowID(id, first.LessonKey))
+	out, _ := e.runner.answer(courseflow.CompleteWorkflowID(id, first.LessonKey))
+	require.JSONEq(t, `{"completed":false}`, string(out), "the lesson is recorded, the course is not done")
+	require.Equal(t, domain.EnrollmentActive, e.mustGet(t, ann, id).Status)
+
+	// A later publish removes Two (simulated; no recheck has completed Ann).
+	require.NoError(t, e.DB.Exec(`DELETE FROM lessons WHERE id = ?`, secondID).Error)
+
+	acc, err = e.svc.CompleteLesson(as(ann), ann, id, first.LessonKey)
+	require.NoError(t, err)
+	require.Equal(t, enrollmentsvc.LessonCompleting, acc.Status)
+	again := courseflow.CompleteAgainWorkflowID(id, first.LessonKey, first.VersionID)
+	run := e.runner.run(again)
+	require.NotNil(t, run, "a new completion, not a join of the completed one")
+	require.True(t, run.retry)
+	require.Equal(t, eventflow.FlowCompleted, run.state)
+	p, err := e.svc.Progress(ctx, ann, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.EnrollmentCompleted, p.Status)
+	require.True(t, p.CourseCompleted)
+	require.Equal(t, []string{enrollmentsvc.EventCourseCompleted, enrollmentsvc.EventCertificateIssued}, e.runner.types()[len(e.runner.types())-2:])
+
+	n := len(e.runner.types())
+	acc, err = e.svc.CompleteLesson(as(ann), ann, id, first.LessonKey)
+	require.NoError(t, err)
+	require.Equal(t, enrollmentsvc.LessonCompleted, acc.Status, "a repeat after the completion")
+	require.Len(t, e.runner.types(), n, "completed once")
 }
 
 func TestCompleteLesson_ANamePendingRefusalIsTheProgressRequest(t *testing.T) {
