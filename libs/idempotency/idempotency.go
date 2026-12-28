@@ -283,6 +283,14 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 			if err == nil {
 				return
 			}
+			if errors.Is(err, errLostOwnership) {
+				// No row matched: the lease ran out and another request
+				// claimed the key (or it was pruned). That request owns it
+				// now, so there is nothing to retry or release.
+				slog.ErrorContext(ctx, "idempotency: lost ownership of the key; the response was not stored",
+					slog.String("endpoint", endpoint), slog.Duration("lease", s.lease))
+				return
+			}
 			// The handler succeeded, so its change is committed. Releasing
 			// the key would let a retry run it again (a second course). The
 			// key stays in_progress instead: a retry gets 409 until the
@@ -308,13 +316,19 @@ const (
 	completeBackoff  = 100 * time.Millisecond
 )
 
+// errLostOwnership is complete's error when no row matched: the key is no
+// longer this request's in_progress row (another request claimed it after
+// the lease, or it was pruned). It is not retried.
+var errLostOwnership = errors.New("idempotency: lost ownership of the key")
+
 // completeWithRetry calls complete up to completeAttempts times, doubling the
-// wait between tries, and stops early when ctx ends.
+// wait between tries, and stops early when ctx ends or the key was lost.
 func (s *store) completeWithRetry(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
 	wait := completeBackoff
 	var err error
 	for attempt := 1; ; attempt++ {
-		if err = s.complete(ctx, key, userID, endpoint, createdAt, r); err == nil || attempt == completeAttempts {
+		err = s.complete(ctx, key, userID, endpoint, createdAt, r)
+		if err == nil || errors.Is(err, errLostOwnership) || attempt == completeAttempts {
 			return err
 		}
 		select {
@@ -343,7 +357,13 @@ func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endp
 		   SET state = 'completed', response_status = ?, response_raw = ?, response_headers = ?::jsonb
 		 WHERE key = ? AND user_id = ? AND endpoint = ? AND state = 'in_progress' AND created_at = ?`,
 		r.Status(), append([]byte{}, r.buf.Bytes()...), string(hdrJSON), key, userID, endpoint, createdAt)
-	return res.Error
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errLostOwnership
+	}
+	return nil
 }
 
 // release deletes the key only if this request still owns it.

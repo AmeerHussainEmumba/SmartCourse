@@ -4,7 +4,7 @@ All notable changes to this module. Versioning policy: `docs/guides/versioning.m
 
 ## [Unreleased]
 
-- Fix (2026-12-22): when the handler succeeded but storing its response failed, the key was released, so a retry with the same `Idempotency-Key` ran the handler again (a second course). Now storing is retried 3 times with a short backoff; if it still fails, the key stays `in_progress`. A retry gets 409 until the lease ends (3 minutes by default), then may claim the key as an abandoned one. A non-storable response or a failed handler still releases the key. Test: `TestCompleteFails_KeyStaysInProgress_RetryDoesNotRunAgain`.
+- Fix (2026-12-22): when the handler succeeded but storing its response failed, the key was released, so a retry with the same `Idempotency-Key` ran the handler again (a second course). Now storing is retried 3 times with a short backoff; if it still fails, the key stays `in_progress`. A retry gets 409 until the lease ends (3 minutes by default), then may claim the key as an abandoned one. A non-storable response or a failed handler still releases the key. Test: `TestCompleteFails_KeyStaysInProgress_RetryDoesNotRunAgain`. A store that matches no row (another request claimed the key after the lease) was silently treated as success; it is now logged at ERROR as lost ownership and not retried. Test: `TestCompleteMatchesNoRow_LogsLostOwnership`.
 
 - **Breaking:** expiry is `created_at + TTL` (no `expires_at` column, no `response_body` fallback; schema redesign). `PruneExpired` takes a batch `limit`.
 
