@@ -45,14 +45,15 @@ import (
 const shutdownGrace = 15 * time.Second
 
 // wire is course-api's runtime wiring: the Temporal client (lazy, so an outage
-// never blocks start-up; nothing starts a workflow until the publish flow
-// returns in redesign PR 4), the public router and the HTTP server as a
-// critical component. /metrics is not on this router: the
+// never blocks start-up; the API uses it to start the publish, lifecycle,
+// enrollment, completion and category-delete workflows without waiting, and to
+// look a run up for the status reads, ADR-0048), the public router and the
+// HTTP server as a critical component. /metrics is not on this router: the
 // runtime serves it on the internal listener.
 func wire(p *runtime.Process) error {
 	cfg := p.Config
 	// The tracing interceptor makes StartWorkflow a span whose context the
-	// workflow run continues in course-worker; added only when tracing is on.
+	// workflow run continues in orchestrator-worker; added only when tracing is on.
 	libtemporal.Observe(libtemporal.Observability{Tracing: p.Obs.TracingEnabled()})
 	tc, err := libtemporal.Connect(cfg)
 	if err != nil {
