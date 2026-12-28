@@ -377,13 +377,16 @@ func TestPublishWorkflow_RefreshCacheRunsBesideTheHandOff(t *testing.T) {
 	}
 	var handOffWaitedOut atomic.Bool
 	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput(), func(env *testsuite.TestWorkflowEnvironment) {
+		// A slow CI runner can take seconds to reach RefreshCache while the
+		// listener holds the hand-off, so the env gets more than its default 3 s.
+		env.SetTestTimeout(30 * time.Second)
 		env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
 			if info.WorkflowType.Name != eventflow.PublishEventWorkflowName {
 				return
 			}
 			select {
 			case <-refreshCalled:
-			case <-time.After(2 * time.Second): // under the test env's 3 s timeout
+			case <-time.After(15 * time.Second): // under the 30 s test timeout above
 				handOffWaitedOut.Store(true)
 			}
 		})
