@@ -25,7 +25,9 @@ import (
 )
 
 type harness struct {
-	db    *gorm.DB
+	db *gorm.DB
+	// owner is the table owner's connection, for DDL fixtures (triggers).
+	owner *gorm.DB
 	r     *gin.Engine
 	calls atomic.Int32
 	// next decides the handler's response; nil means 201 {"n":<call number>}.
@@ -35,7 +37,8 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	h := &harness{db: setupCourse(t).DB}
+	env := setupCourse(t)
+	h := &harness{db: env.DB, owner: env.Owner}
 	r := gin.New()
 	r.Use(gin.Recovery())
 	r.Use(func(c *gin.Context) {

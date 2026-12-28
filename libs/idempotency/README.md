@@ -10,6 +10,7 @@
 - **Retry while the first is still running:** `409 idempotency_request_in_progress` with `Retry-After: 1`.
 - **Same key, different request** (method, path, query or body): `422 idempotency_key_reused`.
 - **4xx, 5xx, panics or over-1-MiB responses:** the key is released, so the retry runs the handler again, exactly as it would without a key. This relies on the existing database constraints for duplicate protection, as before.
+- **2xx whose response cannot be stored:** storing is tried 3 times (100 ms, then 200 ms apart, inside the 5 s bookkeeping budget). If it still fails, the key is not released: the handler's change is committed, and a release would let a retry run it again (a second course). The key stays `in_progress`, so a retry gets `409 idempotency_request_in_progress`. The wait is bounded by the lease (3 minutes by default). After that a retry can claim the key and runs the handler again, as for an abandoned key. So the duplicate is prevented only for retries inside the lease. The failure is logged at ERROR.
 - **Abandoned keys:** an `in_progress` row older than the lease (3 minutes by default, longer than the 120 s request timeout) can be claimed by a new request. Completed rows expire after 24 hours (RFC §15.2) and can be claimed again; `PruneExpired` deletes them and is meant to run as a scheduled worker job.
 - **Key format:** 1 to 255 printable ASCII characters, one header value; otherwise `400 idempotency_key_invalid`.
 - **Scope:** keys are per authenticated user. A request with no user (`Options.UserID` returns false) is not subject to idempotency handling.
@@ -27,7 +28,7 @@ r.POST("/enrollments", idem, h.enroll)
 
 ## Testing
 
-`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, invalid keys, takeover of an abandoned key, expiry and pruning. `core/course/services/enrollment` has HTTP-level tests of `POST /enrollments`.
+`idempotency_integration_test.go`, `replay_integration_test.go` (empty, non-JSON and byte-identical replay, legacy rows) and `adversarial_integration_test.go` run against real Postgres: replay, same key with a different body, per-user scoping, anonymous passthrough, ten concurrent requests (the handler runs once), release on 4xx/5xx/panic, no release when storing a 2xx fails (`complete_integration_test.go`, a trigger makes the store fail), invalid keys, takeover of an abandoned key, expiry and pruning. `core/course/services/enrollment` has HTTP-level tests of `POST /enrollments`.
 
 ## Not covered
 

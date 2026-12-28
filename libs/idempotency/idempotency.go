@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -278,9 +279,17 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 		defer cancel()
 		if finished && s.storable(rec) {
-			if s.complete(ctx, key, userID, endpoint, createdAt, rec) == nil {
+			err := s.completeWithRetry(ctx, key, userID, endpoint, createdAt, rec)
+			if err == nil {
 				return
 			}
+			// The handler succeeded, so its change is committed. Releasing
+			// the key would let a retry run it again (a second course). The
+			// key stays in_progress instead: a retry gets 409 until the
+			// lease ends, then may claim the key and run the handler.
+			slog.ErrorContext(ctx, "idempotency: could not store the response; the key stays in progress until its lease ends",
+				slog.String("endpoint", endpoint), slog.Duration("lease", s.lease), slog.Any("error", err))
+			return
 		}
 		_ = s.release(ctx, key, userID, endpoint, createdAt)
 	}()
@@ -290,6 +299,31 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 
 func (s *store) storable(r *recorder) bool {
 	return r.Status() >= 200 && r.Status() < 300 && !r.overflow
+}
+
+// completeAttempts and completeBackoff bound how complete is retried: three
+// tries, 100 ms then 200 ms apart, well inside the 5 s bookkeeping context.
+const (
+	completeAttempts = 3
+	completeBackoff  = 100 * time.Millisecond
+)
+
+// completeWithRetry calls complete up to completeAttempts times, doubling the
+// wait between tries, and stops early when ctx ends.
+func (s *store) completeWithRetry(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
+	wait := completeBackoff
+	var err error
+	for attempt := 1; ; attempt++ {
+		if err = s.complete(ctx, key, userID, endpoint, createdAt, r); err == nil || attempt == completeAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
