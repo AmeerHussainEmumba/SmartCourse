@@ -474,7 +474,7 @@ func TestPublish_StartFailureAndStaleLocks(t *testing.T) {
 }
 
 // The cache is written only after Promote: BuildOutline and Release write
-// nothing, Promote does not touch Redis, and RefreshCache writes the live
+// nothing, Promote does not touch the cache Redis, and RefreshCache writes the live
 // version's key from Postgres (over any value already there) and drops the
 // replaced version's key. A retried RefreshCache writes the same value. A
 // second click starts the stored run again (it may never have started).
@@ -521,7 +521,7 @@ func TestPublish_CacheIsWrittenOnlyByRefreshCache(t *testing.T) {
 	mods, ok, err := outlinecache.Get(ctx, e.RDB, in.VersionID)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, "STALE", mods[0].Title, "Promote does not touch Redis")
+	require.Equal(t, "STALE", mods[0].Title, "Promote does not touch the cache Redis")
 	for range 2 { // the second call is a retry
 		require.NoError(t, e.svc.StepRefreshCache(ctx, flowOf(call.ID, publishflow.ActivityRefreshCache), cacheInput(in, res)))
 		mods, ok, err = outlinecache.Get(ctx, e.RDB, in.VersionID)

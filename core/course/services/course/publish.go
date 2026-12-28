@@ -427,8 +427,9 @@ type promoteResult struct {
 // (lesson completions wait), locks the course and the draft, refuses a run
 // that no longer owns the draft, swaps the draft in as live and describes
 // course.course_published. Search follows in the same commit (it reads the
-// live version's generated search_vector). Promote does not touch Redis: the
-// RefreshCache step writes the new outline key and drops the old one.
+// live version's generated search_vector). Promote does not touch the cache
+// Redis (it still reads the instructor's auth entry): the RefreshCache step
+// writes the new outline key and drops the old one.
 func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.Input) (publishflow.Promoted, *eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (promoteResult, error) {
 		repo := s.repo.WithTx(tx)
@@ -495,11 +496,13 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 // StepRefreshCache runs after Promote (the workflow runs it beside the
 // hand-off of course_published). If in.VersionID is still the course's live
 // version, it writes that version's outline key from Postgres and drops the
-// key of the version it replaced. If not (a newer publish, an archive or a
-// delete came first), it changes nothing, so a late step of a superseded run
+// key of the version it replaced. If not (a newer publish or a delete came
+// first), it changes nothing, so a late step of a superseded run
 // cannot write over a newer one. A Redis error is returned, so the step is
 // retried. The step is idempotent: a live version never changes, so writing
-// its key twice writes the same value.
+// its key twice writes the same value. The Drop of the replaced version's key
+// is attempted even when the Put fails, so a Put error does not also leave
+// the old content in the cache; the Put error is returned after it.
 //
 // It takes no lock: the live check and the outline are read in one
 // read-only snapshot, and the Redis calls come after it. If a newer Promote
@@ -537,13 +540,13 @@ func (s *Service) StepRefreshCache(ctx context.Context, _ step.Flow, in publishf
 	if !live {
 		return nil
 	}
-	if err := outlinecache.Put(ctx, s.pub.Cache, in.VersionID, o.Modules); err != nil {
-		return unavailable(err)
-	}
+	putErr := outlinecache.Put(ctx, s.pub.Cache, in.VersionID, o.Modules)
+	var dropErr error
 	if in.PreviousVersionID != nil && *in.PreviousVersionID != in.VersionID {
-		if err := outlinecache.Drop(ctx, s.pub.Cache, *in.PreviousVersionID); err != nil {
-			return unavailable(err)
-		}
+		dropErr = outlinecache.Drop(ctx, s.pub.Cache, *in.PreviousVersionID)
+	}
+	if err := errors.Join(putErr, dropErr); err != nil {
+		return unavailable(err)
 	}
 	return nil
 }
