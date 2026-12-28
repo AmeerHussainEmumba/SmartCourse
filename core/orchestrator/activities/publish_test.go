@@ -3,13 +3,17 @@ package activities_test
 import (
 	"encoding/json"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
+	"go.temporal.io/sdk/workflow"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/activities"
 	coursewf "github.com/AmeerHussainEmumba/SmartCourse/core/orchestrator/workflows/course"
@@ -349,25 +353,46 @@ func TestPublishWorkflow_CancelDuringPromoteStillHandsOff(t *testing.T) {
 	require.Equal(t, "course.course_published", (*published)[0].EventType)
 }
 
-// RefreshCache runs beside the hand-off of course_published, not before it:
-// it fails three times (retried 1, 2 and 4 s apart), and by its second call
-// the event has already been handed off. Run one after the other (cache
-// first), no RefreshCache call would see the event.
+// RefreshCache runs beside the hand-off of course_published, neither before
+// nor after it. The hand-off completes when Temporal has started the detached
+// publish child, so the child's start is held until RefreshCache has been
+// called: a workflow that scheduled RefreshCache only after the hand-off
+// completed would never get there (the hold times out and the test fails).
+// RefreshCache then fails three times (retried 1, 2 and 4 s apart), and by
+// its second call the event has been handed off, so a workflow that ran it
+// before the hand-off (cache first) fails too.
 func TestPublishWorkflow_RefreshCacheRunsBesideTheHandOff(t *testing.T) {
 	f, c := newFakeCourseClient(t, map[string]answer{
 		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
 	})
 	f.fail5xx = map[string]int{publishflow.PathRefreshCache: 3}
+	refreshCalled := make(chan struct{})
+	var once sync.Once
 	var seen []int // events handed off at each RefreshCache call
 	f.onCall = func(path string) {
 		if path == publishflow.PathRefreshCache {
 			seen = append(seen, len(f.published))
+			once.Do(func() { close(refreshCalled) })
 		}
 	}
-	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput())
+	var handOffWaitedOut atomic.Bool
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput(), func(env *testsuite.TestWorkflowEnvironment) {
+		env.SetOnChildWorkflowStartedListener(func(info *workflow.Info, _ workflow.Context, _ converter.EncodedValues) {
+			if info.WorkflowType.Name != eventflow.PublishEventWorkflowName {
+				return
+			}
+			select {
+			case <-refreshCalled:
+			case <-time.After(2 * time.Second): // under the test env's 3 s timeout
+				handOffWaitedOut.Store(true)
+			}
+		})
+	})
+	require.False(t, handOffWaitedOut.Load(), "RefreshCache was not called while the hand-off was still open")
 	require.NoError(t, env.GetWorkflowError())
 	require.Equal(t, 4, countPath(f, publishflow.PathRefreshCache), "three failures, then the answer")
 	require.Len(t, seen, 4)
+	require.Zero(t, seen[0], "RefreshCache was first called before the event was handed off")
 	require.Equal(t, 1, seen[1], "the event was handed off while RefreshCache was still retrying")
 	require.Zero(t, countPath(f, publishflow.PathRelease))
 	require.Len(t, *published, 1)

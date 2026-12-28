@@ -27,6 +27,10 @@ import (
 // flight and the most seen at once. A key in missing is ErrNotFound; a key in
 // broken returns its error. Calls that are cancelled return the context's
 // error, as the real client does.
+//
+// With gateAt set, a call that succeeds first waits until gateAt calls are in
+// flight at once (a barrier), so a test can make the pool fill up without
+// relying on timing; the barrier gives up after gateTimeout (gateTimedOut).
 type statStore struct {
 	objectstore.Store
 	delay    time.Duration
@@ -37,6 +41,17 @@ type statStore struct {
 	calls    atomic.Int32
 	mu       sync.Mutex
 	statted  []string
+
+	gateAt       int32
+	gateOnce     sync.Once
+	gate         chan struct{}
+	gateTimedOut atomic.Bool
+}
+
+const gateTimeout = 5 * time.Second
+
+func newGatedStore(at int32, delay time.Duration) *statStore {
+	return &statStore{delay: delay, gateAt: at, gate: make(chan struct{})}
 }
 
 func (s *statStore) Stat(ctx context.Context, key string) (objectstore.AssetInfo, error) {
@@ -59,6 +74,18 @@ func (s *statStore) Stat(ctx context.Context, key string) (objectstore.AssetInfo
 		}
 		return objectstore.AssetInfo{}, s.broken[key]
 	}
+	if s.gate != nil {
+		if n >= s.gateAt {
+			s.gateOnce.Do(func() { close(s.gate) })
+		}
+		select {
+		case <-s.gate:
+		case <-ctx.Done():
+			return objectstore.AssetInfo{}, ctx.Err()
+		case <-time.After(gateTimeout):
+			s.gateTimedOut.Store(true)
+		}
+	}
 	select {
 	case <-time.After(s.delay):
 		return objectstore.AssetInfo{Size: 1}, nil
@@ -77,9 +104,12 @@ func keys(n int) []string {
 
 func TestCheckAssets_BoundsTheCallsInFlight(t *testing.T) {
 	defer goleak.VerifyNone(t)
-	s := &statStore{delay: 5 * time.Millisecond}
+	// The first AssetCheckWorkers calls wait until all of them are in flight,
+	// so the pool is seen full without depending on how fast goroutines start.
+	s := newGatedStore(coursesvc.AssetCheckWorkers, time.Millisecond)
 	require.NoError(t, coursesvc.CheckAssets(context.Background(), s, keys(100), coursesvc.AssetCheckWorkers))
 	require.EqualValues(t, 100, s.calls.Load(), "every key was checked once")
+	require.False(t, s.gateTimedOut.Load(), "AssetCheckWorkers calls were never in flight at once")
 	require.EqualValues(t, coursesvc.AssetCheckWorkers, s.maxSeen.Load(), "never more than the worker count at once, and the pool was used")
 
 	few := &statStore{delay: 5 * time.Millisecond}
