@@ -255,13 +255,14 @@ func mailCount(t testing.TB, s *harness.Stack) int {
 //  3. Release 150 goroutines together (a start barrier) each doing
 //     POST /enrollments for the course, each with its own Idempotency-Key and
 //     its own client address, through the real course-api. Record each status
-//     code and latency. A 202 (the workflow took longer than the API's 5 s
-//     wait) is sent again with the same key until the answer is final.
+//     code and latency. Each answer is a 202 with the enrollment id; the
+//     client polls its Location (GET /enrollments/{id}) until the enroll is
+//     decided.
 //
 // Assertions:
-//   - Every first answer is 201, 409 or 202; none is a 5xx, a 429 or a
-//     timeout. Exactly 25 requests end 201; the other 125 end 409 with the
-//     code course_full, decided by the workflow step under the course row lock.
+//   - Every first answer is 202; none is a 5xx, a 429 or a timeout. Exactly
+//     25 status reads end active; the other 125 end rejected with the reason
+//     course_full, decided by the workflow step under the course row lock.
 //   - course.enrollments has exactly 25 rows for the course, all active, one
 //     per student (the partial unique index): a refusal writes no row.
 //   - After the consumers drain, analytics shows 25 enrollments for the course
@@ -272,8 +273,9 @@ func mailCount(t testing.TB, s *harness.Stack) int {
 //     0, and all of them are back at 0 afterwards (and the worker's lag and
 //     queue gauges read 0 once they refresh).
 //   - Retrying a request with the same Idempotency-Key gets the same answer
-//     (the key names the workflow): a winner's 201 with the same id, a
-//     loser's 409 course_full; no second seat is taken.
+//     (the key names the enrollment and its workflow): 202 with the same id,
+//     read active for a winner and rejected course_full for a loser; no
+//     second seat is taken.
 //
 // Ported to the nine-binary harness: Kafka only (the in-process transport and
 // its subtest are gone); the backlog is the pending publish workflows in
@@ -338,7 +340,7 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		key      string
 		reqID    string
 		err      error
-		settled  time.Duration // from the start of the burst to the final answer
+		settled  time.Duration // from the start of the burst to the decision on the status read
 		final    harness.EnrollResult
 		settleEr error
 	}
@@ -362,12 +364,12 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 				var body struct {
 					ID string `json:"id"`
 				}
-				if resp.Status == http.StatusCreated && json.Unmarshal(resp.Body, &body) == nil {
+				if resp.Status == http.StatusAccepted && json.Unmarshal(resp.Body, &body) == nil {
+					// The status read decides it.
 					r.final.ID, _ = uuid.Parse(body.ID)
-				}
-				if resp.Status == http.StatusAccepted {
-					// Still being decided: the same key gets the answer.
-					r.final, r.settleEr = s.TryEnroll(u, course, key)
+					var st harness.EnrollmentStatus
+					st, r.settleEr = s.AwaitEnrollmentSettled(u, r.final.ID, harness.StatusTimeout)
+					r.final.Status, r.final.Code = st.Status, st.Reason
 				}
 				r.settled = time.Since(burstStart)
 			}
@@ -392,31 +394,31 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		case r.err != nil:
 			t.Errorf("student %d: %v (a timeout or connection error)", i, r.err)
 			other++
-		case r.status != http.StatusCreated && r.status != http.StatusConflict && r.status != http.StatusAccepted:
-			t.Errorf("student %d: HTTP %d, want 201, 409 or 202", i, r.status)
+		case r.status != http.StatusAccepted:
+			t.Errorf("student %d: HTTP %d %s, want 202", i, r.status, r.final.Code)
 			other++
 		case r.settleEr != nil:
-			t.Errorf("student %d: the 202 never got a final answer: %v (last %+v)", i, r.settleEr, r.final)
+			t.Errorf("student %d: the status read never decided: %v (last %+v)", i, r.settleEr, r.final)
 			other++
-		case r.final.HTTP == http.StatusCreated:
+		case r.final.Active():
 			created++
 			winners = append(winners, i)
-		case r.final.HTTP == http.StatusConflict && r.final.Code == "course_full":
+		case r.final.Rejected("course_full"):
 			full++
 			losers = append(losers, i)
 		default:
-			t.Errorf("student %d: final answer %+v, want 201 or 409 course_full", i, r.final)
+			t.Errorf("student %d: final state %+v, want active or rejected course_full", i, r.final)
 			other++
 		}
 	}
 	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
 	sort.Slice(settles, func(i, j int) bool { return settles[i] < settles[j] })
-	t.Logf("%d requests in %s: %d created, %d course_full, %d other (%d first answered 202); first-answer latency p50 %s p95 %s max %s; time to the final answer p50 %s p95 %s max %s",
+	t.Logf("%d requests in %s: %d active, %d course_full, %d other (%d answered 202); 202 latency p50 %s p95 %s max %s; time to the decision on the status read p50 %s p95 %s max %s",
 		students, burst.Round(time.Millisecond), created, full, other, pendingFirst,
 		latencies[len(latencies)/2].Round(time.Millisecond), latencies[len(latencies)*95/100].Round(time.Millisecond), latencies[len(latencies)-1].Round(time.Millisecond),
 		settles[len(settles)/2].Round(time.Millisecond), settles[len(settles)*95/100].Round(time.Millisecond), settles[len(settles)-1].Round(time.Millisecond))
 	if created != seats || full != students-seats {
-		t.Errorf("%d created and %d course_full, want exactly %d and %d", created, full, seats, students-seats)
+		t.Errorf("%d active and %d rejected course_full, want exactly %d and %d", created, full, seats, students-seats)
 	}
 
 	// Rows.
@@ -437,7 +439,7 @@ func TestE2E_E09_EnrollmentUnderLoad(t *testing.T) {
 		}
 		r := results[i]
 		again, err := s.TryEnroll(users[i], course, r.key)
-		if err != nil || again.HTTP != r.final.HTTP || again.ID != r.final.ID || again.Code != r.final.Code {
+		if err != nil || again.HTTP != r.final.HTTP || again.ID != r.final.ID || again.Status != r.final.Status || again.Code != r.final.Code {
 			t.Errorf("retry of student %d's key: %+v (err %v), want the same answer %+v", i, again, err, r.final)
 		}
 	}

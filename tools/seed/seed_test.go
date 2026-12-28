@@ -390,22 +390,146 @@ func TestLoadConfig_Defaults(t *testing.T) {
 	}
 }
 
-// A slow enroll answers 202: the seed repeats the same request with the same
-// Idempotency-Key until it is decided (DR-037), and never sends a second key.
-func TestRun_RepeatsAPendingEnrollWithTheSameKey(t *testing.T) {
+// POST /enrollments answers 202 at once: the seed sends it once per key and
+// polls the status read (Location) through pending until it is decided, and
+// never sends a second key. A rerun sends the same key, gets the same id and
+// reads the enrollment at once.
+func TestRun_PollsTheEnrollmentStatusRead(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	if len(h.f.enrollKeys) != 6 {
+		t.Errorf("%d enrollment keys used, want 6 (one per planned enrollment)", len(h.f.enrollKeys))
+	}
+	for k, ks := range h.f.enrollKeys {
+		if !ks.decided || ks.posts != 1 || ks.reads != enrollPendingPolls+1 || ks.reason != "" {
+			t.Errorf("key %s: %d posts, %d reads, decided %v %q; want 1 post and %d reads (polled through pending)",
+				k, ks.posts, ks.reads, ks.decided, ks.reason, enrollPendingPolls+1)
+		}
+	}
+	h.f.mu.Unlock()
+
+	if code := h.run(t); code != 0 {
+		t.Fatalf("second run exit %d\n%s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	if len(h.f.enrollKeys) != 6 {
+		t.Errorf("second run used %d keys, want the same 6", len(h.f.enrollKeys))
+	}
+	for k, ks := range h.f.enrollKeys {
+		if ks.posts != 2 || ks.reads != enrollPendingPolls+1 {
+			t.Errorf("key %s: %d posts, %d request reads; want 2 posts and no new request read (the row answers)", k, ks.posts, ks.reads)
+		}
+	}
+}
+
+// An enrollment made under another key (an older seed, by hand) comes back
+// rejected already_enrolled through the status read: the seed finds it in the
+// student's list and carries on.
+func TestRun_AlreadyEnrolledUnderAnotherKeyIsFoundInTheList(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	h.f.enrollKeys = map[string]*enrollKeyState{} // the keys are gone: new ids
+	h.f.mu.Unlock()
+	if code := h.run(t); code != 0 {
+		t.Fatalf("second run exit %d\n%s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	if len(h.f.enrollKeys) != 6 {
+		t.Errorf("second run used %d keys, want 6", len(h.f.enrollKeys))
+	}
+	for k, ks := range h.f.enrollKeys {
+		if ks.reason != "already_enrolled" {
+			t.Errorf("key %s: reason %q, want already_enrolled", k, ks.reason)
+		}
+	}
+	if len(h.f.enrollments) != 6 {
+		t.Errorf("enrollments = %d, want 6 (nothing duplicated)", len(h.f.enrollments))
+	}
+}
+
+// The last lesson answers 202 completing and its completion workflow commits
+// later: the seed polls the progress until course_completed.
+func TestRun_PollsTheProgressUntilTheCourseIsCompleted(t *testing.T) {
 	h := newHarness(t)
 	if code := h.run(t); code != 0 {
 		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
 	}
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	if len(h.f.enrollKeys) != 6 {
-		t.Errorf("%d enrollment keys used, want 6 (one per planned enrollment)", len(h.f.enrollKeys))
-	}
-	for k, ks := range h.f.enrollKeys {
-		if !ks.decided || ks.posts != enrollPendingPolls+1 {
-			t.Errorf("key %s: %d requests, decided %v; want %d (repeated through the 202s)", k, ks.posts, ks.decided, enrollPendingPolls+1)
+	completed := 0
+	for _, e := range h.f.enrollments {
+		if e.completing != "" {
+			t.Errorf("enrollment %s: the seed moved on while %s was completing", e.id, e.completing)
 		}
+		if e.completed {
+			completed++
+		}
+	}
+	if completed == 0 {
+		t.Error("no enrollment completed its course; the dataset plans one")
+	}
+}
+
+// The verification confirm answers 202 activating; login answers 401 until the
+// activation commits, and the seed retries it.
+func TestRun_LogsInOnceTheActivationCommits(t *testing.T) {
+	h := newHarness(t)
+	h.f.activationLogins = 2
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	if users, _, _, _ := h.totals(); users != 16 {
+		t.Errorf("users = %d, want 16", users)
+	}
+}
+
+// A role change answers 202 with Location, the role change's status read: the
+// seed polls it until completed. A rerun finds the role in place (no PATCH).
+func TestRun_PollsTheRoleChange(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run(t); code != 0 {
+		t.Fatalf("exit %d\nlogs: %s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	if len(h.f.roleChanges) != len(instructorNames) {
+		t.Errorf("%d role changes, want %d (one per instructor)", len(h.f.roleChanges), len(instructorNames))
+	}
+	for id, rc := range h.f.roleChanges {
+		if rc.state != "completed" || rc.reads != roleChangePendingPolls+1 {
+			t.Errorf("role change %s: %s after %d reads, want completed after %d", id, rc.state, rc.reads, roleChangePendingPolls+1)
+		}
+	}
+	h.f.counts = map[string]int{}
+	h.f.mu.Unlock()
+	if code := h.run(t); code != 0 {
+		t.Fatalf("second run exit %d\n%s", code, h.logs)
+	}
+	h.f.mu.Lock()
+	defer h.f.mu.Unlock()
+	for k, n := range h.f.counts {
+		if strings.HasSuffix(k, "/role") {
+			t.Errorf("second run sent %d %s", n, k)
+		}
+	}
+}
+
+// A role change the deciding step refuses fails the run with its reason.
+func TestRun_ARejectedRoleChangeFails(t *testing.T) {
+	h := newHarness(t)
+	h.f.rejectRoleChanges = true
+	if code := h.run(t); code != 1 {
+		t.Fatalf("exit %d, want 1", code)
+	}
+	if !strings.Contains(h.logs.String(), "not_authorized") {
+		t.Errorf("logs lack the reason:\n%s", h.logs)
 	}
 }
 

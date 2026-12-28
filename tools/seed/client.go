@@ -101,27 +101,37 @@ func (c *client) do(ctx context.Context, method, path, token string, body, out a
 
 // doWith is do with an Idempotency-Key header (none when key is empty).
 func (c *client) doWith(ctx context.Context, method, path, token, key string, body, out any) error {
+	_, err := c.doLoc(ctx, method, path, token, key, body, out)
+	return err
+}
+
+// doLoc is doWith that also returns the answer's Location header: a 202 names
+// its status read there ("" when the answer has none).
+func (c *client) doLoc(ctx context.Context, method, path, token, key string, body, out any) (string, error) {
 	var payload []byte
 	if body != nil {
 		var err error
 		if payload, err = json.Marshal(body); err != nil {
-			return fmt.Errorf("encode %s %s: %w", method, path, err)
+			return "", fmt.Errorf("encode %s %s: %w", method, path, err)
 		}
 	}
 	for attempt := 0; ; attempt++ {
-		err := c.once(ctx, method, path, token, key, payload, out)
+		var loc string
+		err := c.once(ctx, method, path, token, key, payload, out, &loc)
 		if statusOf(err) != http.StatusTooManyRequests || attempt >= c.maxRateLimitRetries {
-			return err
+			return loc, err
 		}
 		c.logger.Warn("rate limited; waiting before retrying",
 			slog.String("method", method), slog.String("path", path), slog.Duration("wait", c.rateLimitWait))
 		if err := c.sleep(ctx, c.rateLimitWait); err != nil {
-			return err
+			return "", err
 		}
 	}
 }
 
-func (c *client) once(ctx context.Context, method, path, token, key string, payload []byte, out any) error {
+// once sends one request. A 2xx answer's Location header goes to loc when loc
+// is not nil.
+func (c *client) once(ctx context.Context, method, path, token, key string, payload []byte, out any, loc *string) error {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(payload))
 	if err != nil {
 		return err
@@ -162,6 +172,9 @@ func (c *client) once(ctx context.Context, method, path, token, key string, payl
 			return fmt.Errorf("%s %s: decode response: %w", method, path, err)
 		}
 	}
+	if loc != nil {
+		*loc = resp.Header.Get("Location")
+	}
 	return nil
 }
 
@@ -169,7 +182,7 @@ func (c *client) once(ctx context.Context, method, path, token, key string, payl
 func (c *client) ready(ctx context.Context, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for {
-		err := c.once(ctx, http.MethodGet, "/health/ready", "", "", nil, nil)
+		err := c.once(ctx, http.MethodGet, "/health/ready", "", "", nil, nil, nil)
 		if err == nil {
 			return nil
 		}

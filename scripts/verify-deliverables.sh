@@ -126,7 +126,7 @@ register_user() { # email -> 0 ok; sets FIX_ERR on failure
   tok=$(mail_token "$email") || { FIX_ERR="no verification mail to $email in Mailpit ($MAILPIT_URL) within 60 s"; return 1; }
   req POST "$IDENTITY_URL/api/v1/auth/verify-email/confirm" "" \
     "$(jq -nc --arg t "$tok" --arg p "$USER_PASSWORD" '{token:$t,password:$p,full_name:"Verify Script"}')"
-  case "$HTTP_CODE" in 200|202) ;; *) FIX_ERR="verify $email: HTTP $HTTP_CODE $HTTP_BODY"; return 1 ;; esac
+  [ "$HTTP_CODE" = 202 ] || { FIX_ERR="verify $email: want 202, got HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
   wait_active "$email" "$USER_PASSWORD" || { FIX_ERR="register $email: account not active: $FIX_ERR"; return 1; }
 }
 
@@ -186,7 +186,20 @@ ensure_instructor() {
     return 1
   fi
   req PATCH "$IDENTITY_URL/api/v1/admin/users/$uid/role" "$LOGIN_TOKEN" '{"role":"instructor","status":"active"}'
-  [ "$HTTP_CODE" = 200 ] || { FIX_ERR="promote to instructor: HTTP $HTTP_CODE $HTTP_BODY"; return 1; }
+  case "$HTTP_CODE" in
+    200) ;; # already an instructor: nothing to change
+    202) # the role change runs (ADR-0048): poll its status read for up to 60 s
+      local rid deadline=$((SECONDS + 60)) admin_tok=$LOGIN_TOKEN
+      rid=$(jqr .request_id)
+      while :; do
+        req GET "$IDENTITY_URL/api/v1/admin/users/$uid/role-changes/$rid" "$admin_tok" ''
+        [ "$HTTP_CODE" = 200 ] && [ "$(jqr .status)" = completed ] && break
+        [ "$HTTP_CODE" = 200 ] && [ "$(jqr .status)" != pending ] && { FIX_ERR="promote to instructor: $HTTP_BODY"; return 1; }
+        [ "$SECONDS" -ge "$deadline" ] && { FIX_ERR="promote to instructor: still $HTTP_CODE $HTTP_BODY after 60 s"; return 1; }
+        sleep 1
+      done ;;
+    *) FIX_ERR="promote to instructor: HTTP $HTTP_CODE $HTTP_BODY"; return 1 ;;
+  esac
   login_user "$email" "$USER_PASSWORD" || return 1 # the role is read from the auth Redis; a fresh login keeps it simple
   INSTR_TOKEN=$LOGIN_TOKEN; INSTR_ID=$LOGIN_ID
 }
@@ -273,7 +286,7 @@ check_B_1_3() {
   tok=$(mail_token "$email") || { fail "no verification mail to $email in Mailpit within 60 s"; return; }
   req POST "$IDENTITY_URL/api/v1/auth/verify-email/confirm" "" \
     "$(jq -nc --arg t "$tok" --arg p "$USER_PASSWORD" '{token:$t,password:$p,full_name:"Verify Script"}')"
-  case "$HTTP_CODE" in 200|202) ;; *) fail "confirm the link: want 200 or 202, got $HTTP_CODE $HTTP_BODY"; return ;; esac
+  [ "$HTTP_CODE" = 202 ] || { fail "confirm the link: want 202, got $HTTP_CODE $HTTP_BODY"; return; }
   wait_active "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   login_user "$email" "$USER_PASSWORD" || { fail "$FIX_ERR"; return; }
   req GET "$IDENTITY_URL/api/v1/me" "$LOGIN_TOKEN" ''
@@ -329,14 +342,25 @@ check_B_2_3() {
   fi
 }
 
-# enroll_once TOKEN COURSE_ID KEY: POST /enrollments with the Idempotency-Key,
-# repeating a 202 (still being decided, DR-037) with the same key for up to 60 s.
-# Leaves the final answer in HTTP_CODE / HTTP_BODY.
+# enroll_once TOKEN COURSE_ID KEY: POST /enrollments with the Idempotency-Key
+# (a 503 is repeated with the same key). The answer is 202 pending with the
+# enrollment id (ADR-0048); the status read GET /enrollments/{id} is then polled
+# for up to 60 s until it leaves pending (active, or rejected with a reason).
+# Leaves the status read's answer in HTTP_CODE / HTTP_BODY (200), or the POST's
+# answer when it was refused at once (a 4xx).
 enroll_once() {
-  local deadline=$((SECONDS + 60))
+  local deadline=$((SECONDS + 60)) id
   while :; do
     req POST "$COURSE_URL/api/v1/enrollments" "$1" "$(jq -nc --arg c "$2" '{course_id:$c}')" -H "Idempotency-Key: $3"
-    case "$HTTP_CODE" in 202|503) ;; *) return 0 ;; esac
+    [ "$HTTP_CODE" = 503 ] || break
+    [ "$SECONDS" -ge "$deadline" ] && return 0
+    sleep 1
+  done
+  [ "$HTTP_CODE" = 202 ] || return 0
+  id=$(jqr .id)
+  while :; do
+    req GET "$COURSE_URL/api/v1/enrollments/$id" "$1" ''
+    [ "$HTTP_CODE" = 200 ] && [ "$(jqr .status)" != pending ] && return 0
     [ "$SECONDS" -ge "$deadline" ] && return 0
     sleep 1
   done
@@ -348,7 +372,7 @@ enroll_student() {
   [ "$PUBLISH_FINAL_STATE" = live ] || { FIX_ERR="course not live (status '$PUBLISH_FINAL_STATE')"; return 1; }
   ensure_student || return 1
   enroll_once "$STUDENT_TOKEN" "$COURSE_ID" "verify-enroll-$RUN_ID"
-  [ "$HTTP_CODE" = 201 ] || { FIX_ERR="enroll: want 201, got $HTTP_CODE $HTTP_BODY"; return 1; }
+  [ "$HTTP_CODE" = 200 ] || { FIX_ERR="enroll: want 202 then a 200 status read, got $HTTP_CODE $HTTP_BODY"; return 1; }
   ENROLL_ID=$(jqr .id)
   [ "$(jqr .status)" = active ] || { FIX_ERR="enrollment $ENROLL_ID is '$(jqr .status)', want active"; ENROLL_ID=""; return 1; }
 }
@@ -356,10 +380,11 @@ enroll_student() {
 check_B_1_4() {
   enroll_student || { fixture_fail; return; }
   enroll_once "$STUDENT_TOKEN" "$COURSE_ID" "verify-enroll-dup-$RUN_ID"
-  [ "$HTTP_CODE" = 409 ] || { fail "duplicate enrollment (a new key): want 409, got $HTTP_CODE $HTTP_BODY"; return; }
+  [ "$HTTP_CODE" = 200 ] && [ "$(jqr .status)" = rejected ] && [ "$(jqr .reason)" = already_enrolled ] \
+    || { fail "duplicate enrollment (a new key): want status rejected already_enrolled, got $HTTP_CODE $HTTP_BODY"; return; }
   enroll_once "$STUDENT_TOKEN" "00000000-0000-4000-8000-000000000000" "verify-enroll-unknown-$RUN_ID"
   case "$HTTP_CODE" in
-    404|409|422) pass "first enroll 201 active, duplicate 409, unknown course $HTTP_CODE" ;;
+    404|409|422) pass "first enroll 202 then active, duplicate rejected already_enrolled, unknown course $HTTP_CODE" ;;
     *) fail "unknown course: want a 4xx refusal (404), got $HTTP_CODE $HTTP_BODY" ;;
   esac
 }
@@ -368,7 +393,7 @@ check_B_3_1() {
   enroll_student || { fixture_fail; return; }
   req GET "$COURSE_URL/api/v1/enrollments/$ENROLL_ID/progress" "$STUDENT_TOKEN" ''
   [ "$HTTP_CODE" = 200 ] || { fail "GET progress: want 200, got $HTTP_CODE $HTTP_BODY"; return; }
-  pass "enrollment 201 active, and progress initialised (200)"
+  pass "enrollment active, and progress initialised (200)"
 }
 
 check_B_5a() {

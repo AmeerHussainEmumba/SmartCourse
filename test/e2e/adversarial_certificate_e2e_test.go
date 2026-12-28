@@ -21,16 +21,19 @@ import (
 // consumer before the student's last lesson: after any worker downtime the
 // directory can lag behind the student.
 //
-// The completion step (CompleteCourseWorkflow, run by the orchestrator) treats
-// a missing name as retryable (enrollment.ErrNameNotKnown) and its retry has no
-// attempt limit (eventflow.ChangeRetry). The test holds the directory back for
-// 90 s (an uncommitted conflicting row makes the consumer's insert wait), which
-// a lagging group, a slow query or a restart reproduces without help. While it
-// waits, the last lesson answers 503 (course-api waits 5 s for the workflow);
-// the same click again joins the same workflow.
+// The completion step (CompleteCourseWorkflow, run by the orchestrator)
+// retries a missing name (name_pending) a few times, about 15 s, and then
+// ends refused with name_pending, writing nothing. The test holds the
+// directory back for 90 s (an uncommitted conflicting row makes the
+// consumer's insert wait), which a lagging group, a slow query or a restart
+// reproduces without help. The last lesson answers 202 completing at once;
+// while the name is missing the progress read (its Location) says completing
+// and then shows last_request rejected name_pending. The student's next click
+// on the last lesson starts the completion again (a refused run can be re-run).
 //
-// Expected: once the directory has the student the certificate is issued
-// without operator action, carrying the student's real name.
+// Expected: once the directory has the student, the next click completes the
+// course (202, then progress course_completed) and the certificate is issued,
+// carrying the student's real name.
 // Run: cd test/e2e && GOWORK=off go test -tags=e2e -count=1 -v -run TestAdversarial_CertificateNeedsNameMirror .
 func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -50,13 +53,27 @@ func TestAdversarial_CertificateNeedsNameMirror_SurvivesAMirrorStall(t *testing.
 	s.Start(t, harness.CourseWorker)
 	enrollment := s.Enroll(t, student, course)
 	keys := s.LessonKeys(t, student, enrollment)
-	if r, err := s.TryCompleteLesson(student, enrollment, keys[0]); err != nil || r.HTTP == http.StatusOK {
-		t.Logf("the last lesson answered %+v (err %v) with the directory held back; expected 503 while the step waits for the name", r, err)
+	if r, err := s.TryCompleteLesson(student, enrollment, keys[0]); err != nil || r.HTTP != http.StatusAccepted || r.Status != "completing" {
+		t.Errorf("the last lesson with the directory held back: %+v (err %v), want 202 completing", r, err)
 	}
+	// The completion cannot finish without the name: progress never reads
+	// course_completed while the directory is held, and the run ends refused
+	// with name_pending (logged, not asserted: the retry window may change).
 	time.Sleep(90 * time.Second)
+	if p, err := s.ReadProgress(student, enrollment); err != nil || p.CourseCompleted {
+		t.Errorf("progress with the directory held back: %+v (err %v), want not completed", p, err)
+	} else {
+		t.Logf("progress with the directory held back: status %q last_request %s", p.Status, p.LastRequest)
+	}
 	lock.Release() // the directory catches up now
+	harness.Eventually(t, time.Minute, "the student's name in the directory", func() error {
+		if n := s.MustCount(t, `SELECT count(*) FROM course.user_directory WHERE user_id = ? AND full_name <> 'held'`, student.ID); n != 1 {
+			return harness.Errf("no directory row yet")
+		}
+		return nil
+	})
 
-	s.CompleteLesson(t, student, enrollment, keys[0]) // the same workflow, joined
+	s.CompleteLesson(t, student, enrollment, keys[0]) // the next click: 202, then course_completed
 	harness.Eventually(t, 2*time.Minute, "the student's certificate without operator action", func() error {
 		certs := s.Certificates(t, student)
 		if len(certs) != 1 {

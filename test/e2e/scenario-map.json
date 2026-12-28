@@ -112,7 +112,7 @@
     },
     "TestE2E_F7_DeadWorkerNeverHangsARequest": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "with no worker, enroll is accepted (202) and completes later; archive answers 503 within the result bound and still runs"
+      "note": "with no worker, enroll, withdraw and archive answer 202 at once; the status reads stay pending/withdrawing and reach active, withdrawn, archived once the worker is back"
     },
     "TestE2E_F8_RejectedRequestIsNotAWorkflowFailure": {
       "services": ["identity", "course", "orchestrator"],
@@ -120,7 +120,11 @@
     },
     "TestE2E_F11_EnrollmentStatusLifecycle": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "the 202 is {status: pending} with no status URL (DR-037) and lists nothing while queued; the same key answers 201 once decided, read active (404 for another student or an unknown id); the last seat's loser gets 409 course_full again for the same key"
+      "note": "the 202 is {id, course_id, status: pending} with Location GET /enrollments/{id}; the read says pending while queued (404 for another student or an unknown id), then active; the same key names the same id; the last seat's loser reads rejected course_full, again for the same key"
+    },
+    "TestE2E_F12_AcceptedCallsNameTheirStatusRead": {
+      "services": ["identity", "course", "orchestrator"],
+      "note": "every call that starts a workflow answers 202 with a body and a Location; each status read reaches its final state (publish, enroll, lessons, withdraw, remove, archive, unarchive, delete, category delete, role change)"
     },
     "TestE2E_F9_FailedPublishLeavesNothingBehind": {
       "services": ["identity", "course", "orchestrator"],
@@ -158,9 +162,9 @@
       "services": ["identity", "course", "analytics", "orchestrator"],
       "note": "auth Redis primary killed just after a suspension; the promoted standby keeps the delete"
     },
-    "TestE2E_R07_FullCourseAnswers409Quickly": {
+    "TestE2E_R07_FullCourseRejectsQuickly": {
       "services": ["identity", "course", "orchestrator"],
-      "note": "a full course answers 409 course_full at once, under a burst and one by one"
+      "note": "a full course answers 202 and its status read is rejected course_full quickly, under a burst and one by one"
     },
     "TestE2E_S01_CourseAuthoringSurface": {
       "services": ["identity", "course", "orchestrator"],

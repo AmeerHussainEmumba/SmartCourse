@@ -103,9 +103,9 @@ func runMatrix(t *testing.T, rows []accessRow) int {
 //     Idempotent-Replayed: true; the same key with another body is 422
 //     idempotency_key_reused; an invalid key is 400; another user's identical
 //     key is independent. POST /enrollments requires a key (400 without one);
-//     the key names the enroll workflow, so a repeated key gets the same
-//     answer: the same 201 enrollment, or the same 409 course_unavailable for
-//     an unknown course.
+//     the key names the enrollment and its workflow, so a repeated key gets
+//     the same answer: 202 with the same enrollment id (read active), or the
+//     same 409 course_unavailable at once for an unknown course.
 //   - A role change deletes the user's authorization entry, so the user's
 //     existing token is refused with 401 auth_entry_missing on the instructor's
 //     course write, the admin role route and the audit-api failed-events API
@@ -163,10 +163,7 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 
 	// Make staleAdmin and staleInstructor stale by demoting them.
 	for _, u := range []*harness.User{staleAdmin, staleInstructor} {
-		code, body, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+u.ID.String()+"/role", admin.Token, map[string]string{"role": "student", "status": "active"})
-		if err != nil || code != 200 {
-			t.Fatalf("demote %s: HTTP %d %s (err %v)", u.Email, code, body, err)
-		}
+		s.ChangeRole(t, admin.Token, u.ID, "student", "active") // 202, then completed
 	}
 
 	W := s.AuditURL + "/api/v1/admin/failed-events"
@@ -398,6 +395,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		if r, err := harness.DoFull("POST", C+"/enrollments", outsider.Token, map[string]string{"course_id": course.ID.String()}, nil); err != nil || r.Status != 400 {
 			t.Errorf("enrollment without an Idempotency-Key: %+v (err %v), want 400", r, err)
 		}
+		// An unknown course is a cheap check: 409 course_unavailable at once,
+		// no workflow, every time.
 		refusedKey := uuid.NewString()
 		for i := 0; i < 2; i++ {
 			if r, err := s.TryEnroll(outsider, &harness.Course{ID: uuid.MustParse(unknown)}, refusedKey); err != nil || r.HTTP != 409 || r.Code != "course_unavailable" {
@@ -408,8 +407,8 @@ func TestE2E_E14_AuthAndAccessOnNewSurface(t *testing.T) {
 		var enrollmentID uuid.UUID
 		for i := 0; i < 2; i++ {
 			r, err := s.TryEnroll(outsider, course, enrollKey)
-			if err != nil || r.HTTP != 201 {
-				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 201", i+1, r, err)
+			if err != nil || !r.Active() {
+				t.Errorf("enrollment with a key, attempt %d: %+v (err %v), want 202 then active", i+1, r, err)
 				continue
 			}
 			if i == 0 {

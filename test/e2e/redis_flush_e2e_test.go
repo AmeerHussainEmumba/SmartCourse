@@ -43,12 +43,10 @@ func TestE2E_RedisFlush_EntriesComeBackThroughIdentityOnly(t *testing.T) {
 		}
 		return r.Status, string(r.Body), ""
 	}
+	// setRole: 202, then the role change's status read says completed.
 	setRole := func(userID, role string) {
 		t.Helper()
-		code, raw, err := harness.Do("PATCH", s.IdentityURL+"/api/v1/admin/users/"+userID+"/role", s.AdminToken(t), map[string]any{"role": role, "status": "active"})
-		if err != nil || code != http.StatusOK {
-			t.Fatalf("set role %s: HTTP %d %s (err %v)", role, code, raw, err)
-		}
+		s.ChangeRole(t, s.AdminToken(t), uuid.MustParse(userID), role, "active")
 	}
 	refresh := func(refreshToken string) (access, next string) {
 		t.Helper()

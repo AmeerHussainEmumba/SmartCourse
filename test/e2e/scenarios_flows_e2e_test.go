@@ -94,8 +94,8 @@ func TestE2E_F1_EventsKeepTheirActor(t *testing.T) {
 //     about 5 seconds (the workflow start is bounded at 5 s; measured 2.5 s), not a hang.
 //   - Nothing was committed: no enrollment row, no event on any topic.
 //   - Reads still work (GET /courses 200).
-//   - When Temporal is back the same request (same Idempotency-Key) enrolls
-//     (201), the enrollment is active, and its event is published exactly once.
+//   - When Temporal is back the same request (same Idempotency-Key) answers
+//     202, the status read turns active, and its event is published exactly once.
 func TestE2E_F2_TemporalDown(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -131,22 +131,20 @@ func TestE2E_F2_TemporalDown(t *testing.T) {
 
 	s.StartTemporal(t)
 	restarted = true
-	var enrollmentID string
-	harness.Eventually(t, 2*time.Minute, "the enrollment to succeed once Temporal is back", func() error {
-		r, err := enrollRaw(s, student, course, key)
-		if err != nil || r.Status != http.StatusCreated {
+	// The same key until Temporal takes the start (202), then the Location is
+	// polled until the enrollment is active.
+	var r harness.EnrollResult
+	harness.Eventually(t, 2*time.Minute, "the enrollment to be accepted once Temporal is back", func() error {
+		var err error
+		if r, err = s.TryEnroll(student, course, key["Idempotency-Key"]); err != nil || r.HTTP != http.StatusAccepted {
 			return harness.Errf("%+v (err %v)", r, err)
 		}
-		var body struct {
-			ID string `json:"id"`
-		}
-		_ = json.Unmarshal(r.Body, &body)
-		enrollmentID = body.ID
 		return nil
 	})
-	if st, err := s.EnrollmentStatus(student, uuid.MustParse(enrollmentID)); err != nil || st.Status != "active" {
-		t.Errorf("the enrollment reads %+v (err %v), want active", st, err)
+	if !r.Active() {
+		t.Fatalf("the same key once Temporal is back: %+v, want 202 then active", r)
 	}
+	enrollmentID := r.ID.String()
 	s.WaitSettled(t, 2*time.Minute)
 	if rows := eventsOf(t, s, "enrollment.student_enrolled", "enrollment_id", enrollmentID); len(rows) != 1 {
 		t.Errorf("%d student_enrolled events for the enrollment, want 1", len(rows))
@@ -161,7 +159,7 @@ func TestE2E_F2_TemporalDown(t *testing.T) {
 // and the process dies.
 //
 // Steps: stop Kafka (so the publish is still pending when the worker dies),
-// enroll (201: the database step committed), kill -9 the orchestrator (it runs the workflow and
+// enroll (202, then the status read is active: the database step committed), kill -9 the orchestrator (it runs the workflow and
 // publishes the event), start Kafka, start the orchestrator.
 //
 // Assertions: the event is published exactly once (one record on the topic), and
@@ -224,7 +222,7 @@ func TestE2E_F3_WorkerKilledBetweenCommitAndPublish(t *testing.T) {
 // first publish (eventbus.LazyPublisher), so it starts, keeps polling Temporal
 // and retries the publish; the event goes out once Kafka is back.
 //
-// Steps: stop Kafka, enroll (201: committed, publish pending), kill -9
+// Steps: stop Kafka, enroll (202, then active: committed, publish pending), kill -9
 // the orchestrator, start it again while Kafka is still down, wait, start Kafka.
 //
 // Assertions: the restarted worker stays up with Kafka down; the publish is still
@@ -282,30 +280,29 @@ func TestE2E_F6_WorkerStartsWhileKafkaIsDown(t *testing.T) {
 }
 
 // TestE2E_F7_DeadWorkerNeverHangsARequest: with no worker polling, a request must
-// neither hang nor lose the change. Three kinds of flow behave differently and
-// all are pinned here.
+// neither hang nor lose the change. Every call that starts a workflow answers
+// 202 at once (owner decision 2026-12-28), so a dead worker only keeps the
+// status read at its in-between state.
 //
-// Enroll waits for its workflow about 5 s and then answers 202 pending: the
-// workflow stays queued, a retry with the same Idempotency-Key joins the same
-// workflow (202 again), and once the worker is back the same key answers 201
-// with the one enrollment. Withdraw waits for its answer the same 5 s and is a
-// 503 temporarily_unavailable then, not a hang; the queued workflow still
-// withdraws when the worker is back (ending the wait never cancels it).
-// Archive only claims the course and starts its run: 202 at once, and the run
-// archives the course when the worker is back.
+// Enroll answers 202 {id, status: pending} with a Location; the status read
+// says pending while the workflow is queued, and the same Idempotency-Key
+// answers the same id. Withdraw answers 202 {status: withdrawing}; the status
+// read says withdrawing and the row is still active. Archive answers 202 with
+// a Location. Once the worker is back each status read reaches its final
+// state.
 //
 // Steps: enroll the student in a second course; kill -9 the orchestrator (no
 // worker polls the course flow queue); POST /enrollments with a key twice;
 // POST /enrollments/{id}/withdraw for the second course; POST
-// /courses/{id}/archive of a third; start the orchestrator; the same enroll key
-// again.
+// /courses/{id}/archive of a third; start the orchestrator; poll the
+// Locations.
 //
-// Assertions: both enroll requests answer 202 pending within the wait plus a
-// margin and no enrollment row exists yet; the withdraw answers 503 within the
-// bound and the enrollment is still active; the archive answers 202 and the
-// course is not archived yet; afterwards the key answers 201 (one row, one
-// student_enrolled event), the second enrollment is withdrawn and the third
-// course archived.
+// Assertions: both enroll requests answer 202 pending with the same id within
+// a margin and no enrollment row exists yet; the withdraw answers 202 and the
+// enrollment reads withdrawing while the row is still active; the archive
+// answers 202 and the course is not archived yet; afterwards the enrollment
+// reads active (one row, one student_enrolled event), the second enrollment
+// is withdrawn and the third course archived.
 func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -324,51 +321,60 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 		}
 	})
 
-	// course-api waits 5 s for a course flow (core/course/cmd/course-api/wire.go).
-	const wait, margin = 5 * time.Second, 4 * time.Second
-	key := enrollKey()
+	// Nothing waits for a workflow any more: each answer comes at once.
+	const margin = 4 * time.Second
+	key := uuid.NewString()
+	var enrolled uuid.UUID
 	for i := range 2 {
 		began := time.Now()
-		r, err := enrollRaw(s, student, course, key)
+		r, err := s.StartEnroll(student, course, key)
 		took := time.Since(began)
-		var body struct {
-			Status string `json:"status"`
-		}
-		if err == nil {
-			_ = json.Unmarshal(r.Body, &body)
-		}
-		if err != nil || r.Status != http.StatusAccepted || body.Status != "pending" {
+		if err != nil || r.HTTP != http.StatusAccepted || r.Status != "pending" {
 			t.Fatalf("enroll %d with the worker dead: %+v (err %v) after %s, want 202 pending", i+1, r, err, took.Round(time.Millisecond))
 		}
-		if took > wait+margin {
-			t.Errorf("enroll %d answered after %s with the worker dead, want within %s", i+1, took.Round(time.Millisecond), wait+margin)
+		if i == 0 {
+			enrolled = r.ID
+		} else if r.ID != enrolled {
+			t.Errorf("enroll %d with the same key named %s, want the same id %s", i+1, r.ID, enrolled)
+		}
+		if took > margin {
+			t.Errorf("enroll %d answered after %s with the worker dead, want within %s", i+1, took.Round(time.Millisecond), margin)
 		}
 		t.Logf("F7: enroll %d answered 202 pending after %s", i+1, took.Round(time.Millisecond))
+	}
+	if st, err := s.EnrollmentStatus(student, enrolled); err != nil || st.HTTP != http.StatusOK || st.Status != "pending" {
+		t.Errorf("the status read while the enroll is queued: %+v (err %v), want 200 pending", st, err)
 	}
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != 0 {
 		t.Fatalf("%d enrollment rows while no worker runs, want 0", n)
 	}
 
 	began := time.Now()
-	wd, err := harness.DoFull("POST", s.CourseURL+"/api/v1/enrollments/"+leaving.String()+"/withdraw", student.Token, nil, nil)
+	wd, err := s.StartWithdraw(student, leaving)
 	took := time.Since(began)
 	if err != nil {
-		t.Fatalf("withdraw with the worker dead: %v after %s, want a 503 answer, not a hang", err, took.Round(time.Second))
+		t.Fatalf("withdraw with the worker dead: %v after %s, want a 202 answer, not a hang", err, took.Round(time.Second))
 	}
-	if wd.Status != http.StatusServiceUnavailable || wd.ErrorCode() != "temporarily_unavailable" {
-		t.Fatalf("withdraw with the worker dead: %d %s, want 503 temporarily_unavailable", wd.Status, wd.Body)
+	if loc, err := harness.Accepted(wd); err != nil || loc != "/api/v1/enrollments/"+leaving.String() {
+		t.Fatalf("withdraw with the worker dead: Location %q (%v), want 202 naming GET /enrollments/%s", loc, err, leaving)
 	}
-	if took > wait+margin {
-		t.Errorf("the withdraw's 503 took %s, want within %s", took.Round(time.Second), wait+margin)
+	if took > margin {
+		t.Errorf("the withdraw's 202 took %s, want within %s", took.Round(time.Second), margin)
 	}
-	if st, err := s.EnrollmentStatus(student, leaving); err != nil || st.Status != "active" {
-		t.Errorf("the enrollment reads %+v (err %v) while its withdraw is queued, want still active", st, err)
+	if st, err := s.EnrollmentStatus(student, leaving); err != nil || st.Status != "withdrawing" {
+		t.Errorf("the enrollment reads %+v (err %v) while its withdraw is queued, want withdrawing", st, err)
+	}
+	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE id = ? AND withdrawn_at IS NULL`, leaving); n != 1 {
+		t.Errorf("the enrollment row is withdrawn while no worker runs the withdraw")
 	}
 
 	began = time.Now()
 	arch, err := harness.DoFull("POST", s.CourseURL+"/api/v1/courses/"+toArchive.ID.String()+"/archive", inst.Token, nil, nil)
-	if err != nil || arch.Status != http.StatusAccepted {
-		t.Fatalf("archive with the worker dead: %+v (err %v), want 202 (the run is only started)", arch, err)
+	if err != nil {
+		t.Fatalf("archive with the worker dead: %v", err)
+	}
+	if loc, err := harness.Accepted(arch); err != nil || loc != "/api/v1/courses/"+toArchive.ID.String() {
+		t.Fatalf("archive with the worker dead: Location %q (%v), want 202 naming GET /courses/{id} (the run is only started)", loc, err)
 	}
 	if took := time.Since(began); took > margin {
 		t.Errorf("the archive's 202 took %s with the worker dead, want it independent of the worker", took.Round(time.Millisecond))
@@ -376,14 +382,11 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND archived_at IS NOT NULL`, toArchive.ID); n != 0 {
 		t.Errorf("the course is archived while no worker runs the archive")
 	}
-	t.Logf("F7: withdraw answered 503 after %s", took.Round(time.Millisecond))
+	t.Logf("F7: withdraw answered 202 after %s", took.Round(time.Millisecond))
 
 	s.Start(t, harness.OrchestratorWorker)
 	restarted = true
-	r, err := s.TryEnroll(student, course, key["Idempotency-Key"])
-	if err != nil || r.HTTP != http.StatusCreated {
-		t.Fatalf("the same key with the worker back: %+v (err %v), want 201", r, err)
-	}
+	s.WaitEnrollment(t, student, enrolled, "active")
 	s.WaitEnrollment(t, student, leaving, "withdrawn")
 	harness.Eventually(t, time.Minute, "the queued archive to run", func() error {
 		if n := s.MustCount(t, `SELECT count(*) FROM course.courses WHERE id = ? AND archived_at IS NOT NULL`, toArchive.ID); n != 1 {
@@ -397,13 +400,13 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 	if err := s.DB().Raw(`SELECT id::text FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, student.ID).Scan(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 1 || rows[0] != r.ID.String() {
-		t.Fatalf("enrollment rows %v, want exactly the answered id %s", rows, r.ID)
+	if len(rows) != 1 || rows[0] != enrolled.String() {
+		t.Fatalf("enrollment rows %v, want exactly the answered id %s", rows, enrolled)
 	}
 	// The event reaches the topic a moment after the system settles: poll, then
 	// check that it is exactly one.
 	harness.Eventually(t, time.Minute, "the queued enrollment's event on its topic", func() error {
-		if n := len(eventsOf(t, s, "enrollment.student_enrolled", "enrollment_id", r.ID.String())); n != 1 {
+		if n := len(eventsOf(t, s, "enrollment.student_enrolled", "enrollment_id", enrolled.String())); n != 1 {
 			return harness.Errf("%d student_enrolled events, want 1", n)
 		}
 		return nil
@@ -416,10 +419,11 @@ func TestE2E_F7_DeadWorkerNeverHangsARequest(t *testing.T) {
 //
 // The refusal is the seat limit, which the enroll workflow's step decides under
 // the course row lock: a second student enrolling in a course with one seat is
-// refused (409 course_full) and no row is written.
+// refused (202, then the status read is rejected with reason course_full) and
+// no row is written.
 //
-// Assertions: after one enrollment and one refused enrollment (409
-// course_full), on the orchestrator's /metrics workflow_failed_total did not
+// Assertions: after one enrollment and one rejected enrollment (course_full),
+// on the orchestrator's /metrics workflow_failed_total did not
 // move and workflow_rejected_total rose by exactly one.
 func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -436,8 +440,8 @@ func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 	}
 	s.Enroll(t, first, course)
 	r, err := s.TryEnroll(second, course, "")
-	if err != nil || r.HTTP != http.StatusConflict || r.Code != "course_full" {
-		t.Fatalf("the second student's enrollment answered %+v (err %v), want 409 course_full", r, err)
+	if err != nil || !r.Rejected("course_full") {
+		t.Fatalf("the second student's enrollment ended %+v (err %v), want 202 then rejected course_full", r, err)
 	}
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, second.ID); n != 0 {
 		t.Errorf("%d enrollment rows for the refused student, want 0", n)
@@ -458,12 +462,14 @@ func TestE2E_F8_RejectedRequestIsNotAWorkflowFailure(t *testing.T) {
 // TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent: a client that repeats
 // a request (a timeout, a retry) must not enroll twice or emit a second event.
 //
-// Assertions: the same Idempotency-Key sent twice answers 201 both times with the
-// same enrollment id (the key names the workflow, so the second request gets the
-// first run's answer, no second workflow), one enrollment row exists, and
-// exactly one student_enrolled event is on the topic. A request with a different
-// key for the same student and course is refused (409 already_enrolled) and adds
-// no event.
+// Assertions: the same Idempotency-Key sent twice answers 202 both times with
+// the same enrollment id and the same Location (the id is derived from the
+// student, the course and the key, and names the workflow, so the second
+// request joins the first run), the status read turns active, one enrollment
+// row exists, and exactly one student_enrolled event is on the topic. A
+// request with a different key for the same student and course answers 202
+// with another id, and its status read ends rejected with reason
+// already_enrolled; it adds no row and no event.
 func TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -473,18 +479,20 @@ func TestE2E_F4_RepeatedRequestMakesOneEnrollmentAndOneEvent(t *testing.T) {
 
 	key := uuid.NewString()
 	first, err := s.TryEnroll(student, course, key)
-	if err != nil || first.HTTP != http.StatusCreated {
-		t.Fatalf("first request: %+v (err %v), want 201", first, err)
+	if err != nil || !first.Active() {
+		t.Fatalf("first request: %+v (err %v), want 202 then active", first, err)
+	}
+	if first.Location != "/api/v1/enrollments/"+first.ID.String() {
+		t.Errorf("the 202's Location is %q, want /api/v1/enrollments/%s", first.Location, first.ID)
 	}
 	second, err := s.TryEnroll(student, course, key)
-	if err != nil || second.HTTP != http.StatusCreated || second.ID != first.ID {
-		t.Fatalf("repeated request: %+v (err %v), want 201 naming the same enrollment %s", second, err, first.ID)
+	if err != nil || !second.Active() || second.ID != first.ID || second.Location != first.Location {
+		t.Fatalf("repeated request: %+v (err %v), want 202 naming the same enrollment %s, active", second, err, first.ID)
 	}
-	s.WaitEnrollment(t, student, first.ID, "active")
 
-	other, err := enrollRaw(s, student, course, enrollKey())
-	if err != nil || other.Status != http.StatusConflict || other.ErrorCode() != "already_enrolled" {
-		t.Fatalf("a new request for the same student and course: %+v (err %v), want 409 already_enrolled", other, err)
+	other, err := s.TryEnroll(student, course, "")
+	if err != nil || !other.Rejected("already_enrolled") || other.ID == first.ID {
+		t.Fatalf("a new request for the same student and course: %+v (err %v), want 202 with a new id, then rejected already_enrolled", other, err)
 	}
 	s.WaitSettled(t, time.Minute)
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ? AND student_id = ?`, course.ID, student.ID); n != 1 {
@@ -525,10 +533,10 @@ func TestE2E_F5_ConcurrentEnrollAndWithdrawConverge(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			// TryEnroll retries a 202 (still being decided) with the same key.
+			// TryEnroll polls the 202's Location until the enroll is decided.
 			r, err := s.TryEnroll(u, course, "")
-			if err != nil || r.HTTP != http.StatusCreated {
-				results[i].err = fmt.Errorf("enroll %d: %+v (err %v), want 201", i, r, err)
+			if err != nil || !r.Active() {
+				results[i].err = fmt.Errorf("enroll %d: %+v (err %v), want 202 then active", i, r, err)
 				return
 			}
 			results[i].id = r.ID
@@ -551,20 +559,14 @@ func TestE2E_F5_ConcurrentEnrollAndWithdrawConverge(t *testing.T) {
 		wg2.Add(1)
 		go func() {
 			defer wg2.Done()
-			// 200, or 503 when the workflow took longer than course-api waits
-			// (it still runs): either way wait for the withdrawn status.
-			code, body, err := harness.Do("POST", s.CourseURL+"/api/v1/enrollments/"+results[i].id.String()+"/withdraw", u.Token, nil)
-			if err != nil || (code != http.StatusOK && code != http.StatusServiceUnavailable) {
-				fail(fmt.Errorf("withdraw %d: HTTP %d %s (err %v), want 200", i, code, body, err))
-				return
-			}
-			if st, err := s.AwaitEnrollment(u, results[i].id, "withdrawn", 2*time.Minute); err != nil {
+			// 202, then the status read turns withdrawn.
+			if st, err := s.TryWithdraw(u, results[i].id); err != nil {
 				fail(fmt.Errorf("withdrawal %d ended as %+v (err %v), want withdrawn", i, st, err))
 				return
 			}
 			if i%4 == 0 {
-				if r, err := s.TryEnroll(u, course, ""); err != nil || r.HTTP != http.StatusCreated {
-					fail(fmt.Errorf("re-enroll %d: %+v (err %v), want 201", i, r, err))
+				if r, err := s.TryEnroll(u, course, ""); err != nil || !r.Active() {
+					fail(fmt.Errorf("re-enroll %d: %+v (err %v), want 202 then active", i, r, err))
 				}
 			}
 		}()
@@ -754,7 +756,7 @@ func TestE2E_F9_FailedPublishLeavesNothingBehind(t *testing.T) {
 // Assertions: the instructor's and the admin's requests answer 403 forbidden;
 // afterwards the course has no enrollment row (no seat taken) and no
 // student_enrolled event of the course exists on any topic; a student's request
-// answers 201 and the enrollment is active, leaving one row and exactly one
+// answers 202 and its status read turns active, leaving one row and exactly one
 // event.
 func TestE2E_F10_OnlyStudentsEnroll(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
@@ -779,10 +781,9 @@ func TestE2E_F10_OnlyStudentsEnroll(t *testing.T) {
 	}
 
 	r, err := s.TryEnroll(student, course, "")
-	if err != nil || r.HTTP != http.StatusCreated {
-		t.Fatalf("a student's POST /enrollments = %+v (err %v), want 201", r, err)
+	if err != nil || !r.Active() {
+		t.Fatalf("a student's POST /enrollments = %+v (err %v), want 202 then active", r, err)
 	}
-	s.WaitEnrollment(t, student, r.ID, "active")
 	s.WaitSettled(t, time.Minute)
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, course.ID); n != 1 {
 		t.Errorf("%d enrollment rows after the student's request, want 1", n)
@@ -792,26 +793,29 @@ func TestE2E_F10_OnlyStudentsEnroll(t *testing.T) {
 	}
 }
 
-// TestE2E_F11_EnrollmentStatusLifecycle: POST /enrollments waits about 5 s for
-// its workflow; past that it answers 202 pending and the client sends the same
-// request with the same Idempotency-Key for the answer. A refusal writes no row
-// and is answered the same way every time.
+// TestE2E_F11_EnrollmentStatusLifecycle: POST /enrollments answers 202 at once
+// with {id, course_id, status: pending} and a Location naming GET
+// /enrollments/{id}, the status read. The read says pending while the
+// workflow runs and then active, or rejected with a reason. A refusal writes
+// no row, and the same key always names the same id and the same outcome.
 //
-// Steps: kill -9 the orchestrator so the workflow stays queued; enroll; read the
-// student's enrollments; start the worker; send the same key again; read the
-// enrollment as the student, as another student, and an unknown id. Separately
-// a one-seat course: a second student's enrollment is refused, and the same
-// key is sent again.
+// Steps: kill -9 the orchestrator so the workflow stays queued; enroll; read
+// the Location as the student, as another student, and the student's list;
+// send the same key again; start the worker; poll the Location. Separately a
+// one-seat course: a second student's enrollment is rejected, and the same key
+// is sent again.
 //
 // Assertions:
-//   - The 202 is {status: pending} with a message, and no enrollment exists yet
-//     (the student's list does not show one).
-//   - With the worker back the same key answers 201 with the enrollment, which
-//     the student reads active; another student and an unknown id read 404 (an
-//     id is never confirmed to anyone but its student).
-//   - The student who loses the last seat gets 409 with the stable code
-//     course_full and a message, the same answer again for the same key, no
-//     row, and the seats taken stay 1.
+//   - The 202 body is {id, course_id, status: pending}; the Location is
+//     /api/v1/enrollments/{id}. The read says pending and the student's list
+//     shows nothing yet. Another student reads 404 (an id is never confirmed to
+//     anyone but its student), as does an unknown id.
+//   - The same key answers 202 with the same id while it is queued.
+//   - With the worker back the read turns active; another student still
+//     reads 404.
+//   - The student who loses the last seat gets 202, then the read says
+//     rejected with reason course_full and a message. The same key answers
+//     the same id and the same rejection; no row, and the seats taken stay 1.
 func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 	s := harness.Start(t, harness.Options{})
 	inst := s.NewInstructor(t)
@@ -832,16 +836,31 @@ func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 
 	key := enrollKey()
 	resp, err := enrollRaw(s, owner, course, key)
-	if err != nil || resp.Status != http.StatusAccepted {
-		t.Fatalf("enroll: %+v (err %v), want 202", resp, err)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var pending struct {
-		Status  string `json:"status"`
-		Message string `json:"message"`
+	loc, err := harness.Accepted(resp)
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
 	}
-	_ = json.Unmarshal(resp.Body, &pending)
-	if pending.Status != "pending" || pending.Message == "" {
-		t.Errorf("the 202 body = %s, want status pending with a message", resp.Body)
+	var accepted struct {
+		ID       string `json:"id"`
+		CourseID string `json:"course_id"`
+		Status   string `json:"status"`
+	}
+	_ = json.Unmarshal(resp.Body, &accepted)
+	id, perr := uuid.Parse(accepted.ID)
+	if perr != nil || accepted.CourseID != course.ID.String() || accepted.Status != "pending" {
+		t.Fatalf("the 202 body = %s, want {id, course_id, status: pending}", resp.Body)
+	}
+	if loc != "/api/v1/enrollments/"+id.String() {
+		t.Errorf("the Location is %q, want /api/v1/enrollments/%s", loc, id)
+	}
+	if st, err := s.EnrollmentStatus(owner, id); err != nil || st.HTTP != http.StatusOK || st.Status != "pending" {
+		t.Errorf("owner reads %+v (err %v) while the workflow is queued, want 200 pending", st, err)
+	}
+	if st, err := s.EnrollmentStatus(other, id); err != nil || st.HTTP != http.StatusNotFound {
+		t.Errorf("another student reads %+v (err %v) of the pending enrollment, want 404", st, err)
 	}
 	raw := mustGet(t, s.CourseURL+"/api/v1/enrollments", owner.Token)
 	var list struct {
@@ -850,37 +869,34 @@ func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 	if err := json.Unmarshal(raw, &list); err != nil || len(list.Items) != 0 {
 		t.Errorf("the student's enrollments while the workflow is queued: %s (err %v), want none", raw, err)
 	}
+	again, err := s.StartEnroll(owner, course, key["Idempotency-Key"])
+	if err != nil || again.HTTP != http.StatusAccepted || again.ID != id || again.Location != loc {
+		t.Errorf("the same key while queued: %+v (err %v), want 202 with the same id %s", again, err, id)
+	}
 
 	s.Start(t, harness.OrchestratorWorker)
 	restarted = true
-	r, err := s.TryEnroll(owner, course, key["Idempotency-Key"])
-	if err != nil || r.HTTP != http.StatusCreated {
-		t.Fatalf("the same key with the worker back: %+v (err %v), want 201", r, err)
-	}
-	if st, err := s.EnrollmentStatus(owner, r.ID); err != nil || st.HTTP != http.StatusOK || st.Status != "active" {
-		t.Errorf("owner reads %+v (err %v), want 200 active", st, err)
-	}
-	if st, err := s.EnrollmentStatus(other, r.ID); err != nil || st.HTTP != http.StatusNotFound {
+	s.WaitEnrollment(t, owner, id, "active")
+	if st, err := s.EnrollmentStatus(other, id); err != nil || st.HTTP != http.StatusNotFound {
 		t.Errorf("another student reads %+v (err %v) of the enrollment, want 404", st, err)
 	}
 	if st, err := s.EnrollmentStatus(owner, uuid.New()); err != nil || st.HTTP != http.StatusNotFound {
 		t.Errorf("an unknown id reads %+v (err %v), want 404", st, err)
 	}
 
-	// The last seat goes to the first; the second request is refused.
+	// The last seat goes to the first; the second request is rejected.
 	s.Enroll(t, owner, oneSeat)
-	loserKey := enrollKey()
+	loserKey := uuid.NewString()
+	var lostID uuid.UUID
 	for i := range 2 {
-		lost, err := enrollRaw(s, loser, oneSeat, loserKey)
-		var e struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
+		lost, err := s.TryEnroll(loser, oneSeat, loserKey)
+		if err != nil || !lost.Rejected("course_full") || lost.Message == "" {
+			t.Fatalf("the losing student's request %d: %+v (err %v), want 202 then rejected course_full with a message", i+1, lost, err)
 		}
-		if err == nil {
-			_ = json.Unmarshal(lost.Body, &e)
-		}
-		if err != nil || lost.Status != http.StatusConflict || e.Code != "course_full" || e.Message == "" {
-			t.Fatalf("the losing student's request %d: %+v (err %v), want 409 course_full with a message", i+1, lost, err)
+		if i == 0 {
+			lostID = lost.ID
+		} else if lost.ID != lostID {
+			t.Errorf("the same key named %s, want the same id %s", lost.ID, lostID)
 		}
 	}
 	if n := activeEnrollments(t, s, oneSeat.ID); n != 1 {
@@ -888,5 +904,243 @@ func TestE2E_F11_EnrollmentStatusLifecycle(t *testing.T) {
 	}
 	if n := s.MustCount(t, `SELECT count(*) FROM course.enrollments WHERE course_id = ?`, oneSeat.ID); n != 1 {
 		t.Errorf("%d enrollment rows for the one-seat course, want 1", n)
+	}
+}
+
+// TestE2E_F12_AcceptedCallsNameTheirStatusRead pins the async contract (owner
+// decision 2026-12-28) on every call that starts a workflow: it answers 202 at
+// once, the body names the thing being changed and its status, and the
+// Location header names the status read. The status read answers 200 with
+// the current state until it is final.
+//
+// Assertions, call by call:
+//   - publish: 202, Location /courses/{id}/publish-status.
+//   - enroll: 202 {id, course_id, status: pending}, Location
+//     /enrollments/{id}; the read is 200 for the student and 404 for another.
+//   - complete lesson: an ordinary lesson is 202 recorded with Location
+//     /enrollments/{id}/progress, and progress lists it at once; the last
+//     lesson is 202 completing, and progress turns course_completed (status
+//     completed); the certificate is then in GET /certificates; a repeat of
+//     the last lesson is 202 completed and issues no second certificate.
+//   - withdraw: 202 {id, status: withdrawing}, Location /enrollments/{id};
+//     the read turns withdrawn; a second withdraw is 409.
+//   - remove: 202 {enrollment_id, course_id, student_id, status: withdrawing},
+//     Location /courses/{id}/students/{studentId}; the read turns withdrawn.
+//   - archive: 202, Location /courses/{id}; the owner view turns archived.
+//     unarchive: 202 {status: unarchiving}, Location /courses/{id}; the owner
+//     view turns archived false. delete: 202, Location /courses/{id}; the
+//     read turns 404.
+//   - category delete: 202 {id, status: deleting}, Location
+//     /admin/categories/{id}; the read turns deleted; a second delete is 404.
+//   - role change: 202 {user_id, request_id, status: pending}, Location
+//     /admin/users/{id}/role-changes/{requestId}; the read turns completed
+//     with the new role and status; the same request under another user's id
+//     is 404, a malformed request id 400; the same change again is a no-op 200
+//     with no Location.
+//   - verify-email confirm: 202 {status: activating} with no Location (checked
+//     by every signup of the harness); the login is retried until 200.
+func TestE2E_F12_AcceptedCallsNameTheirStatusRead(t *testing.T) {
+	s := harness.Start(t, harness.Options{})
+	adminToken := s.AdminToken(t)
+	inst := s.NewInstructor(t)
+	stu, stu2, other := s.NewStudentNamed(t, "Async One"), s.NewStudentNamed(t, "Async Two"), s.NewStudentNamed(t, "Async Other")
+	C := s.CourseURL + "/api/v1"
+	locationIs := func(what string, res *harness.Response, want string) {
+		t.Helper()
+		loc, err := harness.Accepted(res)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if loc != want {
+			t.Errorf("%s: Location %q, want %q", what, loc, want)
+		}
+	}
+	bodyOf := func(res *harness.Response) map[string]any {
+		m := map[string]any{}
+		_ = json.Unmarshal(res.Body, &m)
+		return m
+	}
+
+	// publish
+	course := s.NewCourse(t, inst, 2, 0)
+	res, err := harness.DoFull("POST", C+"/courses/"+course.ID.String()+"/publish", inst.Token, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locationIs("publish", res, "/api/v1/courses/"+course.ID.String()+"/publish-status")
+	s.WaitPublished(t, inst, course)
+
+	// enroll
+	r, err := s.StartEnroll(stu, course, "")
+	if err != nil || r.HTTP != http.StatusAccepted || r.Status != "pending" {
+		t.Fatalf("enroll: %+v (err %v), want 202 pending", r, err)
+	}
+	if r.Location != "/api/v1/enrollments/"+r.ID.String() {
+		t.Errorf("enroll: Location %q, want /api/v1/enrollments/%s", r.Location, r.ID)
+	}
+	if st, err := s.EnrollmentStatus(other, r.ID); err != nil || st.HTTP != http.StatusNotFound {
+		t.Errorf("another student reads the enrollment: %+v (err %v), want 404", st, err)
+	}
+	enr := r.ID
+	s.WaitEnrollment(t, stu, enr, "active")
+
+	// complete lesson: ordinary, last, repeat
+	first, err := s.TryCompleteLesson(stu, enr, course.LessonKeys[0])
+	if err != nil || first.HTTP != http.StatusAccepted || first.Status != "recorded" {
+		t.Fatalf("complete lesson 1: %+v (err %v), want 202 recorded", first, err)
+	}
+	if first.Location != "/api/v1/enrollments/"+enr.String()+"/progress" {
+		t.Errorf("complete lesson 1: Location %q, want the progress read", first.Location)
+	}
+	if p, err := s.ReadProgress(stu, enr); err != nil || !p.Has(course.LessonKeys[0]) || p.CourseCompleted || p.Status != "active" {
+		t.Errorf("progress after lesson 1: %+v (err %v), want lesson 1 listed, active, not completed", p, err)
+	}
+	last, err := s.TryCompleteLesson(stu, enr, course.LessonKeys[1])
+	if err != nil || last.HTTP != http.StatusAccepted || last.Status != "completing" {
+		t.Fatalf("complete the last lesson: %+v (err %v), want 202 completing", last, err)
+	}
+	if p, err := s.AwaitCourseCompleted(stu, enr, harness.StatusTimeout); err != nil || p.Status != "completed" {
+		t.Fatalf("progress after the last lesson: %+v (err %v), want course_completed, status completed", p, err)
+	}
+	if certs := s.Certificates(t, stu); len(certs) != 1 {
+		t.Errorf("%d certificates after the completion, want 1", len(certs))
+	}
+	again, err := s.TryCompleteLesson(stu, enr, course.LessonKeys[1])
+	if err != nil || again.HTTP != http.StatusAccepted || again.Status != "completed" {
+		t.Errorf("the last lesson again: %+v (err %v), want 202 completed", again, err)
+	}
+	if certs := s.Certificates(t, stu); len(certs) != 1 {
+		t.Errorf("%d certificates after a repeat, want 1", len(certs))
+	}
+
+	// withdraw
+	small := s.PublishedCourse(t, inst, 1)
+	leave := s.Enroll(t, stu, small)
+	res, err = s.StartWithdraw(stu, leave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locationIs("withdraw", res, "/api/v1/enrollments/"+leave.String())
+	if b := bodyOf(res); b["id"] != leave.String() || b["status"] != "withdrawing" {
+		t.Errorf("withdraw: body %s, want {id, status: withdrawing}", res.Body)
+	}
+	s.WaitEnrollment(t, stu, leave, "withdrawn")
+	if res, err := s.StartWithdraw(stu, leave); err != nil || res.Status != http.StatusConflict {
+		t.Errorf("a second withdraw: %+v (err %v), want 409", res, err)
+	}
+
+	// remove
+	s.Enroll(t, stu2, small)
+	res, err = s.StartRemoveStudent(inst, small, stu2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	studentAt := "/api/v1/courses/" + small.ID.String() + "/students/" + stu2.ID.String()
+	locationIs("remove", res, studentAt)
+	if b := bodyOf(res); b["course_id"] != small.ID.String() || b["student_id"] != stu2.ID.String() || b["status"] != "withdrawing" || b["enrollment_id"] == nil {
+		t.Errorf("remove: body %s, want {enrollment_id, course_id, student_id, status: withdrawing}", res.Body)
+	}
+	if st, err := harness.PollJSON(s.CourseURL+studentAt, inst.Token, harness.StatusTimeout, func(v harness.StudentStatus) bool {
+		return v.Status == "withdrawn"
+	}); err != nil {
+		t.Errorf("the removal's status read: %+v (err %v), want withdrawn", st, err)
+	}
+
+	// archive, unarchive, delete
+	courseAt := "/api/v1/courses/" + small.ID.String()
+	res, err = harness.DoFull("POST", s.CourseURL+courseAt+"/archive", inst.Token, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locationIs("archive", res, courseAt)
+	if v, err := harness.PollJSON(s.CourseURL+courseAt, inst.Token, harness.StatusTimeout, func(v harness.OwnerCourse) bool {
+		return v.Course.Archived
+	}); err != nil {
+		t.Fatalf("the archive's status read: %+v (err %v), want archived", v, err)
+	}
+	harness.Eventually(t, time.Minute, "the unarchive to be accepted (409 while the archive run holds the course)", func() error {
+		if res, err = s.StartUnarchive(inst, small); err != nil {
+			return err
+		}
+		_, err := harness.Accepted(res)
+		return err
+	})
+	locationIs("unarchive", res, courseAt)
+	if b := bodyOf(res); b["status"] != "unarchiving" {
+		t.Errorf("unarchive: body %s, want status unarchiving", res.Body)
+	}
+	if err := s.AwaitUnarchived(inst, courseAt); err != nil {
+		t.Errorf("the unarchive's status read: %v", err)
+	}
+	doomed := s.PublishedCourse(t, inst, 1)
+	doomedAt := "/api/v1/courses/" + doomed.ID.String()
+	res, err = harness.DoFull("DELETE", s.CourseURL+doomedAt, inst.Token, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locationIs("delete", res, doomedAt)
+	harness.Eventually(t, harness.StatusTimeout, "the delete's status read to answer 404", func() error {
+		code, raw, err := harness.Do("GET", s.CourseURL+doomedAt, inst.Token, nil)
+		if err != nil || code != http.StatusNotFound {
+			return harness.Errf("HTTP %d %s (err %v)", code, raw, err)
+		}
+		return nil
+	})
+
+	// category delete
+	code, raw, err := harness.Do("POST", C+"/admin/categories", adminToken, map[string]string{"name": "F12 " + uuid.NewString()[:8]})
+	if err != nil || code != http.StatusCreated {
+		t.Fatalf("create a category: HTTP %d %s (err %v)", code, raw, err)
+	}
+	var cat struct{ ID string }
+	_ = json.Unmarshal(raw, &cat)
+	res, err = s.StartDeleteCategory(adminToken, cat.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	categoryAt := "/api/v1/admin/categories/" + cat.ID
+	locationIs("category delete", res, categoryAt)
+	if b := bodyOf(res); b["id"] != cat.ID || b["status"] != "deleting" {
+		t.Errorf("category delete: body %s, want {id, status: deleting}", res.Body)
+	}
+	if v, err := harness.PollJSON(s.CourseURL+categoryAt, adminToken, harness.StatusTimeout, func(v harness.CategoryStatus) bool {
+		return v.Status == "deleted"
+	}); err != nil {
+		t.Errorf("the category delete's status read: %+v (err %v), want deleted", v, err)
+	}
+	if res, err := s.StartDeleteCategory(adminToken, cat.ID); err != nil || res.Status != http.StatusNotFound {
+		t.Errorf("a second category delete: %+v (err %v), want 404", res, err)
+	}
+
+	// role change
+	user := s.NewStudentNamed(t, "Async Promoted")
+	res, err = s.StartRoleChange(adminToken, user.ID, "instructor", "active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accepted struct {
+		UserID    string `json:"user_id"`
+		RequestID string `json:"request_id"`
+		Status    string `json:"status"`
+	}
+	_ = json.Unmarshal(res.Body, &accepted)
+	if accepted.UserID != user.ID.String() || accepted.Status != "pending" {
+		t.Errorf("role change: body %s, want {user_id, request_id, status: pending}", res.Body)
+	}
+	roleAt := "/api/v1/admin/users/" + user.ID.String() + "/role-changes/" + accepted.RequestID
+	locationIs("role change", res, roleAt)
+	if v, err := harness.PollJSON(s.IdentityURL+roleAt, adminToken, harness.StatusTimeout, func(v harness.RoleChangeStatus) bool {
+		return v.Status != "pending"
+	}); err != nil || v.Status != "completed" || v.Role != "instructor" || v.UserStatus != "active" {
+		t.Errorf("the role change's status read: %+v (err %v), want completed instructor/active", v, err)
+	}
+	if code, raw, _ := harness.Do("GET", s.IdentityURL+"/api/v1/admin/users/"+other.ID.String()+"/role-changes/"+accepted.RequestID, adminToken, nil); code != http.StatusNotFound {
+		t.Errorf("the request under another user's id: HTTP %d %s, want 404", code, raw)
+	}
+	if code, raw, _ := harness.Do("GET", s.IdentityURL+"/api/v1/admin/users/"+user.ID.String()+"/role-changes/x", adminToken, nil); code != http.StatusBadRequest {
+		t.Errorf("a malformed request id: HTTP %d %s, want 400", code, raw)
+	}
+	if res, err := s.StartRoleChange(adminToken, user.ID, "instructor", "active"); err != nil || res.Status != http.StatusOK || res.Header.Get("Location") != "" {
+		t.Errorf("the same change again: %+v (err %v), want a no-op 200 with no Location", res, err)
 	}
 }

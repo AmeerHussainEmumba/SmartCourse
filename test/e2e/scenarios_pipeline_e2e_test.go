@@ -42,12 +42,16 @@ func topicOf(eventType string) string {
 //     process, each service its own Postgres role) against fresh containers; Mailpit is the SMTP sink. The
 //     first admin is created by the identity-admin CLI.
 //  2. Register an admin-promoted instructor and two students through the API
-//     (register 202, login 200, admin PATCH /admin/users/{id}/role, re-login).
+//     (register 202, confirm 202, login 200, admin PATCH /admin/users/{id}/role
+//     202 polled until completed, re-login).
 //  3. Instructor creates a course with one module and two lessons and
 //     POST /courses/{id}/publish (202); poll publish-status until "live".
-//  4. Student A POST /enrollments (201), then POST the completion of both
-//     lessons (200; the second answers course_completed with the certificate).
-//  5. Student B enrolls then POST /enrollments/{id}/withdraw (200).
+//  4. Student A POST /enrollments (202, then GET /enrollments/{id} reads
+//     active), then POST the completion of both lessons (202 recorded, then
+//     202 completing; the progress read turns course_completed and the
+//     certificate is in GET /certificates).
+//  5. Student B enrolls then POST /enrollments/{id}/withdraw (202, then the
+//     status read says withdrawn).
 //
 // Assertions (each polled with a deadline):
 //   - publish-status is "live"; the course has a live version and
