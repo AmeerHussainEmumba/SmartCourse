@@ -412,18 +412,22 @@ POST /courses/{id}/publish[?confirm_removals=true]  (course-api)
 The orchestrator runs PublishCourseWorkflow; every activity is an HTTP call to a step of course-api's internal API (ADR-0039):
         Start
         Validate          (title, at least one lesson, module and lesson caps)
-        ├─ VerifyAssets   (every asset exists in the object store)
-        └─ BuildOutline   (writes the outline cache key of the draft version)
+        ├─ VerifyAssets   (every asset exists in the object store; a pool of 8 checks)
+        └─ BuildOutline   (builds the draft's outline; writes nothing)
         Promote ── one transaction under the course's exclusive advisory lock:
                    the draft becomes live, the old live version is deleted,
-                   first_published_at set once, event_seq taken, course.course_published described
-  then: hand course_published to a detached PublishEventWorkflow; if lessons were removed,
-        a detached recheck completes students who now have every lesson
+                   first_published_at set once, event_seq taken, course.course_published described;
+                   search follows in the same commit (generated search_vector of the live version)
+  then, side by side:
+        ├─ RefreshCache   (writes the live version's outline key, drops the replaced one;
+        │                  nothing if the version is no longer live)
+        └─ hand course_published to a detached PublishEventWorkflow; if lessons were removed,
+           a detached recheck completes students who now have every lesson
   on any failure: Release (the draft is unlocked with publish_error = "<step>: <reason>")
         and course.publish_failed is handed off; the live version is untouched
 ```
 
-Nothing a student can observe changes until Promote commits. A release job in `course-worker` releases a draft whose publish run is gone (17 minutes after start; the run's execution timeout is 15 minutes).
+Nothing a student can observe changes until Promote commits. A release job in `course-worker` releases a draft whose publish run is gone (17 minutes after the claim; the run has no execution timeout and does not begin Promote later than 15 minutes after the claim).
 
 **Path 3 — Event flow (one fact, many readers)**
 
@@ -929,9 +933,9 @@ PostgreSQL with JSONB provides the schema flexibility that motivated MongoDB —
 
 Shape 2 is read constantly and changes only on publish — an ideal cache target.
 
-The publish workflow builds the outline of the draft version (modules and lessons with their keys, titles and order) in parallel with `VerifyAssets` and writes it to the cache Redis under `course:outline:{version_id}` with a 24 h TTL (`core/course/clients/outlinecache`). `GET /courses/{id}` reads the course and its live version from PostgreSQL and the outline from Redis, falling back to PostgreSQL and refilling the key on a miss. Lesson content is returned only to enrolled students, the owner and admins.
+After Promote, the publish workflow's `RefreshCache` step writes the outline of the version that is now live (modules and lessons with their keys, titles and order) to the cache Redis under `course:outline:{version_id}` with a 24 h TTL (`core/course/clients/outlinecache`), and drops the key of the version it replaced. It writes nothing if the version is no longer live. No draft's outline is ever cached. `GET /courses/{id}` reads the course and its live version from PostgreSQL and the outline from Redis, falling back to PostgreSQL and refilling the key on a miss. Lesson content is returned only to enrolled students, the owner and admins.
 
-The key names one immutable version, so publication invalidates nothing: the new key exists before Promote swaps the slots. Old keys expire by TTL. Redis being unavailable degrades latency, never correctness. The search-index and cache repair job of the 2026-11-29 amendment to ADR-0025 is gone with `course_search_index` (ADR-0040): search reads the generated `search_vector` of the live version.
+The key names one immutable version, so a key can never hold another version's outline: until `RefreshCache` runs, a reader of the new version misses and reads PostgreSQL. A replaced version's key is dropped by `RefreshCache`, or expires by TTL. Redis being unavailable degrades latency, never correctness. The search-index and cache repair job of the 2026-11-29 amendment to ADR-0025 is gone with `course_search_index` (ADR-0040): search reads the generated `search_vector` of the live version.
 
 ### 5.7 Redis keyspace
 
@@ -1127,10 +1131,12 @@ Flows that have no workflow of their own are unchanged: reads, login, refresh an
 ### 7.4 Activity graph
 
 ```
-Start ──> Validate ──┬─> VerifyAssets ──┬──> Promote ──> hand off course.course_published
-                     └─> BuildOutline ──┘                (and a detached recheck if lessons were removed)
+Start ──> Validate ──┬─> VerifyAssets ──┬──> Promote ──┬─> RefreshCache
+                     └─> BuildOutline ──┘              └─> hand off course.course_published
+                                                           (and a detached recheck if lessons were removed)
 
-          any failure ──> (cancel and wait for the sibling) ──> Release ──> hand off course.publish_failed
+          any failure up to Promote ──> (cancel and wait for the sibling) ──> Release ──> hand off course.publish_failed
+          a RefreshCache failure ──> logged only (the course is live, the event handed off)
 ```
 
 The activity names are the wire contract in `libs/contracts/publishflow` (ADR-0039); attempts are set in `core/orchestrator/workflows/publish/workflow.go`.
@@ -1139,12 +1145,13 @@ The activity names are the wire contract in `libs/contracts/publishflow` (ADR-00
 |---|---|---|
 | `Start` | 5 | Checks the run still owns the draft |
 | `Validate` | 5 | Title, at least one lesson, the module and lesson caps; a failure is the instructor's error |
-| `VerifyAssets` | 5 (about 30 s) | Every lesson asset exists in the object store; runs beside `BuildOutline` |
-| `BuildOutline` | 5 | Writes the outline of the draft version to the cache Redis (§5.6) |
-| `Promote` | unlimited, on a disconnected context | The swap and the description of `course.course_published`, in one transaction; re-checks the instructor's auth entry. A retry after a commit gets the stored result (`flow_results`) |
-| `Release` | unlimited, within the run | Failure path: clears the publish lock, stores `publish_error`, describes `course.publish_failed` |
+| `VerifyAssets` | 5 (about 30 s) | Every lesson asset exists in the object store (at most 8 checks at once, §10.1); runs beside `BuildOutline` |
+| `BuildOutline` | 5 | Builds the draft's outline under the draft lock; writes nothing |
+| `Promote` | unlimited, on a disconnected context | The swap and the description of `course.course_published`, in one transaction; re-checks the instructor's auth entry. Search follows in the same commit. A retry after a commit gets the stored result (`flow_results`) |
+| `RefreshCache` | 10 (about 2.5 min), on a disconnected context | After Promote, beside the hand-off: writes the live outline key, drops the replaced version's key (§5.6); changes nothing if the version is no longer live. A final failure is logged, never released |
+| `Release` | unlimited | Failure path up to Promote: clears the publish lock, stores `publish_error`, describes `course.publish_failed` |
 
-The run has a 15-minute execution timeout; the `course-worker` release job acts 17 minutes after start for a run that is gone. Activities are idempotent because Temporal runs them at least once. Residual risk (logged): if the execution timeout fires while Promote is mid-commit, the swap may commit with no `course_published` sent; this needs Promote to hang about 11 minutes.
+Search is not an activity: it reads the live version's generated `search_vector`, so Promote's commit updates it (ADR-0040). The run has no execution timeout; it does not begin Promote after its deadline (the claim plus 15 minutes), and the `course-worker` release job acts 17 minutes after the claim for a run that is gone. Activities are idempotent because Temporal runs them at least once.
 
 ### 7.5 API contract
 
@@ -1240,9 +1247,9 @@ Go's concurrency primitives are applied where the workload demands them. Concurr
 
 ### 10.1 Parallel publishing activities
 
-The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow` (`VerifyAssets` with `BuildOutline`): the workflow starts both futures, and the first failure of either fails the publish: the other is cancelled and the workflow waits for it to end before it runs `Release` (`WaitForCancellation`), so a cancelled step can never write after the release. Activities are cancelled at their next heartbeat and these do not heartbeat, so a sibling already running ends when it finishes (at most its 30 s `StartToCloseTimeout`); one that has not started is cancelled at once. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
+The fan-out stages of the publish graph run concurrently as Temporal activity futures inside `PublishCourseWorkflow`: `VerifyAssets` with `BuildOutline` before Promote, and `RefreshCache` with the hand-off of `course_published` after it (a `RefreshCache` failure is only logged). Before Promote the workflow starts both futures, and the first failure of either fails the publish: the other is cancelled and the workflow waits for it to end before it runs `Release` (`WaitForCancellation`), so a cancelled step can never write after the release. Activities are cancelled at their next heartbeat and these do not heartbeat, so a sibling already running ends when it finishes (at most its 30 s `StartToCloseTimeout`); one that has not started is cancelled at once. Temporal's workflow code must be deterministic, so goroutines and `errgroup` are not used there.
 
-Within the `VerifyAssets` activity the asset checks run one after the other: `StepVerifyAssets` (`core/course/services/course/publish.go`) reads the draft's asset keys and stats each in the object store, stopping at the first missing one (a `StepFailure` that Temporal retries, then records). The concurrency of the publish comes from the two activity futures above, not from a pool inside the activity: a course has few assets, and each check is one `HEAD` request. *(2026-12-18: earlier text here described an `errgroup` with `SetLimit(8)` in `assets.go`; that code does not exist in the redesigned build.)*
+Within the `VerifyAssets` activity the asset checks run in a bounded worker pool: `StepVerifyAssets` (`core/course/services/course/publish.go`) reads the draft's asset keys, refuses any key outside the course (422, before any object store call), then `CheckAssets` feeds the keys over a channel to at most `AssetCheckWorkers` (8) goroutines, each doing one `HEAD` (`Stat`) at a time. The first missing asset (a `StepFailure` that Temporal retries, then records) or store error cancels the context of the other calls and stops the feed; `CheckAssets` returns only after every worker has stopped (`sync.WaitGroup`), so no goroutine outlives the step (tested with `goleak`). *(2026-12-28: this replaces the one-at-a-time loop of the redesigned build.)*
 
 ### 10.2 Worker pools
 
@@ -1282,7 +1289,7 @@ Channels are used where bounded capacity or a one-shot signal is the point, not 
 | Shutdown coordination | `done` / `stop` channels closed once, observed by all workers | Broadcast cancellation with no shared mutable state |
 | Server error reporting | One-slot error channel per HTTP server (`libs/runtime`, the API `wire.go` files) | Hand the serve error to the supervising goroutine |
 
-Temporal activity workers have no job channel of ours: the worker's concurrency cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) bounds what runs at once and Temporal holds everything else in its task queue, so nothing queues in this process's memory. **Not built:** a multi-stage channel pipeline with fan-out and fan-in at independent rates; asset verification checks assets one after the other inside one activity, running beside `BuildOutline` as parallel activity futures (§10.1), and analytics counts its figures on read (ADR-0044) rather than fanning partition workers into a single writer.
+Temporal activity workers have no job channel of ours: the worker's concurrency cap (`TEMPORAL_MAX_CONCURRENT_ACTIVITIES`) bounds what runs at once and Temporal holds everything else in its task queue, so nothing queues in this process's memory. **Not built:** a multi-stage channel pipeline with fan-out and fan-in at independent rates; asset verification runs a bounded pool of 8 checks inside one activity, beside `BuildOutline` as parallel activity futures (§10.1), and analytics counts its figures on read (ADR-0044) rather than fanning partition workers into a single writer.
 
 Two rules that prevent the common defects: **the sender closes the channel, never the receiver** (closing from the receive side panics a concurrent sender), and **every receive is paired with a `select` on `ctx.Done()`** so a stalled consumer cannot block a worker forever. The second is what turns a potential deadlock into a timeout.
 
@@ -1779,7 +1786,7 @@ The design is one system. The milestones below are review checkpoints, not archi
 
 **M2 is implemented: course publishing runs as a real Temporal workflow.** `PublishCourseWorkflow` (`libs/contracts/publishflow`; originally `core/course/workflows`, then `services/publishing/publish` under ADR-0035, back in the course service under ADR-0036) implements §7.4's graph — `ValidateMetadata` → `{VerifyAssets, ComputeMetadata}` → `BuildOutline` → `{IndexSearch, WarmCache}` → `PromoteAndPublish`, with `MarkPublishFailed` on the failure path — with per-activity attempts, failure handling that records a bounded error message without compensation (nothing before `PromoteAndPublish` touches the live version), and `POST /courses/{id}/publish` returning `202` with a workflow ID that `GET /courses/{id}/publish-status` polls. It was exercised against a live Temporal server by the end-to-end scenarios (E01, E12 in the matrix). See ADR-0025 for the implementation record, including a deliberate departure from a literal reading of this section: `IndexSearch` and `WarmCache`, nominally M3-scoped, were pulled forward as real working pieces (a real `course_search_index` upsert and `GET /courses/search`; a real version-scoped Redis cache read through by `GET /courses/{slug}`). `InitAnalytics` is not a separate step (§7.4).
 
-**Concurrency primitives in running production code** (not test harnesses), against SmartCourse.md §7 / Tech Stack: `context.Context`; goroutines (one per consumed partition, plus the Temporal worker's activity slots); channels (semaphores for Kafka handler concurrency and the argon2 gate, shutdown signals; **not** a multi-stage fan-out/fan-in pipeline); `sync.WaitGroup` (consumer drain); `sync/atomic` (counters); `sync.RWMutex` (the Kafka producer handle, Temporal observability settings and the connected-Temporal-client state of `orchestrator-worker`, DR-016); Temporal activity futures run `VerifyAssets` beside `BuildOutline` (no `errgroup` in production code, §10.1); bounded worker pools; backpressure; retry with attempt tracking; graceful shutdown.
+**Concurrency primitives in running production code** (not test harnesses), against SmartCourse.md §7 / Tech Stack: `context.Context`; goroutines (one per consumed partition, plus the Temporal worker's activity slots); channels (semaphores for Kafka handler concurrency and the argon2 gate, shutdown signals; **not** a multi-stage fan-out/fan-in pipeline); `sync.WaitGroup` (consumer drain); `sync/atomic` (counters); `sync.RWMutex` (the Kafka producer handle, Temporal observability settings and the connected-Temporal-client state of `orchestrator-worker`, DR-016); Temporal activity futures run `VerifyAssets` beside `BuildOutline`, and `RefreshCache` beside the hand-off of `course_published` (§10.1); a channel-fed pool of 8 goroutines checks the assets inside `VerifyAssets`; bounded worker pools; backpressure; retry with attempt tracking; graceful shutdown.
 
 **Built since, by area:**
 

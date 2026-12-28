@@ -3,7 +3,6 @@ package activities_test
 import (
 	"encoding/json"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -41,25 +40,24 @@ func runPublishWith(t *testing.T, f *fakeCourse, c *internalapi.Client, wf any, 
 	reg(publishflow.ActivityVerifyAssets, a.VerifyAssets)
 	reg(publishflow.ActivityBuildOutline, a.BuildOutline)
 	reg(publishflow.ActivityPromote, a.Promote)
+	reg(publishflow.ActivityRefreshCache, a.RefreshCache)
 	reg(publishflow.ActivityRelease, a.Release)
 	coursewf.RegisterRecheck(env)
 	reg(courseflow.ActivityRecheck, activities.NewCourse(c).Recheck)
 	// Publish activities of separate child workflows can run at once: the
-	// slice is appended under a lock.
-	var published []eventflow.EventInput
-	var mu sync.Mutex
+	// slice is appended under the fake's lock (onCall reads it).
 	env.RegisterWorkflowWithOptions(eventflow.PublishEventWorkflow, workflowOptions(eventflow.PublishEventWorkflowName))
 	env.RegisterActivityWithOptions(func(e eventflow.EventInput) error {
-		mu.Lock()
-		defer mu.Unlock()
-		published = append(published, e)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.published = append(f.published, e)
 		return nil
 	}, activity.RegisterOptions{Name: eventflow.ActivityPublishEvent})
 	for _, fn := range setup {
 		fn(env)
 	}
 	env.ExecuteWorkflow(wf, in)
-	return f, env, &published
+	return f, env, &f.published
 }
 
 func publishInput() publishflow.Input {
@@ -76,11 +74,15 @@ func outcome(t *testing.T, result any, typ string) string {
 }
 
 // Every step is called once, in order (VerifyAssets and BuildOutline side by
-// side), each under its own activity identity; course_published is handed off.
+// side, then RefreshCache beside the recheck after Promote), each under its
+// own activity identity; course_published is handed off. RefreshCache gets
+// the promoted version and the version it replaced.
 func TestPublishWorkflow_HappyPath(t *testing.T) {
+	in := publishInput()
+	prev := uuid.New()
 	f, env, published := runPublish(t, map[string]answer{
-		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{RemovedLessons: true}, "course.course_published")},
-	}, publishwf.PublishCourseWorkflow, publishInput())
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{RemovedLessons: true, PreviousVersionID: &prev}, "course.course_published")},
+	}, publishwf.PublishCourseWorkflow, in)
 	require.NoError(t, env.GetWorkflowError())
 	var res publishflow.Promoted
 	require.NoError(t, env.GetWorkflowResult(&res))
@@ -89,8 +91,15 @@ func TestPublishWorkflow_HappyPath(t *testing.T) {
 	require.Equal(t, []string{publishflow.PathStart, publishflow.PathValidate}, got[:2])
 	require.ElementsMatch(t, []string{publishflow.PathVerifyAssets, publishflow.PathBuildOutline}, got[2:4])
 	require.Equal(t, publishflow.PathPromote, got[4])
-	require.Equal(t, courseflow.PathRecheck, got[5], "lessons were removed: the recheck ran")
-	require.Len(t, got, 6)
+	require.ElementsMatch(t, []string{publishflow.PathRefreshCache, courseflow.PathRecheck}, got[5:], "lessons were removed: the recheck ran")
+	require.Len(t, got, 7)
+	for _, c := range f.calls {
+		if c.Path == publishflow.PathRefreshCache {
+			var ci publishflow.CacheInput
+			require.NoError(t, json.Unmarshal(c.Body, &ci))
+			require.Equal(t, publishflow.CacheInput{CourseID: in.CourseID, VersionID: in.VersionID, PreviousVersionID: &prev}, ci)
+		}
+	}
 	seen := map[string]bool{}
 	for _, c := range f.calls {
 		require.True(t, c.Identity.Valid(), c.Path)
@@ -338,4 +347,61 @@ func TestPublishWorkflow_CancelDuringPromoteStillHandsOff(t *testing.T) {
 	require.Zero(t, countPath(f, publishflow.PathRelease))
 	require.Len(t, *published, 1)
 	require.Equal(t, "course.course_published", (*published)[0].EventType)
+}
+
+// RefreshCache runs beside the hand-off of course_published, not before it:
+// it fails three times (retried 1, 2 and 4 s apart), and by its second call
+// the event has already been handed off. Run one after the other (cache
+// first), no RefreshCache call would see the event.
+func TestPublishWorkflow_RefreshCacheRunsBesideTheHandOff(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathRefreshCache: 3}
+	var seen []int // events handed off at each RefreshCache call
+	f.onCall = func(path string) {
+		if path == publishflow.PathRefreshCache {
+			seen = append(seen, len(f.published))
+		}
+	}
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput())
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 4, countPath(f, publishflow.PathRefreshCache), "three failures, then the answer")
+	require.Len(t, seen, 4)
+	require.Equal(t, 1, seen[1], "the event was handed off while RefreshCache was still retrying")
+	require.Zero(t, countPath(f, publishflow.PathRelease))
+	require.Len(t, *published, 1)
+}
+
+// A RefreshCache that never succeeds is tried 10 times, then logged: the
+// publish still succeeds (the course is live, course_published handed off)
+// and nothing is released.
+func TestPublishWorkflow_RefreshCacheFailureNeverReleasesThePublish(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathRefreshCache: 1000}
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput())
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 10, countPath(f, publishflow.PathRefreshCache))
+	require.Zero(t, countPath(f, publishflow.PathRelease))
+	require.Len(t, *published, 1)
+	require.Equal(t, "course.course_published", (*published)[0].EventType)
+}
+
+// A cancel while RefreshCache retries does not cut it off (it runs on the
+// disconnected context after Promote): it is retried until it answers and
+// nothing is released.
+func TestPublishWorkflow_CancelDuringRefreshCacheDoesNotStopIt(t *testing.T) {
+	f, c := newFakeCourseClient(t, map[string]answer{
+		publishflow.PathPromote: {200, outcome(t, publishflow.Promoted{}, "course.course_published")},
+	})
+	f.fail5xx = map[string]int{publishflow.PathRefreshCache: 3} // retries at 1 s, 3 s, 7 s
+	_, env, published := runPublishWith(t, f, c, publishwf.PublishCourseWorkflow, publishInput(), func(env *testsuite.TestWorkflowEnvironment) {
+		env.RegisterDelayedCallback(env.CancelWorkflow, 2*time.Second)
+	})
+	require.NoError(t, env.GetWorkflowError())
+	require.Equal(t, 4, countPath(f, publishflow.PathRefreshCache))
+	require.Zero(t, countPath(f, publishflow.PathRelease))
+	require.Len(t, *published, 1)
 }

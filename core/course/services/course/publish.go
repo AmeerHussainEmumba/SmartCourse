@@ -2,11 +2,13 @@ package course
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -303,8 +305,10 @@ func invalid(reason string) error {
 }
 
 // StepVerifyAssets checks every asset the draft's lessons name exists in the
-// object store under this course. A missing one is a StepFailure (retried, then
-// recorded).
+// object store under this course. Every key is first checked to be under this
+// course (a foreign key is a 422 before any object store call); then the keys
+// are checked with at most AssetCheckWorkers Stat calls at once
+// (CheckAssets). A missing one is a StepFailure (retried, then recorded).
 func (s *Service) StepVerifyAssets(ctx context.Context, f step.Flow, in publishflow.Input) error {
 	var keys []string
 	if err := s.readStep(ctx, f, in, func(repo *courserepo.Repository, draft domain.Version) error {
@@ -324,14 +328,74 @@ func (s *Service) StepVerifyAssets(ctx context.Context, f step.Flow, in publishf
 		if ValidateAssetKey(k, in.CourseID) != nil {
 			return invalid("an asset belongs to another course")
 		}
-		if _, err := s.pub.Store.Stat(ctx, k); err != nil {
-			if errors.Is(err, objectstore.ErrNotFound) {
-				return &StepFailure{Reason: "an asset is missing: " + truncate(k, 150)}
+	}
+	return CheckAssets(ctx, s.pub.Store, keys, AssetCheckWorkers)
+}
+
+// AssetCheckWorkers bounds the object store calls one VerifyAssets makes at
+// once. A draft may name hundreds of assets; one Stat at a time is slow, and
+// one goroutine per key would open hundreds of connections to the store.
+const AssetCheckWorkers = 8
+
+// CheckAssets Stats every key with at most workers calls at once (fewer when
+// there are fewer keys). Workers take key indexes from a channel. The first
+// failure cancels the context of the others and stops the feed; CheckAssets
+// returns only after every worker has stopped, so no goroutine outlives it.
+// A missing key is a StepFailure naming it; any other error is returned as
+// it is (retried). A cancelled ctx stops the check with its error.
+func CheckAssets(ctx context.Context, store objectstore.Store, keys []string, workers int) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		mu    sync.Mutex
+		first error
+		wg    sync.WaitGroup
+	)
+	fail := func(err error) {
+		mu.Lock()
+		if first == nil {
+			first = err
+		}
+		mu.Unlock()
+		cancel()
+	}
+	jobs := make(chan int)
+	for range max(1, min(workers, len(keys))) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if ctx.Err() != nil {
+					continue // drain: a failure already stopped the check
+				}
+				if _, err := store.Stat(ctx, keys[i]); err != nil {
+					if errors.Is(err, objectstore.ErrNotFound) {
+						err = &StepFailure{Reason: "an asset is missing: " + truncate(keys[i], 150)}
+					}
+					fail(err)
+				}
 			}
-			return err
+		}()
+	}
+feed:
+	for i := range keys {
+		select {
+		case jobs <- i:
+		case <-ctx.Done():
+			break feed
 		}
 	}
-	return nil
+	close(jobs)
+	wg.Wait()
+	mu.Lock()
+	defer mu.Unlock()
+	if first != nil {
+		return first
+	}
+	return ctx.Err() // the caller's cancel, when no Stat failed first
 }
 
 func truncate(s string, n int) string {
@@ -341,28 +405,20 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-// StepBuildOutline reads the draft's outline and warms the cache under the
-// draft version's key (the key it keeps once live).
+// StepBuildOutline builds the draft's outline from its rows, under the draft
+// lock, to check it reads. It writes nothing: the cache is written only after
+// Promote, by StepRefreshCache, from the version that is then live. So no
+// draft's outline is ever in the cache.
 func (s *Service) StepBuildOutline(ctx context.Context, f step.Flow, in publishflow.Input) error {
-	var o domain.Outline
-	if err := s.readStep(ctx, f, in, func(repo *courserepo.Repository, draft domain.Version) error {
-		var err error
-		o, err = repo.Outline(ctx, draft)
+	return s.readStep(ctx, f, in, func(repo *courserepo.Repository, draft domain.Version) error {
+		_, err := repo.Outline(ctx, draft)
 		return err
-	}); err != nil {
-		return err
-	}
-	if err := outlinecache.Put(ctx, s.pub.Cache, in.VersionID, o.Modules); err != nil {
-		// A cold cache only costs the first readers a database read.
-		slog.WarnContext(ctx, "outline cache not warmed", slog.String("version_id", in.VersionID.String()), slog.Any("error", err))
-	}
-	return nil
+	})
 }
 
 // promoteResult is what Promote stores in flow_results.
 type promoteResult struct {
 	Result publishflow.Promoted  `json:"result"`
-	OldID  *uuid.UUID            `json:"old_id,omitempty"`
 	Event  *eventflow.EventInput `json:"event"`
 }
 
@@ -370,8 +426,9 @@ type promoteResult struct {
 // entry, then in one transaction takes the course's advisory lock exclusively
 // (lesson completions wait), locks the course and the draft, refuses a run
 // that no longer owns the draft, swaps the draft in as live and describes
-// course.course_published. The old live version's outline key is dropped
-// after the commit.
+// course.course_published. Search follows in the same commit (it reads the
+// live version's generated search_vector). Promote does not touch Redis: the
+// RefreshCache step writes the new outline key and drops the old one.
 func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.Input) (publishflow.Promoted, *eventflow.EventInput, error) {
 	res, err := step.Run(ctx, s.repo.DB(), f, func(tx *gorm.DB) (promoteResult, error) {
 		repo := s.repo.WithTx(tx)
@@ -408,7 +465,7 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 		}
 		var out promoteResult
 		if live, err := repo.Version(ctx, in.CourseID, domain.SlotLive); err == nil {
-			out.OldID = &live.ID
+			out.Result.PreviousVersionID = &live.ID
 			_, removed, err := repo.DraftChanges(ctx, in.CourseID)
 			if err != nil {
 				return promoteResult{}, err
@@ -432,40 +489,63 @@ func (s *Service) StepPromote(ctx context.Context, f step.Flow, in publishflow.I
 	if err != nil {
 		return publishflow.Promoted{}, nil, mapErr(err)
 	}
-	if res.OldID != nil {
-		if err := outlinecache.Drop(ctx, s.pub.Cache, *res.OldID); err != nil {
-			slog.WarnContext(ctx, "old outline not dropped from the cache (it expires)", slog.Any("error", err))
-		}
-	}
-	s.refreshLiveOutline(ctx, in.VersionID)
 	return res.Result, res.Event, nil
 }
 
-// refreshLiveOutline rewrites the new live version's cache key from the
-// database after Promote: the key was warmed by BuildOutline, but a draft keeps
-// its id across failed runs and edits, so an older run's value could be there.
-// If the write fails the key is deleted (the catalogue then reads Postgres); if
-// that fails too an error is logged, since a stale outline could be served
-// until the key expires.
-func (s *Service) refreshLiveOutline(ctx context.Context, versionID uuid.UUID) {
+// StepRefreshCache runs after Promote (the workflow runs it beside the
+// hand-off of course_published). If in.VersionID is still the course's live
+// version, it writes that version's outline key from Postgres and drops the
+// key of the version it replaced. If not (a newer publish, an archive or a
+// delete came first), it changes nothing, so a late step of a superseded run
+// cannot write over a newer one. A Redis error is returned, so the step is
+// retried. The step is idempotent: a live version never changes, so writing
+// its key twice writes the same value.
+//
+// It takes no lock: the live check and the outline are read in one
+// read-only snapshot, and the Redis calls come after it. If a newer Promote
+// commits between the snapshot and the write, the key written is that of a
+// version no longer live: nobody reads it (the catalogue reads the live
+// version's key) and it expires (outlinecache.TTL).
+//
+// The search index is not a step: search reads the generated search_vector of
+// the live version, so Promote's own commit updates it (ADR-0040).
+func (s *Service) StepRefreshCache(ctx context.Context, _ step.Flow, in publishflow.CacheInput) error {
 	if s.pub.Cache == nil {
-		return
+		return nil
 	}
-	ctx = context.WithoutCancel(ctx)
-	v, err := s.repo.VersionByID(ctx, versionID)
-	if err == nil {
-		var o domain.Outline
-		if o, err = s.repo.Outline(ctx, v); err == nil {
-			err = outlinecache.Put(ctx, s.pub.Cache, versionID, o.Modules)
+	var o domain.Outline
+	live := false
+	err := s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		repo := s.repo.WithTx(tx)
+		v, err := repo.Version(ctx, in.CourseID, domain.SlotLive)
+		if errors.Is(err, courserepo.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if v.ID != in.VersionID {
+			return nil
+		}
+		live = true
+		o, err = repo.Outline(ctx, v)
+		return err
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return unavailable(err)
+	}
+	if !live {
+		return nil
+	}
+	if err := outlinecache.Put(ctx, s.pub.Cache, in.VersionID, o.Modules); err != nil {
+		return unavailable(err)
+	}
+	if in.PreviousVersionID != nil && *in.PreviousVersionID != in.VersionID {
+		if err := outlinecache.Drop(ctx, s.pub.Cache, *in.PreviousVersionID); err != nil {
+			return unavailable(err)
 		}
 	}
-	if err == nil {
-		return
-	}
-	if derr := outlinecache.Drop(ctx, s.pub.Cache, versionID); derr != nil {
-		slog.ErrorContext(ctx, "live outline neither refreshed nor dropped: the cache may serve an older outline until it expires",
-			slog.String("version_id", versionID.String()), slog.Any("error", derr))
-	}
+	return nil
 }
 
 // instructorMayPublish re-reads the instructor's authorization entry: an
@@ -516,10 +596,7 @@ func (s *Service) StepRelease(ctx context.Context, f step.Flow, in publishflow.R
 		if err != nil || !ok {
 			return releaseResult{}, err
 		}
-		// The draft keeps its id; whatever this run warmed must not outlive it.
-		if err := outlinecache.Drop(ctx, s.pub.Cache, in.VersionID); err != nil {
-			return releaseResult{}, err
-		}
+		// Nothing to clean in the cache: no step writes a draft's outline key.
 		ev, err := f.Event(ctx, tx, EventPublishFailed, AggregateCourse, in.CourseID, map[string]any{
 			"course_id": in.CourseID, "version_id": in.VersionID, "title": draft.Title, "instructor_id": c.InstructorID,
 			"failed_activity": in.Step, "reason": in.Reason, "failed_at": time.Now().UTC().Format(time.RFC3339Nano),

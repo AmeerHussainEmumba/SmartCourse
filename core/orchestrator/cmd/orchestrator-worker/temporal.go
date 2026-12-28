@@ -56,6 +56,7 @@ func registerPublishFlow(r flowRegistry, a *activities.Publish, course *activiti
 		{publishflow.ActivityVerifyAssets, a.VerifyAssets},
 		{publishflow.ActivityBuildOutline, a.BuildOutline},
 		{publishflow.ActivityPromote, a.Promote},
+		{publishflow.ActivityRefreshCache, a.RefreshCache},
 		{publishflow.ActivityRelease, a.Release},
 	} {
 		r.RegisterActivityWithOptions(e.fn, activity.RegisterOptions{Name: e.name})

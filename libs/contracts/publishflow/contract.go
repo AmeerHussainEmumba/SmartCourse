@@ -33,12 +33,13 @@ const (
 	ActivityVerifyAssets = "PublishVerifyAssets"
 	ActivityBuildOutline = "PublishBuildOutline"
 	ActivityPromote      = "PublishPromote"
+	ActivityRefreshCache = "PublishRefreshCache"
 	ActivityRelease      = "PublishRelease"
 )
 
 // ActivityNames lists every step, for registration checks.
 func ActivityNames() []string {
-	return []string{ActivityStart, ActivityValidate, ActivityVerifyAssets, ActivityBuildOutline, ActivityPromote, ActivityRelease}
+	return []string{ActivityStart, ActivityValidate, ActivityVerifyAssets, ActivityBuildOutline, ActivityPromote, ActivityRefreshCache, ActivityRelease}
 }
 
 // Internal API paths of the steps.
@@ -48,6 +49,7 @@ const (
 	PathVerifyAssets = "/internal/v1/publish/verify-assets"
 	PathBuildOutline = "/internal/v1/publish/build-outline"
 	PathPromote      = "/internal/v1/publish/promote"
+	PathRefreshCache = "/internal/v1/publish/refresh-cache"
 	PathRelease      = "/internal/v1/publish/release"
 )
 
@@ -101,11 +103,24 @@ type ReleaseInput struct {
 	Reason     string    `json:"reason" binding:"required,max=200"`
 }
 
+// CacheInput is the RefreshCache step's input: the version Promote made live
+// and the live version it replaced (nil on a first publish). The step writes
+// the new version's outline key and drops the old one, but only while
+// VersionID is still the course's live version.
+type CacheInput struct {
+	CourseID          uuid.UUID  `json:"course_id" binding:"required"`
+	VersionID         uuid.UUID  `json:"version_id" binding:"required"`
+	PreviousVersionID *uuid.UUID `json:"previous_version_id,omitempty"`
+}
+
 // Promoted is the Promote step's result.
 type Promoted struct {
 	// RemovedLessons says the publish removed lessons, so the recheck of active
 	// enrollments has work (redesign PR 5).
 	RemovedLessons bool `json:"removed_lessons"`
+	// PreviousVersionID is the live version this publish replaced (nil on a
+	// first publish). RefreshCache drops its outline key.
+	PreviousVersionID *uuid.UUID `json:"previous_version_id,omitempty"`
 }
 
 // Released is the Release step's result.
