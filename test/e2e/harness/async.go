@@ -31,8 +31,8 @@ type RequestStatus struct {
 	Message string `json:"message"`
 }
 
-// Settled reports whether the request ended without changing the resource
-// (rejected or failed).
+// Settled reports whether the request ended without completing (rejected, or
+// failed, which may have changed the resource: read it).
 func (r *RequestStatus) Settled() bool {
 	return r != nil && (r.Status == "rejected" || r.Status == "failed")
 }
@@ -82,9 +82,13 @@ func PollJSON[T any](url, token string, timeout time.Duration, done func(T) bool
 	return last, err
 }
 
-// postAccepted sends one request that starts a workflow. A 503 (Temporal
-// could not take the start for a moment) is sent again: the start is
-// idempotent. Any other answer is returned as it is.
+// postAccepted sends one request that starts a workflow under an id the
+// request names (the enrollment, the course, the category, the lesson, or the
+// Idempotency-Key). A 503 (Temporal could not take the start for a moment) is
+// sent again: a start that did go through is joined under the same id. Do not
+// use it for a call whose workflow id is fresh per request (PATCH
+// /admin/users/{id}/role); use DoFull once. Any other answer is returned as it
+// is.
 func postAccepted(method, url, token string, body any, headers map[string]string) (*Response, error) {
 	var out *Response
 	err := WaitFor(45*time.Second, func() error {
@@ -247,10 +251,11 @@ type RoleChangeStatus struct {
 	UserStatus string `json:"user_status"`
 }
 
-// StartRoleChange sends PATCH /admin/users/{id}/role once (a 503 is sent
-// again).
+// StartRoleChange sends PATCH /admin/users/{id}/role once. A 503 is returned,
+// not sent again: each PATCH names a fresh request id, so a resend after a 503
+// whose start did go through would start a second role change.
 func (s *Stack) StartRoleChange(adminToken string, user uuid.UUID, role, status string) (*Response, error) {
-	return postAccepted("PATCH", s.IdentityURL+"/api/v1/admin/users/"+user.String()+"/role", adminToken,
+	return DoFull("PATCH", s.IdentityURL+"/api/v1/admin/users/"+user.String()+"/role", adminToken,
 		map[string]string{"role": role, "status": status}, nil)
 }
 

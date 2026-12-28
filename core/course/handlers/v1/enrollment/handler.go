@@ -40,9 +40,10 @@ func StudentPath(courseID, studentID uuid.UUID) string {
 
 // Enroll is POST /enrollments: 202 {id, course_id, status: pending} with
 // Location GET /enrollments/{id}. The same Idempotency-Key answers the same id.
-// A missing key (422) and a course that does not exist or is not live (409
-// course_unavailable) are refused at once; the seat, prerequisite and
-// duplicate checks come back through the status read.
+// A missing key or one over 200 characters (400 validation_failed) and a
+// course that does not exist or is not live (409 course_unavailable) are
+// refused at once; the seat, prerequisite and duplicate checks come back
+// through the status read.
 func (h *Handler) Enroll(c *gin.Context) {
 	var req apiv1.EnrollRequest
 	if !httpx.BindJSON(c, &req) {
