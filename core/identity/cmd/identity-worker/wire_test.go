@@ -108,6 +108,15 @@ func TestBuildAsynq_PoolsPerQueueAndJobHandlers(t *testing.T) {
 	if q := types.MapIndex(reflect.ValueOf(linkmail.TaskSendLink)); !q.IsValid() || q.String() != asynqx.QueueCritical {
 		t.Error("the link mail is not on the critical queue")
 	}
+	// Sensitive: a panic or a timeout on its last attempt deletes the task
+	// (raw token and address) instead of archiving it for 90 days.
+	sensitive := field(reflect.ValueOf(servers), "sensitive")
+	if s := sensitive.MapIndex(reflect.ValueOf(linkmail.TaskSendLink)); !s.IsValid() || !s.Bool() {
+		t.Error("the link mail is not registered as sensitive")
+	}
+	if sensitive.Len() != 1 {
+		t.Errorf("%d task types registered as sensitive, want only the link mail", sensitive.Len())
+	}
 	for _, j := range js {
 		if q := types.MapIndex(reflect.ValueOf(j.Name)); !q.IsValid() || q.String() != asynqx.QueueLow {
 			t.Errorf("job %s has no handler on the low queue", j.Name)

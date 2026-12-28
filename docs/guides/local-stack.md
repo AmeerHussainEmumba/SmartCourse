@@ -129,6 +129,16 @@ Run `make migrate-up` **before** starting or restarting the new binaries. The sc
 
 Compose projects keep their volumes. A stack started under the default project name `smartcourse` from an older checkout still holds that old database; for a clean slate run `docker compose --profile workflow --profile observability down -v` in that project (this deletes its data) or start a new project with another `COMPOSE_PROJECT_NAME`.
 
+### Deploying a workflow whose commands changed: drain first
+
+A Temporal workflow replays its history on the new code. When a change adds, removes or reorders a workflow's commands (an activity, a child workflow, a timer) without a `workflow.GetVersion` gate, an open run replayed on the new build fails with a nondeterminism error. Nothing is deployed yet, so these changes are not gated; the orchestrator CHANGELOG marks each one **Drain before deploy**. Before rolling such a change out over a running system:
+
+1. Stop new runs of the affected workflow at the source (for publish: hold course-api's publish endpoint, or deploy at a quiet time).
+2. Wait until no run of it is open: `temporal workflow list --query 'WorkflowType="PublishCourseWorkflow" AND ExecutionStatus="Running"'` returns nothing (or watch the Temporal UI, `make dev-workflow`). Do not terminate a publish run to hurry this: one that has committed Promote would not hand off its `course_published`.
+3. Deploy the services and `orchestrator-worker` together when the change also adds an internal route.
+
+Example: the publish refresh-cache step (`PublishRefreshCache`, after Promote, beside the hand-off of `course_published`) added an activity to `PublishCourseWorkflow` and the route `/internal/v1/publish/refresh-cache` on course-api, so open publish runs are drained and course and the orchestrator are deployed together.
+
 ## Known issues
 
 - **Asynq queues were shared between workers (fixed: per-service queue namespace).** identity-worker, course-worker, analytics-worker and notification-worker used the same queue names (`critical`, `default`, `low`) in one Redis database, so a worker dequeued other services' tasks and archived them (`handler not found for task "notification:deliver"`, a mail delivery left `pending`). Each worker now prefixes its queues with its service name (`identity:low`, `notification:critical`, ...; `libs/asynqx` `Namespace`), so all services share Redis database 0 again and the compose file has no per-worker `REDIS_DB`. The `queue` label of `asynq_queue_depth` / `asynq_retry_count` carries the prefixed name. Verified in a cold-start compose run (2026-11-26): the queues in Redis are `notification:critical`, `course:low`, `analytics:low`, and the workers export their depth and retry gauges.

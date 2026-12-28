@@ -61,9 +61,11 @@ type Servers struct {
 	ns      Namespace
 	byQueue map[string]*Server
 
-	mu      sync.Mutex
-	types   map[string]string // task type -> queue
-	started bool
+	mu    sync.Mutex
+	types map[string]string // task type -> queue
+	// sensitive holds the task types registered with RegisterSensitive.
+	sensitive map[string]bool
+	started   bool
 }
 
 // NewServers validates the config and builds a server for every pool. It does
@@ -98,7 +100,7 @@ func NewServers(cfg ServersConfig) (*Servers, error) {
 		log = slog.Default()
 	}
 
-	ss := &Servers{ns: cfg.Namespace, byQueue: map[string]*Server{}, types: map[string]string{}}
+	ss := &Servers{ns: cfg.Namespace, byQueue: map[string]*Server{}, types: map[string]string{}, sensitive: map[string]bool{}}
 	for _, q := range queueOrder {
 		n, ok := pools[q]
 		if !ok {
@@ -130,6 +132,19 @@ func NewServers(cfg ServersConfig) (*Servers, error) {
 // and a panic is recovered as in Server.Handle. A task type belongs to one
 // queue: registering it twice is an error. Register before Start.
 func (ss *Servers) Register(taskType, queue string, fn func(ctx context.Context, payload []byte) error) error {
+	return ss.register(taskType, queue, fn, false)
+}
+
+// RegisterSensitive is Register for a task whose payload must not outlive it
+// (a secret link): see Server.HandleSensitive. A failure its handler sees on
+// the last attempt deletes the task at once. A lease expiry or a
+// CancelProcessing can still let Asynq archive it, so its archive needs a
+// sweep (Inspector.DeleteArchivedOfType).
+func (ss *Servers) RegisterSensitive(taskType, queue string, fn func(ctx context.Context, payload []byte) error) error {
+	return ss.register(taskType, queue, fn, true)
+}
+
+func (ss *Servers) register(taskType, queue string, fn func(ctx context.Context, payload []byte) error, sensitive bool) error {
 	if taskType == "" || fn == nil {
 		return errors.New("asynqx: Register needs a task type and a handler")
 	}
@@ -146,7 +161,10 @@ func (ss *Servers) Register(taskType, queue string, fn func(ctx context.Context,
 		return fmt.Errorf("asynqx: task type %q already registered on queue %q", taskType, prev)
 	}
 	ss.types[taskType] = queue
-	srv.Handle(taskType, func(ctx context.Context, t *Task) error { return fn(ctx, t.Payload()) })
+	if sensitive {
+		ss.sensitive[taskType] = true
+	}
+	srv.handle(taskType, func(ctx context.Context, t *Task) error { return fn(ctx, t.Payload()) }, sensitive)
 	return nil
 }
 

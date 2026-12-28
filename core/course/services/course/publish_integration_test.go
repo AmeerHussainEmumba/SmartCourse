@@ -122,7 +122,20 @@ func (e pubEnv) run(t *testing.T, call startCall) (publishflow.Promoted, *eventf
 			return publishflow.Promoted{}, nil, fmt.Errorf("%s: %w", s.name, err)
 		}
 	}
-	return e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
+	res, ev, err := e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
+	if err != nil {
+		return res, ev, err
+	}
+	if err := e.svc.StepRefreshCache(ctx, flowOf(call.ID, publishflow.ActivityRefreshCache), cacheInput(in, res)); err != nil {
+		return res, ev, fmt.Errorf("%s: %w", publishflow.ActivityRefreshCache, err)
+	}
+	return res, ev, nil
+}
+
+// cacheInput is RefreshCache's input after Promote answered res, as the
+// workflow builds it.
+func cacheInput(in publishflow.Input, res publishflow.Promoted) publishflow.CacheInput {
+	return publishflow.CacheInput{CourseID: in.CourseID, VersionID: in.VersionID, PreviousVersionID: res.PreviousVersionID}
 }
 
 func (e pubEnv) last() startCall {
@@ -185,7 +198,7 @@ func TestPublish_FirstPublishGoesLiveAndIsCached(t *testing.T) {
 	require.Nil(t, live.Draft)
 	_, ok, err := outlinecache.Get(ctx, e.RDB, live.Live.Version.ID)
 	require.NoError(t, err)
-	require.True(t, ok, "the outline was warmed under the version's key")
+	require.True(t, ok, "RefreshCache wrote the outline under the version's key")
 
 	d, err := cataloguesvc.NewService(e.DB).WithCache(e.RDB).Outline(ctx, c.Slug, cataloguesvc.Viewer{})
 	require.NoError(t, err)
@@ -460,30 +473,34 @@ func TestPublish_StartFailureAndStaleLocks(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrCourseArchived)
 }
 
-// Review fixes (PR 4): an outline left in the cache by an earlier run is
-// replaced at Promote; Release drops what its run warmed; a second click
-// starts the stored run again (it may never have started).
-func TestPublish_CacheAndRestartFixes(t *testing.T) {
+// The cache is written only after Promote: BuildOutline and Release write
+// nothing, Promote does not touch the cache Redis, and RefreshCache writes the live
+// version's key from Postgres (over any value already there) and drops the
+// replaced version's key. A retried RefreshCache writes the same value. A
+// second click starts the stored run again (it may never have started).
+func TestPublish_CacheIsWrittenOnlyByRefreshCache(t *testing.T) {
 	e := setupPublish(t)
 	ctx := context.Background()
 	owner := coursesvc.Caller{UserID: uuid.New()}
 	authtest.Token(t, e.RDB, owner.UserID, "instructor")
 	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Cache")
+	cached := func(id uuid.UUID) bool {
+		_, ok, err := outlinecache.Get(ctx, e.RDB, id)
+		require.NoError(t, err)
+		return ok
+	}
 
 	_, err := e.svc.Publish(ctx, owner, c.ID, false)
 	require.NoError(t, err)
 	first := e.last()
 	in := first.In.(publishflow.Input)
 	require.NoError(t, e.svc.StepBuildOutline(ctx, flowOf(first.ID, publishflow.ActivityBuildOutline), in))
-	_, ok, _ := outlinecache.Get(ctx, e.RDB, in.VersionID)
-	require.True(t, ok)
+	require.False(t, cached(in.VersionID), "BuildOutline writes no draft key")
 	_, _, err = e.svc.StepRelease(ctx, flowOf(first.ID, publishflow.ActivityRelease),
 		publishflow.ReleaseInput{CourseID: c.ID, VersionID: in.VersionID, WorkflowID: first.ID, Step: "x", Reason: "y"})
 	require.NoError(t, err)
-	_, ok, _ = outlinecache.Get(ctx, e.RDB, in.VersionID)
-	require.False(t, ok, "Release dropped the warmed outline")
 
-	// A stale value under the draft's key (an older run's) is replaced at Promote.
+	// A value already under the key (left by older code) is overwritten.
 	require.NoError(t, outlinecache.Put(ctx, e.RDB, in.VersionID, []domain.OutlineModule{{Module: domain.Module{Title: "STALE"}}}))
 	_, err = e.svc.Publish(ctx, owner, c.ID, false)
 	require.NoError(t, err)
@@ -494,15 +511,105 @@ func TestPublish_CacheAndRestartFixes(t *testing.T) {
 	require.True(t, again.AlreadyRunning)
 	require.Len(t, e.starter.started, before+1, "the second click started the stored run again")
 	require.Equal(t, call, e.last(), "same run, same input (deadline from the claim), same options")
-	// Promote without BuildOutline's warm: the stale value must still go.
 	for _, name := range []string{publishflow.ActivityStart, publishflow.ActivityValidate} {
 		fn := map[string]func(context.Context, step.Flow, publishflow.Input) error{publishflow.ActivityStart: e.svc.StepStart, publishflow.ActivityValidate: e.svc.StepValidate}[name]
 		require.NoError(t, fn(ctx, flowOf(call.ID, name), in))
 	}
-	_, _, err = e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
+	res, _, err := e.svc.StepPromote(ctx, flowOf(call.ID, publishflow.ActivityPromote), in)
 	require.NoError(t, err)
+	require.Nil(t, res.PreviousVersionID, "a first publish replaced no version")
 	mods, ok, err := outlinecache.Get(ctx, e.RDB, in.VersionID)
 	require.NoError(t, err)
 	require.True(t, ok)
-	require.Equal(t, "Module 1", mods[0].Title)
+	require.Equal(t, "STALE", mods[0].Title, "Promote does not touch the cache Redis")
+	for range 2 { // the second call is a retry
+		require.NoError(t, e.svc.StepRefreshCache(ctx, flowOf(call.ID, publishflow.ActivityRefreshCache), cacheInput(in, res)))
+		mods, ok, err = outlinecache.Get(ctx, e.RDB, in.VersionID)
+		require.NoError(t, err)
+		require.True(t, ok)
+		require.Equal(t, "Module 1", mods[0].Title, "RefreshCache wrote the live outline from Postgres")
+	}
+
+	// A republish: Promote names the version it replaced, RefreshCache drops
+	// that version's key and writes the new one.
+	_, err = e.svc.CreateDraft(ctx, owner, c.ID)
+	require.NoError(t, err)
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	second := e.last()
+	res2, _, err := e.run(t, second)
+	require.NoError(t, err)
+	require.NotNil(t, res2.PreviousVersionID)
+	require.Equal(t, in.VersionID, *res2.PreviousVersionID)
+	require.False(t, cached(in.VersionID), "the replaced version's key was dropped")
+	require.True(t, cached(second.In.(publishflow.Input).VersionID))
+}
+
+// A late RefreshCache of a superseded run changes nothing: run 1 promoted
+// version 1 and its RefreshCache was delayed; run 2 then promoted version 2
+// and refreshed the cache. Run 1's RefreshCache arrives and neither writes
+// version 1's key nor drops anything. The same holds once the course has no
+// live version (deleted).
+func TestPublish_LateRefreshCacheOfASupersededRunChangesNothing(t *testing.T) {
+	e := setupPublish(t)
+	ctx := context.Background()
+	owner := coursesvc.Caller{UserID: uuid.New()}
+	authtest.Token(t, e.RDB, owner.UserID, "instructor")
+	c, _ := coursetest.Course(t, e.DB, owner.UserID, "Late Cache")
+	cached := func(id uuid.UUID) bool {
+		_, ok, err := outlinecache.Get(ctx, e.RDB, id)
+		require.NoError(t, err)
+		return ok
+	}
+
+	// Run 1: every step up to Promote; its RefreshCache is held back.
+	_, err := e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	run1 := e.last()
+	in1 := run1.In.(publishflow.Input)
+	for _, s := range []struct {
+		name string
+		fn   func(context.Context, step.Flow, publishflow.Input) error
+	}{
+		{publishflow.ActivityStart, e.svc.StepStart},
+		{publishflow.ActivityValidate, e.svc.StepValidate},
+		{publishflow.ActivityVerifyAssets, e.svc.StepVerifyAssets},
+		{publishflow.ActivityBuildOutline, e.svc.StepBuildOutline},
+	} {
+		require.NoError(t, s.fn(ctx, flowOf(run1.ID, s.name), in1))
+	}
+	res1, _, err := e.svc.StepPromote(ctx, flowOf(run1.ID, publishflow.ActivityPromote), in1)
+	require.NoError(t, err)
+
+	// Run 2 publishes version 2 completely.
+	_, err = e.svc.CreateDraft(ctx, owner, c.ID)
+	require.NoError(t, err)
+	_, err = e.svc.Publish(ctx, owner, c.ID, false)
+	require.NoError(t, err)
+	run2 := e.last()
+	v2 := run2.In.(publishflow.Input).VersionID
+	_, _, err = e.run(t, run2)
+	require.NoError(t, err)
+	want, ok, err := outlinecache.Get(ctx, e.RDB, v2)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	// Run 1's late RefreshCache: version 1 is no longer live.
+	require.NoError(t, e.svc.StepRefreshCache(ctx, flowOf(run1.ID, publishflow.ActivityRefreshCache), cacheInput(in1, res1)))
+	require.False(t, cached(in1.VersionID), "the superseded version's key was not written")
+	got, ok, err := outlinecache.Get(ctx, e.RDB, v2)
+	require.NoError(t, err)
+	require.True(t, ok, "the live version's key was not dropped")
+	require.Equal(t, want, got)
+	// Even a late step that names the live version as the one it replaced
+	// drops nothing while its own version is not live.
+	late := publishflow.CacheInput{CourseID: c.ID, VersionID: in1.VersionID, PreviousVersionID: &v2}
+	require.NoError(t, e.svc.StepRefreshCache(ctx, flowOf(run1.ID, "late"), late))
+	require.True(t, cached(v2))
+
+	// No live version at all (the course was deleted): nothing to do.
+	require.NoError(t, e.DB.Exec(`DELETE FROM courses WHERE id = ?`, c.ID).Error)
+	require.NoError(t, outlinecache.Drop(ctx, e.RDB, v2))
+	require.NoError(t, e.svc.StepRefreshCache(ctx, flowOf(run2.ID, publishflow.ActivityRefreshCache), publishflow.CacheInput{CourseID: c.ID, VersionID: v2}))
+	require.False(t, cached(v2))
 }

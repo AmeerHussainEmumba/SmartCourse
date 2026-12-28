@@ -40,7 +40,7 @@ func engine(env coursetest.Env, db *gorm.DB) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	entries := authtest.Entries(env.RDB)
-	internalapi.Register(r, coursesvc.NewService(db), enrollmentsvc.NewService(db).WithEntries(entries))
+	internalapi.Register(r, coursesvc.NewService(db).WithPublishing(coursesvc.Publishing{Cache: env.RDB}), enrollmentsvc.NewService(db).WithEntries(entries))
 	internalapi.RegisterStats(r, statssvc.NewService(db))
 	internalapi.RegisterCategory(r, categorysvc.NewService(db).WithEntries(entries))
 	return r
@@ -155,6 +155,7 @@ func TestInternalAPI_ADatabaseFailureInAnyStepIs5xx(t *testing.T) {
 		publishflow.PathVerifyAssets:           publishflow.Input{CourseID: id, VersionID: id},
 		publishflow.PathBuildOutline:           publishflow.Input{CourseID: id, VersionID: id},
 		publishflow.PathPromote:                publishflow.Input{CourseID: id, VersionID: id},
+		publishflow.PathRefreshCache:           publishflow.CacheInput{CourseID: id, VersionID: id},
 		publishflow.PathRelease:                publishflow.ReleaseInput{CourseID: id, VersionID: id, WorkflowID: "w", Step: "s", Reason: "r"},
 		courseflow.PathEnroll:                  courseflow.EnrollInput{EnrollmentID: id, StudentID: id, CourseID: id},
 		courseflow.PathWithdraw:                courseflow.WithdrawInput{EnrollmentID: id, Reason: courseflow.ReasonSelf},

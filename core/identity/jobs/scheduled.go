@@ -1,6 +1,7 @@
 // Package jobs holds identity-worker's scheduled jobs: removing signups whose
 // link expired, restarting stuck activations, and pruning ended sessions and
-// old reset links. The link mail is jobs/linkmail.
+// old reset links (Scheduled), and deleting archived link mails
+// (SweepArchivedLinks). The link mail is jobs/linkmail.
 package jobs
 
 import (

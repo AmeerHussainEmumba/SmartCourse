@@ -4,6 +4,7 @@ Versioning policy: `docs/guides/versioning.md`.
 
 ## [Unreleased]
 
+- Doc (2026-12-22): README (failed-events retention) and the audit-worker README record that the project owner accepted DR-042 as built. The audit-worker README now also states the workflow-record limit, that re-parking unsets `replayed_at`, and the `409 replay_too_old` answer. No code change.
 - Pre-merge review fixes (PR #70, 2026-12-20):
   - `failed_events` keeps nothing forever (DR-042). `audit-worker` runs `failed-events-expiry` at start and hourly: parked records past `mongostore.FailedEvent.ExpiresAt` (89 days after the event, or after the last parking for a workflow record) are deleted, each after an `audit_log` entry `failed_event_expired` (actor `system`, no payload). Replayed records expire 7 days after the replay (TTL index in `libs/mongostore`). Tests: `TestExpireAll_DrainsFullBatches`, and `TestExpireFailedEvents_DeletesExpiredParkedRecordsWithAnAuditEntry` in `libs/mongostore`.
   - A workflow record is not judged by the 89-day event limit; it is `too_old` only past its expiry (89 days after it last parked). Tests: `TestReplay_AWorkflowRecordIsNotBoundByTheEventAge`, `TestReplay_AWorkflowRecordPastItsExpiryIsTooOld`.

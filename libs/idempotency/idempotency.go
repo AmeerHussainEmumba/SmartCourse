@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -278,9 +279,25 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 5*time.Second)
 		defer cancel()
 		if finished && s.storable(rec) {
-			if s.complete(ctx, key, userID, endpoint, createdAt, rec) == nil {
+			err := s.completeWithRetry(ctx, key, userID, endpoint, createdAt, rec)
+			if err == nil {
 				return
 			}
+			if errors.Is(err, errLostOwnership) {
+				// No row matched: the lease ran out and another request
+				// claimed the key (or it was pruned). That request owns it
+				// now, so there is nothing to retry or release.
+				slog.ErrorContext(ctx, "idempotency: lost ownership of the key; the response was not stored",
+					slog.String("endpoint", endpoint), slog.Duration("lease", s.lease))
+				return
+			}
+			// The handler succeeded, so its change is committed. Releasing
+			// the key would let a retry run it again (a second course). The
+			// key stays in_progress instead: a retry gets 409 until the
+			// lease ends, then may claim the key and run the handler.
+			slog.ErrorContext(ctx, "idempotency: could not store the response; the key stays in progress until its lease ends",
+				slog.String("endpoint", endpoint), slog.Duration("lease", s.lease), slog.Any("error", err))
+			return
 		}
 		_ = s.release(ctx, key, userID, endpoint, createdAt)
 	}()
@@ -290,6 +307,37 @@ func (s *store) run(c *gin.Context, key string, userID uuid.UUID, endpoint strin
 
 func (s *store) storable(r *recorder) bool {
 	return r.Status() >= 200 && r.Status() < 300 && !r.overflow
+}
+
+// completeAttempts and completeBackoff bound how complete is retried: three
+// tries, 100 ms then 200 ms apart, well inside the 5 s bookkeeping context.
+const (
+	completeAttempts = 3
+	completeBackoff  = 100 * time.Millisecond
+)
+
+// errLostOwnership is complete's error when no row matched: the key is no
+// longer this request's in_progress row (another request claimed it after
+// the lease, or it was pruned). It is not retried.
+var errLostOwnership = errors.New("idempotency: lost ownership of the key")
+
+// completeWithRetry calls complete up to completeAttempts times, doubling the
+// wait between tries, and stops early when ctx ends or the key was lost.
+func (s *store) completeWithRetry(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
+	wait := completeBackoff
+	var err error
+	for attempt := 1; ; attempt++ {
+		err = s.complete(ctx, key, userID, endpoint, createdAt, r)
+		if err == nil || errors.Is(err, errLostOwnership) || attempt == completeAttempts {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endpoint string, createdAt time.Time, r *recorder) error {
@@ -309,7 +357,13 @@ func (s *store) complete(ctx context.Context, key string, userID uuid.UUID, endp
 		   SET state = 'completed', response_status = ?, response_raw = ?, response_headers = ?::jsonb
 		 WHERE key = ? AND user_id = ? AND endpoint = ? AND state = 'in_progress' AND created_at = ?`,
 		r.Status(), append([]byte{}, r.buf.Bytes()...), string(hdrJSON), key, userID, endpoint, createdAt)
-	return res.Error
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return errLostOwnership
+	}
+	return nil
 }
 
 // release deletes the key only if this request still owns it.

@@ -66,7 +66,7 @@ Guarantee under N concurrent replays of one record: exactly one caller reports `
 
 ## Retention of failed events
 
-`failed_events` holds payloads with personal data (email, full name), so no record is kept forever (DR-042):
+`failed_events` holds payloads with personal data (email, full name), so no record is kept forever (DR-042, accepted by the project owner on 2026-12-22, built as described):
 
 | Record | Expires | How |
 |---|---|---|

@@ -306,7 +306,7 @@ func TestEdges_PublishSteps(t *testing.T) {
 		requireCode(t, e.healthy.StepVerifyAssets(ctx, flowOf(wf, "a3"), in), 422, "publish_invalid")
 	})
 
-	t.Run("cache down: build outline and promote still succeed", func(t *testing.T) {
+	t.Run("cache down: build outline and promote succeed, refresh cache answers 503 until Redis is back", func(t *testing.T) {
 		c, _ := coursetest.Course(t, e.DB, owner.UserID, "Cold Cache")
 		coursetest.GoLive(t, e.DB, c.ID)
 		_, err := e.healthy.CreateDraft(ctx, owner, c.ID)
@@ -314,17 +314,21 @@ func TestEdges_PublishSteps(t *testing.T) {
 		wf, in := claim(t, e.healthy, c)
 		cold := coursesvc.NewService(e.DB).WithPublishing(coursesvc.Publishing{Entries: authtest.Entries(e.RDB), Cache: deadRedis(t)})
 		require.NoError(t, cold.StepBuildOutline(ctx, flowOf(wf, publishflow.ActivityBuildOutline), in))
-		_, ev, err := cold.StepPromote(ctx, flowOf(wf, publishflow.ActivityPromote), in)
+		res, ev, err := cold.StepPromote(ctx, flowOf(wf, publishflow.ActivityPromote), in)
 		require.NoError(t, err, "a cache outage never blocks a publish")
 		require.Equal(t, coursesvc.EventCoursePublished, ev.EventType)
+		ci := publishflow.CacheInput{CourseID: c.ID, VersionID: in.VersionID, PreviousVersionID: res.PreviousVersionID}
+		requireCode(t, cold.StepRefreshCache(ctx, flowOf(wf, publishflow.ActivityRefreshCache), ci), 503, "")
+		require.NoError(t, e.healthy.StepRefreshCache(ctx, flowOf(wf, publishflow.ActivityRefreshCache), ci), "the retry after Redis is back")
 	})
 
-	t.Run("promote without a cache configured", func(t *testing.T) {
+	t.Run("promote and refresh cache without a cache configured", func(t *testing.T) {
 		c, _ := coursetest.Course(t, e.DB, owner.UserID, "No Cache")
 		wf, in := claim(t, e.healthy, c)
 		noCache := coursesvc.NewService(e.DB).WithPublishing(coursesvc.Publishing{Entries: authtest.Entries(e.RDB)})
 		_, _, err := noCache.StepPromote(ctx, flowOf(wf, publishflow.ActivityPromote), in)
 		require.NoError(t, err)
+		require.NoError(t, noCache.StepRefreshCache(ctx, flowOf(wf, publishflow.ActivityRefreshCache), publishflow.CacheInput{CourseID: c.ID, VersionID: in.VersionID}))
 	})
 
 	t.Run("promote refuses: no entries configured, Redis down, archived course", func(t *testing.T) {
@@ -355,17 +359,13 @@ func TestEdges_PublishSteps(t *testing.T) {
 		c, _ := coursetest.Course(t, e.DB, owner.UserID, "Long Reason")
 		wf, in := claim(t, e.healthy, c)
 		rel := publishflow.ReleaseInput{CourseID: c.ID, VersionID: in.VersionID, WorkflowID: wf, Step: publishflow.ActivityVerifyAssets, Reason: strings.Repeat("r", 400)}
+		// Release does not touch Redis (no step writes a draft's key), so a
+		// cache outage never keeps a draft locked.
 		cold := coursesvc.NewService(e.DB).WithPublishing(coursesvc.Publishing{Cache: deadRedis(t)})
-		_, _, err = cold.StepRelease(ctx, flowOf(wf, "r3"), rel)
-		requireCode(t, err, 503, "")
-		st, err := e.healthy.Status(ctx, owner, c.ID)
-		require.NoError(t, err)
-		require.Equal(t, coursesvc.StatusPublishing, st.Status, "a release that could not drop the cache rolled back")
-
-		res, _, err = e.healthy.StepRelease(ctx, flowOf(wf, "r4"), rel)
+		res, _, err = cold.StepRelease(ctx, flowOf(wf, "r3"), rel)
 		require.NoError(t, err)
 		require.True(t, res.Released)
-		st, err = e.healthy.Status(ctx, owner, c.ID)
+		st, err := e.healthy.Status(ctx, owner, c.ID)
 		require.NoError(t, err)
 		require.Equal(t, coursesvc.StatusFailed, st.Status)
 		require.LessOrEqual(t, len(st.Step)+2+len(st.Reason), 300, "the stored failure is capped at 300 bytes")

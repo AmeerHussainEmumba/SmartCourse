@@ -52,6 +52,14 @@ func Register(r gin.IRoutes, svc *coursesvc.Service, enroll *enrollmentsvc.Servi
 		}
 		return eventflow.NewOutcome(res, ev)
 	}))
+	// RefreshCache: after Promote, writes the live outline key and drops the
+	// replaced version's key; changes nothing once the version is not live.
+	r.POST(publishflow.PathRefreshCache, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.CacheInput) (eventflow.Outcome, error) {
+		if err := svc.StepRefreshCache(ctx, f, in); err != nil {
+			return eventflow.Outcome{}, stepErr(err)
+		}
+		return eventflow.NewOutcome(struct{}{}, nil)
+	}))
 	r.POST(publishflow.PathRelease, server.Handle(func(ctx context.Context, f step.Flow, in publishflow.ReleaseInput) (eventflow.Outcome, error) {
 		res, ev, err := svc.StepRelease(ctx, f, in)
 		if err != nil {

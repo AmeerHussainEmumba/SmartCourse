@@ -63,6 +63,13 @@ func QueueLink(ctx context.Context, q Enqueuer, l mail.Link) error {
 //   - ends, when it is the last attempt (or permanent), with asynqx.ErrDiscard: the
 //     task is deleted, not kept in Asynq's archive, and the dead-letter sink
 //     parks only Redact's copy.
+//
+// identity-worker registers it with asynqx.Servers.RegisterSensitive, so a
+// panic or a timeout on the last attempt is discarded the same way. A lease
+// expiry (worker killed, Redis lost longer than the lease) or a
+// CancelProcessing can still let Asynq archive the task without this
+// handler; identity-worker's identity:sweep-archived-links job deletes it
+// within about a minute.
 func SendLink(sender mail.Sender) func(ctx context.Context, payload []byte) error {
 	return func(ctx context.Context, payload []byte) error {
 		var l mail.Link
