@@ -78,7 +78,7 @@ identity-api needs:
 - `AUTH_REDIS_WAIT_REPLICAS` (default 1; 0 for a single dev Redis);
 - the Temporal settings and its internal-API key.
 
-identity-worker needs `SMTP_*` and `APP_PUBLIC_URL` (where the links point). Without `SMTP_HOST` the link jobs wait in the queue: no server consumes identity's critical queue. A link job that fails for good is deleted, not archived; its failed-events record keeps only the kind of link (no token, no address). This holds when the last attempt panics or times out too: the job is registered with `asynqx.Servers.RegisterSensitive`. See `env.example`.
+identity-worker needs `SMTP_*` and `APP_PUBLIC_URL` (where the links point). Without `SMTP_HOST` the link jobs wait in the queue: no server consumes identity's critical queue. A link job that fails for good is deleted at once, not archived; its failed-events record keeps only the kind of link (no token, no address). This holds when the last attempt panics or times out too: the job is registered with `asynqx.Servers.RegisterSensitive`. A lease expiry (the worker was killed, or Redis was lost for longer than the lease) or an Asynq `CancelProcessing` can still let Asynq archive it without the handler; the every-minute job `identity:sweep-archived-links` deletes archived link mails (and no other archived task) from identity's queues, so such a task is gone within about a minute. See `env.example`.
 
 ## Tests
 

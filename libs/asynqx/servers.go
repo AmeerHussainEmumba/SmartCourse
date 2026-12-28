@@ -136,8 +136,10 @@ func (ss *Servers) Register(taskType, queue string, fn func(ctx context.Context,
 }
 
 // RegisterSensitive is Register for a task whose payload must not outlive it
-// (a secret link): see Server.HandleSensitive. Its last attempt is deleted,
-// never archived, however it fails.
+// (a secret link): see Server.HandleSensitive. A failure its handler sees on
+// the last attempt deletes the task at once. A lease expiry or a
+// CancelProcessing can still let Asynq archive it, so its archive needs a
+// sweep (Inspector.DeleteArchivedOfType).
 func (ss *Servers) RegisterSensitive(taskType, queue string, fn func(ctx context.Context, payload []byte) error) error {
 	return ss.register(taskType, queue, fn, true)
 }

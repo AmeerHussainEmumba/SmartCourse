@@ -174,6 +174,11 @@ func buildAsynq(cfg *config.Config, logger *slog.Logger, js []jobs.Job, park fun
 // stops the scheduler first (no new ticks) and drains the pools. Start does not
 // fail while Redis is down: Asynq keeps trying and picks up when it returns.
 func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies, cfg *config.Config, obs *infra.Observability, park func(context.Context, asynqx.FailedTask) error, sender mail.Sender, extra ...jobs.Job) error {
+	// The inspector feeds the queue gauges and the archived-link sweep. It is
+	// closed after the servers have drained (defers run last).
+	inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
+	defer func() { _ = inspector.Close() }()
+	extra = append(extra, identityjobs.SweepArchivedLinks(inspector))
 	js, err := buildJobs(deps.DB, cfg, extra...)
 	if err != nil {
 		return fmt.Errorf("jobs not started: %w", err)
@@ -183,12 +188,8 @@ func runJobs(ctx context.Context, logger *slog.Logger, deps *infra.Dependencies,
 		return fmt.Errorf("asynq not started: %w", err)
 	}
 	if obs.Metrics != nil {
-		inspector := asynqx.NewInspector(asynqx.RedisClient(cfg.Redis.Queues.Addr, cfg.Redis.Queues.Password, cfg.Redis.Queues.DB), asynqx.WithNamespace(asynqNamespace))
 		stopPoll := telemetry.StartPoller(ctx, queueGaugeInterval, inspector.Gauges(obs.Metrics))
-		defer func() {
-			stopPoll()
-			_ = inspector.Close()
-		}()
+		defer stopPoll()
 	}
 	if err := servers.Start(); err != nil {
 		scheduler.Shutdown()

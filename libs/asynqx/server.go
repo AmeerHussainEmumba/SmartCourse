@@ -188,10 +188,18 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 func (s *Server) Handle(typ string, h HandlerFunc) { s.handle(typ, h, false) }
 
 // HandleSensitive is Handle for a task whose payload must not outlive it,
-// such as a secret link. The last attempt never ends in Asynq's archive
-// (kept 90 days): whatever way it fails (an error, SkipRetry, a panic or the
-// task's timeout), the error wraps ErrDiscard, so OnExhausted still runs and
-// the task is then deleted. Earlier attempts retry as usual.
+// such as a secret link. A failure the handler wrapper sees on the last
+// attempt (an error, SkipRetry, a panic or the task's timeout) wraps
+// ErrDiscard, so OnExhausted still runs and the task is deleted at once
+// instead of kept in Asynq's archive (90 days). Earlier attempts retry as
+// usual.
+//
+// Asynq can still archive the task without the handler returning: when its
+// lease expires (the worker was killed, or Redis was lost for longer than
+// the lease) or after Inspector.CancelProcessing. The owner of such a task
+// must sweep its archive (identity-worker's identity:sweep-archived-links
+// removes archived link mails within about a minute; see
+// Inspector.DeleteArchivedOfType).
 //
 // For the timeout case the handler gets a deadline a little before the
 // task's own (sensitiveMargin): Asynq fails a task that reaches its deadline
