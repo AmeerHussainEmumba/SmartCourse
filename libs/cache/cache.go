@@ -17,7 +17,8 @@ import (
 //
 // ContextTimeoutEnabled makes go-redis apply the caller's context deadline
 // to the socket. Without it a stalled Redis holds a call for the client's
-// own read timeout (3 s by default), whatever deadline the request has.
+// own read timeout (5 s by default in go-redis v9.22), whatever deadline the
+// request has.
 func Open(cfg config.RedisEndpoint) (*redis.Client, error) {
 	client := redis.NewClient(&redis.Options{
 		Addr:                  cfg.Addr,
