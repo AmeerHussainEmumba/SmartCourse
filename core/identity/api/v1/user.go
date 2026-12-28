@@ -35,7 +35,9 @@ type RoleChangeAcceptedResponse struct {
 // RoleChangeStatusResponse is GET /admin/users/{id}/role-changes/{requestId},
 // the status read of a role change. Status is pending, completed (Role and
 // UserStatus are the user's now), rejected (Reason is the error code, such as
-// not_authorized or last_admin) or failed (workflow_failed).
+// not_authorized or last_admin) or failed (workflow_failed; Role and UserStatus
+// are the user's now, since the workflow may have failed after its change
+// committed).
 type RoleChangeStatusResponse struct {
 	UserID     uuid.UUID `json:"user_id"`
 	RequestID  uuid.UUID `json:"request_id"`

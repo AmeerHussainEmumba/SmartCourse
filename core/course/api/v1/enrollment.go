@@ -37,8 +37,9 @@ type EnrollmentResponse struct {
 
 // RequestStatus is the latest asynchronous request on a resource that has not
 // changed it: pending (still running), rejected (refused; Reason is the
-// error code, Message the text) or failed (ended without deciding; Reason
-// workflow_failed). Action names the request: enroll, withdraw, remove,
+// error code, Message the text) or failed (ended any other way; Reason
+// workflow_failed; the resource beside it shows whether the change was made,
+// since a workflow can fail after its step committed). Action names the request: enroll, withdraw, remove,
 // complete_course, unarchive, delete.
 type RequestStatus struct {
 	Action  string `json:"action"`

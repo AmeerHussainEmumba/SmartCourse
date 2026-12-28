@@ -119,11 +119,15 @@ const (
 )
 
 // CodeWorkflowFailed is the reason of a role change whose workflow ended
-// without deciding (failed, terminated, timed out). Asking again is safe.
+// without finishing (failed, terminated, timed out). The change may or may not
+// have committed; the status read shows the user's role and status now.
 const CodeWorkflowFailed = "workflow_failed"
 
+const msgRoleChangeFailed = "The request did not finish; the user's current role is shown."
+
 // RoleChangeView is how a role-change request stands: State, the refusal
-// (Reason, Message) when rejected or failed, and the user now when completed.
+// (Reason, Message) when rejected or failed, and the user now when completed or
+// failed.
 type RoleChangeView struct {
 	State   string
 	Reason  string
@@ -138,8 +142,8 @@ var errRoleChangeNotFound = apperrors.New(404, "not_found", "Role change not fou
 // RoleChangeStatus is GET /admin/users/{id}/role-changes/{requestId}, the
 // status read of ChangeRole. It looks the run up in Temporal (no row records a
 // request): pending while it runs, completed with the user's role and status
-// now, rejected with the deciding step's refusal, failed if it ended without
-// deciding. A request id that names no role change of this user (another
+// now, rejected with the deciding step's refusal, failed (with the user's role and
+// status now) if it ended any other way. A request id that names no role change of this user (another
 // user's, or none) is a 404, and so is one older than the namespace's
 // retention.
 func (s *Service) RoleChangeStatus(ctx context.Context, target, requestID uuid.UUID) (RoleChangeView, error) {
@@ -162,12 +166,16 @@ func (s *Service) RoleChangeStatus(ctx context.Context, target, requestID uuid.U
 			v.Reason, v.Message = st.Rejection.Code, st.Rejection.Message
 		}
 		return v, nil
-	case eventflow.FlowFailed:
-		return RoleChangeView{State: RequestFailed, Reason: CodeWorkflowFailed, Message: "The role change could not be completed. Nothing was changed; try again."}, nil
 	}
 	u, err := s.Me(ctx, target)
 	if err != nil {
 		return RoleChangeView{}, err
+	}
+	if st.State == eventflow.FlowFailed {
+		// The workflow can fail after its step committed (a later step or the
+		// publish hand-off), so do not claim nothing changed: show the user as
+		// they are now and let the admin decide whether to ask again.
+		return RoleChangeView{State: RequestFailed, Reason: CodeWorkflowFailed, Message: msgRoleChangeFailed, User: u}, nil
 	}
 	return RoleChangeView{State: RequestCompleted, User: u}, nil
 }

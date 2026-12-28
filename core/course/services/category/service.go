@@ -129,8 +129,8 @@ type View struct {
 
 // Status is GET /admin/categories/{id}, the status read of Delete: active, or
 // deleting while the delete runs (a refused delete is LastRequest); once the
-// row is gone, deleted if the delete workflow completed (for as long as
-// Temporal keeps the run), else 404.
+// row is gone, deleted if a delete workflow ran under the id, whatever its end
+// (for as long as Temporal keeps the run), else 404.
 func (s *Service) Status(ctx context.Context, id uuid.UUID) (View, error) {
 	c, err := s.repo.ByID(ctx, id)
 	switch {
@@ -157,7 +157,11 @@ func (s *Service) Status(ctx context.Context, id uuid.UUID) (View, error) {
 	if err != nil {
 		return View{}, apperrors.ErrUnavailable.Wrap(err)
 	}
-	if st.State != eventflow.FlowCompleted {
+	// Only this workflow deletes a category, and it is started only for a row
+	// that exists, so a missing row with any run under the id was deleted by it:
+	// a run that failed after its step committed (the publish hand-off) or that
+	// is still finishing is deleted too, not a 404.
+	if st.State == eventflow.FlowNotFound {
 		return View{}, domain.ErrCategoryNotFound
 	}
 	return View{Category: domain.Category{ID: id}, Status: StatusDeleted}, nil

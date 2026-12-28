@@ -335,13 +335,17 @@ func TestRoutes_RoleChangeStatus(t *testing.T) {
 	require.NoError(t, db.Raw(`SELECT role_id FROM user_roles WHERE user_id = ?`, target).Row().Scan(&role))
 	require.Equal(t, 2, role, "still instructor")
 
-	// A run that ended without deciding reads failed.
+	// A run that ended any other way reads failed, with the user as they are now
+	// (it may have failed after its change committed, so it claims nothing).
 	loc, reqID = patch(admin, "student")
 	f.flows.Fail(identityflow.RoleChangeWorkflowID(reqID.String()))
 	code, st = read(admin, loc)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, "failed", st["status"])
 	require.Equal(t, "workflow_failed", st["reason"])
+	require.Equal(t, "instructor", st["role"], "the user's current role")
+	require.Equal(t, "active", st["user_status"])
+	require.NotContains(t, st["message"], "Nothing was changed")
 }
 
 // The verification link starts the activation and answers 202 at once: while

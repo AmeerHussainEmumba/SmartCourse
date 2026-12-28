@@ -45,6 +45,7 @@ func TestRequest_EachState(t *testing.T) {
 	require.Equal(t, flowstate.CodeWorkflowFailed, failed.Reason)
 	require.Equal(t, "workflow_failed", failed.Reason)
 	require.NotEmpty(t, failed.Message)
+	require.NotContains(t, failed.Message, "Nothing was changed", "a workflow can fail after its step committed")
 }
 
 type looker struct {

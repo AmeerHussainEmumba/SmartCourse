@@ -119,7 +119,7 @@ func (h *Handler) RoleChangeStatus(c *gin.Context) {
 		return
 	}
 	out := apiv1.RoleChangeStatusResponse{UserID: target, RequestID: requestID, Status: v.State, Reason: v.Reason, Message: v.Message}
-	if v.State == usersvc.RequestCompleted {
+	if v.State == usersvc.RequestCompleted || v.State == usersvc.RequestFailed {
 		out.Role, out.UserStatus = string(v.User.Role), string(v.User.Status)
 	}
 	c.JSON(http.StatusOK, out)

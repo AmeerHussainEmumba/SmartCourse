@@ -1,7 +1,7 @@
 // Package flowstate turns how a workflow stands (eventflow.Lookup) into what
 // course-api's status reads answer: the latest request on a resource that has
 // not changed it yet (pending), or that ended without changing it (rejected
-// with the refusal's code, or failed).
+// with the refusal's code) or without finishing (failed).
 package flowstate
 
 import (
@@ -12,12 +12,13 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
-// CodeWorkflowFailed is the reason of a request whose workflow ended without
-// deciding (failed, terminated, timed out). The change was not made; asking
-// again is safe.
+// CodeWorkflowFailed is the reason of a request whose workflow ended any other
+// way (failed, terminated, timed out). It does not say whether the change was
+// made: a workflow can fail after its step committed. The read shows the
+// resource as it is now beside the request.
 const CodeWorkflowFailed = "workflow_failed"
 
-const msgFailed = "The request could not be completed. Nothing was changed; try again."
+const msgFailed = "The request did not finish; the current state is shown."
 
 // Request is action's request as st describes it, or nil when the run is not
 // there or has completed (the resource itself then shows the change).

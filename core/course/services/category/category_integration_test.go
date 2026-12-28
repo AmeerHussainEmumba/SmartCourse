@@ -299,6 +299,22 @@ func TestCategoryStatus_ActiveDeletingDeleted(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, status, "a delete after it is gone")
 }
 
+// A delete whose run failed after its step committed (the publish hand-off, say)
+// leaves no row and a failed run: the status read answers deleted, not 404.
+func TestCategoryStatus_RowGoneAndAFailedRunIsDeleted(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	cat, err := e.svc.Create(ctx, "Failed After Commit")
+	require.NoError(t, err)
+	require.NoError(t, e.svc.Delete(ctx, e.admin, cat.ID))
+	require.False(t, categoryExists(t, e, cat.ID))
+	e.runner.Fail(courseflow.DeleteCategoryWorkflowID(cat.ID))
+
+	v, err := e.svc.Status(ctx, cat.ID)
+	require.NoError(t, err)
+	require.Equal(t, categorysvc.View{Category: domain.Category{ID: cat.ID}, Status: categorysvc.StatusDeleted}, v)
+}
+
 // MoveCourses locks the category's course rows in id order, in their own
 // statement, before it updates them: while another transaction holds the
 // highest-id course, the move waits there already holding every lower id

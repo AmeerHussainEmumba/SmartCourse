@@ -327,8 +327,9 @@ paths:
         row stores the request. pending while it runs; completed with the
         user's role and status now; rejected with the refusal's code (such as
         last_admin, email_taken or not_authorized); failed (workflow_failed)
-        when it ended without deciding, and nothing changed, so asking again
-        is safe. A request that is not a role change of this user is 404, and
+        when it ended any other way, with the user's role and status now (the
+        workflow can fail after its change committed, so failed does not mean
+        nothing changed; compare role and user_status before asking again). A request that is not a role change of this user is 404, and
         so is one older than the Temporal namespace's retention.
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -346,8 +347,8 @@ paths:
                   status: { type: string, enum: [pending, completed, rejected, failed] }
                   reason: { type: string, description: The error code, when rejected or failed }
                   message: { type: string, description: The error text, when rejected or failed }
-                  role: { type: string, enum: [student, instructor, admin], description: Only when completed }
-                  user_status: { type: string, enum: [active, suspended, deleted], description: Only when completed }
+                  role: { type: string, enum: [student, instructor, admin], description: The user's role now; when completed or failed }
+                  user_status: { type: string, enum: [active, suspended, deleted], description: The user's status now; when completed or failed }
         '400': { description: "validation_failed (an id that is not a UUID)", content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -395,8 +396,10 @@ paths:
       description: >-
         active, deleting while the delete runs, or deleted (no name then). A
         delete that was refused or failed is last_request (action delete),
-        for example not_authorized when the admin may no longer act. deleted
-        is known from the finished workflow in Temporal, so after the
+        for example not_authorized when the admin may no longer act. With
+        the row gone, deleted is known from the delete workflow's run in
+        Temporal (whatever its end: only that workflow deletes a category, so
+        a run that failed after its change committed is deleted too), so after the
         namespace's retention a deleted category is 404. 404
         category_not_found for an id that never was a category.
       parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
@@ -1876,8 +1879,10 @@ components:
       description: >-
         The latest asynchronous request on a resource that has not changed it
         (yet). pending while it runs; rejected when refused (reason is the
-        error code, message the text); failed when it ended without deciding
-        (reason workflow_failed; nothing changed, asking again is safe). Read
+        error code, message the text); failed when it ended any other way
+        (reason workflow_failed). failed does not say whether the change was
+        made: the workflow can fail after it committed, so read the resource
+        itself (shown alongside) before asking again. Read
         from Temporal, so it is kept for the namespace's retention only.
       properties:
         action: { type: string, enum: [enroll, withdraw, remove, complete_course, unarchive, delete] }
