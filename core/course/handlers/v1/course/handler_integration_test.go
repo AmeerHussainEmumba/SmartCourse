@@ -5,7 +5,8 @@
 // database failing on its first call) to 503, and on success answers with the
 // documented status and shape: the lesson patch's content type and asset
 // clearing, the upload URL, the student list's next cursor, the enrollment
-// switch, the publish and lifecycle 202s and the unarchive 200. The caller is
+// switch, the publish and lifecycle 202s with their Location, the unarchive 202 and
+// the owner's view of it (last_request). The caller is
 // put in the request context directly (the authenticator is tested in libs/auth
 // and through the real routes in cmd/course-api).
 package course_test
@@ -23,12 +24,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	apiv1 "github.com/AmeerHussainEmumba/SmartCourse/core/course/api/v1"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/clients/objectstore"
 	coursehandler "github.com/AmeerHussainEmumba/SmartCourse/core/course/handlers/v1/course"
 	coursesvc "github.com/AmeerHussainEmumba/SmartCourse/core/course/services/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 )
 
@@ -45,16 +49,25 @@ func (presigner) List(context.Context, string, func([]objectstore.Object) (bool,
 }
 func (presigner) Delete(context.Context, []string) error { return nil }
 
-// runner accepts every start and run.
-type runner struct{ n int }
+// runner accepts every start; Lookup answers what a test put in looks (not
+// found otherwise).
+type runner struct {
+	n     int
+	ids   []string
+	looks map[string]eventflow.FlowStatus
+}
 
-func (r *runner) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
+func (r *runner) Start(_ context.Context, _ string, id string, _ any, _ ...eventflow.StartOption) error {
 	r.n++
+	r.ids = append(r.ids, id)
 	return nil
 }
-func (r *runner) Run(context.Context, string, string, any) (json.RawMessage, error) {
-	r.n++
-	return nil, nil
+
+func (r *runner) Lookup(_ context.Context, id string) (eventflow.FlowStatus, error) {
+	if st, ok := r.looks[id]; ok {
+		return st, nil
+	}
+	return eventflow.FlowStatus{State: eventflow.FlowNotFound}, nil
 }
 
 // engine mounts every authoring handler of h; the X-Test-User header names the
@@ -88,6 +101,7 @@ func engine(h *coursehandler.Handler) *gin.Engine {
 	r.POST("/courses/:id/archive", h.Archive)
 	r.DELETE("/courses/:id", h.Delete)
 	r.POST("/courses/:id/unarchive", h.Unarchive)
+	r.GET("/courses/:id", func(c *gin.Context) { h.View(c, uuid.MustParse(c.Param("id"))) })
 	return r
 }
 
@@ -264,22 +278,66 @@ func TestHandlers(t *testing.T) {
 		w := do(ok, owner, "POST", "/courses/"+cid+"/publish", "")
 		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), `"status":"publishing"`)
+		require.Equal(t, "/api/v1/courses/"+cid+"/publish-status", w.Header().Get("Location"))
 
 		live, _ := coursetest.Course(t, env.DB, owner, "Lifecycle")
+		lid := live.ID.String()
 		coursetest.GoLive(t, env.DB, live.ID)
-		w = do(ok, owner, "POST", "/courses/"+live.ID.String()+"/archive", "")
+		w = do(ok, owner, "POST", "/courses/"+lid+"/archive", "")
 		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), `"status":"archiving"`)
+		require.Equal(t, "/api/v1/courses/"+lid, w.Header().Get("Location"))
 		// The run archives the course and ends; then the owner unarchives it.
 		require.NoError(t, env.DB.Exec(`UPDATE courses SET archived_at = now(), lifecycle_workflow_id = NULL WHERE id = ?`, live.ID).Error)
-		w = do(ok, owner, "POST", "/courses/"+live.ID.String()+"/unarchive", "")
-		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-		require.Contains(t, w.Body.String(), `"status":"live"`)
+		var archivedAt time.Time
+		require.NoError(t, env.DB.Raw(`SELECT archived_at FROM courses WHERE id = ?`, live.ID).Row().Scan(&archivedAt))
+		wf := courseflow.UnarchiveWorkflowID(live.ID, archivedAt)
+		w = do(ok, owner, "POST", "/courses/"+lid+"/unarchive", "")
+		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+		require.Equal(t, "/api/v1/courses/"+lid, w.Header().Get("Location"))
+		require.JSONEq(t, `{"status":"unarchiving","workflow_id":"`+wf+`"}`, w.Body.String())
+		w = do(ok, owner, "POST", "/courses/"+lid+"/unarchive", "")
+		require.Equal(t, http.StatusAccepted, w.Code, "a second click: the same run")
+		require.JSONEq(t, `{"status":"unarchiving","workflow_id":"`+wf+`"}`, w.Body.String())
 
-		w = do(ok, owner, "DELETE", "/courses/"+live.ID.String(), "")
+		// The owner's view: archived with the unarchive pending, then refused.
+		life.looks = map[string]eventflow.FlowStatus{wf: {State: eventflow.FlowRunning}}
+		w = do(ok, owner, "GET", "/courses/"+lid, "")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var view struct {
+			Course struct {
+				Archived bool `json:"archived"`
+			} `json:"course"`
+			LastRequest *apiv1.RequestStatus `json:"last_request"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view))
+		require.True(t, view.Course.Archived)
+		require.Equal(t, &apiv1.RequestStatus{Action: "unarchive", Status: "pending"}, view.LastRequest)
+		life.looks[wf] = eventflow.FlowStatus{State: eventflow.FlowRejected, Rejection: apperrors.New(http.StatusConflict, "not_authorized", "No.")}
+		w = do(ok, owner, "GET", "/courses/"+lid, "")
+		view.LastRequest = nil
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view))
+		require.Equal(t, &apiv1.RequestStatus{Action: "unarchive", Status: "rejected", Reason: "not_authorized", Message: "No."}, view.LastRequest)
+		// It ran: live again, no request.
+		require.NoError(t, env.DB.Exec(`UPDATE courses SET archived_at = NULL WHERE id = ?`, live.ID).Error)
+		life.looks[wf] = eventflow.FlowStatus{State: eventflow.FlowCompleted}
+		w = do(ok, owner, "GET", "/courses/"+lid, "")
+		view.LastRequest = nil
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view))
+		require.False(t, view.Course.Archived)
+		require.Nil(t, view.LastRequest)
+		require.NotContains(t, w.Body.String(), "last_request")
+		w = do(ok, owner, "POST", "/courses/"+lid+"/unarchive", "")
+		require.Equal(t, http.StatusConflict, w.Code)
+		require.Equal(t, "not_archived", code(t, w))
+
+		w = do(ok, owner, "DELETE", "/courses/"+lid, "")
 		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
 		require.Contains(t, w.Body.String(), `"status":"deleting"`)
-		require.Equal(t, 4, life.n, "publish, archive, unarchive and delete each started a run")
+		require.Equal(t, "/api/v1/courses/"+lid, w.Header().Get("Location"))
+		require.Equal(t, 5, life.n, "publish, archive, two unarchive clicks and delete each started a run")
+		require.Equal(t, wf, life.ids[2])
+		require.Equal(t, wf, life.ids[3])
 	})
 
 }

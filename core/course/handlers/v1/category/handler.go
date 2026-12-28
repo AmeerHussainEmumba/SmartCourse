@@ -48,9 +48,9 @@ func (h *Handler) Create(c *gin.Context) {
 	c.JSON(http.StatusCreated, mappers.Category(cat))
 }
 
-// Delete is DELETE /admin/categories/{id}: 204 once the delete workflow has
-// committed (its event goes to the audit log); 404, 409, or 503 when it has
-// not answered in about 5 seconds.
+// Delete is DELETE /admin/categories/{id}: 202 {id, status: deleting} with
+// Location GET /admin/categories/{id}, without waiting for the workflow; 404
+// and 409 fallback_category at once.
 func (h *Handler) Delete(c *gin.Context) {
 	id, ok := handlersv1.PathID(c, "id")
 	if !ok {
@@ -60,5 +60,21 @@ func (h *Handler) Delete(c *gin.Context) {
 		httpx.Fail(c, err)
 		return
 	}
-	c.Status(http.StatusNoContent)
+	httpx.Accepted(c, "/api/v1/admin/categories/"+id.String(), apiv1.CategoryDeleteAcceptedResponse{ID: id, Status: categorysvc.StatusDeleting})
+}
+
+// Status is GET /admin/categories/{id}, the status read of Delete: 200 active,
+// deleting or deleted (a refusal is last_request); 404 for an id that never
+// was a category.
+func (h *Handler) Status(c *gin.Context) {
+	id, ok := handlersv1.PathID(c, "id")
+	if !ok {
+		return
+	}
+	v, err := h.svc.Status(c.Request.Context(), id)
+	if err != nil {
+		httpx.Fail(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, apiv1.CategoryStatusResponse{ID: id, Name: v.Category.Name, Status: v.Status, LastRequest: mappers.Request(v.LastRequest)})
 }

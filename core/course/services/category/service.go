@@ -15,6 +15,7 @@ import (
 
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	categoryrepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/category"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/services/flowstate"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -40,16 +41,17 @@ type Entries interface {
 // Service runs the category flows.
 type Service struct {
 	repo    *categoryrepo.Repository
-	runner  eventflow.Runner
+	flows   eventflow.Async
 	entries Entries
 }
 
 // NewService returns the service on db.
 func NewService(db *gorm.DB) *Service { return &Service{repo: categoryrepo.New(db)} }
 
-// WithRunner sets the runner the delete waits on (course-api's course queue);
-// without one, a delete answers 503.
-func (s *Service) WithRunner(r eventflow.Runner) *Service { s.runner = r; return s }
+// WithFlows sets what the delete starts its workflow with and the status read
+// looks it up with (course-api's course queue); without it, a delete answers
+// 503.
+func (s *Service) WithFlows(f eventflow.Async) *Service { s.flows = f; return s }
 
 // WithEntries sets the authorization entries the delete step re-reads.
 func (s *Service) WithEntries(e Entries) *Service { s.entries = e; return s }
@@ -86,9 +88,10 @@ func (s *Service) Create(ctx context.Context, name string) (domain.Category, err
 // Delete is DELETE /admin/categories/{id} by the admin actor (flow 9, a
 // workflow since the owner's decision on DR-031): a missing category answers
 // 404 and the fallback (Misc) 409 at once; otherwise DeleteCategoryWorkflow
-// runs with the admin's id and the request waits for it like a role change
-// (about 5 seconds, then 503 while the workflow finishes on its own). The
-// deciding step (StepDelete) checks everything again.
+// starts with the admin's id and the call returns without waiting (the API
+// answers 202; owner decision 2026-12-28). The id names the category, so a
+// repeat while it runs joins it, and one after a refusal runs again. The
+// deciding step (StepDelete) checks everything again; Status reads the outcome.
 func (s *Service) Delete(ctx context.Context, actor, id uuid.UUID) error {
 	c, err := s.repo.ByID(ctx, id)
 	switch {
@@ -99,12 +102,65 @@ func (s *Service) Delete(ctx context.Context, actor, id uuid.UUID) error {
 	case c.IsFallback:
 		return domain.ErrFallbackCategory
 	}
-	if s.runner == nil || actor == uuid.Nil {
+	if s.flows == nil || actor == uuid.Nil {
 		return apperrors.ErrUnavailable
 	}
 	in := courseflow.DeleteCategoryInput{ActorID: actor, CategoryID: id}
-	_, err = s.runner.Run(ctx, courseflow.DeleteCategoryWorkflowName, courseflow.DeleteCategoryWorkflowID(id, uuid.Must(uuid.NewV7())), in)
-	return err
+	return s.flows.Start(ctx, courseflow.DeleteCategoryWorkflowName, courseflow.DeleteCategoryWorkflowID(id), in, eventflow.RetryFailedRuns())
+}
+
+// Category states the status read answers.
+const (
+	StatusActive   = "active"
+	StatusDeleting = "deleting"
+	StatusDeleted  = "deleted"
+)
+
+// ActionDelete names the delete in View.LastRequest.
+const ActionDelete = "delete"
+
+// View is GET /admin/categories/{id}: the category (empty Name once deleted),
+// its status, and a delete that was refused (LastRequest).
+type View struct {
+	Category    domain.Category
+	Status      string
+	LastRequest *domain.Request
+}
+
+// Status is GET /admin/categories/{id}, the status read of Delete: active, or
+// deleting while the delete runs (a refused delete is LastRequest); once the
+// row is gone, deleted if the delete workflow completed (for as long as
+// Temporal keeps the run), else 404.
+func (s *Service) Status(ctx context.Context, id uuid.UUID) (View, error) {
+	c, err := s.repo.ByID(ctx, id)
+	switch {
+	case err == nil:
+		v := View{Category: c, Status: StatusActive}
+		req, completed := flowstate.Of(ctx, s.flows, ActionDelete, courseflow.DeleteCategoryWorkflowID(id))
+		switch {
+		case completed:
+			// The delete committed between the row read and the lookup.
+			return View{Category: domain.Category{ID: id}, Status: StatusDeleted}, nil
+		case req != nil && req.State == domain.RequestPending:
+			v.Status = StatusDeleting
+		default:
+			v.LastRequest = req
+		}
+		return v, nil
+	case !errors.Is(err, categoryrepo.ErrNotFound):
+		return View{}, apperrors.ErrUnavailable.Wrap(err)
+	}
+	if s.flows == nil {
+		return View{}, domain.ErrCategoryNotFound
+	}
+	st, err := s.flows.Lookup(ctx, courseflow.DeleteCategoryWorkflowID(id))
+	if err != nil {
+		return View{}, apperrors.ErrUnavailable.Wrap(err)
+	}
+	if st.State != eventflow.FlowCompleted {
+		return View{}, domain.ErrCategoryNotFound
+	}
+	return View{Category: domain.Category{ID: id}, Status: StatusDeleted}, nil
 }
 
 type deletedResult struct {

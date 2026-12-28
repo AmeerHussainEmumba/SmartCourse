@@ -414,14 +414,14 @@ func TestEdges_Lifecycle(t *testing.T) {
 		bare := coursesvc.NewService(e.DB)
 		_, err := bare.Archive(ctx, owner, uuid.New())
 		requireCode(t, err, 503, "")
-		requireCode(t, bare.Unarchive(ctx, owner, uuid.New()), 503, "")
+		requireCode(t, errOf(bare.Unarchive(ctx, owner, uuid.New())), 503, "")
 	})
 
 	t.Run("requests refused", func(t *testing.T) {
 		c, _ := coursetest.Course(t, e.DB, owner.UserID, "Requests")
 		coursetest.GoLive(t, e.DB, c.ID)
-		require.ErrorIs(t, svc.Unarchive(ctx, owner, uuid.New()), domain.ErrCourseNotFound)
-		requireCode(t, svc.Unarchive(ctx, owner, c.ID), 409, "not_archived")
+		require.ErrorIs(t, errOf(svc.Unarchive(ctx, owner, uuid.New())), domain.ErrCourseNotFound)
+		requireCode(t, errOf(svc.Unarchive(ctx, owner, c.ID)), 409, "not_archived")
 
 		a, err := svc.Archive(ctx, owner, c.ID)
 		require.NoError(t, err)
@@ -431,14 +431,14 @@ func TestEdges_Lifecycle(t *testing.T) {
 		require.Equal(t, a.WorkflowID, again.WorkflowID)
 		_, err = svc.Delete(ctx, owner, c.ID)
 		requireCode(t, err, 409, "lifecycle_running")
-		requireCode(t, svc.Unarchive(ctx, owner, c.ID), 409, "lifecycle_running")
+		requireCode(t, errOf(svc.Unarchive(ctx, owner, c.ID)), 409, "lifecycle_running")
 
 		// The owner's unarchive passes the runner's error on.
 		require.NoError(t, e.DB.Exec(`UPDATE courses SET archived_at = now(), lifecycle_workflow_id = NULL WHERE id = ?`, c.ID).Error)
 		_, err = svc.Archive(ctx, owner, c.ID)
 		require.ErrorIs(t, err, domain.ErrCourseArchived)
 		e.runner.err = errors.New("temporal down")
-		require.ErrorIs(t, svc.Unarchive(ctx, owner, c.ID), e.runner.err)
+		require.ErrorIs(t, errOf(svc.Unarchive(ctx, owner, c.ID)), e.runner.err)
 		e.runner.err = nil
 
 		// A delete of a course another course requires is refused.

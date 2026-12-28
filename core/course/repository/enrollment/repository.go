@@ -151,6 +151,23 @@ func (r *Repository) ActiveOf(ctx context.Context, studentID, courseID uuid.UUID
 		WHERE student_id = ? AND course_id = ? AND completed_at IS NULL AND withdrawn_at IS NULL`, studentID, courseID).Row())
 }
 
+// LatestOf finds the student's newest enrollment in the course, whatever its
+// state (the instructor's status read after a removal).
+func (r *Repository) LatestOf(ctx context.Context, studentID, courseID uuid.UUID) (domain.Enrollment, error) {
+	return scan(r.q(ctx).Raw(`SELECT `+columns+` FROM enrollments
+		WHERE student_id = ? AND course_id = ? ORDER BY enrolled_at DESC, id DESC LIMIT 1`, studentID, courseID).Row())
+}
+
+// RemainingKeys lists up to limit live lessons of the course the enrollment
+// has not completed, by lesson key (the progress read looks for the
+// completion its one remaining lesson started).
+func (r *Repository) RemainingKeys(ctx context.Context, enrollmentID, courseID uuid.UUID, limit int) ([]uuid.UUID, error) {
+	return scanIDs(r.q(ctx).Raw(`SELECT l.lesson_key FROM lessons l JOIN course_versions v ON v.id = l.version_id
+		WHERE v.course_id = ? AND v.slot = 'live'
+		  AND NOT EXISTS (SELECT 1 FROM lesson_progress p WHERE p.enrollment_id = ? AND p.lesson_key = l.lesson_key)
+		ORDER BY l.lesson_key LIMIT ?`, courseID, enrollmentID, limit))
+}
+
 // Withdraw ends an active enrollment and returns withdrawn_at.
 func (r *Repository) Withdraw(ctx context.Context, id uuid.UUID) (time.Time, error) {
 	var at time.Time

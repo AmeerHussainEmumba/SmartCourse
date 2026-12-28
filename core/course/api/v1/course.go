@@ -16,6 +16,23 @@ type CategoryResponse struct {
 	Name string    `json:"name"`
 }
 
+// CategoryStatusResponse is GET /admin/categories/{id}, the status read of a
+// delete: active, deleting while the delete runs, or deleted (no name then).
+// LastRequest is a delete that was refused or failed.
+type CategoryStatusResponse struct {
+	ID          uuid.UUID      `json:"id"`
+	Name        string         `json:"name,omitempty"`
+	Status      string         `json:"status"`
+	LastRequest *RequestStatus `json:"last_request,omitempty"`
+}
+
+// CategoryDeleteAcceptedResponse is the 202 of DELETE /admin/categories/{id}
+// (status deleting). Location: GET /admin/categories/{id}.
+type CategoryDeleteAcceptedResponse struct {
+	ID     uuid.UUID `json:"id"`
+	Status string    `json:"status"`
+}
+
 // CategoryRequest is POST /admin/categories.
 type CategoryRequest struct {
 	Name string `json:"name" binding:"required,max=100"`
@@ -151,12 +168,15 @@ type CreateCourseResponse struct {
 	Draft  VersionResponse `json:"draft"`
 }
 
-// OwnerViewResponse is GET /courses/{id}.
+// OwnerViewResponse is GET /courses/{id}, also the status read of archive,
+// delete and unarchive (course.archived; 404 once deleted). LastRequest is an
+// unarchive of the archived course: pending while it runs, or its refusal.
 type OwnerViewResponse struct {
 	Course        CourseResponse   `json:"course"`
 	Live          *VersionResponse `json:"live,omitempty"`
 	Draft         *VersionResponse `json:"draft,omitempty"`
 	Prerequisites []uuid.UUID      `json:"prerequisites"`
+	LastRequest   *RequestStatus   `json:"last_request,omitempty"`
 }
 
 // CardResponse is one course on a catalogue or search page.
@@ -228,7 +248,8 @@ type PublishStatusResponse struct {
 	Reason     string     `json:"reason,omitempty"`
 }
 
-// LifecycleResponse is the answer of archive (202), delete (202) and unarchive (200).
+// LifecycleResponse is the 202 of archive (archiving), delete (deleting) and
+// unarchive (unarchiving). Location: GET /courses/{id}.
 type LifecycleResponse struct {
 	Status         string `json:"status"`
 	WorkflowID     string `json:"workflow_id,omitempty"`

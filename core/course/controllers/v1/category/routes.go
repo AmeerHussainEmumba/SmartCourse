@@ -14,4 +14,5 @@ func RegisterRoutes(r *gin.RouterGroup, h *categoryhandler.Handler, authn *auth.
 	admin := r.Group("/admin/categories", authn.Require(), auth.RequireRole("admin"))
 	admin.POST("", h.Create)
 	admin.DELETE("/:id", h.Delete)
+	admin.GET("/:id", h.Status)
 }

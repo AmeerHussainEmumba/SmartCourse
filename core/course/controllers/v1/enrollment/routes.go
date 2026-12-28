@@ -20,4 +20,5 @@ func RegisterRoutes(r *gin.RouterGroup, h *enrollmenthandler.Handler, authn *aut
 	student.POST("/enrollments/:id/lessons/:lessonKey/complete", h.CompleteLesson)
 
 	r.DELETE("/courses/:id/students/:studentId", authn.Require(), auth.RequireRole("instructor"), h.Remove)
+	r.GET("/courses/:id/students/:studentId", authn.Require(), auth.RequireRole("instructor"), h.Student)
 }

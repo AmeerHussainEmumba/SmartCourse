@@ -48,7 +48,7 @@ func setupFaults(t *testing.T) faultEnv {
 	e := setup(t)
 	fdb, f := coursetest.Faulty(t, e.DB)
 	fsvc := enrollmentsvc.NewService(fdb).WithEntries(authtest.Entries(e.RDB))
-	fsvc.WithRunner(&inProcess{svc: fsvc, runs: map[string]runAnswer{}})
+	fsvc.WithFlows(newInProcess(fsvc))
 	return faultEnv{env: e, faults: f, fsvc: fsvc}
 }
 
@@ -162,7 +162,7 @@ func TestFaults_CompleteLesson(t *testing.T) {
 
 	// An ordinary lesson: every failure is a 503 around the fault, nothing kept.
 	before := coursetest.Snapshot(t, e.DB, stepTables...)
-	var got courseflow.Completed
+	var got enrollmentsvc.LessonAccepted
 	runs, err := e.faults.Sweep(t, func() (err error) {
 		got, err = e.fsvc.CompleteLesson(as(ann), ann, id, l1.LessonKey)
 		return err
@@ -173,7 +173,7 @@ func TestFaults_CompleteLesson(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Greater(t, runs, 3)
-	require.False(t, got.Completed)
+	require.Equal(t, enrollmentsvc.LessonRecorded, got.Status)
 
 	// The last lesson completes the course through the completion flow.
 	err = e.sweepStep(t, func() (err error) {
@@ -181,8 +181,10 @@ func TestFaults_CompleteLesson(t *testing.T) {
 		return err
 	})
 	require.NoError(t, err)
-	require.True(t, got.Completed)
-	require.NotEmpty(t, got.VerificationCode)
+	require.Equal(t, enrollmentsvc.LessonCompleting, got.Status)
+	var code string
+	require.NoError(t, e.DB.Raw(`SELECT verification_code FROM certificates WHERE enrollment_id = ?`, id).Row().Scan(&code))
+	require.NotEmpty(t, code, "the completion issued the certificate")
 }
 
 func TestFaults_StepRecheckCompletesOrWritesNothing(t *testing.T) {

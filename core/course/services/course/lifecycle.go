@@ -14,6 +14,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/domain"
 	courserepo "github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/course"
 	"github.com/AmeerHussainEmumba/SmartCourse/core/course/repository/rolechange"
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/services/flowstate"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/courseflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
@@ -28,12 +29,10 @@ const (
 	EventCourseDeleted    = "course.course_deleted"
 )
 
-// FlowRunner starts a flow (archive, delete) or starts it and waits
-// (unarchive); eventflow.TemporalRunner is one.
-type FlowRunner interface {
-	eventflow.Starter
-	eventflow.Runner
-}
+// FlowRunner starts the lifecycle flows (archive, delete, unarchive) without
+// waiting and looks up the unarchive for the owner's view (GET /courses/{id});
+// eventflow.TemporalRunner is one.
+type FlowRunner = eventflow.Async
 
 var (
 	errLifecycleRunning = apperrors.New(http.StatusConflict, "lifecycle_running", "An archive or delete of this course is running. Try again when it ends.")
@@ -125,23 +124,46 @@ func (s *Service) startLifecycle(ctx context.Context, caller Caller, id uuid.UUI
 	return out, nil
 }
 
-// Unarchive is POST /courses/{id}/unarchive (flow 16): one step, waited on.
-func (s *Service) Unarchive(ctx context.Context, caller Caller, id uuid.UUID) error {
+// ActionUnarchive names the unarchive in the owner's view (LastRequest).
+const ActionUnarchive = "unarchive"
+
+// Unarchive is POST /courses/{id}/unarchive (flow 16): the owner,
+// no archive or delete running, the course archived (409s at once); then the
+// unarchive step's workflow starts and the call returns its id without
+// waiting. The id names the course and its archived_at
+// (courseflow.UnarchiveWorkflowID), so a second click joins the run and the
+// owner's view finds it: archived until it commits, the refusal as
+// LastRequest.
+func (s *Service) Unarchive(ctx context.Context, caller Caller, id uuid.UUID) (LifecycleStarted, error) {
 	if s.pub.Lifecycle == nil {
-		return apperrors.ErrUnavailable
+		return LifecycleStarted{}, apperrors.ErrUnavailable
 	}
 	c, err := s.owned(ctx, s.repo, caller, id, false)
 	if err != nil {
-		return mapErr(err)
+		return LifecycleStarted{}, mapErr(err)
 	}
 	if c.LifecycleWorkflowID != nil {
-		return errLifecycleRunning
+		return LifecycleStarted{}, errLifecycleRunning
 	}
 	if !c.Archived() {
-		return errNotArchived
+		return LifecycleStarted{}, errNotArchived
 	}
-	_, err = s.pub.Lifecycle.Run(ctx, courseflow.UnarchiveWorkflowName, courseflow.UnarchiveWorkflowID(id, uuid.Must(uuid.NewV7())), courseflow.CourseInput{CourseID: id})
-	return err
+	out := LifecycleStarted{WorkflowID: courseflow.UnarchiveWorkflowID(id, *c.ArchivedAt)}
+	if err := s.pub.Lifecycle.Start(ctx, courseflow.UnarchiveWorkflowName, out.WorkflowID, courseflow.CourseInput{CourseID: id}, eventflow.RetryFailedRuns()); err != nil {
+		return LifecycleStarted{}, err
+	}
+	return out, nil
+}
+
+// unarchiveRequest is the unarchive of the archived course c as the owner's
+// view shows it: pending while it runs, its refusal; nil when there is none
+// (or it completed: then the course is no longer archived).
+func (s *Service) unarchiveRequest(ctx context.Context, c domain.Course) *domain.Request {
+	if c.ArchivedAt == nil || s.pub.Lifecycle == nil {
+		return nil
+	}
+	req, _ := flowstate.Of(ctx, s.pub.Lifecycle, ActionUnarchive, courseflow.UnarchiveWorkflowID(c.ID, *c.ArchivedAt))
+	return req
 }
 
 // ---- steps ----

@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/AmeerHussainEmumba/SmartCourse/core/course/test/coursetest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
@@ -82,13 +83,21 @@ func TestRegisterRoutes_EnrollmentAndCertificateRoutes(t *testing.T) {
 	if w := call(r, "POST", "/api/v1/enrollments", student, body); w.Code != http.StatusBadRequest {
 		t.Errorf("enroll without an Idempotency-Key = %d %s, want 400", w.Code, w.Body.String())
 	}
-	req := httptest.NewRequest("POST", "/api/v1/enrollments", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+student)
-	req.Header.Set("Idempotency-Key", uuid.NewString())
-	w := httptest.NewRecorder()
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusServiceUnavailable {
+	enroll := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/v1/enrollments", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+student)
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	if w := enroll(body); w.Code != http.StatusConflict {
+		t.Errorf("enroll in a course that does not exist = %d %s, want 409 at once", w.Code, w.Body.String())
+	}
+	c, _ := coursetest.Course(t, env.DB, uuid.New(), "Live")
+	coursetest.GoLive(t, env.DB, c.ID)
+	if w := enroll(`{"course_id":"` + c.ID.String() + `"}`); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("enroll without a runner = %d %s, want 503", w.Code, w.Body.String())
 	}
 	for _, path := range []string{"/api/v1/enrollments", "/api/v1/certificates"} {

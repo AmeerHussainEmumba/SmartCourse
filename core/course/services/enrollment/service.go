@@ -1,15 +1,17 @@
 // Package enrollment runs enrollments (sequence doc, flows 11, 12 and 14):
 // enroll, withdraw or an instructor's removal, lesson completion, and the
 // completion of a course with its certificate; plus the recheck after a
-// publish that removed lessons. The public calls start the workflows and wait
-// for them; the Step* methods are the steps the orchestrator calls, each one
-// transaction whose result is stored (flow_results).
+// publish that removed lessons. The public calls check what needs no lock,
+// start the workflows and return at once (the API answers 202, owner decision
+// 2026-12-28); the status reads (Get, Progress, StudentStatus) answer from the
+// row and, while no row shows the outcome, from the workflow (Lookup). The
+// Step* methods are the steps the orchestrator calls, each one transaction
+// whose result is stored (flow_results).
 package enrollment
 
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -42,16 +44,17 @@ const (
 // Service runs enrollments.
 type Service struct {
 	repo    *enrollmentrepo.Repository
-	runner  eventflow.Runner // course-api: starts the flows and waits
-	entries *auth.Entries    // the deciding steps re-check the user
+	flows   eventflow.Async // course-api: starts the flows and reads how they stand
+	entries *auth.Entries   // the deciding steps re-check the user
 }
 
 // NewService returns the service on db.
 func NewService(db *gorm.DB) *Service { return &Service{repo: enrollmentrepo.New(db)} }
 
-// WithRunner sets the runner the public calls start the flows with.
-func (s *Service) WithRunner(r eventflow.Runner) *Service {
-	s.runner = r
+// WithFlows sets what the public calls start the flows with and the status
+// reads look them up with.
+func (s *Service) WithFlows(f eventflow.Async) *Service {
+	s.flows = f
 	return s
 }
 
@@ -69,225 +72,6 @@ func unavailable(err error) error {
 		return err
 	}
 	return apperrors.ErrUnavailable.Wrap(err)
-}
-
-func (s *Service) run(ctx context.Context, name, id string, in, out any) error {
-	if s.runner == nil {
-		return apperrors.ErrUnavailable
-	}
-	raw, err := s.runner.Run(ctx, name, id, in)
-	if err != nil {
-		return err
-	}
-	if out == nil || len(raw) == 0 {
-		return nil
-	}
-	return unavailable(json.Unmarshal(raw, out))
-}
-
-// ---- public ----
-
-// ErrPending is Enroll's answer when the workflow has not answered within the
-// wait: the client retries with the same Idempotency-Key to get the answer.
-var ErrPending = errors.New("enrollment: still being decided")
-
-// Enroll is POST /enrollments: the enroll workflow (named by the student, the
-// course and the Idempotency-Key), waited on for about 5 s.
-func (s *Service) Enroll(ctx context.Context, studentID, courseID uuid.UUID, key string) (courseflow.Enrolled, error) {
-	if key == "" || len(key) > 200 {
-		return courseflow.Enrolled{}, apperrors.ErrValidation.Wrap(errors.New("an Idempotency-Key header is required"))
-	}
-	in := courseflow.EnrollInput{EnrollmentID: uuid.Must(uuid.NewV7()), StudentID: studentID, CourseID: courseID}
-	var out courseflow.Enrolled
-	err := s.run(ctx, courseflow.EnrollWorkflowName, courseflow.EnrollWorkflowID(studentID, courseID, key), in, &out)
-	if errors.Is(err, eventflow.ErrStillRunning) {
-		return courseflow.Enrolled{}, ErrPending
-	}
-	return out, err
-}
-
-// own reads the caller's enrollment; anyone else's is a 404.
-func (s *Service) own(ctx context.Context, studentID, id uuid.UUID) (domain.Enrollment, error) {
-	e, err := s.repo.Get(ctx, id)
-	if errors.Is(err, enrollmentrepo.ErrNotFound) || (err == nil && e.StudentID != studentID) {
-		return domain.Enrollment{}, domain.ErrEnrollmentNotFound
-	}
-	return e, unavailable(err)
-}
-
-// Get is GET /enrollments/{id}.
-func (s *Service) Get(ctx context.Context, studentID, id uuid.UUID) (domain.Enrollment, error) {
-	return s.own(ctx, studentID, id)
-}
-
-// List is GET /enrollments: newest first, with titles and progress counts.
-func (s *Service) List(ctx context.Context, studentID uuid.UUID, after *enrollmentrepo.Cursor, limit int) ([]enrollmentrepo.Row, error) {
-	rows, err := s.repo.ListForStudent(ctx, studentID, after, limit)
-	return rows, unavailable(err)
-}
-
-// Cursor pages List.
-type Cursor = enrollmentrepo.Cursor
-
-// Row is one item of List.
-type Row = enrollmentrepo.Row
-
-// ProgressView is GET /enrollments/{id}/progress.
-type ProgressView struct {
-	Done    []uuid.UUID
-	Total   int64
-	Percent int
-}
-
-// Progress reads the caller's progress; a completed enrollment is 100%.
-func (s *Service) Progress(ctx context.Context, studentID, id uuid.UUID) (ProgressView, error) {
-	e, err := s.own(ctx, studentID, id)
-	if err != nil {
-		return ProgressView{}, err
-	}
-	p, err := s.repo.ProgressOf(ctx, e.ID, e.CourseID)
-	if err != nil {
-		return ProgressView{}, unavailable(err)
-	}
-	v := ProgressView{Done: p.Done, Total: p.Total}
-	// A completed enrollment stays completed whatever a later publish adds.
-	if v.Done == nil {
-		v.Done = []uuid.UUID{}
-	}
-	switch {
-	case e.CompletedAt != nil:
-		v.Percent = 100
-	case p.Total > 0:
-		v.Percent = int(int64(len(p.Done)) * 100 / p.Total)
-	}
-	return v, nil
-}
-
-// Withdrawn is the withdraw step's result.
-type Withdrawn struct {
-	EnrollmentID uuid.UUID `json:"enrollment_id"`
-	WithdrawnAt  time.Time `json:"withdrawn_at"`
-}
-
-// Withdraw is POST /enrollments/{id}/withdraw.
-func (s *Service) Withdraw(ctx context.Context, studentID, id uuid.UUID) (Withdrawn, error) {
-	e, err := s.own(ctx, studentID, id)
-	if err != nil {
-		return Withdrawn{}, err
-	}
-	if e.Status() != domain.EnrollmentActive {
-		return Withdrawn{}, domain.ErrEnrollmentInactive
-	}
-	var out Withdrawn
-	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID, uuid.Must(uuid.NewV7())),
-		courseflow.WithdrawInput{EnrollmentID: e.ID, Reason: courseflow.ReasonSelf}, &out)
-	return out, err
-}
-
-// Remove is DELETE /courses/{id}/students/{studentId}: the course's instructor
-// withdraws a student. Another instructor's course, or a student who is not
-// active in it, is a 404.
-func (s *Service) Remove(ctx context.Context, instructorID, courseID, studentID uuid.UUID) (Withdrawn, error) {
-	c, err := s.repo.Course(ctx, courseID)
-	if errors.Is(err, enrollmentrepo.ErrNotFound) || (err == nil && c.InstructorID != instructorID) {
-		return Withdrawn{}, domain.ErrCourseNotFound
-	}
-	if err != nil {
-		return Withdrawn{}, unavailable(err)
-	}
-	e, err := s.repo.ActiveOf(ctx, studentID, courseID)
-	if errors.Is(err, enrollmentrepo.ErrNotFound) {
-		return Withdrawn{}, domain.ErrEnrollmentNotFound
-	}
-	if err != nil {
-		return Withdrawn{}, unavailable(err)
-	}
-	var out Withdrawn
-	err = s.run(ctx, courseflow.WithdrawWorkflowName, courseflow.WithdrawWorkflowID(e.ID, uuid.Must(uuid.NewV7())),
-		courseflow.WithdrawInput{EnrollmentID: e.ID, Reason: courseflow.ReasonRemoved}, &out)
-	return out, err
-}
-
-// errLast stops CompleteLesson's transaction: the lesson finishes the course,
-// so the completion workflow records it instead.
-var errLast = errors.New("the last lesson")
-
-// CompleteLesson is POST /enrollments/{id}/lessons/{lessonKey}/complete. An
-// ordinary lesson is one transaction (no event). The lesson that finishes the
-// course is rolled back here and recorded by the completion workflow, which
-// completes the enrollment and issues the certificate together. Each click is
-// its own workflow (courseflow.CompleteWorkflowID has a request id), so a
-// refused or not-finished completion is never replayed for a later click; a
-// double click's second run answers the first one's certificate.
-//
-// A repeat after the completion has committed (the client retrying a 503, or a
-// click that lost the race) is answered like the successful completion, with
-// the existing certificate and no event, when the lesson is recorded for the
-// completed enrollment; a lesson it never recorded is still refused as
-// enrollment_not_active.
-func (s *Service) CompleteLesson(ctx context.Context, studentID, id, lessonKey uuid.UUID) (courseflow.Completed, error) {
-	e, err := s.own(ctx, studentID, id)
-	if err != nil {
-		return courseflow.Completed{}, err
-	}
-	var done *courseflow.Completed
-	err = s.repo.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		repo := s.repo.WithTx(tx)
-		if err := repo.TakeCourseLock(ctx, e.CourseID); err != nil {
-			return err
-		}
-		cur, err := repo.Lock(ctx, e.ID)
-		if err != nil {
-			return err
-		}
-		if cur.Status() == domain.EnrollmentCompleted {
-			recorded, err := repo.HasProgress(ctx, e.ID, lessonKey)
-			if err != nil {
-				return err
-			}
-			if recorded {
-				certID, code, found, err := repo.CertificateOf(ctx, e.ID)
-				if err != nil {
-					return err
-				}
-				if found {
-					done = &courseflow.Completed{Completed: true, CertificateID: &certID, VerificationCode: code}
-					return nil
-				}
-			}
-		}
-		if cur.Status() != domain.EnrollmentActive {
-			return domain.ErrEnrollmentInactive
-		}
-		live, err := repo.LessonIsLive(ctx, e.CourseID, lessonKey)
-		if err != nil {
-			return err
-		}
-		if !live {
-			return domain.ErrLessonNotInCourse
-		}
-		if err := repo.InsertProgress(ctx, e.ID, lessonKey); err != nil {
-			return err
-		}
-		left, err := repo.Remaining(ctx, e.ID, e.CourseID)
-		if err != nil {
-			return err
-		}
-		if left == 0 {
-			return errLast
-		}
-		return nil
-	})
-	if errors.Is(err, errLast) {
-		var out courseflow.Completed
-		err = s.run(ctx, courseflow.CompleteCourseWorkflowName, courseflow.CompleteWorkflowID(e.ID, lessonKey, uuid.Must(uuid.NewV7())),
-			courseflow.CompleteInput{EnrollmentID: e.ID, LessonKey: lessonKey}, &out)
-		return out, err
-	}
-	if err == nil && done != nil {
-		return *done, nil
-	}
-	return courseflow.Completed{}, unavailable(err)
 }
 
 // ---- steps ----
@@ -392,6 +176,12 @@ func (s *Service) StepEnroll(ctx context.Context, f step.Flow, in courseflow.Enr
 		return enrolledResult{Result: courseflow.Enrolled{EnrollmentID: in.EnrollmentID, CourseID: in.CourseID, EnrolledAt: at}, Event: &ev}, nil
 	})
 	return res.Result, res.Event, err
+}
+
+// Withdrawn is the withdraw step's result.
+type Withdrawn struct {
+	EnrollmentID uuid.UUID `json:"enrollment_id"`
+	WithdrawnAt  time.Time `json:"withdrawn_at"`
 }
 
 type withdrawnResult struct {

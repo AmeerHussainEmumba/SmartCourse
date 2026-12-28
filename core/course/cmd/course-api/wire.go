@@ -63,10 +63,17 @@ func wire(p *runtime.Process) error {
 	// Publish starts PublishCourseWorkflow on the publish queue, with the
 	// instructor as the flow's actor.
 	starter := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.PublishFlowTaskQueue, Actor: requestActor}
-	// Enroll, withdraw and the completion of a course run on the course queue;
-	// the request waits about 5 s for the answer (then 202 for enroll).
-	runner := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, ResultTimeout: 5 * time.Second}
-	r, err := newRouter(p, starter, runner)
+	// Enroll, withdraw, the completion of a course, the lifecycle and the
+	// category delete run on the course queue. No request waits: each answers
+	// 202 and the status reads look the run up (owner decision 2026-12-28). The
+	// converter is the client's, so Lookup can read the memo when the payload
+	// codec is on.
+	conv, err := libtemporal.DataConverter(cfg)
+	if err != nil {
+		return fmt.Errorf("temporal data converter: %w", err)
+	}
+	flows := eventflow.TemporalRunner{Client: tc, Queue: cfg.Temporal.CourseTaskQueue, Actor: requestActor, Converter: conv}
+	r, err := newRouter(p, starter, flows)
 	if err != nil {
 		return err
 	}
@@ -161,19 +168,22 @@ func newCourseService(deps *infra.Dependencies, cfg *config.Config, store object
 	})
 }
 
-// newEnrollmentService builds the enrollment service: the runner (nil on the
-// internal listener) and the authorization entries its deciding steps re-read.
-func newEnrollmentService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *enrollmentsvc.Service {
-	return enrollmentsvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
+// newEnrollmentService builds the enrollment service: the flows its public
+// calls start and its status reads look up (nil on the internal listener) and
+// the authorization entries its deciding steps re-read.
+func newEnrollmentService(deps *infra.Dependencies, cfg *config.Config, flows eventflow.Async) *enrollmentsvc.Service {
+	return enrollmentsvc.NewService(deps.DB).WithFlows(flows).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
 }
 
-// newCategoryService builds the category service: the runner its delete waits
-// on (nil on the internal listener) and the authorization entries the delete
-// step re-reads.
-func newCategoryService(deps *infra.Dependencies, cfg *config.Config, runner eventflow.Runner) *categorysvc.Service {
-	return categorysvc.NewService(deps.DB).WithRunner(runner).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
+// newCategoryService builds the category service: the flows its delete starts
+// and its status read looks up (nil on the internal listener) and the
+// authorization entries the delete step re-reads.
+func newCategoryService(deps *infra.Dependencies, cfg *config.Config, flows eventflow.Async) *categorysvc.Service {
+	return categorysvc.NewService(deps.DB).WithFlows(flows).WithEntries(auth.NewEntries(deps.Auth, cfg.AuthRedis))
 }
 
+// requestActor is the authenticated user of the request, which the flows' events
+// carry as actor_id (eventflow.ActorPropagator).
 func requestActor(ctx context.Context) (uuid.UUID, bool) {
 	id, ok := auth.FromContext(ctx)
 	return id.UserID, ok
@@ -192,7 +202,7 @@ func newStore(cfg *config.Config) objectstore.Store {
 
 // newRouter builds the public router: the same middleware stack and routes as
 // before the split, with public health but no /metrics.
-func newRouter(p *runtime.Process, starter eventflow.Starter, runner eventflow.Runner) (*gin.Engine, error) {
+func newRouter(p *runtime.Process, starter eventflow.Starter, flows eventflow.Async) (*gin.Engine, error) {
 	if err := p.Obs.Register(ratelimit.FailOpen); err != nil {
 		return nil, fmt.Errorf("register rate-limit metrics: %w", err)
 	}
@@ -209,14 +219,15 @@ func newRouter(p *runtime.Process, starter eventflow.Starter, runner eventflow.R
 		return nil, fmt.Errorf("invalid router configuration: %w", err)
 	}
 	router.RegisterHealth(r, infra.Of(p.Deps).HealthCheckers())
-	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg), starter, runner)
+	registerRoutes(r, infra.Of(p.Deps), cfg, newStore(cfg), starter, flows)
 	return r, nil
 }
 
 // registerRoutes mounts the public routes: categories, the catalogue and
 // course authoring and publishing. store may be nil (uploads then answer
-// 503), and so may starter (publish then answers 503).
-func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter, runner eventflow.Runner) {
+// 503), and so may starter (publish then answers 503) and flows (the other
+// workflow-starting calls then answer 503).
+func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config, store objectstore.Store, starter eventflow.Starter, flows eventflow.Async) {
 	api := r.Group("/api/v1")
 	// Every protected route reads the caller's authorization entries in the auth
 	// Redis; a missing one answers 401 auth_entry_missing.
@@ -230,29 +241,17 @@ func registerRoutes(r *gin.Engine, deps *infra.Dependencies, cfg *config.Config,
 		},
 	})
 
-	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(newCategoryService(deps, cfg, runner)), authn)
+	categorycontroller.RegisterRoutes(api, categoryhandler.NewHandler(newCategoryService(deps, cfg, flows)), authn)
 	catalogue := cataloguesvc.NewService(deps.DB).WithCache(deps.Cache)
 	coursecontroller.RegisterRoutes(api,
 		cataloguehandler.NewHandler(catalogue),
-		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter, lifecycleRunner(runner)), store),
+		coursehandler.NewHandler(newCourseService(deps, cfg, store, starter, flows), store),
 		authn, idem)
 
 	// Enrollments, progress and certificates; the public verification has a
 	// per-IP limit (kept in the queues-and-rate-limits Redis).
 	limiter := ratelimit.New(deps.Queues)
-	enrollmentcontroller.RegisterRoutes(api, enrollmenthandler.NewHandler(newEnrollmentService(deps, cfg, runner)), authn)
+	enrollmentcontroller.RegisterRoutes(api, enrollmenthandler.NewHandler(newEnrollmentService(deps, cfg, flows)), authn)
 	certificatecontroller.RegisterRoutes(api, certificatehandler.NewHandler(certificatesvc.NewService(deps.DB)), authn,
 		limiter.Middleware("certificate-verify", ratelimit.PerMinute(30)))
-}
-
-// requestActor is the authenticated user of the request, which the flows' events
-// carry as actor_id (eventflow.ActorPropagator).
-
-// lifecycleRunner is runner as the course service's FlowRunner (archive and
-// delete start on the course queue, unarchive waits), or nil.
-func lifecycleRunner(runner eventflow.Runner) coursesvc.FlowRunner {
-	if fr, ok := runner.(coursesvc.FlowRunner); ok {
-		return fr
-	}
-	return nil
 }
