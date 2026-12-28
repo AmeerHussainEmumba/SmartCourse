@@ -79,6 +79,12 @@ func ActivateWorkflowID(userID uuid.UUID) string { return "activate-" + userID.S
 // role again and again, and every request is its own operation.
 func RoleChangeWorkflowID(requestID string) string { return "role-change-" + requestID }
 
+// RoleChangeMemoTarget is the memo key of a role-change run that holds the
+// target user's id: the status read (GET /admin/users/{id}/role-changes/{requestId})
+// answers only for the user the request named, so an id of another kind of run
+// (or another user's request) is a 404. An id only, never personal data.
+const RoleChangeMemoTarget = "target_user_id"
+
 // CourseStepsWorkflowID names the course side of a user's role changes: one
 // per user, so a later change (or a replay) reaches the running one.
 func CourseStepsWorkflowID(userID uuid.UUID) string { return "role-change-courses-" + userID.String() }

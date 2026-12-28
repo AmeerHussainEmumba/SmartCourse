@@ -9,8 +9,7 @@
 package courseflow
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -58,12 +57,38 @@ type Enrolled struct {
 	EnrolledAt   time.Time `json:"enrolled_at"`
 }
 
-// EnrollWorkflowID names an enroll: the student, the course and the client's
-// Idempotency-Key (hashed), so a retry joins the run and another key starts a
-// new one.
-func EnrollWorkflowID(studentID, courseID uuid.UUID, key string) string {
-	return "enroll-" + studentID.String() + "-" + courseID.String() + "-" + shortHash(key)
+// enrollmentIDNamespace is the UUIDv5 namespace of EnrollmentID.
+var enrollmentIDNamespace = uuid.MustParse("2b0f7f4e-3c1d-4f7a-9a55-6d8e1c0b4a21")
+
+// EnrollmentID is the id course-api gives the enrollment of one POST
+// /enrollments: UUIDv5 of the student, the course and the client's
+// Idempotency-Key (length-prefixed parts). It is deterministic, so a repeat with
+// the same key answers the same 202 and id, and the status read can name the
+// workflow from the id alone (EnrollWorkflowID) without storing anything.
+func EnrollmentID(studentID, courseID uuid.UUID, key string) uuid.UUID {
+	var b []byte
+	for _, p := range []string{studentID.String(), courseID.String(), key} {
+		b = fmt.Appendf(b, "%d:%s|", len(p), p)
+	}
+	return uuid.NewSHA1(enrollmentIDNamespace, b)
 }
+
+// EnrollWorkflowID names an enroll by the enrollment id it would create
+// (EnrollmentID: the student, the course and the Idempotency-Key), so a retry
+// with the same key joins the run, another key starts a new one, and GET
+// /enrollments/{id} can describe the run when no row exists yet (pending) or
+// ever (rejected).
+func EnrollWorkflowID(enrollmentID uuid.UUID) string {
+	return "enroll-" + enrollmentID.String()
+}
+
+// EnrollMemoStudent and EnrollMemoCourse are the memo keys of an enroll run: the
+// status read answers only the student who asked (anyone else gets 404) and
+// names the course while no row exists. Ids only, never personal data.
+const (
+	EnrollMemoStudent = "student_id"
+	EnrollMemoCourse  = "course_id"
+)
 
 // Withdraw reasons.
 const (
@@ -79,11 +104,22 @@ type WithdrawInput struct {
 	Reason       string    `json:"reason" binding:"required,oneof=self removed"`
 }
 
-// WithdrawWorkflowID names a withdrawal request: the enrollment and the
-// request, so a refused attempt (a suspended student) never answers a later
-// removal by the instructor. The step's row lock makes a second run harmless.
-func WithdrawWorkflowID(enrollmentID, requestID uuid.UUID) string {
-	return "withdraw-" + enrollmentID.String() + "-" + requestID.String()
+// WithdrawWorkflowID names the student's own withdrawal of an enrollment, and
+// RemoveWorkflowID the course instructor's removal of it. One id per
+// enrollment and kind, so the status read finds the run from the enrollment id
+// alone, a repeat while it runs joins it, and a refused attempt (a suspended
+// student) never answers the instructor's removal. course-api starts them with
+// eventflow.RetryFailedRuns, so a new attempt after a refusal runs again; a
+// completed run has withdrawn the enrollment, and the API refuses a second
+// attempt before starting. The step's row lock makes the two kinds racing
+// harmless: the second is refused as enrollment_not_active.
+func WithdrawWorkflowID(enrollmentID uuid.UUID) string {
+	return "withdraw-" + enrollmentID.String()
+}
+
+// RemoveWorkflowID: see WithdrawWorkflowID.
+func RemoveWorkflowID(enrollmentID uuid.UUID) string {
+	return "remove-" + enrollmentID.String()
 }
 
 // CompleteInput completes the lesson that finishes the course.
@@ -100,15 +136,15 @@ type Completed struct {
 	VerificationCode string     `json:"verification_code,omitempty"`
 }
 
-// CompleteWorkflowID names one completion request: the enrollment, the lesson
-// and the request. A finished id replays its answer (eventflow.TemporalRunner),
-// so a lesson-only id would answer every later click with the first run's
-// refusal ("not authorized" while suspended, the name not known yet) or its
-// completed:false. A double click starts two runs; the step serialises them on
-// the enrollment row and answers the second with the first one's certificate,
-// so nothing is done twice.
-func CompleteWorkflowID(enrollmentID, lessonKey, requestID uuid.UUID) string {
-	return "complete-" + enrollmentID.String() + "-" + lessonKey.String() + "-" + requestID.String()
+// CompleteWorkflowID names the completion that the lesson lessonKey of the
+// enrollment starts (it is the last lesson left). The progress read finds it
+// from the enrollment and its one remaining lesson, without storing anything. A
+// double click joins the run. course-api starts it with
+// eventflow.RetryFailedRuns, so a click after a refusal ("not authorized", the
+// name not known yet) runs it again; a run that completed is never repeated (it
+// completed the course, or recorded the lesson when a publish had added another).
+func CompleteWorkflowID(enrollmentID, lessonKey uuid.UUID) string {
+	return "complete-" + enrollmentID.String() + "-" + lessonKey.String()
 }
 
 // CodeNamePending is the code of the completion step's refusal when the
@@ -120,7 +156,8 @@ func CompleteWorkflowID(enrollmentID, lessonKey, requestID uuid.UUID) string {
 const CodeNamePending = "name_pending"
 
 // Bounded retries of a completion whose name is pending: 5 attempts, waits of
-// 1, 2, 4 and 8 s (15 s together, inside the request's 20 s wait).
+// 1, 2, 4 and 8 s (15 s together; the request does not wait, the progress
+// read shows the run as completing meanwhile).
 const (
 	CompleteNameAttempts   = 5
 	CompleteNameRetryFirst = time.Second
@@ -181,8 +218,3 @@ const RecheckRunTimeout = 24 * time.Hour
 
 // RecheckWorkflowID names the recheck after the publish run publishWorkflowID.
 func RecheckWorkflowID(publishWorkflowID string) string { return "recheck-" + publishWorkflowID }
-
-func shortHash(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:8])
-}

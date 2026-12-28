@@ -45,12 +45,12 @@ func NewOutcome(result any, ev *EventInput) (Outcome, error) {
 	return o, nil
 }
 
-// ChangeRetry is the retry policy of a database activity a request waits on: a
-// quick, capped backoff and no attempt limit, because the activity is safe to
-// repeat (Run returns a retry its own committed result) and giving up on a change
-// that may have committed would lose its event. A rejection of the request (an
-// AppError below 500, see Fail) is never retried; the caller's own deadline is
-// what ends the wait.
+// ChangeRetry is the retry policy of a database activity a client is polling
+// for (the status read of a 202): a quick, capped backoff and no attempt limit,
+// because the activity is safe to repeat (Run returns a retry its own committed
+// result) and giving up on a change that may have committed would lose its
+// event. A rejection of the request (an AppError below 500, see Fail) is never
+// retried: it ends the run, and the status read shows it.
 var ChangeRetry = &temporal.RetryPolicy{
 	InitialInterval:        500 * time.Millisecond,
 	BackoffCoefficient:     2,

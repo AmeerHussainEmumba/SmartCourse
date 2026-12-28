@@ -1,7 +1,9 @@
 package courseflow
 
 import (
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -40,15 +42,21 @@ const (
 	ReasonDeleted  = "deleted"
 )
 
-// ArchiveWorkflowID, UnarchiveWorkflowID and DeleteWorkflowID name a run by
-// the course and the request, so archive, unarchive, archive are three runs
-// with their own event ids.
+// ArchiveWorkflowID and DeleteWorkflowID name a run by the course and the
+// request, so archive, unarchive, archive are three runs with their own event
+// ids.
 func ArchiveWorkflowID(courseID, requestID uuid.UUID) string {
 	return "archive-" + courseID.String() + "-" + requestID.String()
 }
 
-func UnarchiveWorkflowID(courseID, requestID uuid.UUID) string {
-	return "unarchive-" + courseID.String() + "-" + requestID.String()
+// UnarchiveWorkflowID names the unarchive of one archived period of a course:
+// the course and its archived_at (Unix microseconds, Postgres's precision). So
+// GET /courses/{id} finds the run from the course row alone, a second click
+// joins it, and the next archive (a new archived_at) gets a new id and its own
+// event ids. course-api starts it with eventflow.RetryFailedRuns, so a click
+// after a refusal runs again.
+func UnarchiveWorkflowID(courseID uuid.UUID, archivedAt time.Time) string {
+	return "unarchive-" + courseID.String() + "-" + strconv.FormatInt(archivedAt.UnixMicro(), 10)
 }
 
 func DeleteWorkflowID(courseID, requestID uuid.UUID) string {

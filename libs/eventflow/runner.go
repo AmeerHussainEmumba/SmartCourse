@@ -19,6 +19,11 @@ import (
 
 // Runner starts a flow and waits for its answer. TemporalRunner is the real one;
 // tests substitute a runner that runs the database step in process.
+//
+// No public API waits any more (owner decision 2026-12-28: every call that
+// starts a workflow answers 202 at once and the client polls a status read, see
+// Async). The one caller left is the identity-admin CLI's first-admin
+// bootstrap, an operator command that must print the outcome.
 type Runner interface {
 	// Run starts workflowName with in under workflowID and returns its result.
 	// A workflow already running under the same id is attached to, and so is a
@@ -46,6 +51,24 @@ type Starter interface {
 type Flows interface {
 	Runner
 	Starter
+}
+
+// Looker reads how a flow started with Start stands (Lookup), for the status
+// read a 202 points at. It never starts or changes anything.
+type Looker interface {
+	Lookup(ctx context.Context, workflowID string) (FlowStatus, error)
+}
+
+// Async is what a public API holds: start a flow without waiting (Starter) and
+// read how it stands (Looker). The API answers 202 with the id of the thing
+// being changed and a Location; the status read answers pending while the flow
+// runs, then the final state, or rejected with the refusal's code. A refusal
+// leaves no row, so the read takes it from Temporal (Lookup) for as long as the
+// namespace keeps the closed run (its retention). TemporalRunner and
+// eventflowtest.Inline implement it.
+type Async interface {
+	Starter
+	Looker
 }
 
 // StartOption adjusts Start.
@@ -82,11 +105,10 @@ func RetryFailedRuns() StartOption {
 const StartTimeout = 5 * time.Second
 
 // DefaultResultTimeout is how long Run waits for the answer of a workflow it
-// started or attached to. It is below the API's HTTP write timeout (30 s by
-// default, HTTP_WRITE_TIMEOUT), so the caller gets a 503 from us and not a
-// connection the server cut. A workflow that has not answered by then (no worker
-// is polling, or it is overloaded) keeps running: only the wait ends, and the
-// client retries with the same Idempotency-Key to collect the answer.
+// started or attached to. A workflow that has not answered by then (no worker is
+// polling, or it is overloaded) keeps running: only the wait ends. Only the
+// identity-admin bootstrap waits (see Runner); the public APIs answer 202 and
+// never wait.
 const DefaultResultTimeout = 20 * time.Second
 
 // TemporalRunner runs flows on a Temporal client and task queue.
@@ -162,9 +184,8 @@ func (r TemporalRunner) Run(ctx context.Context, workflowName, workflowID string
 }
 
 // ErrStillRunning is Run's answer when the workflow did not finish within
-// ResultTimeout. The workflow keeps running; a caller that may answer 202
-// (activation: "your account is being activated") checks for it with errors.Is,
-// anyone else answers it as the 503 it is.
+// ResultTimeout. The workflow keeps running; a caller can tell it apart with
+// errors.Is, anyone else answers it as the 503 it is.
 //
 // Its code is the standard temporarily_unavailable, so clients see the same
 // 503 they always did; the variable is what tells it apart in code.

@@ -96,8 +96,8 @@ func HandOff(ctx workflow.Context, in EventInput) error {
 // HandOffAll gives evs, the events of one outcome, to ONE detached
 // PublishEventWorkflow that publishes them in order, and returns once Temporal
 // has started it. The child outlives the calling workflow (parent close policy
-// abandon), so the caller can finish, and a request that is waiting on it can
-// answer, while the publish is still retrying. The child's id is "event-" + the
+// abandon), so the caller can finish, and its status read can show the change,
+// while the publish is still retrying. The child's id is "event-" + the
 // first event's id (deterministic, as event ids are). A replay of the parent
 // joins the child it started. A new run of the same parent id (a restart with
 // RetryFailedRuns, a sweeper) starting it while the first child is still

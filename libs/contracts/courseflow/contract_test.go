@@ -3,23 +3,33 @@ package courseflow
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
 
 func TestWorkflowIDs(t *testing.T) {
 	s, c := uuid.New(), uuid.New()
-	a, b := EnrollWorkflowID(s, c, "k1"), EnrollWorkflowID(s, c, "k2")
-	if a == b || a != EnrollWorkflowID(s, c, "k1") || strings.Contains(a, "k1") {
-		t.Errorf("enroll ids: %q %q", a, b)
+	a, b := EnrollmentID(s, c, "k1"), EnrollmentID(s, c, "k2")
+	if a == b || a != EnrollmentID(s, c, "k1") || a == EnrollmentID(uuid.New(), c, "k1") || a == EnrollmentID(s, uuid.New(), "k1") {
+		t.Errorf("enrollment ids: %s %s", a, b)
+	}
+	if id := EnrollWorkflowID(a); id != "enroll-"+a.String() || strings.Contains(id, "k1") {
+		t.Errorf("enroll workflow id %q", id)
 	}
 	e, l := uuid.New(), uuid.New()
-	if !strings.HasPrefix(WithdrawWorkflowID(e, uuid.New()), "withdraw-"+e.String()+"-") {
-		t.Error("withdraw id")
+	if WithdrawWorkflowID(e) != "withdraw-"+e.String() || RemoveWorkflowID(e) != "remove-"+e.String() {
+		t.Error("withdraw and remove ids: one per enrollment and kind")
 	}
-	r1, r2 := uuid.New(), uuid.New()
-	if c1 := CompleteWorkflowID(e, l, r1); c1 != "complete-"+e.String()+"-"+l.String()+"-"+r1.String() || c1 == CompleteWorkflowID(e, l, r2) {
-		t.Error("complete id: each click is its own request, so a refusal is never replayed for a later click")
+	if c1 := CompleteWorkflowID(e, l); c1 != "complete-"+e.String()+"-"+l.String() {
+		t.Error("complete id: the enrollment and the last lesson")
+	}
+	at := time.Date(2026, 12, 28, 10, 0, 0, 123456000, time.UTC)
+	if u := UnarchiveWorkflowID(c, at); u != "unarchive-"+c.String()+"-1798452000123456" || u == UnarchiveWorkflowID(c, at.Add(time.Microsecond)) {
+		t.Errorf("unarchive id %q: one per archived period", u)
+	}
+	if _, _, ok := InputFromWorkflowID(c, UnarchiveWorkflowID(c, at)); ok {
+		t.Error("an unarchive id is not an archive or delete id")
 	}
 	if RecheckWorkflowID("publish-x") != "recheck-publish-x" {
 		t.Error("recheck id")
@@ -49,9 +59,9 @@ func TestLifecycleIDsRoundTrip(t *testing.T) {
 }
 
 func TestDeleteCategoryWorkflowID(t *testing.T) {
-	c, r := uuid.New(), uuid.New()
-	id := DeleteCategoryWorkflowID(c, r)
-	if id != "category-delete-"+c.String()+"-"+r.String() || id == DeleteCategoryWorkflowID(c, uuid.New()) {
+	c := uuid.New()
+	id := DeleteCategoryWorkflowID(c)
+	if id != "category-delete-"+c.String() || id == DeleteCategoryWorkflowID(uuid.New()) {
 		t.Errorf("category delete id %q", id)
 	}
 	if _, _, ok := InputFromWorkflowID(c, id); ok {

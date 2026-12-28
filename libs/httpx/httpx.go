@@ -162,6 +162,17 @@ func BindJSON(c *gin.Context, dst any) bool {
 	return true
 }
 
+// Accepted answers 202 with body and, when location is not empty, a Location
+// header naming the status read the client polls (owner decision 2026-12-28:
+// a call that starts a workflow never waits for it). The status read answers
+// 200 with the current state; completion is a 200 there, never a second 202.
+func Accepted(c *gin.Context, location string, body any) {
+	if location != "" {
+		c.Header("Location", location)
+	}
+	c.JSON(http.StatusAccepted, body)
+}
+
 // RequestIDFromContext reads the request ID set by RequestID(), for
 // handlers that need it outside the gin.Context (e.g. to pass into a
 // service call for logging).
