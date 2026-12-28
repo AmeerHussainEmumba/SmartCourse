@@ -7,12 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
@@ -73,6 +75,83 @@ func TestEntries_DeleteWaitsForTheStandby(t *testing.T) {
 	if err := e.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
 		t.Fatalf("delete with no standby = %v, want ErrNotConfirmed", err)
 	}
+}
+
+// A delete retried after an unconfirmed one must not be confirmed while the
+// standby still lacks the first delete. The retry's DEL finds no key, so it
+// writes nothing and is not replicated; a WAIT covering only this
+// connection's own writes would then be satisfied at once on a connection
+// whose last write the standby acknowledged long ago (another pooled
+// connection, or another identity instance retrying the step), and the role
+// change would commit with the entry still on the standby: a failover would
+// bring it back (E2E R06).
+func TestEntries_RetriedDeleteWaitsForTheEarlierDelete(t *testing.T) {
+	rdb, pauseStandby := testenv.SetupRedisWithPausableStandby(t)
+	cfg := config.AuthRedisConfig{WaitReplicas: 1, WaitTimeout: 300 * time.Millisecond}
+	e := NewEntries(rdb, cfg)
+	ctx := context.Background()
+	uid, sid := uuid.New(), uuid.New()
+	require.NoError(t, e.Write(ctx, uid, UserEntry{Role: "student", Status: "active"}, sid, time.Minute))
+	unpause := pauseStandby()
+	if err := e.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("delete with the standby paused = %v, want ErrNotConfirmed", err)
+	}
+	// The retry on a fresh connection (its own last write offset is 0).
+	other := redis.NewClient(rdb.Options())
+	t.Cleanup(func() { _ = other.Close() })
+	retry := NewEntries(other, cfg)
+	if err := retry.DeleteUser(ctx, uid); !errors.Is(err, ErrNotConfirmed) {
+		t.Fatalf("retried delete with the standby still paused = %v, want ErrNotConfirmed", err)
+	}
+	unpause()
+	require.Eventually(t, func() bool { return retry.DeleteUser(ctx, uid) == nil }, 30*time.Second, 200*time.Millisecond,
+		"the retried delete is confirmed once the standby is back")
+}
+
+// The auth Redis runs with noeviction (docker-compose.yml): when full it
+// refuses writes that can grow memory (SET) but still runs DEL. A revocation
+// (suspend, demote, logout, password reset) must still be confirmed then, so
+// the barrier in del must not be a command Redis refuses when out of memory.
+// Both a first delete and a retry whose DEL finds no key are covered.
+func TestEntries_DeleteIsConfirmedWhenTheStoreIsFull(t *testing.T) {
+	rdb, _ := testenv.SetupRedisWithStandby(t)
+	e := NewEntries(rdb, config.AuthRedisConfig{WaitReplicas: 1, WaitTimeout: 2 * time.Second})
+	ctx := context.Background()
+	uid, sid := uuid.New(), uuid.New()
+	require.NoError(t, e.Write(ctx, uid, UserEntry{Role: "student", Status: "active"}, sid, time.Hour))
+
+	// Fill the store with data, then cap memory below what is used, so Redis
+	// is over maxmemory for the rest of the test and refuses every write that
+	// can grow memory. (Capping just above usage and filling to the limit is
+	// flaky: memory hovers at the boundary, so a later small SET can pass.)
+	filler := strings.Repeat("x", 1<<10)
+	_, err := rdb.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i := 0; i < 2000; i++ {
+			p.Set(ctx, "fill:"+strconv.Itoa(i), filler, 0)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	info, err := rdb.Info(ctx, "memory").Result()
+	require.NoError(t, err)
+	var usedBytes int64
+	for _, line := range strings.Split(info, "\r\n") {
+		if v, ok := strings.CutPrefix(line, "used_memory:"); ok {
+			usedBytes, _ = strconv.ParseInt(v, 10, 64)
+		}
+	}
+	require.Positive(t, usedBytes)
+	require.NoError(t, rdb.ConfigSet(ctx, "maxmemory-policy", "noeviction").Err())
+	require.NoError(t, rdb.ConfigSet(ctx, "maxmemory", strconv.FormatInt(usedBytes/2, 10)).Err())
+	t.Cleanup(func() { _ = rdb.ConfigSet(context.Background(), "maxmemory", "0").Err() })
+	require.ErrorContains(t, rdb.Set(ctx, "probe", "1", 0).Err(), "OOM", "a SET is refused while full")
+
+	// The entry is tiny, so deleting it leaves the store full; then a retry
+	// whose DEL finds nothing.
+	require.NoError(t, e.DeleteUser(ctx, uid), "delete while the store is full")
+	require.NoError(t, e.DeleteUser(ctx, uid), "retried delete while the store is full")
+	require.NoError(t, e.DeleteSessions(ctx, sid), "session delete while the store is full")
+	require.ErrorContains(t, rdb.Set(ctx, "probe", "1", 0).Err(), "OOM", "the store was still full during the deletes")
 }
 
 func authRouter(t *testing.T, a *Authenticator, roles ...string) *gin.Engine {
