@@ -12,7 +12,7 @@ The Redis connection. `Open` connects to one of the three instances (auth: login
 
 - `libs/auth`: the authorization entries (user and session) in the auth Redis.
 - `libs/ratelimit` — GCRA rate-limit counters (ADR-0020), the one piece of shared state across replicas that must never live behind a Go `sync.Mutex` (RFC §10.3).
-- `core/course/clients/outlinecache` — the version-scoped course outline cache: the catalogue (`core/course/services/catalogue`) reads through it, the publish flow's `BuildOutline` step warms it and `Promote` drops the old live version's key (ADR-0025).
+- `core/course/clients/outlinecache` — the version-scoped course outline cache: the catalogue (`core/course/services/catalogue`) reads through it, the publish flow's `RefreshCache` step, after Promote, writes the live version's key and drops the replaced version's key.
 
 ## Testing
 

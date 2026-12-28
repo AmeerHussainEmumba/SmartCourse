@@ -621,19 +621,20 @@ func TestE2E_F5_ConcurrentEnrollAndWithdrawConverge(t *testing.T) {
 	})
 }
 
-// TestE2E_F9_FailedPublishLeavesNothingBehind: a publish that fails after the
-// BuildOutline step has warmed the draft's outline key removes what it wrote
-// (the Release step drops the key), and never touches the live version.
+// TestE2E_F9_FailedPublishLeavesNothingBehind: a publish that fails before
+// Promote leaves nothing in the cache (no step writes a draft's outline key;
+// the cache is written only by RefreshCache, after Promote) and never touches
+// the live version.
 //
 // The fault: each draft gets a video lesson whose asset_key names a file in
 // this course's prefix. The stack's object store is unreachable
 // (harness/topology.go), so VerifyAssets fails and is retried (about 30 s)
-// while BuildOutline, which runs beside it, writes the draft's outline key;
-// then the run fails and Release unlocks the draft.
+// while BuildOutline runs beside it; then the run fails and Release unlocks
+// the draft.
 //
 // Two courses, two cases:
 //   - A: version 1 is live, a draft (copied through POST /courses/{id}/draft) is
-//     published and fails. The draft's key is removed; the live version's key,
+//     published and fails. The draft never gets a key; the live version's key,
 //     the search result and the public outline are intact.
 //   - B: a never-published course whose first publish fails. It ends with no
 //     outline key, and is neither in search nor readable.
@@ -694,13 +695,7 @@ func TestE2E_F9_FailedPublishLeavesNothingBehind(t *testing.T) {
 	publishRaw(t, s, inst, live)
 	publishRaw(t, s, inst, first)
 
-	// BuildOutline runs beside the VerifyAssets retries and writes the drafts' keys.
-	harness.Eventually(t, 25*time.Second, "BuildOutline to warm both drafts' outline keys", func() error {
-		if !exists(cacheKey(draftA.Version)) || !exists(cacheKey(draftB)) {
-			return harness.Errf("draft keys: A %v, B %v", exists(cacheKey(draftA.Version)), exists(cacheKey(draftB)))
-		}
-		return nil
-	})
+	// BuildOutline runs beside the VerifyAssets retries and writes nothing.
 	for _, c := range []*harness.Course{live, first} {
 		harness.Eventually(t, 3*time.Minute, "publish-status failed for "+c.Slug, func() error {
 			if st := readPublishStatus(t, s, inst, c); st.Status != "failed" || !strings.Contains(st.FailedStep, "VerifyAssets") {
@@ -710,8 +705,8 @@ func TestE2E_F9_FailedPublishLeavesNothingBehind(t *testing.T) {
 		})
 	}
 
-	// What the failed runs wrote is removed, and nothing else. One poll for
-	// both courses that reports everything still left, so a failure names it all.
+	// The failed runs left no outline key, and nothing else changed. One poll
+	// for both courses that reports everything left, so a failure names it all.
 	harness.Eventually(t, time.Minute, "the failed publishes of A and B to leave no outline key", func() error {
 		var left []string
 		if exists(cacheKey(draftA.Version)) {
