@@ -22,6 +22,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
+	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
 )
@@ -241,19 +242,116 @@ func TestChangeRole_ThroughTheWorkflow(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	id := f.user(t, "w@example.com", domain.RoleStudent, domain.StatusActive)
-	u, err := f.kit.Users.ChangeRole(ctx, uuid.NewString(), f.actor, id, domain.RoleInstructor, domain.StatusActive)
+	req := uuid.New()
+	rc, err := f.kit.Users.ChangeRole(ctx, req, f.actor, id, domain.RoleInstructor, domain.StatusActive)
 	require.NoError(t, err)
-	require.Equal(t, domain.RoleInstructor, u.Role)
+	require.True(t, rc.Started)
+	require.Equal(t, req, rc.RequestID)
 	require.Len(t, f.kit.Flows.Events(), 1)
-	// No change: answered at once, no workflow, no event.
-	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), f.actor, id, domain.RoleInstructor, domain.StatusActive)
+	st, err := f.kit.Flows.Lookup(ctx, identityflow.RoleChangeWorkflowID(req.String()))
 	require.NoError(t, err)
+	require.Equal(t, id.String(), st.Memo[identityflow.RoleChangeMemoTarget], "the run carries its target for the status read")
+	v, err := f.kit.Users.RoleChangeStatus(ctx, id, req)
+	require.NoError(t, err)
+	require.Equal(t, usersvc.RequestCompleted, v.State)
+	require.Equal(t, domain.RoleInstructor, v.User.Role)
+	// No change: answered at once with the user, no workflow, no event.
+	same := uuid.New()
+	rc, err = f.kit.Users.ChangeRole(ctx, same, f.actor, id, domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, err)
+	require.False(t, rc.Started)
+	require.Equal(t, domain.RoleInstructor, rc.User.Role)
 	require.Len(t, f.kit.Flows.Events(), 1)
-	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), f.actor, id, "root", domain.StatusActive)
+	_, err = f.kit.Users.RoleChangeStatus(ctx, id, same)
+	require.ErrorContains(t, err, "not_found", "a no-op starts no run, so it has no status")
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.New(), f.actor, id, "root", domain.StatusActive)
 	require.ErrorIs(t, err, domain.ErrUnknownRole)
 	p := f.user(t, "pp@example.com", domain.RoleStudent, domain.StatusPending)
-	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), f.actor, p, domain.RoleAdmin, domain.StatusActive)
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.New(), f.actor, p, domain.RoleAdmin, domain.StatusActive)
 	require.ErrorIs(t, err, domain.ErrUserNotFound)
+}
+
+// ChangeRole returns once the workflow has started; RoleChangeStatus reads it:
+// pending while it runs, completed with the user's role and status now,
+// rejected with the deciding step's refusal, failed when it ended without
+// deciding, and not found for an unknown request or another user's.
+func TestRoleChangeStatus_FollowsTheRun(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	f.kit.Flows.Hold(identityflow.RoleChangeWorkflowName)
+	id := f.user(t, "held@example.com", domain.RoleStudent, domain.StatusActive)
+
+	req := uuid.New()
+	rc, err := f.kit.Users.ChangeRole(ctx, req, f.actor, id, domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, err)
+	require.True(t, rc.Started)
+	v, err := f.kit.Users.RoleChangeStatus(ctx, id, req)
+	require.NoError(t, err)
+	require.Equal(t, usersvc.RoleChangeView{State: usersvc.RequestPending}, v)
+	u, err := f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleStudent, u.Role, "ChangeRole did not wait for the change")
+
+	notFound := func(target, request uuid.UUID) {
+		t.Helper()
+		_, err := f.kit.Users.RoleChangeStatus(ctx, target, request)
+		ae, ok := apperrors.As(err)
+		require.True(t, ok, "%v", err)
+		require.Equal(t, 404, ae.HTTPStatus)
+	}
+	notFound(id, uuid.New())
+	notFound(f.user(t, "other@example.com", domain.RoleStudent, domain.StatusActive), req)
+
+	require.NoError(t, f.kit.Flows.Release(identityflow.RoleChangeWorkflowID(req.String())))
+	v, err = f.kit.Users.RoleChangeStatus(ctx, id, req)
+	require.NoError(t, err)
+	require.Equal(t, usersvc.RequestCompleted, v.State)
+	require.Equal(t, domain.RoleInstructor, v.User.Role)
+	require.Equal(t, domain.StatusActive, v.User.Status)
+
+	// An actor who is no longer an admin: the deciding step refuses.
+	demoted := f.user(t, "demoted@example.com", domain.RoleInstructor, domain.StatusActive)
+	require.NoError(t, f.kit.Entries.Write(ctx, demoted, auth.UserEntry{Role: "instructor", Status: "active"}, uuid.New(), time.Minute))
+	refused := uuid.New()
+	_, err = f.kit.Users.ChangeRole(ctx, refused, demoted, id, domain.RoleStudent, domain.StatusActive)
+	require.NoError(t, err, "the refusal is the run's, not the start's")
+	require.NoError(t, f.kit.Flows.Release(identityflow.RoleChangeWorkflowID(refused.String())))
+	v, err = f.kit.Users.RoleChangeStatus(ctx, id, refused)
+	require.NoError(t, err)
+	require.Equal(t, usersvc.RequestRejected, v.State)
+	require.Equal(t, domain.ErrNotAuthorized.Code, v.Reason)
+	require.Equal(t, domain.ErrNotAuthorized.Message, v.Message)
+	require.Zero(t, v.User)
+
+	// A run that ended without deciding.
+	failed := uuid.New()
+	_, err = f.kit.Users.ChangeRole(ctx, failed, f.actor, id, domain.RoleStudent, domain.StatusActive)
+	require.NoError(t, err)
+	f.kit.Flows.Fail(identityflow.RoleChangeWorkflowID(failed.String()))
+	v, err = f.kit.Users.RoleChangeStatus(ctx, id, failed)
+	require.NoError(t, err)
+	require.Equal(t, usersvc.RequestFailed, v.State)
+	require.Equal(t, usersvc.CodeWorkflowFailed, v.Reason)
+	u, err = f.kit.Users.Me(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, domain.RoleInstructor, u.Role)
+}
+
+// Without a runner (the internal API's service) ChangeRole and its status read
+// answer 503 rather than panic.
+func TestChangeRole_NoRunnerIs503(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	id := f.user(t, "nr@example.com", domain.RoleStudent, domain.StatusActive)
+	svc := usersvc.NewService(f.db, f.kit.Entries, nil)
+	_, err := svc.ChangeRole(ctx, uuid.New(), f.actor, id, domain.RoleInstructor, domain.StatusActive)
+	require.ErrorIs(t, err, apperrors.ErrUnavailable)
+	_, err = svc.RoleChangeStatus(ctx, id, uuid.New())
+	require.ErrorIs(t, err, apperrors.ErrUnavailable)
+	// A no-op needs no runner.
+	rc, err := svc.ChangeRole(ctx, uuid.New(), f.actor, id, domain.RoleStudent, domain.StatusActive)
+	require.NoError(t, err)
+	require.False(t, rc.Started)
 }
 
 func TestList_KeysetPagesAndFilter(t *testing.T) {
@@ -395,7 +493,7 @@ func TestDoChangeRole_ReReadsTheActingAdmin(t *testing.T) {
 	require.Equal(t, "2", f.scalar(t, `SELECT count(*) FROM flow_results`), "only the two changes the row-only admin made")
 
 	// The API refuses a request with no caller before starting anything.
-	_, err = f.kit.Users.ChangeRole(ctx, uuid.NewString(), uuid.Nil, target, domain.RoleInstructor, domain.StatusActive)
+	_, err = f.kit.Users.ChangeRole(ctx, uuid.New(), uuid.Nil, target, domain.RoleInstructor, domain.StatusActive)
 	require.ErrorIs(t, err, domain.ErrNotAuthorized)
 	require.Empty(t, f.kit.Flows.Events())
 }

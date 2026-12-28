@@ -36,17 +36,6 @@ import (
 // requests (signup, resend, reset). Past it nothing is sent, silently.
 var emailPerAddressLimit = ratelimit.PerHour(5)
 
-// Activation is the result of clicking the link.
-type Activation int
-
-const (
-	// Activated: the account is active; the client logs in (200).
-	Activated Activation = iota
-	// BeingActivated: the workflow is still running after about 5 seconds; it
-	// finishes on its own, and the sweeper restarts it if it never started (202).
-	BeingActivated
-)
-
 // Service runs the account flows.
 type Service struct {
 	users    *userrepo.Repository
@@ -54,15 +43,16 @@ type Service struct {
 	entries  *auth.Entries
 	limiter  *ratelimit.Limiter
 	queue    linkmail.Enqueuer
-	runner   eventflow.Runner
+	runner   eventflow.Starter
 	argon    config.Argon2Config
 	gate     *auth.ArgonGate
 	now      func() time.Time
 }
 
 // NewService returns the account service. gate is the pool that hashes new
-// passwords, apart from the login pool.
-func NewService(db *gorm.DB, entries *auth.Entries, authRedis *redis.Client, queue linkmail.Enqueuer, runner eventflow.Runner, argon config.Argon2Config, gate *auth.ArgonGate) *Service {
+// passwords, apart from the login pool. runner starts the activation without
+// waiting.
+func NewService(db *gorm.DB, entries *auth.Entries, authRedis *redis.Client, queue linkmail.Enqueuer, runner eventflow.Starter, argon config.Argon2Config, gate *auth.ArgonGate) *Service {
 	return &Service{
 		users: userrepo.New(db), sessions: sessionrepo.New(db), entries: entries, limiter: ratelimit.New(authRedis),
 		queue: queue, runner: runner, argon: argon, gate: gate, now: time.Now,
@@ -155,30 +145,31 @@ func (s *Service) Resend(ctx context.Context, email string) error {
 
 // Verify is the click on the verification link: it saves the password hash and
 // name (only someone with the inbox can), then starts the activation workflow
-// with the user id alone (the password never enters Temporal) and waits about
-// 5 seconds for it.
+// with the user id alone (the password never enters Temporal) and returns
+// without waiting (the API answers 202; owner decision 2026-12-28). The client
+// logs in: login answers 401 until the activation commits, then succeeds.
 //
 // The link is deleted by the activation step, not here, so a second click on
-// the same link while activation runs joins it (and answers 202 or 200) instead
-// of failing. A second click never changes the password already set.
-func (s *Service) Verify(ctx context.Context, token, password, fullName string) (Activation, error) {
+// the same link while activation runs joins it (and answers 202) instead of
+// failing. A second click never changes the password already set.
+func (s *Service) Verify(ctx context.Context, token, password, fullName string) error {
 	// The binding's min=1 counts spaces: a name of spaces only would be stored
 	// as "" once trimmed.
 	fullName = strings.TrimSpace(fullName)
 	if fullName == "" {
-		return 0, apperrors.ErrValidation.Wrap(errors.New("full_name is empty"))
+		return apperrors.ErrValidation.Wrap(errors.New("full_name is empty"))
 	}
 	tokenHash := auth.HashOpaqueToken(token)
 	found, err := s.users.FindLink(ctx, userrepo.VerificationLinks, tokenHash)
 	if err != nil {
 		if errors.Is(err, userrepo.ErrNotFound) {
-			return 0, domain.ErrLinkInvalid
+			return domain.ErrLinkInvalid
 		}
-		return 0, mapErr(err)
+		return mapErr(err)
 	}
 	hash, err := s.gate.Hash(ctx, s.argon, password)
 	if err != nil {
-		return 0, argonErr(err)
+		return argonErr(err)
 	}
 	var userID uuid.UUID
 	err = s.users.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -211,16 +202,14 @@ func (s *Service) Verify(ctx context.Context, token, password, fullName string) 
 		return repo.SetCredentials(ctx, u.ID, hash, fullName)
 	})
 	if err != nil {
-		return 0, mapErr(err)
+		return mapErr(err)
 	}
-	_, err = s.runner.Run(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(userID), identityflow.ActivateInput{UserID: userID})
-	switch {
-	case errors.Is(err, eventflow.ErrStillRunning):
-		return BeingActivated, nil
-	case err != nil:
-		return 0, err
+	if s.runner == nil {
+		return apperrors.ErrUnavailable
 	}
-	return Activated, nil
+	// RetryFailedRuns, as the sweeper starts it: a run that closed without
+	// completing is started again; one that completed is not repeated.
+	return s.runner.Start(ctx, identityflow.ActivateWorkflowName, identityflow.ActivateWorkflowID(userID), identityflow.ActivateInput{UserID: userID}, eventflow.RetryFailedRuns())
 }
 
 // RequestReset replaces the active user's reset link and queues the mail. Any

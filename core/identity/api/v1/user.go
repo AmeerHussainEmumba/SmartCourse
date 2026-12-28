@@ -22,3 +22,26 @@ type ChangeRoleRequest struct {
 	Role   string `json:"role" binding:"required,oneof=student instructor admin"`
 	Status string `json:"status" binding:"required,oneof=active suspended deleted"`
 }
+
+// RoleChangeAcceptedResponse is the 202 of PATCH /admin/users/{id}/role when
+// it started a role change (status pending). Location:
+// GET /admin/users/{id}/role-changes/{request_id}.
+type RoleChangeAcceptedResponse struct {
+	UserID    uuid.UUID `json:"user_id"`
+	RequestID uuid.UUID `json:"request_id"`
+	Status    string    `json:"status"`
+}
+
+// RoleChangeStatusResponse is GET /admin/users/{id}/role-changes/{requestId},
+// the status read of a role change. Status is pending, completed (Role and
+// UserStatus are the user's now), rejected (Reason is the error code, such as
+// not_authorized or last_admin) or failed (workflow_failed).
+type RoleChangeStatusResponse struct {
+	UserID     uuid.UUID `json:"user_id"`
+	RequestID  uuid.UUID `json:"request_id"`
+	Status     string    `json:"status"`
+	Reason     string    `json:"reason,omitempty"`
+	Message    string    `json:"message,omitempty"`
+	Role       string    `json:"role,omitempty"`
+	UserStatus string    `json:"user_status,omitempty"`
+}

@@ -22,4 +22,5 @@ func RegisterRoutes(r *gin.RouterGroup, h *userhandler.Handler, authn *libauth.A
 		return id.UserID.String()
 	})
 	admin.PATCH("/:id/role", perAdmin, h.ChangeRole)
+	admin.GET("/:id/role-changes/:requestId", h.RoleChangeStatus)
 }

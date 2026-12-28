@@ -23,17 +23,25 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/step"
 )
 
+// Flows is what the user service runs its flows with: start without waiting
+// and look up (the role change and its status read, the activation sweeper),
+// and wait (the identity-admin bootstrap only). eventflow.TemporalRunner is one.
+type Flows interface {
+	eventflow.Runner
+	eventflow.Async
+}
+
 // Service runs the user flows.
 type Service struct {
 	users   *userrepo.Repository
 	entries *auth.Entries
-	runner  eventflow.Flows
+	runner  Flows
 	now     func() time.Time
 }
 
 // NewService returns the user service. runner may be nil for a caller that
 // runs only the steps (the internal API).
-func NewService(db *gorm.DB, entries *auth.Entries, runner eventflow.Flows) *Service {
+func NewService(db *gorm.DB, entries *auth.Entries, runner Flows) *Service {
 	return &Service{users: userrepo.New(db), entries: entries, runner: runner, now: time.Now}
 }
 
@@ -58,33 +66,110 @@ func (s *Service) List(ctx context.Context, f userrepo.ListFilter) ([]domain.Use
 	return list, nil
 }
 
-// ChangeRole is PATCH /admin/users/{id}/role by the admin actor. A change that
-// changes nothing answers at once; otherwise ChangeRoleWorkflow runs
-// (role-change-REQUESTID) with the admin's id, which its deciding step checks
-// again, and the admin waits up to about 5 seconds for the old entry to be gone
-// and the change committed (503 on timeout; the workflow finishes on its own).
-func (s *Service) ChangeRole(ctx context.Context, requestID string, actor, target uuid.UUID, role domain.Role, status domain.Status) (domain.User, error) {
+// RoleChange is what ChangeRole did: Started false means the user already had
+// that role and status (nothing to do, User is them); Started true means
+// ChangeRoleWorkflow runs under RequestID.
+type RoleChange struct {
+	User      domain.User
+	Started   bool
+	RequestID uuid.UUID
+}
+
+// ChangeRole is PATCH /admin/users/{id}/role by the admin actor. The cheap
+// checks answer at once (an unknown role, a missing or pending user). A change
+// that changes nothing answers at once with the user. Otherwise
+// ChangeRoleWorkflow starts (role-change-REQUESTID, the target's id in its memo)
+// with the admin's id, which its deciding step checks again, and the call
+// returns without waiting (owner decision 2026-12-28); RoleChangeStatus reads
+// the outcome.
+func (s *Service) ChangeRole(ctx context.Context, requestID uuid.UUID, actor, target uuid.UUID, role domain.Role, status domain.Status) (RoleChange, error) {
 	if actor == uuid.Nil {
-		return domain.User{}, domain.ErrNotAuthorized
+		return RoleChange{}, domain.ErrNotAuthorized
 	}
 	if _, ok := role.ID(); !ok {
-		return domain.User{}, domain.ErrUnknownRole
+		return RoleChange{}, domain.ErrUnknownRole
 	}
 	u, err := s.Me(ctx, target)
 	if err != nil {
-		return domain.User{}, err
+		return RoleChange{}, err
 	}
 	if u.Status == domain.StatusPending {
-		return domain.User{}, domain.ErrUserNotFound // not a user anyone else knows yet
+		return RoleChange{}, domain.ErrUserNotFound // not a user anyone else knows yet
 	}
 	if u.Role == role && u.Status == status {
-		return u, nil
+		return RoleChange{User: u}, nil
+	}
+	if s.runner == nil {
+		return RoleChange{}, apperrors.ErrUnavailable
 	}
 	in := identityflow.RoleChangeInput{ActorID: actor, TargetUserID: target, Role: string(role), Status: string(status)}
-	if _, err := s.runner.Run(ctx, identityflow.RoleChangeWorkflowName, identityflow.RoleChangeWorkflowID(requestID), in); err != nil {
-		return domain.User{}, err
+	memo := eventflow.WithMemo(map[string]any{identityflow.RoleChangeMemoTarget: target.String()})
+	if err := s.runner.Start(ctx, identityflow.RoleChangeWorkflowName, identityflow.RoleChangeWorkflowID(requestID.String()), in, memo); err != nil {
+		return RoleChange{}, err
 	}
-	return s.Me(ctx, target)
+	return RoleChange{User: u, Started: true, RequestID: requestID}, nil
+}
+
+// Role-change request states (RoleChangeView.State).
+const (
+	RequestPending   = "pending"
+	RequestCompleted = "completed"
+	RequestRejected  = "rejected"
+	RequestFailed    = "failed"
+)
+
+// CodeWorkflowFailed is the reason of a role change whose workflow ended
+// without deciding (failed, terminated, timed out). Asking again is safe.
+const CodeWorkflowFailed = "workflow_failed"
+
+// RoleChangeView is how a role-change request stands: State, the refusal
+// (Reason, Message) when rejected or failed, and the user now when completed.
+type RoleChangeView struct {
+	State   string
+	Reason  string
+	Message string
+	User    domain.User
+}
+
+// errRoleChangeNotFound answers a request id that is not a role change of
+// that user.
+var errRoleChangeNotFound = apperrors.New(404, "not_found", "Role change not found.")
+
+// RoleChangeStatus is GET /admin/users/{id}/role-changes/{requestId}, the
+// status read of ChangeRole. It looks the run up in Temporal (no row records a
+// request): pending while it runs, completed with the user's role and status
+// now, rejected with the deciding step's refusal, failed if it ended without
+// deciding. A request id that names no role change of this user (another
+// user's, or none) is a 404, and so is one older than the namespace's
+// retention.
+func (s *Service) RoleChangeStatus(ctx context.Context, target, requestID uuid.UUID) (RoleChangeView, error) {
+	if s.runner == nil {
+		return RoleChangeView{}, apperrors.ErrUnavailable
+	}
+	st, err := s.runner.Lookup(ctx, identityflow.RoleChangeWorkflowID(requestID.String()))
+	if err != nil {
+		return RoleChangeView{}, apperrors.ErrUnavailable.Wrap(err)
+	}
+	if st.State == eventflow.FlowNotFound || st.Memo[identityflow.RoleChangeMemoTarget] != target.String() {
+		return RoleChangeView{}, errRoleChangeNotFound
+	}
+	switch st.State {
+	case eventflow.FlowRunning:
+		return RoleChangeView{State: RequestPending}, nil
+	case eventflow.FlowRejected:
+		v := RoleChangeView{State: RequestRejected}
+		if st.Rejection != nil {
+			v.Reason, v.Message = st.Rejection.Code, st.Rejection.Message
+		}
+		return v, nil
+	case eventflow.FlowFailed:
+		return RoleChangeView{State: RequestFailed, Reason: CodeWorkflowFailed, Message: "The role change could not be completed. Nothing was changed; try again."}, nil
+	}
+	u, err := s.Me(ctx, target)
+	if err != nil {
+		return RoleChangeView{}, err
+	}
+	return RoleChangeView{State: RequestCompleted, User: u}, nil
 }
 
 // DoActivate is the ActivateUser step (the deciding and only step of

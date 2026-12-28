@@ -19,6 +19,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/core/identity/test/identitytest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/asynqx"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	apperrors "github.com/AmeerHussainEmumba/SmartCourse/libs/errors"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -31,8 +32,8 @@ import (
 //   - the races between finding a link and locking it: the signup cleaned
 //     up, the link used or replaced, the user activated meanwhile all answer
 //     "link invalid" (400), never a 500 or a second activation;
-//   - an activation still running after the wait answers BeingActivated,
-//     and a failed start is returned;
+//   - Verify starts the activation without waiting, and a failed start is
+//     returned;
 //   - a queue that cannot take the mail does not change the answer.
 // dbfault makes the chosen statement fail or runs a concurrent change at an
 // exact point.
@@ -127,16 +128,15 @@ func TestVerify_AFailedStatementIs503AndLeavesTheSignupPending(t *testing.T) {
 	} {
 		t.Run(stmt, func(t *testing.T) {
 			err := f.fail(t, stmt, func() error {
-				_, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "V")
+				err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "V")
 				return err
 			})
 			unavailable(t, err)
 			require.Equal(t, 0, f.count(t, `SELECT count(*) FROM users WHERE password_hash IS NOT NULL`))
 		})
 	}
-	res, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "V")
-	require.NoError(t, err)
-	require.Equal(t, accountsvc.Activated, res)
+	require.NoError(t, f.kit.Accounts.Verify(ctx, link.Token, "password123", "V"))
+	require.Equal(t, 1, f.count(t, `SELECT count(*) FROM users WHERE status = 'active'`))
 }
 
 func TestVerify_RacesWithTheLinkAnswerLinkInvalid(t *testing.T) {
@@ -148,7 +148,7 @@ func TestVerify_RacesWithTheLinkAnswerLinkInvalid(t *testing.T) {
 		f.faults.Before("select 1 from users where id", func() {
 			require.NoError(t, f.other.Exec(`DELETE FROM users WHERE email = 'gone@example.com'`).Error)
 		})
-		_, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "G")
+		err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "G")
 		require.ErrorIs(t, err, domain.ErrLinkInvalid)
 	})
 	t.Run("the link was used after it was found", func(t *testing.T) {
@@ -158,7 +158,7 @@ func TestVerify_RacesWithTheLinkAnswerLinkInvalid(t *testing.T) {
 		f.faults.Before("select 1 from email_verification_tokens where user_id", func() {
 			require.NoError(t, f.other.Exec(`DELETE FROM email_verification_tokens`).Error)
 		})
-		_, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "U")
+		err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "U")
 		require.ErrorIs(t, err, domain.ErrLinkInvalid)
 		require.Equal(t, 0, f.count(t, `SELECT count(*) FROM users WHERE password_hash IS NOT NULL`))
 	})
@@ -170,44 +170,59 @@ func TestVerify_RacesWithTheLinkAnswerLinkInvalid(t *testing.T) {
 		f.faults.Before("select 1 from users where id", func() {
 			require.NoError(t, f.other.Exec(`UPDATE users SET status = 'active'`).Error)
 		})
-		_, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "A")
+		err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "A")
 		require.ErrorIs(t, err, domain.ErrLinkInvalid)
 		require.Empty(t, f.kit.Flows.Events(), "no second activation")
 	})
 }
 
-// stallingRunner is a workflow runner whose run is still going after the
-// wait, or fails to start.
-type stallingRunner struct{ err error }
-
-func (r stallingRunner) Run(context.Context, string, string, any) (json.RawMessage, error) {
-	return nil, r.err
+// recordingStarter is a workflow starter that records its starts and answers
+// err.
+type recordingStarter struct {
+	err    error
+	starts *[]startCall
 }
 
-func (r stallingRunner) Start(context.Context, string, string, any, ...eventflow.StartOption) error {
+type startCall struct {
+	name, id    string
+	retryFailed bool
+}
+
+func (r recordingStarter) Start(_ context.Context, name, id string, _ any, opts ...eventflow.StartOption) error {
+	*r.starts = append(*r.starts, startCall{name: name, id: id, retryFailed: eventflow.ResolveStartOptions(opts...).RetryFailed})
 	return r.err
 }
 
-func TestVerify_TheActivationsAnswer(t *testing.T) {
+// Verify starts the activation (activate-USERID, RetryFailedRuns) and returns
+// at once; a start Temporal refuses is Verify's error.
+func TestVerify_StartsTheActivationAndReturnsTheStartsError(t *testing.T) {
 	env := testenv.Setup(t)
 	db := env.ServiceDB(t, "identity")
 	kit := identitytest.New(t, db, env.RDB)
 	ctx := context.Background()
+	var starts []startCall
 	build := func(err error) *accountsvc.Service {
-		return accountsvc.NewService(db, kit.Entries, env.RDB, kit.Queue, stallingRunner{err: err}, identitytest.Argon(), auth.NewArgonGate(identitytest.Argon()))
+		return accountsvc.NewService(db, kit.Entries, env.RDB, kit.Queue, recordingStarter{err: err, starts: &starts}, identitytest.Argon(), auth.NewArgonGate(identitytest.Argon()))
 	}
 
 	require.NoError(t, kit.Accounts.Register(ctx, "slow@example.com"))
 	var l mail.Link
 	require.NoError(t, json.Unmarshal(kit.Queue.Jobs[len(kit.Queue.Jobs)-1].Payload, &l))
 
-	res, err := build(eventflow.ErrStillRunning).Verify(ctx, l.Token, "password123", "Slow")
-	require.NoError(t, err)
-	require.Equal(t, accountsvc.BeingActivated, res, "202: the workflow finishes on its own")
+	require.NoError(t, build(nil).Verify(ctx, l.Token, "password123", "Slow"))
+	var uid string
+	require.NoError(t, db.Raw(`SELECT id::text FROM users WHERE email = 'slow@example.com'`).Row().Scan(&uid))
+	require.Equal(t, []startCall{{name: identityflow.ActivateWorkflowName, id: "activate-" + uid, retryFailed: true}}, starts)
+	var status string
+	require.NoError(t, db.Raw(`SELECT status FROM users`).Row().Scan(&status))
+	require.Equal(t, "pending", status, "Verify does not wait: the started run activates")
 
 	boom := apperrors.ErrUnavailable.Wrap(errors.New("temporal unreachable"))
-	_, err = build(boom).Verify(ctx, l.Token, "password123", "Slow")
-	require.ErrorIs(t, err, boom, "a second click with Temporal down is the runner's error")
+	err := build(boom).Verify(ctx, l.Token, "password123", "Slow")
+	require.ErrorIs(t, err, boom, "a second click with Temporal down is the starter's error")
+
+	err = accountsvc.NewService(db, kit.Entries, env.RDB, kit.Queue, nil, identitytest.Argon(), auth.NewArgonGate(identitytest.Argon())).Verify(ctx, l.Token, "password123", "Slow")
+	require.ErrorIs(t, err, apperrors.ErrUnavailable, "no starter: 503")
 }
 
 // The mail queue being down is logged; the signup is saved and the answer is
@@ -237,7 +252,7 @@ func TestVerify_ACancelledRequestIs503BeforeAnyWrite(t *testing.T) {
 	link := f.lastLink(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "C")
+	err := f.kit.Accounts.Verify(ctx, link.Token, "password123", "C")
 	require.Error(t, err)
 	require.Equal(t, 0, f.count(t, `SELECT count(*) FROM users WHERE password_hash IS NOT NULL`))
 }
@@ -246,7 +261,7 @@ func TestReset_AFailedStatementIs503AndChangesNothing(t *testing.T) {
 	f := faultSetup(t)
 	ctx := context.Background()
 	require.NoError(t, f.kit.Accounts.Register(ctx, "r@example.com"))
-	_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+	err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
 	require.NoError(t, err)
 	_, err = f.kit.Sessions.Login(ctx, "r@example.com", "old-password", "10.0.0.1")
 	require.NoError(t, err)
@@ -285,7 +300,7 @@ func TestConfirmReset_RacesAnswerLinkInvalid(t *testing.T) {
 	ctx := context.Background()
 	prepare := func(t *testing.T, f faultFixture, email string) mail.Link {
 		require.NoError(t, f.kit.Accounts.Register(ctx, email))
-		_, err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
+		err := f.kit.Accounts.Verify(ctx, f.lastLink(t).Token, "old-password", "R")
 		require.NoError(t, err)
 		require.NoError(t, f.kit.Accounts.RequestReset(ctx, email))
 		return f.lastLink(t)

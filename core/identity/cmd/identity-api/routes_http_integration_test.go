@@ -24,6 +24,7 @@ import (
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/auth/authtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/config"
+	"github.com/AmeerHussainEmumba/SmartCourse/libs/contracts/identityflow"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/eventflow/eventflowtest"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/infra"
 	"github.com/AmeerHussainEmumba/SmartCourse/libs/testenv"
@@ -33,6 +34,7 @@ type routesFixture struct {
 	r     *gin.Engine
 	env   *testenv.Env
 	queue *identitytest.Queue
+	flows *eventflowtest.Inline
 }
 
 // newRoutes mounts the identity routes on a bare engine over deps. The token
@@ -46,7 +48,7 @@ func newRoutes(t *testing.T, env *testenv.Env, deps *infra.Dependencies) routesF
 	queue := &identitytest.Queue{}
 	r := gin.New()
 	registerRoutes(r, deps, cfg, flows, queue)
-	return routesFixture{r: r, env: env, queue: queue}
+	return routesFixture{r: r, env: env, queue: queue, flows: flows}
 }
 
 func (f routesFixture) do(method, path, token, body string) *httptest.ResponseRecorder {
@@ -99,12 +101,16 @@ func TestRoutes_SignupLoginSessionAndReset(t *testing.T) {
 	require.NotEqual(t, first.Token, link.Token, "a resend replaces the link")
 
 	// Verify: the replaced link is invalid (400), a short password is a
-	// binding error, the current link activates (200).
+	// binding error, the current link starts the activation (202 activating,
+	// no Location: login is the status read).
 	require.Equal(t, http.StatusBadRequest, f.do("POST", "/api/v1/auth/verify-email/confirm", "", `{"token":"`+first.Token+`","password":"long enough pw","full_name":"Route User"}`).Code)
 	require.Equal(t, http.StatusBadRequest, f.do("POST", "/api/v1/auth/verify-email/confirm", "", `{"token":"`+link.Token+`","password":"short","full_name":"Route User"}`).Code)
 	w = f.do("POST", "/api/v1/auth/verify-email/confirm", "", `{"token":"`+link.Token+`","password":"long enough pw","full_name":"Route User"}`)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.Contains(t, body(t, w)["message"], "Your account is active")
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	require.Empty(t, w.Header().Get("Location"))
+	activating := body(t, w)
+	require.Equal(t, "activating", activating["status"])
+	require.Contains(t, activating["message"], "being activated")
 
 	// Login: a wrong password and an unknown address look the same (401).
 	require.Equal(t, http.StatusBadRequest, f.do("POST", "/api/v1/auth/login", "", `{"email":"`+email+`"}`).Code)
@@ -218,14 +224,153 @@ func TestRoutes_AdminUsers(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, f.do("PATCH", "/api/v1/admin/users/not-a-uuid/role", admin, `{"role":"instructor","status":"active"}`).Code)
 	require.Equal(t, http.StatusBadRequest, f.do("PATCH", "/api/v1/admin/users/"+ids[1].String()+"/role", admin, `{"role":"owner","status":"active"}`).Code)
 	require.Equal(t, http.StatusNotFound, f.do("PATCH", "/api/v1/admin/users/"+uuid.NewString()+"/role", admin, `{"role":"instructor","status":"active"}`).Code)
+	// A change starts the workflow and answers 202 with its request id and the
+	// status read in Location; the read answers completed with the role now.
 	w = f.do("PATCH", "/api/v1/admin/users/"+ids[1].String()+"/role", admin, `{"role":"instructor","status":"active"}`)
+	require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+	accepted := body(t, w)
+	require.Equal(t, ids[1].String(), accepted["user_id"])
+	require.Equal(t, "pending", accepted["status"])
+	reqID, err := uuid.Parse(accepted["request_id"].(string))
+	require.NoError(t, err)
+	loc := w.Header().Get("Location")
+	require.Equal(t, "/api/v1/admin/users/"+ids[1].String()+"/role-changes/"+reqID.String(), loc)
+	w = f.do("GET", loc, admin, "")
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	changed := body(t, w)
-	require.Equal(t, ids[1].String(), changed["id"])
-	require.Equal(t, "instructor", changed["role"])
+	require.Equal(t, map[string]any{"user_id": ids[1].String(), "request_id": reqID.String(), "status": "completed", "role": "instructor", "user_status": "active"}, body(t, w))
 	var role int
 	require.NoError(t, db.Raw(`SELECT role_id FROM user_roles WHERE user_id = ?`, ids[1]).Row().Scan(&role))
 	require.Equal(t, 2, role)
+
+	// A change that changes nothing answers 200 with the user and starts nothing.
+	events := len(f.flows.Events())
+	w = f.do("PATCH", "/api/v1/admin/users/"+ids[1].String()+"/role", admin, `{"role":"instructor","status":"active"}`)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.Empty(t, w.Header().Get("Location"))
+	same := body(t, w)
+	require.Equal(t, ids[1].String(), same["id"])
+	require.Equal(t, "instructor", same["role"])
+	require.Len(t, f.flows.Events(), events, "no workflow ran")
+}
+
+// The role-change status read: pending while the run is held, completed after
+// it, rejected with the deciding step's reason, and 404/400/403 for what the
+// read refuses at once.
+func TestRoutes_RoleChangeStatus(t *testing.T) {
+	env := testenv.Setup(t)
+	db := env.ServiceDB(t, "identity")
+	f := newRoutes(t, env, &infra.Dependencies{DB: db, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB})
+	f.flows.Hold(identityflow.RoleChangeWorkflowName)
+
+	row := func(email string, roleID int) uuid.UUID {
+		id := uuid.Must(uuid.NewV7())
+		require.NoError(t, db.Exec(`INSERT INTO users (id, email, status, full_name, password_hash) VALUES (?, ?, 'active', 'N', 'x')`, id, email).Error)
+		require.NoError(t, db.Exec(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, id, roleID).Error)
+		return id
+	}
+	target := row("target@example.com", 1)
+	other := row("other@example.com", 1)
+	adminID := row("admin@example.com", 3)
+	admin := authtest.Token(t, env.RDB, adminID, "admin")
+	student := authtest.Token(t, env.RDB, target, "student")
+
+	patch := func(token, role string) (string, uuid.UUID) {
+		t.Helper()
+		w := f.do("PATCH", "/api/v1/admin/users/"+target.String()+"/role", token, `{"role":"`+role+`","status":"active"}`)
+		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+		id, err := uuid.Parse(body(t, w)["request_id"].(string))
+		require.NoError(t, err)
+		return w.Header().Get("Location"), id
+	}
+	read := func(token, path string) (int, map[string]any) {
+		t.Helper()
+		w := f.do("GET", path, token, "")
+		if w.Code != http.StatusOK {
+			return w.Code, nil
+		}
+		return w.Code, body(t, w)
+	}
+
+	loc, reqID := patch(admin, "instructor")
+	code, st := read(admin, loc)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, map[string]any{"user_id": target.String(), "request_id": reqID.String(), "status": "pending"}, st)
+
+	// What the read refuses at once.
+	code, _ = read(student, loc)
+	require.Equal(t, http.StatusForbidden, code, "admins only")
+	code, _ = read("", loc)
+	require.Equal(t, http.StatusUnauthorized, code)
+	code, _ = read(admin, "/api/v1/admin/users/"+other.String()+"/role-changes/"+reqID.String())
+	require.Equal(t, http.StatusNotFound, code, "another user's request")
+	code, _ = read(admin, "/api/v1/admin/users/"+target.String()+"/role-changes/"+uuid.NewString())
+	require.Equal(t, http.StatusNotFound, code, "an unknown request")
+	code, _ = read(admin, "/api/v1/admin/users/not-a-uuid/role-changes/"+reqID.String())
+	require.Equal(t, http.StatusBadRequest, code, "a non-uuid user id")
+	code, _ = read(admin, "/api/v1/admin/users/"+target.String()+"/role-changes/not-a-uuid")
+	require.Equal(t, http.StatusBadRequest, code, "a non-uuid request id")
+
+	require.NoError(t, f.flows.Release(identityflow.RoleChangeWorkflowID(reqID.String())))
+	code, st = read(admin, loc)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "completed", st["status"])
+	require.Equal(t, "instructor", st["role"])
+	require.Equal(t, "active", st["user_status"])
+
+	// An admin demoted since their token was issued: the entry still says
+	// admin, so the PATCH is accepted, but the deciding step re-reads the row
+	// and refuses.
+	demotedID := row("demoted@example.com", 3)
+	demoted := authtest.Token(t, env.RDB, demotedID, "admin")
+	require.NoError(t, db.Exec(`UPDATE user_roles SET role_id = 1 WHERE user_id = ?`, demotedID).Error)
+	loc, reqID = patch(demoted, "student")
+	require.NoError(t, f.flows.Release(identityflow.RoleChangeWorkflowID(reqID.String())))
+	code, st = read(admin, loc)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "rejected", st["status"])
+	require.Equal(t, "not_authorized", st["reason"])
+	require.NotEmpty(t, st["message"])
+	require.NotContains(t, st, "role", "role and user_status only when completed")
+	var role int
+	require.NoError(t, db.Raw(`SELECT role_id FROM user_roles WHERE user_id = ?`, target).Row().Scan(&role))
+	require.Equal(t, 2, role, "still instructor")
+
+	// A run that ended without deciding reads failed.
+	loc, reqID = patch(admin, "student")
+	f.flows.Fail(identityflow.RoleChangeWorkflowID(reqID.String()))
+	code, st = read(admin, loc)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, "failed", st["status"])
+	require.Equal(t, "workflow_failed", st["reason"])
+}
+
+// The verification link starts the activation and answers 202 at once: while
+// the run is held login answers 401, a second click joins (202 again), and
+// once it runs login succeeds.
+func TestRoutes_VerifyAnswers202WithoutWaiting(t *testing.T) {
+	env := testenv.Setup(t)
+	db := env.ServiceDB(t, "identity")
+	f := newRoutes(t, env, &infra.Dependencies{DB: db, Auth: env.RDB, Queues: env.RDB, Cache: env.RDB})
+	f.flows.Hold(identityflow.ActivateWorkflowName)
+	const email = "held.user@example.com"
+	require.Equal(t, http.StatusAccepted, f.do("POST", "/api/v1/auth/register", "", `{"email":"`+email+`"}`).Code)
+	link := f.lastLink(t)
+	confirm := `{"token":"` + link.Token + `","password":"long enough pw","full_name":"Held User"}`
+	login := `{"email":"` + email + `","password":"long enough pw"}`
+
+	for range 2 {
+		w := f.do("POST", "/api/v1/auth/verify-email/confirm", "", confirm)
+		require.Equal(t, http.StatusAccepted, w.Code, w.Body.String())
+		require.Equal(t, "activating", body(t, w)["status"])
+		require.Empty(t, w.Header().Get("Location"))
+		require.Equal(t, http.StatusUnauthorized, f.do("POST", "/api/v1/auth/login", "", login).Code, "401 until the activation commits")
+	}
+
+	var uid uuid.UUID
+	require.NoError(t, db.Raw(`SELECT id FROM users WHERE email = ?`, email).Row().Scan(&uid))
+	require.NoError(t, f.flows.Release(identityflow.ActivateWorkflowID(uid)))
+	require.Equal(t, http.StatusOK, f.do("POST", "/api/v1/auth/login", "", login).Code)
+	require.Len(t, f.flows.Events(), 1, "the second click joined: one activation")
 }
 
 // With Postgres gone every route that needs it answers 503 (the error the
